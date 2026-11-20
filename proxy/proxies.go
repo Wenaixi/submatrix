@@ -799,10 +799,9 @@ func processSubscription(
 		}
 		seenInSub[key] = struct{}{}
 
-		// sub_url / sub_tag 是下游（统计、报告）会用到的节点属性，需要保留在节点上；
+		// sub_url 是下游（统计、报告）会用到的节点属性，需要保留在节点上；
 		// 保留级别与去重键则随批次传递，不写进节点 map。
 		node["sub_url"] = urlStr
-		node["sub_tag"] = tag
 
 		if batch.nodes == nil {
 			c := min(batchSize, 256)

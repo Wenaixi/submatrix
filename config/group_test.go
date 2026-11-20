@@ -7,10 +7,9 @@ import (
 
 func TestResolveAllGroups_DefaultAndProtocols(t *testing.T) {
 	global := Config{
-		Timeout:            3000,
-		MinSpeed:           1024,
-		SubUrls:            []string{"http://legacy.url"},
-		AppendOriginalName: true,
+		Timeout:  3000,
+		MinSpeed: 1024,
+		SubUrls:  []string{"http://legacy.url"},
 	}
 
 	// 1. 测试未定义任何 groups 时，默认组自动继承 filter_protocols = ["http"] 与 rule_preset = "acl4ssr"

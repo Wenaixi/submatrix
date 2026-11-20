@@ -108,9 +108,6 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			// 打上归属标记，供下游统计与报告使用
 			// 注意：sub_url 存不含 token 的净地址，避免令牌泄漏到落盘产物
 			node["sub_url"] = stripQuery(fetchURL)
-			if grp.Tag != "" {
-				node["sub_tag"] = grp.Tag
-			}
 			all = append(all, node)
 			valid++
 		}

@@ -122,8 +122,6 @@ type Config struct {
 	SubUrlsRemote    []string `yaml:"sub-urls-remote"`
 	SubUrls          []string `yaml:"sub-urls"`
 	Groups             []GroupConfig `yaml:"groups"`
-	TagIPType          bool          `yaml:"tag-ip-type"`
-	AppendOriginalName bool          `yaml:"append-original-name"`
 	SuccessRate      float64  `yaml:"success-rate"`
 	MihomoAPIURL     string   `yaml:"mihomo-api-url"`
 	MihomoAPISecret  string   `yaml:"mihomo-api-secret"`
@@ -187,6 +185,8 @@ type Config struct {
 	EnhancedTag           bool     `yaml:"enhanced-tag"`
 	SuccessLimit          int32    `yaml:"success-limit"`
 	NodePrefix            string   `yaml:"node-prefix"`
+	// Suffix 全局默认的节点名后缀（组级可覆盖），与 node-prefix 对称。
+	Suffix                string   `yaml:"suffix"`
 	// UnifyName 全局默认的统一命名开关（组级可覆盖）
 	UnifyName             bool     `yaml:"unify-name"`
 	NodeType              []string `yaml:"node-type"`

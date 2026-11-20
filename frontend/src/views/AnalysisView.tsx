@@ -569,7 +569,7 @@ const NodeDetailSection: React.FC<{
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
             <thead>
               <tr style={{ background: 'var(--surface-1)', color: 'var(--text-secondary)' }}>
-                {['状态', '名称', '协议', '服务器', '速度', '订阅标签'].map((h) => (
+                {['状态', '名称', '机场原始名', '协议', '服务器', '速度'].map((h) => (
                   <th key={h} style={{ textAlign: 'left', padding: '8px 14px', fontWeight: 500, whiteSpace: 'nowrap' }}>{h}</th>
                 ))}
               </tr>
@@ -586,6 +586,7 @@ const NodeDetailSection: React.FC<{
                       )}
                     </td>
                     <td style={{ padding: '7px 14px', wordBreak: 'break-all', maxWidth: '320px' }}>{n.name}</td>
+                    <td style={{ padding: '7px 14px', wordBreak: 'break-all', maxWidth: '260px', color: 'var(--text-secondary)' }}>{n.raw_name || '—'}</td>
                     <td style={{ padding: '7px 14px', whiteSpace: 'nowrap' }}>{n.type}</td>
                     <td style={{ padding: '7px 14px', wordBreak: 'break-all', maxWidth: '220px', color: 'var(--text-secondary)' }}>
                       {n.server}{n.port ? `:${n.port}` : ''}
@@ -593,7 +594,6 @@ const NodeDetailSection: React.FC<{
                     <td style={{ padding: '7px 14px', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>
                       {n.speed ? `${n.speed} KB/s` : '—'}
                     </td>
-                    <td style={{ padding: '7px 14px', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>{n.sub_tag || '—'}</td>
                   </tr>
                 );
               })}

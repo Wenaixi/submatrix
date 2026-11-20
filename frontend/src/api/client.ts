@@ -94,16 +94,12 @@ export const forceClose = () => apiRequest<{ message: string }>("/api/force-clos
 // 2. 分组矩阵
 export interface GroupItem {
   Name: string;
-  DisplayName?: string;
-  Tag?: string;
+  Remark?: string;
   Enabled?: boolean;
   CheckAlive?: boolean | null;
   CheckSpeed?: boolean | null;
   MinSpeed?: number | null;
   MediaCheck?: boolean | null;
-  TagIPType?: boolean | null;
-  RenameNode?: boolean | null;
-  AppendOriginalName?: boolean | null;
   DropOnFail?: boolean | null;
   OverwriteURL?: string;
   Timeout?: number;
@@ -116,14 +112,14 @@ export interface GroupItem {
   DownloadMB?: number;
   EnhancedTag?: boolean | null;
   NodePrefix?: string;
+  // 节点名后缀：与 node-prefix 对称，只影响节点名，留空即不加
+  Suffix?: string;
   // 统一命名：同组节点共用一个基础名，序号自动追加
   UnifyName?: boolean | null;
   ISPCheck?: boolean | null;
   // 健全容错兼容字段
   name?: string;
-  displayName?: string;
-  display_name?: string;
-  tag?: string;
+  remark?: string;
   enabled?: boolean;
   check_alive?: boolean;
   checkAlive?: boolean;
@@ -133,12 +129,6 @@ export interface GroupItem {
   minSpeed?: number;
   media_check?: boolean;
   mediaCheck?: boolean;
-  tag_ip_type?: boolean;
-  tagIPType?: boolean;
-  rename_node?: boolean;
-  renameNode?: boolean;
-  append_original_name?: boolean;
-  appendOriginalName?: boolean;
   drop_on_fail?: boolean;
   dropOnFail?: boolean;
   overwrite_url?: string;
@@ -159,6 +149,7 @@ export interface GroupItem {
   enhanced_tag?: boolean;
   enhancedTag?: boolean;
   node_prefix?: string | null;
+  suffix?: string;
   unify_name?: boolean | null;
   unifyName?: boolean | null;
   nodePrefix?: string;
@@ -276,7 +267,6 @@ export interface NodeViewItem {
   port?: string | number;
   speed?: number;
   network?: string;
-  sub_tag?: string;
 }
 
 export interface NodesViewResponse {

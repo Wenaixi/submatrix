@@ -87,19 +87,17 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
   // 新增分组
   const addGroup = () => {
     const newName = nextGroupName(groups);
-    const newDisplay = "新分组 " + newName.replace("group-", "");
+    const newRemark = "新分组 " + newName.replace("group-", "");
     // 键名必须与后端 config.GroupConfig 的 JSON tag 对齐（下划线风格）。
     // 后端 ShouldBindJSON 只会按 tag 绑定，或回退到「字段名忽略大小写」匹配，
-    // 因此 display_name / rule_preset 这类带下划线的 tag 用 PascalCase 发送会全部丢失。
+    // 因此 rule_preset 这类带下划线的 tag 用 PascalCase 发送会全部丢失。
     setGroups(prev => [
       ...prev,
       {
         Name: newName,
         name: newName,
-        DisplayName: newDisplay,
-        display_name: newDisplay,
-        Tag: "GRP",
-        tag: "GRP",
+        Remark: newRemark,
+        remark: newRemark,
         Enabled: true,
         enabled: true,
         CheckAlive: true,
@@ -148,7 +146,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
     for (let i = list.length + 1; ; i++) {
       const candidate = "group-" + i;
       const exists = list.some(g => (g.Name || g.name) === candidate);
-      if (!exists && !list.some(g => g.DisplayName === "新分组 " + i)) {
+      if (!exists && !list.some(g => (g.Remark ?? g.remark ?? "") === "新分组 " + i)) {
         return candidate;
       }
     }
@@ -219,8 +217,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
         {groups.map((g, idx) => {
           // 健全回退解构 (修复审查 BUG-01)
           const name = g.Name ?? g.name ?? "未命名分组";
-          const displayName = g.DisplayName ?? g.displayName ?? g.display_name ?? "";
-          const tag = g.Tag ?? g.tag ?? "TAG";
+          const remark = g.Remark ?? g.remark ?? "";
+          const suffix = g.Suffix ?? g.suffix ?? "";
           const isEnabled = (g.Enabled ?? g.enabled) !== false;
 
           // 基础 4 项开关
@@ -291,8 +289,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border)', paddingBottom: '12px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <span style={{ fontSize: '15px', fontWeight: 500, fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>{name}</span>
-                  <span className="badge">{tag}</span>
-                  {displayName && <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>{displayName}</span>}
+                  {remark && <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>{remark}</span>}
                 </div>
                 <Switch
                   checked={isEnabled}
@@ -430,31 +427,44 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
               )}
 
               {/* 核心名称与超时参数 (5A 智能联动简化) */}
-              <div style={{ display: 'grid', gridTemplateColumns: checkAlive ? '3fr 1fr' : '1fr', gap: '10px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: checkAlive ? '2fr 2fr 1fr' : '1fr 1fr', gap: '10px' }}>
                 <div>
                   <label style={{ fontSize: '11px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', marginBottom: '3px' }}>
-                    分组名称
+                    组名标识 (纯英文字符)
                     <InfoTooltip
-                      title="分组名称 (Display Name)"
-                      desc="在控制台界面展示的人类友好标题，支持中文和 Emoji。"
-                      principle="纯粹用于前端 UI 识别，不影响底层文件与订阅路径。"
-                      recommend="填写如“公网免费”、“自建亚太”等直观易认的名称。"
+                      title="组名标识 (Name)"
+                      desc="唯一标识，决定产物目录 output/groups/<name>/ 与订阅端点 /group/<name>/all.yaml。"
+                      principle="只允许字母、数字、下划线与连字符；一旦被客户端引用，修改会让旧订阅链接失效。"
+                      recommend="如 all-in-one、free-a，简短且稳定，确定后尽量不要再改。"
                     />
                   </label>
                   <input
                     type="text"
-                    placeholder="例如：公网免费专选、亚太自建"
-                    value={displayName}
+                    placeholder="all-in-one / free-a"
+                    value={name}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      updateGroup(idx, { Name: val, name: val });
+                    }}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '11px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', marginBottom: '3px' }}>
+                    备注 (中文说明)
+                    <InfoTooltip
+                      title="组备注 (Remark)"
+                      desc="仅供界面展示的说明文字，支持中文与 Emoji，不参与任何命名、路径或订阅地址。"
+                      principle="纯展示字段；留空时界面只显示英文组名标识。"
+                      recommend="填写如“公网免费 A 组”“自建亚太”，方便对照。"
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="例如：公网免费 A 组"
+                    value={remark}
                     onChange={(e) => {
                       const val = e.target.value;
-                      const patch: Partial<GroupItem> = {
-                        DisplayName: val, displayName: val, display_name: val
-                      };
-                      if (!name || name.startsWith('group-') || name === 'default') {
-                        const slug = val.toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-                        if (slug) { patch.Name = slug; patch.name = slug; }
-                      }
-                      updateGroup(idx, patch);
+                      updateGroup(idx, { Remark: val, remark: val });
                     }}
                   />
                 </div>
@@ -490,7 +500,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
                     <InfoTooltip
                       title="统一命名 (Unify Name)"
                       desc="开启后本组所有节点使用同一个基础名，由系统自动追加 -1 / -2 序号。"
-                      principle="丢弃国家角标等修饰，只保留基础名（优先取节点名前缀，其次取显示名，最后取组名），重名由改名阶段自动编号。"
+                      principle="丢弃国家角标等修饰，只保留基础名（优先取节点名前缀，其次取组名标识），重名由改名阶段自动编号。"
                       recommend="想要 mtf-1、mtf-2 这种整齐名字时开启；需要一眼看出节点地区时保持关闭。"
                     />
                   </span>
@@ -515,7 +525,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
                       title="节点名前缀 (Node Prefix)"
                       desc="给本组所有节点加一段统一前缀。单独开启时只在原始名前加前缀；与增强角标或统一命名搭配时前缀在前。"
                       principle="改名阶段先生成标准名称，再在名称最前方拼接该前缀字符串。"
-                      recommend="如填写“免费|”或“专线|”；留空表示不加前缀。"
+                      recommend="如填写“专线|”或“免费|”；留空表示不加前缀。"
                     />
                   </label>
                   <input
@@ -523,6 +533,23 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
                     placeholder="如：专线| / 免费| ，留空则不加前缀"
                     value={nodePrefix}
                     onChange={(e) => updateGroup(idx, { NodePrefix: e.target.value, node_prefix: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '12px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', marginBottom: '3px' }}>
+                    节点名后缀
+                    <InfoTooltip
+                      title="节点名后缀 (Suffix)"
+                      desc="追加在节点名末尾的标签（如 🇭🇰HK²_1|免费A）。与来源归属无关，只影响展示名。"
+                      principle="在节点名初步生成后，以 | 为分隔拼在末尾；统一命名开启时跳过后缀以保证名字整齐。"
+                      recommend="填写简短标识如“免费A”“专线”；留空表示不加后缀。"
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="如：免费A / 专线，留空则不加后缀"
+                    value={suffix}
+                    onChange={(e) => updateGroup(idx, { Suffix: e.target.value, suffix: e.target.value })}
                   />
                 </div>
               </div>
@@ -674,44 +701,6 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
                     />
                     <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                       测活和排序完成后，将自动截取前 N 个最优质节点导出，避免订阅体积过大。
-                    </div>
-                  </div>
-
-                  {/* 5A 底层机器标识与节点标签微调 */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                    <div>
-                      <label style={{ fontSize: '11px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', marginBottom: '3px' }}>
-                        订阅直链标识 (纯英文字符)
-                        <InfoTooltip
-                          title="组底层 URL 标识 (Name)"
-                          desc="生成文件目录与客户端拉取订阅的 URL 路径（/group/xxx/）。"
-                          principle="必须是纯英文字母与数字横线，保证外部客户端请求不发生编码转义错误。"
-                          recommend="如 all-in-one、free-a，一般跟随分组名称自动生成。"
-                        />
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="all-in-one / free-a"
-                        value={name}
-                        onChange={(e) => updateGroup(idx, { Name: e.target.value.trim(), name: e.target.value.trim() })}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '11px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', marginBottom: '3px' }}>
-                        节点改名标签
-                        <InfoTooltip
-                          title="节点后缀标签 (Tag)"
-                          desc="智能改名时追加在节点名称末尾的短标签（如 🇭🇰HK_01|Tag）。"
-                          principle="在重命名模版中作为组识别符，建议 2~4 个汉字。"
-                          recommend="简短有力，如“聚合”、“专线”、“免费”。"
-                        />
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="建议 2~4 个汉字"
-                        value={tag}
-                        onChange={(e) => updateGroup(idx, { Tag: e.target.value.trim(), tag: e.target.value.trim() })}
-                      />
                     </div>
                   </div>
 

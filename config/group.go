@@ -17,19 +17,16 @@ const (
 // GroupConfig 代表用户在 config.yaml 的 groups 节点下定义的单组配置
 type GroupConfig struct {
 	Name               string   `json:"name" yaml:"name"`
+	Remark             string   `json:"remark" yaml:"remark"`
 	Enabled            *bool    `json:"enabled" yaml:"enabled"`
-	DisplayName        string   `json:"display_name" yaml:"display-name"`
-	Tag                string   `json:"tag" yaml:"tag"`
 	CheckAlive         *bool    `json:"check_alive" yaml:"check-alive"`
 	CheckSpeed         *bool    `json:"check_speed" yaml:"check-speed"`
 	MinSpeed           *int     `json:"min_speed" yaml:"min-speed"`
 	MediaCheck         *bool    `json:"media_check" yaml:"media-check"`
-	TagIPType          *bool    `json:"tag_ip_type" yaml:"tag-ip-type"`
-	RenameNode         *bool    `json:"rename_node" yaml:"rename-node"`
-	AppendOriginalName *bool    `json:"append_original_name" yaml:"append-original-name"`
 	EnhancedTag        *bool    `json:"enhanced_tag" yaml:"enhanced-tag"`
 	NodePrefix         *string  `json:"node_prefix" yaml:"node-prefix"`
-	// UnifyName 统一命名：开启后同组所有节点都用同一个基础名（默认取组名），
+	Suffix             *string  `json:"suffix" yaml:"suffix"`
+	// UnifyName 统一命名：开启后同组所有节点都用同一个基础名（取 node-prefix 或组名），
 	// 由 RenameDuplicateNodes 自动追加 -1 / -2 序号。
 	// 与 NodePrefix 的区别：前缀只是加在 Rname(国家,角标) 前面，
 	// 统一命名则完全丢弃国家/角标，得到 mtf-1、mtf-2 这种整齐的名字。
@@ -51,15 +48,12 @@ type GroupConfig struct {
 // ResolvedGroupConfig 级联继承全局配置后的最终可执行组配置
 type ResolvedGroupConfig struct {
 	Name               string
+	Remark             string
 	Enabled            bool
-	DisplayName        string
-	Tag                string
 	CheckAlive         bool
 	CheckSpeed         bool
 	MinSpeed           int
 	MediaCheck         bool
-	TagIPType          bool
-	AppendOriginalName bool
 	EnhancedTag        bool
 	DropOnFail         bool
 	RulePreset         string
@@ -77,6 +71,7 @@ type ResolvedGroupConfig struct {
 	SpeedTestURL string
 	Platforms    []string
 	NodePrefix   string
+	Suffix       string
 	UnifyName    bool
 	ISPCheck     bool
 }
@@ -116,36 +111,30 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 	}
 
 	res := ResolvedGroupConfig{
-		Name:               g.Name,
-		Enabled:            enabled,
-		DisplayName:        g.DisplayName,
-		Tag:                g.Tag,
-		CheckAlive:         true,
-		CheckSpeed:         global.SpeedTestURL != "",
-		MinSpeed:           global.MinSpeed,
-		MediaCheck:         global.MediaCheck,
-		TagIPType:          global.TagIPType,
-		Priority:           g.Priority,
-		AppendOriginalName: global.AppendOriginalName,
-		EnhancedTag:        global.EnhancedTag,
-		DropOnFail:         true,
-		RulePreset:         rulePreset,
-		OverwriteURL:       g.OverwriteURL,
-		Timeout:            global.Timeout,
-		URLs:               g.URLs,
-		Proxy:              proxy,
-		FetchProxy:         fetchProxy,
-		FilterProtocols:    filterProtocols,
+		Name:            g.Name,
+		Remark:          g.Remark,
+		Enabled:         enabled,
+		CheckAlive:      true,
+		CheckSpeed:      global.SpeedTestURL != "",
+		MinSpeed:        global.MinSpeed,
+		MediaCheck:      global.MediaCheck,
+		Priority:        g.Priority,
+		EnhancedTag:     global.EnhancedTag,
+		DropOnFail:      true,
+		RulePreset:      rulePreset,
+		OverwriteURL:    g.OverwriteURL,
+		Timeout:         global.Timeout,
+		URLs:            g.URLs,
+		Proxy:           proxy,
+		FetchProxy:      fetchProxy,
+		FilterProtocols: filterProtocols,
 		// 组级继承的全局字段（检测层参数化所需）
 		SpeedTestURL: global.SpeedTestURL,
 		Platforms:    global.Platforms,
 		NodePrefix:   global.NodePrefix,
+		Suffix:       global.Suffix,
 		UnifyName:    global.UnifyName,
 		ISPCheck:     global.ISPCheck,
-	}
-
-	if res.DisplayName == "" {
-		res.DisplayName = res.Name
 	}
 
 	if g.CheckAlive != nil {
@@ -160,17 +149,14 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 	if g.MediaCheck != nil {
 		res.MediaCheck = *g.MediaCheck
 	}
-	if g.TagIPType != nil {
-		res.TagIPType = *g.TagIPType
-	}
-	if g.AppendOriginalName != nil {
-		res.AppendOriginalName = *g.AppendOriginalName
-	}
 	if g.EnhancedTag != nil {
 		res.EnhancedTag = *g.EnhancedTag
 	}
 	if g.NodePrefix != nil {
 		res.NodePrefix = *g.NodePrefix
+	}
+	if g.Suffix != nil {
+		res.Suffix = *g.Suffix
 	}
 	if g.UnifyName != nil {
 		res.UnifyName = *g.UnifyName
@@ -210,9 +196,8 @@ func ResolveAllGroups(global Config) []ResolvedGroupConfig {
 		return []ResolvedGroupConfig{
 			{
 				Name:               "default",
+				Remark:             "默认组",
 				Enabled:            true, // 必须显式写：布尔零值是 false，app/app.go 会跳过禁用组
-				DisplayName:        "默认组",
-				Tag:                "",
 				CheckAlive:         true,
 				// 与 ResolveGroup 保持一致：测速地址为空时不得开启测速，
 				// 否则测速环节会构造空 URL 请求并必然失败，把可用节点全判成 speed_fail。
@@ -221,8 +206,6 @@ func ResolveAllGroups(global Config) []ResolvedGroupConfig {
 				Timeout:            resolveTimeout(global.Timeout),
 				DropOnFail:         true,
 				MediaCheck:         global.MediaCheck,
-				TagIPType:          global.TagIPType,
-				AppendOriginalName: global.AppendOriginalName,
 				EnhancedTag:        global.EnhancedTag,
 				RulePreset:         RulePresetACL4SSR,
 				OverwriteURL:       "",
@@ -236,6 +219,7 @@ func ResolveAllGroups(global Config) []ResolvedGroupConfig {
 				SpeedTestURL: global.SpeedTestURL,
 				Platforms:    global.Platforms,
 				NodePrefix:   global.NodePrefix,
+				Suffix:       global.Suffix,
 				UnifyName:    global.UnifyName,
 				ISPCheck:     global.ISPCheck,
 			},
@@ -284,7 +268,7 @@ func FindGroupByTagOrURL(tag, subURL string) ResolvedGroupConfig {
 	}
 	groups := ResolveAllGroups(cfg)
 	for _, g := range groups {
-		if tag != "" && (g.Tag == tag || g.Name == tag || g.DisplayName == tag) {
+		if tag != "" && g.Name == tag {
 			return g
 		}
 		for _, u := range g.URLs {

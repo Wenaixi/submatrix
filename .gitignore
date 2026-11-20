@@ -102,6 +102,9 @@ output;C/
 .project
 .settings/
 
+# superpowers 设计文档与计划（协作过程产物，不入库）
+docs/superpowers/
+
 # OMC 运行时状态（本地编排状态，不入库；另有项目级 skills 例外）
 .omc/
 .local/

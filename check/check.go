@@ -272,7 +272,8 @@ func NewProxyChecker(proxyCount int, grp config.ResolvedGroupConfig) *ProxyCheck
 		HistoryPool: make([]map[string]any, 0),
 	}
 	// 记录本轮是否有重命名子项生效（组级，替代旧的全局 RenameNode 判断）
-	pc.pt.SetRenameActive(grp.UnifyName || grp.EnhancedTag || strings.TrimSpace(grp.NodePrefix) != "")
+	pc.pt.SetRenameActive(grp.UnifyName || grp.EnhancedTag ||
+		strings.TrimSpace(grp.NodePrefix) != "" || strings.TrimSpace(grp.Suffix) != "")
 
 	return pc
 }
@@ -1380,10 +1381,7 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 		// 与 EnhancedTag 的区别：统一命名丢弃国家/角标，只留基础名。
 		base := strings.TrimSpace(pc.grp.NodePrefix)
 		if base == "" {
-			base = strings.TrimSpace(pc.grp.DisplayName)
-		}
-		if base == "" {
-			base = pc.grp.Name
+			base = strings.TrimSpace(pc.grp.Name)
 		}
 		res.Proxy["name"] = base
 	case pc.grp.EnhancedTag:
@@ -1502,12 +1500,12 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 		}
 	}
 
-	// sub_tag 后缀：统一命名时不追加。
-	// 统一命名的目标就是「名字整齐」，再拼 |MTF 这类来源标签就失去意义了；
-	// 来源信息在节点明细里由 raw_name / sub_tag 字段单独展示。
+	// 节点名后缀：统一命名时不追加。
+	// 统一命名的目标就是「名字整齐」，再拼 |来源标签 就失去意义了；
+	// 后缀是独立配置项（suffix），与来源归属无关，留空即不加。
 	if !pc.grp.UnifyName {
-		if tag, ok := res.Proxy["sub_tag"].(string); ok && tag != "" {
-			tags = append(tags, tag)
+		if s := strings.TrimSpace(pc.grp.Suffix); s != "" {
+			tags = append(tags, s)
 		}
 	}
 
@@ -1888,13 +1886,12 @@ func containsLocation(filterLocs []string, country string) bool {
 func (pc *ProxyChecker) scoreAndRecycle(proxy map[string]any, state string, speed int, result *Result) {
 	// 识别是否是历史节点或刚成功的节点
 	// 历史来源仅限本机回环 URL（旧全局产物回灌），公网组 URL（/group/<name>/all.yaml）不算历史
-	tag, _ := proxy["sub_tag"].(string)
 	urlStr, _ := proxy["sub_url"].(string)
 	isLocalHistoryURL := strings.Contains(urlStr, "127.0.0.1") ||
 		strings.Contains(urlStr, "localhost") ||
 		strings.Contains(urlStr, "::1")
-	isHistory := tag == "#History" || tag == "#Succeed" ||
-		(isLocalHistoryURL && (strings.Contains(urlStr, "/history.yaml") || strings.Contains(urlStr, "/all.yaml")))
+	isHistory := isLocalHistoryURL &&
+		(strings.Contains(urlStr, "/history.yaml") || strings.Contains(urlStr, "/all.yaml"))
 
 	// 如果是全新抓取来的节点，且本次检测失败，直接无视不记录入历史
 	if !isHistory && state != "success" {
