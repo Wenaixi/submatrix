@@ -86,6 +86,29 @@ func (app *App) migrateConfig() error {
 		slog.Info("rename-node 已迁移为独立子项（enhanced-tag/unify-name/node-prefix）")
 	}
 
+	// 组名统一：display-name → remark（值不变，去掉组名与展示名的双字段）
+	if newContent, changed := renameKeyLine(content, "display-name", "remark"); changed {
+		content = newContent
+		needWrite = true
+		migrated = append(migrated, "display-name→remark")
+	}
+
+	// 节点标签：tag → suffix（后缀独立成键、移入命名模块）
+	if newContent, changed := renameKeyLine(content, "tag", "suffix"); changed {
+		content = newContent
+		needWrite = true
+		migrated = append(migrated, "tag→suffix")
+	}
+
+	// 死字段清账：两个键零消费点，直接删行
+	for _, deadKey := range []string{"append-original-name", "tag-ip-type"} {
+		if strings.Contains(content, deadKey+":") {
+			content = dropKeyLine(content, deadKey)
+			needWrite = true
+			migrated = append(migrated, deadKey)
+		}
+	}
+
 	// 自动升级 singbox-latest 到 1.14（支持 v1/v2）
 	if view.SingboxLatest.Version != "" {
 		latestVer := strings.TrimSpace(view.SingboxLatest.Version)
@@ -573,4 +596,97 @@ func rewriteRenameNode(content string, oldValue bool) string {
 		return strings.Join(out, "\n")
 	}
 	return content
+}
+
+// renameKeyLine 把每一处「旧键」按行改写成「新键」，保留原缩进与原值。
+// 匹配用 trimmed 前缀，因此顶层与 groups: 下的嵌套都覆盖；
+// 原文里若已存在同缩进的目标键，则删除旧键而不写出重复键。
+// 返回改写后的内容与「是否真的发生了改写」，供调用方决定是否写回文件。
+func renameKeyLine(content, oldKey, newKey string) (string, bool) {
+	lines := strings.Split(content, "\n")
+	changed := false
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, oldKey+":") {
+			continue
+		}
+		// 只改键名，值原样保留（含行尾注释）
+		valuePart := strings.TrimPrefix(trimmed, oldKey+":")
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		// 保留行尾 \r：Windows 下配置是 CRLF，丢弃会让该行变 LF、全文件行尾混杂
+		eol := ""
+		if strings.HasSuffix(line, "\r") {
+			eol = "\r"
+		}
+		// 同一块内若已有目标键，说明配置里两个键并存，此时删除旧键而不是再写一个
+		if hasKeyAtIndent(lines, i, newKey, indent) {
+			lines[i] = eol
+			changed = true
+			continue
+		}
+		lines[i] = strings.Repeat(" ", indent) + newKey + ":" + valuePart + eol
+		changed = true
+	}
+	return strings.Join(lines, "\n"), changed
+}
+
+// hasKeyAtIndent 判断 lines[idx] 所在的 YAML 块内是否存在指定缩进的键。
+// 判重必须限定在同一个块内：整份文件里每个组都有同样的缩进，
+// 若按整文件搜索，第二组的 display-name 会被第一组已生成的 remark 当成重复键而误删。
+// 块的起点 = 向上回溯直到遇到缩进更浅的行（该行即块头）。
+func hasKeyAtIndent(lines []string, idx int, key string, indent int) bool {
+	start := 0
+	for j := idx - 1; j >= 0; j-- {
+		lineIndent := len(lines[j]) - len(strings.TrimLeft(lines[j], " \t"))
+		if lineIndent < indent && strings.TrimSpace(lines[j]) != "" {
+			start = j + 1
+			break
+		}
+	}
+	for j := start; j < len(lines); j++ {
+		lineIndent := len(lines[j]) - len(strings.TrimLeft(lines[j], " \t"))
+		trimmed := strings.TrimSpace(lines[j])
+		if trimmed == "" {
+			continue
+		}
+		if lineIndent < indent {
+			break // 走出当前块
+		}
+		if lineIndent == indent && strings.HasPrefix(trimmed, key+":") {
+			return true
+		}
+	}
+	return false
+}
+
+// dropKeyLine 删除每一处指定键，连同紧邻上方属于该字段的注释块。
+// 用于清理零消费点的死字段（append-original-name / tag-ip-type）。
+// 只删「key 行 + 它上方的连续注释」，不碰空行，也不碰键行之后的注释
+// —— 那些注释很可能属于下一个字段，误删会连累无关配置的说明。
+func dropKeyLine(content, key string) string {
+	lines := strings.Split(content, "\n")
+	// 先标记所有要删除的行号
+	drop := make([]bool, len(lines))
+	for i, line := range lines {
+		if !strings.HasPrefix(strings.TrimSpace(line), key+":") {
+			continue
+		}
+		drop[i] = true
+		// 回溯删除紧邻上方的连续注释（遇到空行或非注释即停）
+		for j := i - 1; j >= 0; j-- {
+			prev := strings.TrimSpace(lines[j])
+			if !strings.HasPrefix(prev, "#") {
+				break
+			}
+			drop[j] = true
+		}
+	}
+	kept := make([]string, 0, len(lines))
+	for i, line := range lines {
+		if drop[i] {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
 }

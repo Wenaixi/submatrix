@@ -353,7 +353,7 @@ var groupNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // SaveGroup 保存单个组的检测结果到 groups/<name>/ 目录。
 //   - all.yaml     纯节点列表（供 proxy-providers 引用）
 //   - mihomo.yaml  按组规则预设融合后的完整配置
-//   - history.yaml 本组历史节点评分池（保留 sub_url/sub_tag）
+//   - history.yaml 本组历史节点评分池（保留 sub_url）
 //
 // results 为本组本次检测成功节点；historyPool 为本组历史池（含失败但仍有分数的节点）。
 func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPool []map[string]any) {
@@ -510,7 +510,6 @@ type nodeViewItem struct {
 	Port     any    `json:"port,omitempty"`
 	Speed    int    `json:"speed,omitempty"`    // KB/s，仅测过速的有值
 	Network  string `json:"network,omitempty"`
-	SubTag   string `json:"sub_tag,omitempty"`
 }
 
 type nodeViewPayload struct {
@@ -550,7 +549,6 @@ func buildNodeViewPayload(groupName string, nodes []map[string]any) nodeViewPayl
 			RawName:  toStringField(n["raw_name"]),
 			Type:     toStringField(n["type"]),
 			SERVER:   toStringField(n["server"]),
-			SubTag:   toStringField(n["sub_tag"]),
 			Network:  toStringField(n["network"]),
 		}
 		item.Port = n["port"]

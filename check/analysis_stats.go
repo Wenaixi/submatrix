@@ -1226,7 +1226,7 @@ func (pc *ProxyChecker) CleanupMetadata() {
 			// http://user:pass@host 形式的账密，而这些 Map 会落盘到
 			// all.yaml / all-raw.yaml / history.yaml 并对外分发。
 			for k, v := range result.Proxy {
-				if k == "sub_url" || k == "sub_tag" || k == "history_score" || k == "group_proxy" {
+				if k == "sub_url" || k == "history_score" || k == "group_proxy" {
 					continue
 				}
 				cleanProxy[k] = v

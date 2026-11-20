@@ -698,3 +698,66 @@ curl -s http://127.0.0.1:8199/static/dist/app.js | grep -c "<新功能的某个�
 - 端到端看产物节点名：enhanced-tag 时应为 `🇭🇰HK²_1|Tag` 格式；
   UnifyName 时应为 `mtf-1` 格式；全关时保持原始名。
 - 迁移验证：config.yaml 里 `rename-node` 消失、`enhanced-tag` 唯一。
+
+## 23. 组名统一与节点后缀独立（2026-11-21）
+
+### 组名模型：一个英文标识 + 一个中文备注
+| 字段 | 语义 | 约束 |
+|---|---|---|
+| `name` | 唯一标识：目录 `output/groups/<name>/`、端点 `/group/<name>/all.yaml`、`mihomo.yaml` 的 provider 直链 | `^[A-Za-z0-9_-]+$`，唯一非空 |
+| `remark` | 中文备注，纯展示 | 任意字符，可空；**不参与任何兜底** |
+
+- `display-name` 已删除，值原样迁入 `remark`。前端只留「组名标识」与「备注」两个输入框。
+- 现有 5 个 slug（hneko / mtf / free-a / free-b / all-in-one）全部不变，
+  因此客户端订阅链接与组间聚合引用（`/group/free-a/all.yaml`）都不受影响。
+- **改名会断链**：`name` 一旦被客户端引用，修改会让 /group/<name>/ 全部 404，
+  改前必须确认无外部引用。
+
+### 节点命名：4 个平铺键
+| 键 | 默认 | 行为 |
+|---|---|---|
+| `unify-name` | false | 基础名 = `node-prefix` ‖ `name`，序号由 `RenameDuplicateNodes` 补 `-N`；**开启时跳过后缀** |
+| `enhanced-tag` | false | `国旗+国家角标+_N`，唯一消费位置码的分支 |
+| `node-prefix` | 空 | 加在最终名字最前 |
+| `suffix` | 空 | 追加 `|后缀`（由 `tag` 改名而来），留空即不加 |
+
+- 优先级仍是 `UnifyName > EnhancedTag > NodePrefix`（switch 结构不变），
+  后缀在其后单独叠加。标签顺序：速度 → 平台 → 后缀 → ISP。
+- `suffix` 只影响节点名，**不再写 `sub_tag`、不参与组匹配**。
+
+### 已删除的字段（清账）
+- `tag` → 改名 `suffix`（值原样保留）
+- `display-name` → 改名 `remark`
+- `sub_tag` 全链移除：`group_fetch.go`、`proxies.go`、`check.go` 后缀段、
+  `save.go` 的 `nodeViewItem`、`analysis_stats.go` 保留键集合、前端 `NodeViewItem`
+- `append-original-name`、`tag-ip-type`：零消费点，删除
+- `FindGroupByTagOrURL` 匹配收敛为只按 `name` 与 URL
+- `scoreAndRecycle` 的 `sub_tag=="#History"/"#Succeed"` 判据删除（全仓无生产者）
+- 报告「来源」列改显示 `raw_name`（机场原始名），保留溯源
+
+### 迁移实现（app/config_migrate.go）
+- `renameKeyLine(content, oldKey, newKey)`：按行只改键名，保留缩进、值、行尾注释与 `\r`。
+  返回 `(新内容, 是否改动)`，调用方据此决定是否写回。
+- `hasKeyAtIndent(lines, idx, key, indent)`：**判重必须限定在同一 YAML 块内**。
+  按整文件搜索会误删第二个组的 `display-name`（每个组缩进相同）——已写成单测固化。
+- `dropKeyLine(content, key)`：只删「key 行 + 紧邻上方连续注释」，不碰空行、
+  不碰键行之后的注释（那属于下一个字段）。
+- 迁移幂等：二次运行 `changed=false`。
+- 单测 `app/config_migrate_test.go` 固化 8 条契约（含 CRLF 保留与块内判重）。
+
+### 本机验证环境（重要，之前是盲区）
+- 本机原本 `CGO_ENABLED=0` 且无 C 编译器，`app`/`substore` 包（依赖 quickjs）无法编译。
+- 已用 MSYS2 装 `mingw-w64-ucrt-x86_64-gcc`（GCC 16.2.0），路径 `E:\DevTools\msys64`
+  （`C:\msys64` 是指向它的符号链接；MSYS2 安装锁文件残留时先删 `var/lib/pacman/db.lck`）。
+- **三要素缺一不可**：`CGO_ENABLED=1`、`CC=C:/msys64/ucrt64/bin/gcc.exe`、
+  `PATH` 必须以** Windows 分号风格**把 `E:\DevTools\msys64\ucrt64\bin` 放在最前。
+  用 POSIX 冒号风格 PATH 会让 `cc1.exe` 找不到同目录 DLL，报 `0xC0000135`（DLL 未找到），
+  而 Go 只会显示 `cgo.exe: exit status 2`，**不打印真实原因**，极易误判为编译器损坏。
+- 验证命令模板（PowerShell/Python 子进程同样适用）：
+  ```
+  CGO_ENABLED=1 CC=C:/msys64/ucrt64/bin/gcc.exe CXX=C:/msys64/ucrt64/bin/g++.exe \
+    PATH="E:\DevTools\msys64\ucrt64\bin;%PATH%" go test ./config/ ./proxy/ ./check/ ./save/ ./utils/ ./app/
+  ```
+- 既有红灯（与命名改动无关，HEAD 上就已失败）：`app` 的 `TestShareAllowedFiles`
+  期望 `mihomo.yaml`/`history.yaml` 在 `shareAllowedFiles` 白名单，
+  而实现只有 `all.yaml`/`all-raw.yaml`。属遗留不一致，勿误判为本次回归。
