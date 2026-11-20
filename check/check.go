@@ -1941,7 +1941,7 @@ func (pc *ProxyChecker) scoreAndRecycle(proxy map[string]any, state string, spee
 		// 入池前剥离 group_proxy：历史池走的是与 results 不同的路径，
 		// CleanupMetadata 只清理 pc.results，覆盖不到这里。
 		// 该字段是组级前置代理的完整 URL，可能含 user:pass，而 history.yaml 会落盘分发。
-		// 注意 sub_url / sub_tag / history_score 必须保留，历史池靠它们做归属与评分复用。
+		// 注意 sub_url / history_score 必须保留，历史池靠它们做归属与评分复用。
 		delete(proxy, "group_proxy")
 		proxy["history_score"] = score
 		pc.historyChan <- proxy
