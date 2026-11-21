@@ -56,16 +56,6 @@ const QUICK_GROUPS: { title: string; items: QuickSetting[] }[] = [
     title: '调度与订阅',
     items: [
       {
-        key: 'cron-expression', label: '定时检测计划', type: 'text',
-        text: '按 cron 表达式定时跑检测，填了它就会盖住下面的检测间隔。',
-        hint: '例如 0 2 * * * 表示每天凌晨 2 点。',
-      },
-      {
-        key: 'check-interval', label: '检测间隔', type: 'number', unit: '分钟',
-        text: '没填 cron 时，每隔多少分钟跑一次检测。',
-        hint: '填 1 到 60 按 60 分钟算；填 0 或空则按 2880 分钟（两天）。',
-      },
-      {
         key: 'speed-test-url', label: '测速地址', type: 'text',
         text: '下载测速用的文件地址，填 random 会从内置地址里随机挑一个。',
         hint: '留空会整组关掉测速，只做连通测活。',
@@ -73,7 +63,118 @@ const QUICK_GROUPS: { title: string; items: QuickSetting[] }[] = [
     ],
   },
   // 组级命名/检测参数已下放到 GroupsView 的组编辑卡片，此处只保留影响整机的全局项
+  // 「定时检测计划」与「检测间隔」由专用的 DetectionSchedule 控件接管，见下方渲染段
 ];
+
+// ---------------------------------------------------------------
+// 检测调度：把 cron 与间隔两个互斥字段合成一套可视化配置
+// ---------------------------------------------------------------
+
+// 调度周期形态。cron 的 dom/month/dow 组合被收窄为这三类常见形态，
+// 其余写法（含带秒的高频表达式）走「自定义表达式」原样保留。
+export type ScheduleMode = 'daily' | 'weekly' | 'monthly' | 'interval' | 'custom';
+
+export interface ScheduleState {
+  mode: ScheduleMode;
+  /** 0-23，daily / weekly / monthly 共用 */
+  hour: number;
+  /** 0-59 */
+  minute: number;
+  /** 1-7，1 表示周一（cron 的 dow 0 表示周日，转换在 toCron 里做） */
+  weekday: number;
+  /** 1-31 */
+  monthday: number;
+  /** 固定间隔的分钟数，最小 60 */
+  intervalMinutes: number;
+  /** 自定义模式的原始表达式 */
+  expr: string;
+}
+
+// 检测间隔的服务端硬约束：<=60 一律按 60 分钟执行（app/app.go 的 interval 计算）
+export const MIN_INTERVAL_MINUTES = 60;
+
+// parseSchedule 把 YAML 里的 cron 与间隔还原成控件状态。
+// 认不出形态的表达式落到 custom，保留原文，绝不丢弃用户写过的内容。
+export function parseSchedule(cronRaw: string, intervalRaw: string): ScheduleState {
+  const cron = cronRaw.trim();
+  const fallback: ScheduleState = {
+    mode: 'interval',
+    hour: 2,
+    minute: 0,
+    weekday: 1,
+    monthday: 1,
+    intervalMinutes: Math.max(MIN_INTERVAL_MINUTES, parseInt(intervalRaw, 10) || 2880),
+    expr: '',
+  };
+  if (!cron) return fallback;
+
+  const f = cron.split(/\s+/);
+  if (f.length !== 5) {
+    // 6 字段（带秒）或其它写法：交给自定义模式
+    return { ...fallback, mode: 'custom', expr: cron };
+  }
+  const [minF, hourF, domF, monthF, dowF] = f;
+
+  // 只认「单一时刻」的表达式：分与时必须各是一个具体数字
+  const minute = parseInt(minF, 10);
+  const hour = parseInt(hourF, 10);
+  if (!/^\d+$/.test(minF) || !/^\d+$/.test(hourF)) {
+    return { ...fallback, mode: 'custom', expr: cron };
+  }
+  if (minute < 0 || minute > 59 || hour < 0 || hour > 23) {
+    return { ...fallback, mode: 'custom', expr: cron };
+  }
+  if (monthF !== '*') {
+    return { ...fallback, mode: 'custom', expr: cron };
+  }
+
+  const state = { ...fallback, hour, minute };
+
+  // 每天：dom=* dow=*
+  if (domF === '*' && dowF === '*') {
+    return { ...state, mode: 'daily' };
+  }
+
+  // 每周：dom=* dow=单个数字
+  if (domF === '*' && /^\d+$/.test(dowF)) {
+    const dow = parseInt(dowF, 10);
+    if (dow < 0 || dow > 6) return { ...state, mode: 'custom', expr: cron };
+    // cron 的 0 是周日，控件里用 1..7 表示周一到周日
+    const weekday = dow === 0 ? 7 : dow;
+    return { ...state, mode: 'weekly', weekday };
+  }
+
+  // 每月：dom=单个数字 dow=*
+  if (/^\d+$/.test(domF) && dowF === '*') {
+    const dom = parseInt(domF, 10);
+    if (dom < 1 || dom > 31) return { ...state, mode: 'custom', expr: cron };
+    return { ...state, mode: 'monthly', monthday: dom };
+  }
+
+  return { ...state, mode: 'custom', expr: cron };
+}
+
+// toCron 把控件状态还原成 cron 表达式；返回空串表示该走间隔模式。
+export function toCron(s: ScheduleState): string {
+  switch (s.mode) {
+    case 'daily':
+      return `${s.minute} ${s.hour} * * *`;
+    case 'weekly': {
+      // 控件用 1..7 = 周一..周日，cron 用 0 = 周日
+      const dow = s.weekday === 7 ? 0 : s.weekday;
+      return `${s.minute} ${s.hour} * * ${dow}`;
+    }
+    case 'monthly':
+      return `${s.minute} ${s.hour} ${s.monthday} * *`;
+    case 'custom':
+      return s.expr.trim();
+    default:
+      return '';
+  }
+}
+
+// WEEKDAY_LABELS 供下拉使用，序号与控件约定一致（1 = 周一）
+export const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
 // 从 YAML 文本中读取某个顶层标量的当前值（只处理简单 key: value 行）
 // 注意：配置文件在 Windows 下是 CRLF 行尾，split('\n') 后每行末尾残留 \r。
@@ -136,6 +237,8 @@ export const ConfigView: React.FC = () => {
       const res = await getConfig();
       setYamlContent(res.content || '');
       setDirty(false);
+      // 重新载入时让「检测调度」回到按 YAML 反推，清掉用户手选的模式覆盖
+      setPinnedMode(null);
     } catch (e: any) {
       showToast(`加载配置失败: ${e.message}`, true);
     } finally {
@@ -179,6 +282,52 @@ export const ConfigView: React.FC = () => {
     }
     return out;
   }, [yamlContent]);
+
+  // 调度状态由 YAML 反推得到，每次 YAML 变更即重算，保持单一数据源。
+  const parsedSchedule = useMemo(
+    () => parseSchedule(readYamlValue(yamlContent, 'cron-expression'), readYamlValue(yamlContent, 'check-interval')),
+    [yamlContent],
+  );
+
+  // 模式是纯 UI 概念：同一串 cron（如 0 2 * * *）既可以是「每天」也可以是「自定义表达式」，
+  // YAML 里无法区分。用户手动选过模式后，用本地状态压住反推结果，避免选完立刻被弹回去。
+  // 重载配置时清空，让反推结果重新接管。
+  const [pinnedMode, setPinnedMode] = useState<ScheduleMode | null>(null);
+  const schedule = useMemo(
+    () => (pinnedMode ? { ...parsedSchedule, mode: pinnedMode } : parsedSchedule),
+    [parsedSchedule, pinnedMode],
+  );
+
+  // applySchedule 把控件状态写回两个字段：
+  //   - 时刻类：写 cron，并清空 check-interval（cron 非空时它本就不生效）
+  //   - 间隔类：清空 cron，写 check-interval
+  const applySchedule = (next: ScheduleState) => {
+    setYamlContent(prev => {
+      // 自定义模式的 expr 是唯一数据源；切入该模式时若还是空的，
+      // 沿用当前 cron 原文，避免「切过去看一眼」就把已配的表达式清掉。
+      let effective = next;
+      if (next.mode === 'custom' && !next.expr.trim()) {
+        const current = readYamlValue(prev, 'cron-expression');
+        effective = { ...next, expr: current };
+      }
+      const cron = toCron(effective).trim();
+      let out = writeYamlValue(prev, 'cron-expression', cron, 'text');
+      if (!cron) {
+        out = writeYamlValue(out, 'check-interval', String(effective.intervalMinutes), 'number');
+      }
+      return out;
+    });
+    setDirty(true);
+  };
+
+  // 自定义表达式是否可被后端解析：字段数只允许 5 或 6，且每段只含数字与 cron 符号。
+  const exprValid = (() => {
+    if (schedule.mode !== 'custom') return true;
+    const parts = schedule.expr.trim().split(/\s+/).filter(Boolean);
+    if (parts.length !== 5 && parts.length !== 6) return false;
+    const fieldChars = /^[\d*/?\-,\s]+$/;
+    return parts.every(p => fieldChars.test(p));
+  })();
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -299,6 +448,162 @@ export const ConfigView: React.FC = () => {
                 <span style={{ padding: '7px 10px', fontSize: '13px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', background: 'var(--surface-0)', color: 'var(--text-primary)', wordBreak: 'break-all' }}>
                   {window.location.origin}
                 </span>
+              </div>
+            )}
+            {group.title === '调度与订阅' && (
+              <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: '10px', borderTop: '1px solid var(--border)', paddingTop: '14px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '2px', fontSize: '13px', color: 'var(--text-primary)' }}>
+                  <span>检测调度</span>
+                  <InfoTooltip
+                    title="检测调度"
+                    text="选一种调度方式：按时刻表在固定钟点跑，或按固定间隔循环跑。两者互斥，同一时间只生效一个。"
+                    hint="时刻按容器时区（当前 TZ=Asia/Shanghai）计算，填 2 点就是本地凌晨 2 点。"
+                  />
+                </div>
+
+                {/* 方式选择 */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {([
+                    ['daily', '每天'],
+                    ['weekly', '每周某天'],
+                    ['monthly', '每月某号'],
+                    ['interval', '固定间隔'],
+                    ['custom', '自定义表达式'],
+                  ] as const).map(([mode, label]) => {
+                    const sel = schedule.mode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-pressed={sel}
+                        onClick={() => {
+                          setPinnedMode(mode);
+                          const next: ScheduleState = { ...schedule, mode };
+                          applySchedule(next);
+                        }}
+                        style={{
+                          padding: '4px 10px', fontSize: '12px', cursor: 'pointer',
+                          border: sel ? '1px solid var(--border-black)' : '1px solid var(--border)',
+                          background: sel ? 'var(--btn-primary-bg)' : 'var(--surface-1)',
+                          color: sel ? 'var(--btn-primary-fg)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* 时刻类：时 + 分（每周/每月再带选择器） */}
+                {(schedule.mode === 'daily' || schedule.mode === 'weekly' || schedule.mode === 'monthly') && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
+                    {schedule.mode === 'weekly' && (
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        <span style={{ color: 'var(--text-secondary)' }}>星期</span>
+                        <select
+                          value={schedule.weekday}
+                          onChange={(e) => applySchedule({ ...schedule, weekday: parseInt(e.target.value, 10) })}
+                          style={{ padding: '5px 8px', fontSize: '13px', border: '1px solid var(--border)', background: 'var(--surface-1)', color: 'var(--text-primary)' }}
+                        >
+                          {WEEKDAY_LABELS.map((n, i) => (
+                            <option key={n} value={i + 1}>{n}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    {schedule.mode === 'monthly' && (
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        <span style={{ color: 'var(--text-secondary)' }}>每月</span>
+                        <input
+                          type="number" min={1} max={31}
+                          value={schedule.monthday}
+                          onChange={(e) => {
+                            const v = parseInt(e.target.value, 10);
+                            applySchedule({ ...schedule, monthday: Number.isNaN(v) ? 1 : Math.min(31, Math.max(1, v)) });
+                          }}
+                          style={{ width: '64px', padding: '5px 8px', fontSize: '13px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', background: 'var(--surface-1)', color: 'var(--text-primary)' }}
+                        />
+                        <span style={{ color: 'var(--text-secondary)' }}>号</span>
+                      </label>
+                    )}
+
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>时</span>
+                      <input
+                        type="number" min={0} max={23}
+                        value={schedule.hour}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          applySchedule({ ...schedule, hour: Number.isNaN(v) ? 0 : Math.min(23, Math.max(0, v)) });
+                        }}
+                        style={{ width: '64px', padding: '5px 8px', fontSize: '13px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', background: 'var(--surface-1)', color: 'var(--text-primary)' }}
+                      />
+                    </label>
+
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>分</span>
+                      <input
+                        type="number" min={0} max={59}
+                        value={schedule.minute}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          applySchedule({ ...schedule, minute: Number.isNaN(v) ? 0 : Math.min(59, Math.max(0, v)) });
+                        }}
+                        style={{ width: '64px', padding: '5px 8px', fontSize: '13px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', background: 'var(--surface-1)', color: 'var(--text-primary)' }}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {/* 间隔类：分钟数 */}
+                {schedule.mode === 'interval' && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>每隔</span>
+                    <input
+                      type="number" min={MIN_INTERVAL_MINUTES} step={30}
+                      value={schedule.intervalMinutes}
+                      onChange={(e) => {
+                        const v = parseInt(e.target.value, 10);
+                        applySchedule({ ...schedule, intervalMinutes: Number.isNaN(v) ? MIN_INTERVAL_MINUTES : Math.max(MIN_INTERVAL_MINUTES, v) });
+                      }}
+                      style={{ width: '96px', padding: '5px 8px', fontSize: '13px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', background: 'var(--surface-1)', color: 'var(--text-primary)' }}
+                    />
+                    <span style={{ color: 'var(--text-secondary)' }}>分钟跑一次</span>
+                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>最少 {MIN_INTERVAL_MINUTES} 分钟</span>
+                  </label>
+                )}
+
+                {/* 自定义类：原样编辑表达式 */}
+                {schedule.mode === 'custom' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <input
+                      type="text"
+                      value={schedule.expr}
+                      aria-label="自定义 cron 表达式"
+                      aria-invalid={!exprValid}
+                      onChange={(e) => applySchedule({ ...schedule, expr: e.target.value })}
+                      placeholder="0 2 * * *"
+                      style={{
+                        padding: '7px 10px', fontSize: '13px', fontFamily: 'var(--font-mono)',
+                        border: '1px solid ' + (exprValid ? 'var(--border)' : 'var(--danger, #dc2626)'),
+                        background: 'var(--surface-1)', color: 'var(--text-primary)',
+                      }}
+                    />
+                    <span style={{ fontSize: '11px', color: exprValid ? 'var(--text-secondary)' : 'var(--danger, #dc2626)' }}>
+                      {exprValid
+                        ? '支持标准 5 字段，或带秒的 6 字段；字段依次为 分 时 日 月 周（6 字段时最前多一个 秒）。'
+                        : '表达式格式不对：需要 5 个或 6 个字段，用空格分隔。例如 0 2 * * * 表示每天凌晨 2 点。'}
+                    </span>
+                  </div>
+                )}
+
+                {/* 当前生效值预览，让人看清最终写进配置的是什么 */}
+                <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>
+                  {toCron(schedule)
+                    ? `cron-expression = ${toCron(schedule)}`
+                    : `check-interval = ${schedule.intervalMinutes}（cron-expression 留空）`}
+                </div>
               </div>
             )}
           </div>
