@@ -1182,15 +1182,30 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 
 	config.GlobalConfig.Groups = req.Groups
 
+	// 解析与序列化失败必须显式报错。
+	// 原实现把 err 吃掉后继续返回 200，用户会看到「已保存」而配置未变。
 	var cfgMap map[string]interface{}
-	if err := yaml.Unmarshal(data, &cfgMap); err == nil {
-		cfgMap["groups"] = req.Groups
-		if out, err := yaml.Marshal(cfgMap); err == nil {
-			if err := os.WriteFile(app.configPath, out, 0o644); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "写回配置文件失败: " + err.Error()})
-				return
-			}
-		}
+	if err := yaml.Unmarshal(data, &cfgMap); err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
+		// loadConfig 回滚成功会打一条「配置文件读取成功」，紧接本处 500 返回；
+		// 这条日志明确说明是回滚，避免运维误读为「读取正常却莫名失败」。
+		slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", "unmarshal", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "解析配置文件失败: " + err.Error()})
+		return
+	}
+	cfgMap["groups"] = req.Groups
+	out, err := yaml.Marshal(cfgMap)
+	if err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
+		slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", "marshal", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化配置失败: " + err.Error()})
+		return
+	}
+	if err := os.WriteFile(app.configPath, out, 0o644); err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
+		slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", "write", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "写回配置文件失败: " + err.Error()})
+		return
 	}
 
 	_ = app.loadConfig()
@@ -1226,15 +1241,37 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 		return
 	}
 
+	// 同样的静默缺陷：读、解析、序列化、写盘任一失败都必须上报，
+	// 否则前端回滚逻辑永远收不到失败信号。
 	data, err := os.ReadFile(app.configPath)
-	if err == nil {
-		var cfgMap map[string]interface{}
-		if err := yaml.Unmarshal(data, &cfgMap); err == nil {
-			cfgMap["groups"] = config.GlobalConfig.Groups
-			if out, err := yaml.Marshal(cfgMap); err == nil {
-				_ = os.WriteFile(app.configPath, out, 0o644)
-			}
-		}
+	if err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
+		// loadConfig 回滚成功会打一条「配置文件读取成功」，紧接本处 500 返回；
+		// 这条日志明确说明是回滚，避免运维误读为「读取正常却莫名失败」。
+		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", "read", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取配置文件失败: " + err.Error()})
+		return
+	}
+	var cfgMap map[string]interface{}
+	if err := yaml.Unmarshal(data, &cfgMap); err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
+		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", "unmarshal", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "解析配置文件失败: " + err.Error()})
+		return
+	}
+	cfgMap["groups"] = config.GlobalConfig.Groups
+	out, err := yaml.Marshal(cfgMap)
+	if err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
+		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", "marshal", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化配置失败: " + err.Error()})
+		return
+	}
+	if err := os.WriteFile(app.configPath, out, 0o644); err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
+		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", "write", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "写回配置文件失败: " + err.Error()})
+		return
 	}
 	_ = app.loadConfig()
 

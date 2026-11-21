@@ -48,6 +48,8 @@ mihomo.yaml
 # ---------- ③ 构建产物与依赖 ----------
 node_modules/
 **/node_modules/
+# 符号链接形态的依赖目录（worktree 复用主仓 node_modules 时产生）
+**/node_modules
 .pnpm-store/
 dist/
 # 例外：webui/static/dist 是 go:embed 的运行必需资产，必须纳入版本控制
@@ -104,6 +106,8 @@ output;C/
 
 # superpowers 设计文档与计划（协作过程产物，不入库）
 docs/superpowers/
+# SDD 执行工作区（账本、任务简报、评审包，纯本地编排产物）
+.superpowers/
 
 # OMC 运行时状态（本地编排状态，不入库；另有项目级 skills 例外）
 .omc/
