@@ -303,6 +303,24 @@ func (app *App) formatNextRunTime(next time.Time, loc *time.Location) string {
 	)
 }
 
+// nextRunTime 计算下一次检测的实际触发时刻。
+//
+// cron 模式下不能用 cron.Entry.Next——它记录的是本次触发之前的计划时刻，
+// 检测耗时超过一个周期时那个时间已经过去，日志会把"过去"当成"下次"。
+// 这里统一按当前时刻重新求解，两种模式共用一套口径。
+func (app *App) nextRunTime(from time.Time) time.Time {
+	if expr := strings.TrimSpace(config.GlobalConfig.CronExpression); expr != "" {
+		if next, ok := nextCronTime(expr, from); ok {
+			return next
+		}
+		// 表达式无法解析时 setTimer 已退回间隔模式，这里继续往下算间隔。
+	}
+	if app.interval <= 0 {
+		return time.Time{}
+	}
+	return from.Add(time.Duration(app.interval) * time.Minute)
+}
+
 // setTimer 根据配置设置定时器
 func (app *App) setTimer() {
 	// 停止现有定时器
@@ -323,7 +341,7 @@ func (app *App) setTimer() {
 	// 检查是否设置了cron表达式
 	if config.GlobalConfig.CronExpression != "" {
 		slog.Info("设置 cron 定时计划", "cron", config.GlobalConfig.CronExpression)
-		app.cron = cron.New()
+		app.cron = cron.New(cron.WithParser(cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)))
 		_, err := app.cron.AddFunc(config.GlobalConfig.CronExpression, func() {
 			app.triggerCheck()
 		})
@@ -395,14 +413,9 @@ func (app *App) triggerCheck() {
 	if app.ticker != nil {
 		// 使用间隔时间模式
 		app.ticker.Reset(time.Duration(app.interval) * time.Minute)
-		nextCheck := time.Now().Add(time.Duration(app.interval) * time.Minute)
-		slog.Info("下次检测时间", "time", app.formatNextRunTime(nextCheck, time.Local))
-	} else if app.cron != nil {
-		// 使用cron模式
-		entries := app.cron.Entries()
-		if len(entries) > 0 {
-			slog.Info("下次检测时间", "time", app.formatNextRunTime(entries[0].Next, app.cron.Location()))
-		}
+	}
+	if next := app.nextRunTime(time.Now()); !next.IsZero() {
+		slog.Info("下次检测时间", "time", app.formatNextRunTime(next, time.Local))
 	}
 	check.CurrentStepName.Store("检测完成")
 

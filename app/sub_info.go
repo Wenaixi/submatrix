@@ -162,6 +162,7 @@ func calcNextResetTime(now time.Time) time.Time {
 // nextCronTime 从 from 时刻起，向前搜索 cron 表达式的下一次触发时间。
 //
 // 支持标准 5 字段（min hour dom month dow）与带秒的 6 字段（sec min hour dom month dow）。
+// 6 字段时秒字段精确参与匹配，与调度器 SecondOptional 解析器的行为保持一致。
 //
 // dom 与 dow 的组合逻辑遵循主流 cron 实现：
 //   - 两者均受限（非 *）：任一匹配即可（OR 语义）
@@ -172,12 +173,12 @@ func calcNextResetTime(now time.Time) time.Time {
 func nextCronTime(expr string, from time.Time) (time.Time, bool) {
 	parts := strings.Fields(expr)
 
-	var minF, hourF, domF, monthF, dowF string
+	var secF, minF, hourF, domF, monthF, dowF string
 	switch len(parts) {
 	case 5: // min hour dom month dow
-		minF, hourF, domF, monthF, dowF = parts[0], parts[1], parts[2], parts[3], parts[4]
+		secF, minF, hourF, domF, monthF, dowF = "", parts[0], parts[1], parts[2], parts[3], parts[4]
 	case 6: // sec min hour dom month dow
-		minF, hourF, domF, monthF, dowF = parts[1], parts[2], parts[3], parts[4], parts[5]
+		secF, minF, hourF, domF, monthF, dowF = parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]
 	default:
 		return from, false
 	}
@@ -187,16 +188,23 @@ func nextCronTime(expr string, from time.Time) (time.Time, bool) {
 	doms := expandCronField(domF, 1, 31)
 	months := expandCronField(monthF, 1, 12)
 	dows := expandCronField(dowF, 0, 6)
+	// 秒字段缺省时只在第 0 秒触发，与调度器默认行为一致
+	var secs []int
+	if secF != "" {
+		secs = expandCronField(secF, 0, 59)
+	} else {
+		secs = []int{0}
+	}
 
 	domWild := domF == "*" || domF == "?"
 	dowWild := dowF == "*" || dowF == "?"
 
-	// 从下一分钟整分开始（截断秒/纳秒），避免匹配"当前"这一分钟
-	t := from.Add(time.Minute).Truncate(time.Minute)
+	// 从下一秒开始搜索（截断到整秒），避免匹配"当前"这一秒
+	t := from.Truncate(time.Second).Add(time.Second)
 	deadline := from.Add(366 * 24 * time.Hour)
 
 	for t.Before(deadline) {
-		// 月份不匹配：跳到下个月 1 日 00:00
+		// 月份不匹配：跳到下个月 1 日 00:00:00
 		if !intIn(int(t.Month()), months) {
 			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, t.Location())
 			continue
@@ -215,20 +223,30 @@ func nextCronTime(expr string, from time.Time) (time.Time, bool) {
 			dayOK = intIn(t.Day(), doms) || intIn(int(t.Weekday()), dows)
 		}
 		if !dayOK {
-			// 跳到次日 00:00，避免在同一天反复判断小时/分钟
+			// 跳到次日 00:00:00，避免在同一天反复判断小时/分钟/秒
 			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, t.Location())
 			continue
 		}
 
 		// 小时不匹配：跳到下一小时整点
 		if !intIn(t.Hour(), hours) {
-			t = t.Add(time.Hour).Truncate(time.Hour)
+			t = t.Truncate(time.Hour).Add(time.Hour)
 			continue
 		}
 
-		// 分钟不匹配：前进一分钟
+		// 分钟不匹配：跳到下一分钟整分
 		if !intIn(t.Minute(), mins) {
-			t = t.Add(time.Minute)
+			t = t.Truncate(time.Minute).Add(time.Minute)
+			continue
+		}
+
+		// 秒不匹配：在当天当前分钟之后找下一个匹配的秒；找不到就跳到下一分钟
+		if !intIn(t.Second(), secs) {
+			if ns, ok := nextIn(secs, t.Second()); ok {
+				t = t.Truncate(time.Minute).Add(time.Duration(ns) * time.Second)
+			} else {
+				t = t.Truncate(time.Minute).Add(time.Minute)
+			}
 			continue
 		}
 
@@ -236,6 +254,16 @@ func nextCronTime(expr string, from time.Time) (time.Time, bool) {
 	}
 
 	return from, false
+}
+
+// nextIn 在有序集合里找第一个大于 cur 的值。
+func nextIn(values []int, cur int) (int, bool) {
+	for _, v := range values {
+		if v > cur {
+			return v, true
+		}
+	}
+	return 0, false
 }
 
 // expandCronField 将单个 cron 字段展开为有效整数集合。
