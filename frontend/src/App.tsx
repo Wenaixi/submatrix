@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   GroupItem,
   TelemetryStatus,
@@ -53,19 +53,28 @@ export const App: React.FC = () => {
   const [apiKey, setKey] = useState(getApiKey());
   const [keyModalOpen, setKeyModalOpen] = useState(false);
   const [tempKey, setTempKey] = useState(apiKey);
+  const keyDialogRef = useRef<HTMLDialogElement | null>(null);
 
   // 每次打开密钥弹窗时，把编辑框重置为当前已保存的密钥。
   // 否则 tempKey 只在挂载时初始化一次，后续打开会显示上一次的旧值，
   // 用户点保存就会把新密钥覆盖回旧值。
   const openKeyModal = () => {
     setTempKey(apiKey);
-    openKeyModal();
+    setKeyModalOpen(true);
   };
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('submatrix_theme', theme);
   }, [theme]);
+
+  // 密钥弹窗走原生 dialog 模态：自带背景 inert、焦点限制与 Esc 关闭
+  useEffect(() => {
+    const d = keyDialogRef.current;
+    if (!d) return;
+    if (keyModalOpen && !d.open) d.showModal();
+    if (!keyModalOpen && d.open) d.close();
+  }, [keyModalOpen]);
 
   // 监听浏览器前进/后退/Hash变化
   useEffect(() => {
@@ -154,6 +163,8 @@ export const App: React.FC = () => {
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', width: '100vw', background: 'var(--surface-1)' }}>
+      {/* 跳转链接：键盘用户可跳过侧边栏直达主内容 */}
+      <a href="#main" className="visually-hidden skip-link">跳到主内容</a>
       {/* 1. 左侧纯白/全黑侧边栏 */}
       <aside style={{
         width: '260px',
@@ -170,7 +181,7 @@ export const App: React.FC = () => {
         <div>
           {/* 品牌标识 */}
           <div style={{ padding: '24px 20px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <svg width="26" height="26" viewBox="0 0 100 100" fill="none">
+            <svg width="26" height="26" viewBox="0 0 100 100" fill="none" aria-hidden="true">
               <rect width="100" height="100" fill="#000000" />
               <path d="M25 25 H75 M25 50 H75 M25 75 H75 M25 25 V75 M50 25 V75 M75 25 V75" stroke="#FFFFFF" strokeWidth="5" strokeLinecap="square"/>
               <rect x="17" y="17" width="16" height="16" fill="#000000" stroke="#FFFFFF" strokeWidth="5" />
@@ -190,7 +201,7 @@ export const App: React.FC = () => {
           </div>
 
           {/* 导航菜单 */}
-          <nav style={{ padding: '12px 10px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
+          <nav aria-label="主导航" style={{ padding: '12px 10px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
             {navItems.map(item => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
@@ -198,6 +209,7 @@ export const App: React.FC = () => {
                 <button
                   key={item.id}
                   onClick={() => switchTab(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
                   style={{
                     width: '100%',
                     display: 'flex',
@@ -211,7 +223,7 @@ export const App: React.FC = () => {
                     textAlign: 'left'
                   }}
                 >
-                  <Icon size={16} strokeWidth={1.7} />
+                  <Icon size={16} strokeWidth={1.7} aria-hidden="true" />
                   <span style={{ fontSize: '13px', fontWeight: 500, color: isActive ? 'var(--btn-primary-fg)' : 'var(--text-primary)' }}>{item.label}</span>
                 </button>
               );
@@ -222,6 +234,7 @@ export const App: React.FC = () => {
               href="/sub-store/"
               target="_blank"
               rel="noopener noreferrer"
+              aria-label="打开 Sub-Store 转换（在新窗口打开）"
               style={{ textDecoration: 'none' }}
             >
               <button
@@ -238,7 +251,7 @@ export const App: React.FC = () => {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <ExternalLink size={15} />
+                  <ExternalLink size={15} aria-hidden="true" />
                   <span style={{ fontSize: '13px' }}>Sub-Store 转换</span>
                 </div>
                 <span className="badge">:8199</span>
@@ -251,13 +264,19 @@ export const App: React.FC = () => {
         <div style={{ padding: '16px 20px', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px' }}>
             <span style={{ color: 'var(--text-secondary)' }}>端口: {listenPort.replace(':', '')}</span>
-            <button onClick={openKeyModal} className="btn-ghost" style={{ padding: '2px 6px', fontSize: '11px' }}>
-              <KeyRound size={12} /> API 密钥
+            <button onClick={openKeyModal} className="btn-ghost" aria-label="修改 API 密钥" style={{ padding: '2px 6px', fontSize: '11px' }}>
+              <KeyRound size={12} aria-hidden="true" /> API 密钥
             </button>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
-            <a href="https://github.com/Wenaixi/submatrix" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--text-secondary)' }}>
-              <Github size={15} />
+            <a
+              href="https://github.com/Wenaixi/submatrix"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="打开 SubMatrix 项目主页（在新窗口打开）"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <Github size={15} aria-hidden="true" />
             </a>
           </div>
         </div>
@@ -301,17 +320,22 @@ export const App: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <button onClick={toggleTheme} className="btn-ghost" title="切换纯白/全黑模式" style={{ padding: '6px 10px' }}>
-              {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
+            <button
+              onClick={toggleTheme}
+              className="btn-ghost"
+              aria-label={theme === 'light' ? '切换到深色模式' : '切换到浅色模式'}
+              style={{ padding: '6px 10px' }}
+            >
+              {theme === 'light' ? <Moon size={15} aria-hidden="true" /> : <Sun size={15} aria-hidden="true" />}
             </button>
             <button onClick={handleQuickCheck} className="btn-primary" disabled={telemetry?.checking}>
-              <Play size={13} /> {telemetry?.checking ? '正在测活...' : '开始检测'}
+              <Play size={13} aria-hidden="true" /> {telemetry?.checking ? '正在测活...' : '开始检测'}
             </button>
           </div>
         </header>
 
         {/* 主内容区域 */}
-        <main style={{ padding: '24px', flex: 1 }}>
+        <main id="main" tabIndex={-1} style={{ padding: '24px', flex: 1 }}>
           {activeTab === 'groups' && (
             <GroupsView
               groups={groups}
@@ -327,45 +351,38 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      {/* 密钥修改微型弹窗 */}
-      {keyModalOpen && (
-        <div style={{
-          position: 'fixed',
-          top: 0, left: 0, width: '100vw', height: '100vh',
-          background: 'rgba(0,0,0,0.3)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 100000,
-          padding: '20px'
-        }}>
-          <div style={{
-            width: '100%',
-            maxWidth: '400px',
-            background: 'var(--surface-0)',
-            border: '1px solid var(--border-black)',
-            padding: '24px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '16px'
-          }}>
-            <h3 style={{ fontSize: '16px', fontWeight: 500, color: 'var(--text-primary)' }}>管理访问密钥 (API Key)</h3>
-            <p style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
-              请输入 config.yaml 中配置的 API Key 凭证：
-            </p>
-            <input
-              type="text"
-              value={tempKey}
-              onChange={(e) => setTempKey(e.target.value)}
-              placeholder="请输入 API Key..."
-            />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
-              <button onClick={() => setKeyModalOpen(false)} className="btn-ghost">取消</button>
-              <button onClick={handleSaveKey} className="btn-primary">保存凭证</button>
-            </div>
+      {/* 密钥弹窗：原生 dialog，自带顶层渲染、背景 inert 与 Esc 关闭，无需手写遮罩 */}
+      <dialog
+        ref={keyDialogRef}
+        aria-labelledby="key-modal-title"
+        onClose={() => setKeyModalOpen(false)}
+        style={{ width: 'min(420px, 92vw)', padding: '24px', border: '1px solid var(--border-black)' }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <h3 id="key-modal-title" style={{ fontSize: '16px', fontWeight: 500, color: 'var(--text-primary)' }}>管理访问密钥 (API Key)</h3>
+          <label htmlFor="api-key-input" style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
+            请输入 config.yaml 中配置的 API Key 凭证：
+          </label>
+          <input
+            id="api-key-input"
+            type="text"
+            autoFocus
+            autoComplete="off"
+            spellCheck={false}
+            autoCapitalize="none"
+            aria-describedby="api-key-hint"
+            value={tempKey}
+            onChange={(e) => setTempKey(e.target.value)}
+          />
+          <p id="api-key-hint" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+            凭证会保存在本机浏览器，用于携带请求鉴权。
+          </p>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+            <button type="button" onClick={() => setKeyModalOpen(false)} className="btn-ghost">取消</button>
+            <button type="button" onClick={handleSaveKey} className="btn-primary">保存凭证</button>
           </div>
         </div>
-      )}
+      </dialog>
     </div>
   );
 };

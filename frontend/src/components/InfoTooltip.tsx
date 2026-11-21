@@ -105,7 +105,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
           borderRadius: '50%'
         }}
       >
-        <HelpCircle size={12} strokeWidth={2} />
+        <HelpCircle size={12} strokeWidth={2} aria-hidden="true" />
       </button>
 
       {visible && (
@@ -141,9 +141,10 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); setVisible(false); }}
+              aria-label={`关闭说明：${title}`}
               style={{ background: 'transparent', border: 'none', padding: '1px', cursor: 'pointer', color: 'var(--text-secondary)' }}
             >
-              <X size={11} />
+              <X size={11} aria-hidden="true" />
             </button>
           </div>
 

@@ -94,6 +94,19 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
     showToast('顺序已调整，点击「保存配置」生效');
   };
 
+  // 键盘重排：与拖拽共用同一出口（统一重编号优先级），保证两条路径不会写出两套顺序语义。
+  const handleMove = (from: number, to: number) => {
+    if (to < 0 || to >= groups.length || from === to) return;
+    setGroups((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(from, 1);
+      copy.splice(to, 0, moved);
+      return copy.map((g, i) => patchGroup([{ ...g }], 0, { priority: i })[0]);
+    });
+    markDirty();
+    showToast(`已${to < from ? '上移' : '下移'}分组，点击「保存配置」生效`);
+  };
+
   const handleAdd = () => {
     let i = groups.length + 1;
     while (groups.some((g) => getGroupName(g) === 'group-' + i)) i++;
@@ -167,9 +180,9 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <button className="btn-ghost" onClick={() => { setGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: true })[0])); markDirty(); }}>全部启用</button>
           <button className="btn-ghost" onClick={() => { setGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: false })[0])); markDirty(); }}>全部停用</button>
-          <button onClick={handleAdd}><Plus size={14} /> 新增分组</button>
+          <button onClick={handleAdd}><Plus size={14} aria-hidden="true" /> 新增分组</button>
           <button onClick={handleSave} className="btn-primary" disabled={saving}>
-            <Save size={14} /> {saving ? '正在保存...' : '保存配置'}
+            <Save size={14} aria-hidden="true" /> {saving ? '正在保存...' : '保存配置'}
           </button>
         </div>
       </div>
@@ -184,6 +197,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
         onOpenDetail={(i) => setDetailIdx(i)}
         onOpenNodes={(i) => setNodesIdx(nodesIdx === i ? null : i)}
         onDelete={handleDelete}
+        onMove={handleMove}
         onDragStart={setDragIdx}
         onDragEnter={setOverIdx}
         onDrop={handleDrop}
@@ -201,16 +215,16 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
         </div>
       )}
 
-      {detailGroup && detailIdx !== null && (
-        <GroupDetailDrawer
-          open
-          groups={groups}
-          selfIdx={detailIdx}
-          onClose={() => setDetailIdx(null)}
-          onApply={handleApplyDetail}
-          onDelete={() => handleDelete(detailIdx)}
-        />
-      )}
+      {/* 抽屉始终挂载：原生 dialog 的模态状态由浏览器持有，
+          卸载节点会让 close() 无处调用而残留遮罩。 */}
+      <GroupDetailDrawer
+        open={detailIdx !== null}
+        groups={groups}
+        selfIdx={detailIdx ?? 0}
+        onClose={() => setDetailIdx(null)}
+        onApply={handleApplyDetail}
+        onDelete={() => detailIdx !== null && handleDelete(detailIdx)}
+      />
     </div>
   );
 };

@@ -169,7 +169,7 @@ input[type="text"], input[type="number"], input[type="password"], textarea, sele
   background: var(--surface-0);
   border: 1px solid var(--border);
   padding: 7px 10px;
-  outline: none;
+  /* 不在此处关闭 outline：键盘聚焦指示由全局 :focus-visible 规则统一提供 */
   transition: border-color 0.15s ease, background-color 0.2s ease;
 }
 
@@ -242,3 +242,200 @@ textarea {
     display: none !important;
   }
 }
+
+/* ═════════════════════════════════════════════════════════════════════
+   无障碍与平台能力基线（依据 modern-web-guidance 官方规范）
+   ═════════════════════════════════════════════════════════════════════ */
+
+/* 焦点指示：键盘聚焦时统一 3px 实线并留 2px 偏移，对比度靠前景色保证；
+   鼠标点击不出现焦点环，避免视觉噪音。 */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 3px solid var(--text-primary);
+  outline-offset: 2px;
+}
+
+/* 触控目标：指针为鼠标时 24px，触摸屏 44px（WCAG 2.5.8 / 2.5.5）。
+   用 min-* 而非固定 width，让内容撑大目标但不压缩。 */
+:root { --target-size: 24px; }
+@media (pointer: coarse) { :root { --target-size: 44px; } }
+
+:where(button, select, textarea, input:not([type="checkbox"], [type="radio"], [type="range"])) {
+  min-block-size: var(--target-size);
+  min-inline-size: var(--target-size);
+}
+
+/* 开关与复选框的点击目标由外层 label 承担，这里单独放大它的可点区域 */
+:where(label:has(> .switch-wrap)) {
+  min-block-size: var(--target-size);
+}
+
+/* 表单控件字号不低于 1rem，避免 iOS 聚焦时自动放大页面 */
+input, textarea, select {
+  font: inherit;
+  font-size: max(1rem, 1em);
+}
+
+/* 屏幕阅读器专用文本：视觉隐藏但保留在无障碍树中，
+   可聚焦内容在自己获得焦点时重新显现（跳转链接依赖此行为）。 */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* 跳转链接获得焦点时贴到视口左上角显示，不挤压其他内容 */
+.skip-link:focus-visible {
+  position: fixed !important;
+  top: 8px !important;
+  left: 8px !important;
+  z-index: 200000 !important;
+  width: auto !important;
+  height: auto !important;
+  padding: 8px 14px !important;
+  margin: 0 !important;
+  clip-path: none !important;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  border: 1px solid var(--btn-primary-bg);
+  font-size: 13px;
+}
+
+/* 原生 dialog 模态：右侧抽屉形态。
+   overscroll-behavior 阻止抽屉内滚动传给背后的页面；
+   ::backdrop 必须设 overflow: hidden 才成为滚动容器并遵守 overscroll。 */
+dialog {
+  border: 0;
+  padding: 0;
+  background: var(--surface-2);
+  color: var(--text-primary);
+  max-width: 100vw;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: 0 0 0 auto;
+  inset-block: 0;
+  inset-inline-end: 0;
+  height: 100dvh;
+  max-block-size: 100dvh;
+  width: min(820px, 100vw);
+  display: flex;
+  flex-direction: column;
+  border-inline-start: 1px solid var(--border);
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+/* 抽屉内部的两列字段网格；窄容器退化为单列并隐藏锚点目录 */
+.group-drawer-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 20px;
+  align-items: start;
+}
+
+.group-drawer-grid .span-full {
+  grid-column: 1 / -1;
+}
+
+@container (width < 700px) {
+  .group-drawer-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 700px) {
+  .group-drawer-nav { display: none !important; }
+}
+
+/* 数据表格区域：粘性表头 + 容器查询驱动的堆叠布局。
+   tabindex 位于外层 wrapper，让纯键盘用户也能横向滚动。 */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.table-wrapper table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.table-wrapper thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: var(--surface-2);
+}
+
+.table-wrapper tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  background: var(--surface-2);
+  z-index: 2;
+}
+
+@container (width < 720px) {
+  .table-wrapper table,
+  .table-wrapper thead,
+  .table-wrapper tbody,
+  .table-wrapper tr,
+  .table-wrapper th,
+  .table-wrapper td {
+    display: block;
+  }
+
+  /* 堆叠布局下原始列头无意义，必须同时从布局与无障碍树移除 */
+  .table-wrapper thead { display: none; }
+
+  .table-wrapper tr {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .table-wrapper tbody th {
+    position: static;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* 每个单元格用 CSS 变量注入所属列名，屏幕阅读器与视觉都能看到 */
+  /* content 不接受字符串拼接，因此列名与分隔符一起放进变量值里。 */
+  .table-wrapper .stack-label::before {
+    content: var(--stack-label);
+    color: var(--text-secondary);
+    font-size: 11px;
+  }
+}
+
+/* 开关获得键盘焦点时，焦点环画在轨道上而非隐藏的 input 上 */
+.switch-wrap input:focus-visible + .switch-track {
+  outline: 3px solid var(--text-primary);
+  outline-offset: 2px;
+}
+
+/* 尊重系统的减弱动效偏好 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 排印优化：标题避免孤字换行，正文避免行尾孤字 */
+h1, h2, h3 { text-wrap: balance; }
+p, li { text-wrap: pretty; }
+body { overflow-wrap: break-word; }
