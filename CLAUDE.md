@@ -123,6 +123,15 @@
   一律落到「自定义表达式」原样保留，绝不丢用户写过的内容。
 - 间隔下限 60 分钟是服务端硬约束（`app/app.go` 的 interval 计算 `<=60 → 60`），
   控件直接标明，避免允许填 15 却静默变 60。
+- **自定义模式只换视图、不写 YAML**：切到「自定义表达式」时若立即写回，
+  此刻 `expr` 还是空串，会把已配好的 cron 清成 `""`。因此该按钮只设 `pinnedMode`。
+  同理，`pinnedMode` 用于压住 YAML 反推（同一串 cron 既可能是「每天」也可能是「自定义」），
+  重载配置时才清空。
+- **`speed-test-url` 留空会关闭所有组的测速**（`config/group.go:162` 的
+  `CheckSpeed = global.SpeedTestURL != ""`）。载入设置页时若该键为空，前端自动补
+  `random`（内置 69 条测速地址里随机挑）并标记为「未保存改动」，由用户决定是否落盘。
+- `writeYamlValue` 追加缺失的键时要跟随文件既有行尾（CRLF 文件补 `\r`），
+  否则一行 LF 混进 CRLF 文件。
 - **敏感值脱敏与还原必须成对**（2026-11-21）：`getConfig` 用 `redactConfigSecrets` 把
   10 个敏感键（`sensitiveConfigKeys`，含 api-key/github-token/各类密码）替换为
   `***REDACTED***` 再下发；前端保存时原样带回整份文本，`updateConfig` 必须先调用
