@@ -56,6 +56,7 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
             return (
               <tr
                 key={idx}
+                className="groups-row"
                 draggable
                 onDragStart={(e) => {
                   const t = e.target as HTMLElement;

@@ -213,3 +213,10 @@ textarea {
   /* 纯粹扁平 0 阴影 */
   transition: opacity 0.2s ease;
 }
+
+/* 分组表格：行悬停与选中的轻量反馈，其余样式由内联样式承担 */
+.groups-row:hover {
+  background: var(--surface-1);
+}
+
+/* 抽屉遮罩与面板不做动画，保持与全局扁平风格一致 */
