@@ -1186,16 +1186,19 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 	// 原实现把 err 吃掉后继续返回 200，用户会看到「已保存」而配置未变。
 	var cfgMap map[string]interface{}
 	if err := yaml.Unmarshal(data, &cfgMap); err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "解析配置文件失败: " + err.Error()})
 		return
 	}
 	cfgMap["groups"] = req.Groups
 	out, err := yaml.Marshal(cfgMap)
 	if err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化配置失败: " + err.Error()})
 		return
 	}
 	if err := os.WriteFile(app.configPath, out, 0o644); err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "写回配置文件失败: " + err.Error()})
 		return
 	}
@@ -1237,21 +1240,25 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 	// 否则前端回滚逻辑永远收不到失败信号。
 	data, err := os.ReadFile(app.configPath)
 	if err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取配置文件失败: " + err.Error()})
 		return
 	}
 	var cfgMap map[string]interface{}
 	if err := yaml.Unmarshal(data, &cfgMap); err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "解析配置文件失败: " + err.Error()})
 		return
 	}
 	cfgMap["groups"] = config.GlobalConfig.Groups
 	out, err := yaml.Marshal(cfgMap)
 	if err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化配置失败: " + err.Error()})
 		return
 	}
 	if err := os.WriteFile(app.configPath, out, 0o644); err != nil {
+		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "写回配置文件失败: " + err.Error()})
 		return
 	}

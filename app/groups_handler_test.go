@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -40,6 +41,9 @@ func TestSaveGroupsHandlerReportsWriteFailure(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("写盘失败必须返回 500，实际 %d，body=%s", w.Code, w.Body.String())
 	}
+	if !strings.Contains(w.Body.String(), `"error"`) {
+		t.Fatalf("500 响应必须带 error 字段，实际 body=%s", w.Body.String())
+	}
 }
 
 func TestToggleGroupHandlerReportsWriteFailure(t *testing.T) {
@@ -65,5 +69,8 @@ func TestToggleGroupHandlerReportsWriteFailure(t *testing.T) {
 
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("写盘失败必须返回 500，实际 %d，body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"error"`) {
+		t.Fatalf("500 响应必须带 error 字段，实际 body=%s", w.Body.String())
 	}
 }
