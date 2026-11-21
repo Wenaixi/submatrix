@@ -213,7 +213,9 @@ func (s *LoonServer) handleBackend(w http.ResponseWriter, r *http.Request) {
 				envMap["SUB_STORE_BACKEND_CUSTOM_ICON"] = "/scp/scp-app.svg"
 
 				// 注入配置变量
-				envMap["SUB_STORE_FRONTEND_BACKEND_PATH"] = config.GlobalConfig.SubStorePath
+				// 前端在浏览器里以主程序为 origin，接口请求必须带 /sub-store 前缀
+				// 才能命中反向代理路由；不带前缀会打到 8199 根路径直接 404。
+				envMap["SUB_STORE_FRONTEND_BACKEND_PATH"] = "/sub-store" + config.GlobalConfig.SubStorePath
 				if config.GlobalConfig.SubStoreSyncCron != "" {
 					// 定时将订阅/文件上传到私有 Gist
 					envMap["SUB_STORE_BACKEND_SYNC_CRON"] = config.GlobalConfig.SubStoreSyncCron

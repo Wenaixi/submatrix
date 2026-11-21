@@ -8,6 +8,7 @@ import (
 
 	"log/slog"
 
+	"github.com/Wenaixi/submatrix/utils"
 	"github.com/goccy/go-yaml"
 )
 
@@ -37,6 +38,9 @@ type migrateConfigView struct {
 
 	MihomoOverwriteURL string `yaml:"mihomo-overwrite-url"`
 	CronExpression     string `yaml:"cron-expression"`
+	// 迁移期判断 Sub-Store 是否启用用它，不能用 GlobalConfig：
+	// migrateConfig 在 loadConfig 之前执行，那时全局配置还是空的。
+	SubStorePort string `yaml:"sub-store-port"`
 }
 
 // singBoxConfigV1 仅用于重写 YAML 文本（json/js 统一为 []string）
@@ -238,6 +242,15 @@ func (app *App) migrateConfig() error {
 		needWrite = true
 		migrated = append(migrated, "speed-test-url")
 		slog.Info("speed-test-url 缺省，已补为 random（内置测速地址随机挑选）")
+	}
+
+	// 固定 Sub-Store 访问路径：留空时每次重启都会随机生成新路径，
+	// 之前发出去的订阅链接会全部失效。子进程用的就是这份配置里的值。
+	if newContent, changed := ensureSubStorePath(content, view.SubStorePort); changed {
+		content = newContent
+		needWrite = true
+		migrated = append(migrated, "sub-store-path")
+		slog.Info("sub-store-path 缺省，已写入固定路径")
 	}
 
 	// 写回文件
@@ -483,6 +496,48 @@ func rewriteMihomoOverwriteURL(content, newURL string) string {
 	}
 
 	return content
+}
+
+// ensureSubStorePath 在 Sub-Store 已启用但路径留空时，写入一条固定路径。
+//
+// 留空时 substore 层会在启动时随机生成路径，但这个值只存在内存、不回写配置，
+// 因此每次重启路径都会变，之前发出去的订阅链接全部失效。
+// 这里在配置里落一条固定路径，让订阅地址跨重启稳定。
+// Sub-Store 未启用（sub-store-port 为空）时不做任何处理。
+func ensureSubStorePath(content, subStorePort string) (string, bool) {
+	if strings.TrimSpace(subStorePort) == "" {
+		return content, false
+	}
+
+	lines := strings.Split(content, "\n")
+	cr := ""
+	if strings.HasSuffix(content, "\r\n") || strings.Contains(content, "\r\n") {
+		cr = "\r"
+	}
+
+	foundIdx := -1
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "sub-store-path:") {
+			foundIdx = i
+			break
+		}
+	}
+
+	newPath := "/" + utils.GenerateRandomString(20)
+
+	if foundIdx >= 0 {
+		value := strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[foundIdx]), "sub-store-path:")), `"'`)
+		if value != "" {
+			return content, false // 用户已指定路径，保持原样
+		}
+		lines[foundIdx] = `sub-store-path: "` + newPath + `"` + cr
+		return strings.Join(lines, "\n"), true
+	}
+
+	if !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	return content + `sub-store-path: "` + newPath + `"` + cr + "\n", true
 }
 
 // ensureSpeedTestURL 保证顶层 speed-test-url 有可用值。

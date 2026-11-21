@@ -157,9 +157,48 @@
   由 `substore/loon_engine.go` 的 JS 引擎执行，HTTP 服务是主程序自己起的
   （`substore/loon_server.go` 的 `http.Server`）。不需要 Node 或额外容器。
 - **为什么占独立端口**：`substore/sub_run.go` 有硬检查——端口与 `listen-port` 相同时
-  直接禁用。默认 `:8299`，绑 `127.0.0.1` 只对本机开放，外部经主服务 `/sub-store/` 反代访问。
+  直接禁用。默认 `:8299`，绑 `127.0.0.1` 只对本机开放，**8299 不对外暴露**。
+- **面板挂在主程序根路径上，不挂 `/sub-store/` 子路径**（2026-11-22 定稿）：
+  面板前端是 Vue Router 的 web history 且**不设 base**（`history: ce()` 无参数、
+  `routes` 从 `"/"` 开始），内部跳转全是 `push("/subs")`、`push("/settings/more")`
+  这类根绝对路径；`index.html` 写死 `src="/index.js"`，chunk 里写死
+  `"/images/clash_color.png"`。挂子路径时地址栏变成 `/sub-store/subs`，
+  路由匹配不到任何页面直接 404，且这些路径藏在压缩过的 JS 字符串里，
+  改写文本每次升级都会失配。因此：
+  - **面板页面与静态资源由 `app/gateway.go` 的 `RegisterSubStorePanelRoutes` 提供**，
+    走 gin 的 `NoRoute` 兜底（主程序路由先注册，天然优先，`/admin`、`/api`、
+    `/group`、`/more` 等一个都不受影响）。
+  - **接口仍走 `/sub-store/<随机串>/api/...`**，由 `RegisterSubStoreProxy`
+    反代到 `127.0.0.1:8299`。`SUB_STORE_FRONTEND_BACKEND_PATH` 注入时必须带
+    `/sub-store` 前缀（`substore/loon_server.go`），否则前端拼出的接口地址会打到
+    8199 根路径而 404。
+  - **面板入口是 `/subs`**，不是 `/sub-store/`。
+  - **`sw.js` / `registerSW.js` / `workbox-*` 返回空 JS 而不是 404**：面板的 service worker
+    作用域写死 `scope:"/"`，会接管整个 8199 origin（含 `/admin`、`/api`），
+    把它自己的缓存策略加到主控台头上，必须阻止注册。但**不能返回 404**——
+    浏览器会因 MIME 类型不符报错并中断后续脚本加载，面板 `#app` 一直空白。
+    给一个内容为空的合法 JS，注册静默失败、页面照常渲染。
+  - **面板必须下发放宽的 CSP**（2026-11-22 实测定位）：主程序全站中间件下发
+    `script-src 'self'`，而面板的 Vue 运行时用 `new Function` 编译模板，
+    会被严格 CSP 静默阻止，表现为 `#app` 空白、控制台只有一条
+    `EvalError: ... violates ... 'unsafe-eval'`。`servePanelFile` 为面板单独下发
+    `script-src 'self' 'unsafe-eval'`、`img-src ... data: blob:`、`font-src 'self' data:`
+    的 CSP；**主控台 `/admin`、`/api` 仍走全站严格 CSP**，防护不降级。
+  - **约束**：面板与主控台共用同一 origin 的根路径。现在两者路径集合不相交，
+    但主程序以后新增根路径时若与面板路由重名，主程序会赢、面板那个页面变 404。
 - **`/sub-store/` 是反代不是功能页**：`app/gateway.go` 的 `RegisterSubStoreProxy`
-  把 `/sub-store/*` 转发到 `127.0.0.1:<sub-store-port>`。
+  把 `/sub-store/*` 转发到 `127.0.0.1:<sub-store-port>`，转发前剥掉 `/sub-store`
+  前缀——Sub-Store 后端按 `backendPath`（`/<随机串>/api/...`）匹配，
+  原样转发会被当成 SPA 路由返回 `index.html`，面板能打开但所有接口拿不到数据。
+- **面板鉴权用专用 Cookie，不复用主 API 中间件**（2026-11-22）：
+  Sub-Store 面板发出的 XHR 是裸请求，不带 `token` / `X-API-Key` / `Bearer`，
+  沿用 `UnifiedAuthMiddleware` 会把每个接口拦成 401。现在 `/sub-store` 组挂
+  `SubStoreAuthMiddleware`：首次通过带 `?token=` 的链接进入时种下
+  `Path=/sub-store`、`HttpOnly`、`SameSite=Lax` 的 Cookie，后续请求靠它过闸。
+  Cookie 值是 `sha256("sub-store-panel|" + apiKey)` 的前 16 字节十六进制，
+  **不下发明文 key**；轮换 `api-key` 后旧 Cookie 立刻失效，不会变成长期后门。
+  回归见 `app/gateway_test.go` 的 `TestSubStoreAuthCookieLifecycle`。
+  `/subs` 页面上带 `?token=` 进入时，`RegisterSubStorePanelRoutes` 会顺带种 Cookie。
 - **反代目标必须请求时现算**（本次修复的缺陷）：原先在 `initHTTPServer` 里拼好
   `http://127.0.0.1:+port` 就固化进 `ReverseProxy`。若启动时配置还没写 `sub-store-port`，
   拼出的地址是 `http://127.0.0.1:` → 实际拨到 80 端口 → 502（日志
@@ -168,6 +207,15 @@
   未启用时返回 503 并给出明确提示。回归见 `app/gateway_test.go` 的两个 Sub-Store 用例。
 - **配置默认值**：`OriginDefaultConfig.SubStorePort = ":8299"`（默认启用）；
   现网 `config.yaml` 也写了 `sub-store-port: ":8299"`。留空即禁用。
+- **`sub-store-path` 必须在配置里固定**（2026-11-22）：留空时 substore 层每次启动
+  随机生成路径且**不回写配置**，重启后之前发出去的订阅链接全部失效。
+  `app/config_migrate.go` 的 `ensureSubStorePath` 在 Sub-Store 已启用但路径留空时
+  写入一条固定值，跨重启稳定。
+- **WebUI 入口必须带参数**（2026-11-22 定稿）：侧栏「Sub-Store 转换」链接指向
+  `/subs?api=/sub-store<sub-store-path>&token=<api-key>`。`api` 参数是面板要求的
+  后端路径（必须含 `/sub-store` 前缀），`token` 用于首次种 Cookie。
+  前端从 `/api/status` 的 `subStorePort` / `subStorePath` 取值拼装，
+  见 `frontend/src/App.tsx`。
 
 ### 命名格式
 - 当前 `🇺🇸US_1|30KB/s|免费A`（no enhanced-tag，config 缺 `enhanced-tag: true`）
