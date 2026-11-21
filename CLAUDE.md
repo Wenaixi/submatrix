@@ -829,3 +829,51 @@ curl -s http://127.0.0.1:8199/static/dist/app.js | grep -c "<新功能的某个�
 - 磁盘 YAML 本身已损坏时，失败分支的 `loadConfig` 回滚不生效（解析失败即 return，不替换内存）。
 - `--danger` 未在 `styles/index.css` 定义，靠 `#dc2626` 回退（与 `SharesView` 现状一致）。
 - `--accent` 全仓未定义，拖拽高亮改用 `--border-black`（浅色 `#09090b` / 深色 `#ffffff`）。
+
+## 13. 前端无障碍与平台能力改造（2026-11-21 完成）
+
+### 规范来源与执行纪律
+全部依据 `modern-web-guidance`（skill version `2026_11_10-47b4c80e`）检索到的官方规范执行，
+检索并实际采纳的 guide：`dialog`、`prevent-page-scroll-under-modal-dialog`、`forms`、
+`accessibility`、`responsive-table`、`form-factor-adaptation`、`validate-input-after-interaction`。
+后续任何前端交互改动都应先检索该规范，不得凭记忆自造遮罩、焦点陷阱或表单语义。
+
+### 三条硬性约束（不得违反）
+1. **不用手写模态**：一律用原生 `<dialog>` + `showModal()`。浏览器已提供背景 inert、焦点限制、
+   顶层渲染与 Esc 关闭；再加 `role="dialog"`、`aria-modal`、手动焦点陷阱或 `inert` 切换属于反模式。
+2. **不用 `overflow:hidden` / `position:fixed` 锁 `html`/`body`**。滚动隔离靠
+   `dialog:modal { overscroll-behavior: contain }` 加 `dialog::backdrop { overflow:hidden; overscroll-behavior: contain }`。
+3. **不得 `outline: none` 而无替代**。全局 `:where(...):focus-visible { outline: 3px solid var(--text-primary) }`
+   是唯一焦点指示来源；输入框不再单独覆盖 outline。
+
+### 原生 dialog 的两个已验证陷阱
+- **关闭时不能卸载组件**。`if (!open) return null` 会让 `dialogRef.current` 变 null，
+  effect 里的 `d.close()` 无处调用，模态遮罩永久残留。正确做法：始终挂载，
+  用 `showModal()`/`close()` 控制显隐，未打开时内联 `display: none`。
+- **`content` 不接受字符串拼接**。`content: var(--x) ": "` 是无效值，必须把
+  「列名 + 分隔符」整体作为带引号的 CSS 字符串放进变量：`--stack-label: "'备注：'"`。
+
+### 关键实现位置
+- `frontend/src/styles/index.css` 末尾「无障碍与平台能力基线」区块：焦点环、触控目标、
+  `.visually-hidden`、`.skip-link`、原生 dialog 模态、`.table-wrapper` 堆叠、减弱动效、排印。
+- `views/groups/GroupDetailDrawer.tsx`：原生 dialog、`cancel` 拦截未保存、
+  `Field` 自动生成 id 并关联 `<label for>`、`aria-invalid`、blur 报错/input 清错。
+- `views/groups/GroupsTable.tsx`：`role=region` + `caption` + `tabIndex=0`、
+  列 `scope=col` / 行 `scope=row`、图标按钮消歧 `aria-label`、键盘上移下移（与拖拽共用重编号出口）。
+- `components/Toast.tsx`：常驻 `role=status`(polite) 与 `role=alert`(assertive) live region，
+  视觉 toast 标 `aria-hidden` 避免重复播报。
+- `App.tsx`：跳转链接、`nav aria-label`、`aria-current`、`main tabIndex=-1`、密钥弹窗改原生 dialog。
+
+### 顺带修复的真实缺陷（非本次引入）
+- `App.tsx` 的 `openKeyModal` 内部调用自身，点击「API 密钥」会无限递归栈溢出。
+- 抽屉保存后遮罩残留：根因是卸载式渲染与原生 dialog 生命周期冲突。
+- 表格堆叠布局列名不显示：`content` 拼接语法无效。
+
+### 验收基准（2026-11-21 浏览器实测）
+- 结构审计：128 个可交互元素，可访问名缺失 0、装饰 svg 暴露 0、标题跳级 0、表格缺 caption 0。
+- 抽屉：`matches(':modal')` 为 true；dirty 时 Esc 被拦截并显示占位警示；
+  保存后 `open=false`、`display:none`；关闭后焦点回到触发的铅笔按钮。
+- 键盘：跳转链接首次 Tab 即显现（95×38.8）；深色下焦点环为纯白 `rgb(255,255,255)`。
+- 堆叠：窗口 <720px 时 `thead` 隐藏、行单元格变块级、`::before` 注入「备注：」等列名。
+- 重排：键盘下移后顺序由 `hneko,mtf,...` 变为 `mtf,hneko,...` 并出现未保存标记。
+- 触控目标：表格内按钮实测 24×24 以上（鼠标环境）。
