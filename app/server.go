@@ -166,9 +166,10 @@ func (app *App) initHTTPServer() error {
 	// 注册按组分发订阅端点
 	RegisterGroupRoutes(router, saver.OutputPath, UnifiedAuthMiddleware(config.GlobalConfig.APIKey))
 
-	// 注册内部 Sub-Store 单端口反向代理
-	subStoreTarget := "http://127.0.0.1:" + strings.TrimPrefix(config.GlobalConfig.SubStorePort, ":")
-	_ = RegisterSubStoreProxy(router, subStoreTarget, UnifiedAuthMiddleware(config.GlobalConfig.APIKey))
+	// 注册内部 Sub-Store 单端口反向代理。
+	// 目标端口在 handler 内每次请求现算，不传启动时的快照，
+	// 这样配置热重载改端口后立刻生效（详见 RegisterSubStoreProxy 的注释）。
+	_ = RegisterSubStoreProxy(router, UnifiedAuthMiddleware(config.GlobalConfig.APIKey))
 
 	listenAddr := normalizeListenAddr(config.GlobalConfig.ListenPort)
 	srv := &http.Server{

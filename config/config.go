@@ -258,6 +258,12 @@ var OriginDefaultConfig = &Config{
 	// 默认开启 Sub-Store 更新通知
 	SubStoreUpdateNotify: true,
 
+	// Sub-Store 内置于主程序（JS 引擎 + 自带 HTTP 服务），默认启用。
+	// 它必须监听独立端口：主服务占 8199，两者端口相同会被直接禁用
+	// （见 substore/sub_run.go 的端口冲突检查）。绑定 127.0.0.1 只对本机开放，
+	// 外部通过主服务的 /sub-store/ 反向代理访问，不需要额外暴露端口。
+	SubStorePort: ":8299",
+
 	SubProcess: SubProcessConfig{
 		ResolveDomain: ResolveDomainConfig{
 			Enable:      false,

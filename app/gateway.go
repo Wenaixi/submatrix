@@ -59,17 +59,27 @@ func UnifiedAuthMiddleware(expectedKey string) gin.HandlerFunc {
 	}
 }
 
-// RegisterSubStoreProxy 将 /sub-store/* 内部反向代理至 127.0.0.1:8299
-func RegisterSubStoreProxy(router *gin.Engine, targetURL string, authMiddleware gin.HandlerFunc) error {
-	u, err := url.Parse(targetURL)
-	if err != nil {
-		return err
-	}
-
-	proxy := httputil.NewSingleHostReverseProxy(u)
-
+// RegisterSubStoreProxy 将 /sub-store/* 内部反向代理至 Sub-Store 实际监听端口。
+//
+// 目标地址在每次请求时现算，不能用启动时的快照：
+// Sub-Store 端口可以靠配置热重载改变，若把启动时的值固化进 ReverseProxy，
+// 热重载后转发仍指向旧端口（端口为空时甚至会拼出 http://127.0.0.1: 而拨到 80）。
+func RegisterSubStoreProxy(router *gin.Engine, authMiddleware gin.HandlerFunc) error {
 	handler := func(c *gin.Context) {
-		proxy.ServeHTTP(c.Writer, c.Request)
+		port := config.ListenPortNumber(config.GlobalConfig.SubStorePort)
+		if port == config.DefaultListenPort && config.GlobalConfig.SubStorePort == "" {
+			// 未启用 Sub-Store：给出明确提示，而不是转发到莫名其妙的 80 端口
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"error": "Sub-Store 未启用，请在配置中设置 sub-store-port（例如 :8299）后重启",
+			})
+			return
+		}
+		target, err := url.Parse("http://127.0.0.1:" + port)
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Sub-Store 端口配置非法: " + err.Error()})
+			return
+		}
+		httputil.NewSingleHostReverseProxy(target).ServeHTTP(c.Writer, c.Request)
 	}
 
 	subStoreGroup := router.Group("/sub-store")
