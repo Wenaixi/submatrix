@@ -71,7 +71,8 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                 style={{
                   borderBottom: '1px solid var(--border)',
                   opacity: isDrag ? 0.5 : enabled ? 1 : 0.6,
-                  outline: isOver ? '2px dashed var(--accent)' : 'none',
+                  // --accent 在全仓未定义，用已定义且深浅主题都有值的 --border-black 保证高亮可见
+                  outline: isOver ? '2px dashed var(--border-black)' : 'none',
                   outlineOffset: '-2px',
                   cursor: 'grab',
                 }}
