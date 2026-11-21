@@ -230,6 +230,16 @@ func (app *App) migrateConfig() error {
 		slog.Debug("cron-expression 已迁移为每两天的凌晨四点")
 	}
 
+	// 补齐测速地址：缺省时写 random，避免所有组的测速被静默关掉。
+	// 仅在配置文件里完全没有该键、或键存在但值为空时补；
+	// 用户显式写成 "" 或具体地址都不动。
+	if newContent, changed := ensureSpeedTestURL(content); changed {
+		content = newContent
+		needWrite = true
+		migrated = append(migrated, "speed-test-url")
+		slog.Info("speed-test-url 缺省，已补为 random（内置测速地址随机挑选）")
+	}
+
 	// 写回文件
 	if needWrite {
 		if err := os.WriteFile(app.configPath, []byte(content), 0o644); err != nil {
@@ -473,6 +483,45 @@ func rewriteMihomoOverwriteURL(content, newURL string) string {
 	}
 
 	return content
+}
+
+// ensureSpeedTestURL 保证顶层 speed-test-url 有可用值。
+//
+// 该键留空会让所有组的测速静默关闭（config/group.go 的
+// CheckSpeed = global.SpeedTestURL != ""），而空白配置里不写这个键时
+// 用户根本无从察觉测速没开。这里在启动时补 random（从内置测速地址里随机挑），
+// 显式留空（写成 ""）则视为用户有意关闭，不覆盖。
+func ensureSpeedTestURL(content string) (string, bool) {
+	lines := strings.Split(content, "\n")
+	cr := ""
+	if strings.HasSuffix(content, "\r\n") || strings.Contains(content, "\r\n") {
+		cr = "\r"
+	}
+
+	foundIdx := -1
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "speed-test-url:") {
+			foundIdx = i
+			break
+		}
+	}
+
+	if foundIdx >= 0 {
+		// 有该键：只在完全没有写值（如 `speed-test-url:` 后面空着）时才补，
+		// 写成 `""` 或具体地址都视为用户意图，保持原样。
+		value := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[foundIdx]), "speed-test-url:"))
+		if value != "" {
+			return content, false
+		}
+		lines[foundIdx] = `speed-test-url: "random"` + cr
+		return strings.Join(lines, "\n"), true
+	}
+
+	// 没有该键：追加到文件末尾
+	if !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	return content + `speed-test-url: "random"` + cr + "\n", true
 }
 
 // rewriteCronExpression 在原始 YAML 文本中替换 cron-expression 的值
