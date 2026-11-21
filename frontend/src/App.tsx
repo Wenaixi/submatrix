@@ -11,7 +11,6 @@ import {
 } from './api/client';
 import { GroupsView } from './views/groups';
 import { MonitorView } from './views/MonitorView';
-import { FilesView } from './views/FilesView';
 import { AnalysisView } from './views/AnalysisView';
 import { ConfigView } from './views/ConfigView';
 import { SharesView } from './views/SharesView';
@@ -19,7 +18,6 @@ import { useToast } from './components/Toast';
 import {
   Layers,
   Activity,
-  FolderClosed,
   BarChart2,
   Settings,
   ExternalLink,
@@ -33,10 +31,9 @@ import {
 export const App: React.FC = () => {
   const { showToast } = useToast();
   
-  const parseTab = (): 'groups' | 'monitor' | 'files' | 'analysis' | 'shares' | 'config' => {
+  const parseTab = (): 'groups' | 'monitor' | 'analysis' | 'shares' | 'config' => {
     const p = window.location.pathname;
     const h = window.location.hash;
-    if (p.includes('/files') || h === '#files') return 'files';
     if (p.includes('/analysis') || h === '#analysis') return 'analysis';
     if (h === '#shares') return 'shares';
     if (h === '#monitor') return 'monitor';
@@ -44,7 +41,7 @@ export const App: React.FC = () => {
     return 'groups';
   };
 
-  const [activeTab, setActiveTab] = useState<'groups' | 'monitor' | 'files' | 'analysis' | 'shares' | 'config'>(parseTab);
+  const [activeTab, setActiveTab] = useState<'groups' | 'monitor' | 'analysis' | 'shares' | 'config'>(parseTab);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     return (localStorage.getItem('submatrix_theme') as 'light' | 'dark') || 'light';
@@ -83,7 +80,7 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const switchTab = (tabId: 'groups' | 'monitor' | 'files' | 'analysis' | 'shares' | 'config') => {
+  const switchTab = (tabId: 'groups' | 'monitor' | 'analysis' | 'shares' | 'config') => {
     setActiveTab(tabId);
     window.location.hash = tabId === 'groups' ? '' : tabId;
   };
@@ -150,7 +147,6 @@ export const App: React.FC = () => {
   const navItems = [
     { id: 'groups', label: '节点分组', icon: Layers },
     { id: 'monitor', label: '运行日志', icon: Activity },
-    { id: 'files', label: '本地文件', icon: FolderClosed },
     { id: 'analysis', label: '节点统计', icon: BarChart2 },
     { id: 'shares', label: '分享管理', icon: Share2 },
     { id: 'config', label: '系统设置', icon: Settings },
@@ -325,7 +321,6 @@ export const App: React.FC = () => {
             />
           )}
           {activeTab === 'monitor' && <MonitorView />}
-          {activeTab === 'files' && <FilesView />}
           {activeTab === 'analysis' && <AnalysisView />}
           {activeTab === 'shares' && <SharesView groups={groups} />}
           {activeTab === 'config' && <ConfigView />}

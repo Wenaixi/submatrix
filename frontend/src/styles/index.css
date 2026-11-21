@@ -220,3 +220,25 @@ textarea {
 }
 
 /* 抽屉遮罩与面板不做动画，保持与全局扁平风格一致 */
+
+/* 分组详情抽屉：两列字段网格。窄字段成对排布，长字段用 .span-full 占满整行。
+   700px 以下退化为单列，并隐藏左侧锚点目录。 */
+.group-drawer-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 20px;
+  align-items: start;
+}
+
+.group-drawer-grid .span-full {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 700px) {
+  .group-drawer-grid {
+    grid-template-columns: 1fr;
+  }
+  .group-drawer-nav {
+    display: none !important;
+  }
+}

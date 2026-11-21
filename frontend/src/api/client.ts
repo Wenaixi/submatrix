@@ -182,22 +182,6 @@ export interface LogsResponse {
 export const getLogs = () => apiRequest<LogsResponse>("/api/logs");
 export const clearLogs = () => apiRequest("/api/logs/clear", { method: "POST" });
 
-// 4. 文件服务
-export interface FileItem {
-  name: string;
-  size: number;
-  size_human: string;
-  updated: string;
-  path: string;
-  raw_url: string;
-}
-
-export interface FilesResponse {
-  files: FileItem[];
-  output_dir: string;
-}
-export const getFilesData = () => apiRequest<FilesResponse>("/api/files-data");
-
 // 5. 节点质检分析报告全量结构
 export interface CheckInfo {
   check_time?: string;

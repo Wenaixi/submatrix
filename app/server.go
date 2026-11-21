@@ -45,7 +45,6 @@ const (
 	SubPath         = "/sub"
 	SharePath       = "/share"
 	PublicPath      = "/more"
-	FilesPath       = "/files"
 	AnalysisPath    = "/analysis"
 	SubInfoPath     = substore.SubInfoPath
 	APIAuthHeader   = "X-API-Key"
@@ -262,8 +261,6 @@ func (app *App) registerShareRoutes(router *gin.Engine, outputPath string) error
 	}
 	router.GET(PublicPath+"/*filepath", app.handleFileShare(moreDirPath, false))
 
-	// 分享索引页：展示所有分享入口
-	router.GET(FilesPath, app.handleFilesIndex)
 
 	return nil
 }
@@ -415,7 +412,6 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 		api.POST("/shares/delete", app.deleteShareHandler)
 		api.GET("/shares/stats", app.shareStatsHandler)
 
-		api.GET("/files-data", app.getFilesData)
 	}
 }
 
