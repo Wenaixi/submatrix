@@ -9,7 +9,7 @@ import {
   setApiKey,
   setUnauthorizedHandler
 } from './api/client';
-import { GroupsView } from './views/GroupsView';
+import { GroupsView } from './views/groups';
 import { MonitorView } from './views/MonitorView';
 import { FilesView } from './views/FilesView';
 import { AnalysisView } from './views/AnalysisView';
