@@ -54,26 +54,44 @@ function Section({ id, title, count, danger, children }: {
   );
 }
 
-// 垂直字段单元：标签在上、控件在下，适合输入框与多行文本。
-function Field({ label, tip, full, children }: {
-  label?: string; tip?: React.ReactNode; full?: boolean; children: React.ReactNode;
+// 垂直字段单元：标签在上、控件在下。
+// 自动为子控件生成 id 并把 <label> 通过 for/id 关联，同时把错误信息挂到 aria-describedby。
+function Field({ label, tip, full, error, errorId, children }: {
+  label?: string; tip?: React.ReactNode; full?: boolean;
+  error?: string | null; errorId?: string; children: React.ReactNode;
 }) {
+  const id = React.useId();
+  const describedBy = error && errorId ? errorId : undefined;
+  // 仅当子节点是单一控件时才注入可访问性属性，避免误改包裹结构。
+  const child = React.isValidElement(children)
+    ? React.cloneElement(children as React.ReactElement<any>, {
+        id,
+        'aria-describedby': describedBy,
+        'aria-invalid': error ? true : undefined,
+      })
+    : children;
+
   return (
     <div className={full ? 'span-full' : undefined} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-      {label && <span style={LABEL}>{label}{tip}</span>}
-      {children}
+      {label && <label htmlFor={id} style={LABEL}>{label}{tip}</label>}
+      {child}
+      {error && errorId && (
+        <div id={errorId} style={{ fontSize: '11px', color: 'var(--danger, #dc2626)' }}>{error}</div>
+      )}
     </div>
   );
 }
 
 // 开关单元：标签左、开关右，单格内紧凑并排。
+// 标签是普通文本而非 <label>，因此必须把名称显式传给 Switch 的 aria-label，
+// 否则读屏软件只会念出一个没有名字的复选框。
 function SwitchField({ label, tip, checked, onChange }: {
   label: string; tip?: React.ReactNode; checked: boolean; onChange: (v: boolean) => void;
 }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
       <span style={LABEL}>{label}{tip}</span>
-      <Switch checked={checked} onChange={onChange} />
+      <Switch checked={checked} ariaLabel={label} onChange={onChange} />
     </div>
   );
 }
@@ -91,7 +109,12 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const [baseline, setBaseline] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [active, setActive] = useState('basic');
+  const [warn, setWarn] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const warnRef = useRef<HTMLDivElement | null>(null);
+  // dirty 的最新值供事件监听闭包读取；effect 不希望因 dirty 变化重挂监听。
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
     if (open) {
@@ -99,26 +122,65 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
       setDraft(init);
       setBaseline(JSON.stringify(init));
       setErr(null);
+      setWarn(false);
       setActive('basic');
       // 打开时把滚动位置复位，避免上一组的滚动位置残留。
       if (scrollRef.current) scrollRef.current.scrollTop = 0;
     }
   }, [open, selfIdx, groups]);
 
-  // Esc 关闭：仅在抽屉打开时挂载监听，不干扰其他页面。
+  // 原生 dialog 打开：showModal() 自带顶层渲染、背景 inert、焦点限制与 Esc 关闭，
+  // 无需手写遮罩、焦点陷阱或 z-index 竞争。
   useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
+    const d = dialogRef.current;
+    if (!d) return;
+    if (open && !d.open) d.showModal();
+    if (!open && d.open) d.close();
+  }, [open]);
+
+  // 未保存时拦截 Esc / 关闭请求：dialog 的 cancel 事件先于关闭触发，
+  // preventDefault 可让抽屉保持打开并提示。阻止按钮移动风险由「提示占位」承担。
+  useEffect(() => {
+    const d = dialogRef.current;
+    if (!d) return;
+    const onCancel = (e: Event) => {
+      if (dirtyRef.current) {
+        e.preventDefault();
+        setWarn(true);
+        requestAnimationFrame(() => warnRef.current?.focus());
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    d.addEventListener('cancel', onCancel);
+    return () => d.removeEventListener('cancel', onCancel);
+  }, []);
 
-  if (!open) return null;
+  // Safari 尚未支持 closedby：手动补上「点击外部关闭」。
+  // 必须比较指针坐标而非 event.target，因为 dialog 自身的 padding 与子元素间隙
+  // 也会把 target 指向 dialog，用 target 判断会误关。
+  useEffect(() => {
+    const d = dialogRef.current;
+    if (!d || 'closedBy' in HTMLDialogElement.prototype) return;
+    const outside = (e: PointerEvent) => {
+      const r = d.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    const onDown = (e: PointerEvent) => { pressedOutside = outside(e); };
+    // 要求按下与抬起都在外部，避免在框内选中文字、松手落到遮罩时被误关
+    const onUp = (e: PointerEvent) => {
+      if (pressedOutside && outside(e) && !dirtyRef.current) d.close();
+    };
+    d.addEventListener('pointerdown', onDown);
+    d.addEventListener('pointerup', onUp);
+    return () => {
+      d.removeEventListener('pointerdown', onDown);
+      d.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
+  // 注意：不能在关闭时 return null 卸载组件。
+  // 原生 dialog 的模态状态由浏览器持有，节点被卸载后 close() 就无处调用，
+  // 模态遮罩会残留在页面上。始终挂载、只用 showModal()/close() 控制显隐。
 
   const set = (patch: Partial<GroupItem>) => {
     // 抽屉内只改草稿；双键同步复用 patchGroup 的映射逻辑（ESM 顶层 import，不能用 require）。
@@ -137,9 +199,11 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const unifyName = (draft.UnifyName ?? draft.unify_name ?? draft.unifyName) === true;
   const enhancedTag = (draft.EnhancedTag ?? draft.enhanced_tag ?? draft.enhancedTag) === true;
 
-  // 组名实时校验：输入阶段即给出反馈并禁用保存，不等到点击保存才报错。
+  // 组名校验：不在键入过程中报错，只在 blur 或提交时暴露。
+  // nameErr 表示「当前值是否非法」，用于字段错误提示；按钮始终可点。
   const nameErr = validateGroupName(name, groups, selfIdx);
   const dirty = JSON.stringify(draft) !== baseline;
+  dirtyRef.current = dirty;
 
   const probeCount = checkAlive
     ? [checkSpeed, mediaCheck, ispCheck, dropOnFail].filter(Boolean).length
@@ -147,9 +211,21 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const namingCount = [unifyName, enhancedTag].filter(Boolean).length;
 
   const apply = () => {
-    if (nameErr) { setErr(nameErr); return; }
-    if (getGroupUrls(draft).length === 0) { setErr('订阅源不能为空，至少保留一条'); return; }
+    const errNow = validateGroupName(name, groups, selfIdx);
+    if (errNow) {
+      setErr(errNow);
+      // 提交失败时把焦点送到出错的字段，键盘与读屏用户能立即定位
+      document.getElementById('group-name-error')?.closest('.group-drawer-grid')
+        ?.querySelector('input')?.focus();
+      return;
+    }
+    if (getGroupUrls(draft).length === 0) {
+      setErr('订阅源不能为空，至少保留一条');
+      document.querySelector<HTMLTextAreaElement>('#sec-sources textarea')?.focus();
+      return;
+    }
     setErr(null);
+    setWarn(false);
     onApply(draft);
   };
 
@@ -160,19 +236,21 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   };
 
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 90000 }} onClick={onClose}>
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          position: 'absolute', right: 0, top: 0, bottom: 0, width: 'min(820px, 100vw)',
-          background: 'var(--surface-2)', borderLeft: '1px solid var(--border)',
-          display: 'flex', flexDirection: 'column',
-        }}
-      >
+    <dialog
+      ref={dialogRef}
+      closedby="any"
+      aria-labelledby="group-drawer-title"
+      onClose={onClose}
+      style={{ display: open ? 'flex' : 'none' }}
+      onClick={(e) => {
+        // 仅在无未保存改动时允许点击遮罩关闭（closedby 缺失的浏览器由 pointer 回退处理）
+        if (e.target === dialogRef.current && !dirty) onClose();
+      }}
+    >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '16px 20px', borderBottom: '1px solid var(--border)' }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: '15px', fontWeight: 500, fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name || '未命名分组'}</span>
+              <h2 id="group-drawer-title" style={{ fontSize: '15px', fontWeight: 500, fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name || '未命名分组'}</h2>
               {dirty && (
                 <span style={{
                   fontSize: '10px', padding: '1px 6px', flexShrink: 0,
@@ -184,7 +262,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
             </div>
             <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>详细编辑</div>
           </div>
-          <button className="btn-ghost" onClick={onClose} aria-label="关闭"><X size={15} /></button>
+          <button className="btn-ghost" onClick={onClose} aria-label="关闭详细编辑"><X size={15} aria-hidden="true" /></button>
         </div>
 
         <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
@@ -213,9 +291,18 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
 
           <div ref={scrollRef} style={{ flex: 1, overflowY: 'auto', minWidth: 0 }}>
             <Section id="basic" title="基本">
-              <Field label="组名标识（英文）">
-                <input type="text" value={name} onChange={(e) => set({ name: e.target.value.trim() })} />
-                {nameErr && <div style={{ fontSize: '11px', color: 'var(--danger, #dc2626)' }}>{nameErr}</div>}
+              <Field label="组名标识（英文）" error={nameErr} errorId="group-name-error">
+                <input
+                  type="text"
+                  value={name}
+                  autoFocus
+                  onChange={(e) => {
+                    set({ name: e.target.value.trim() });
+                    // 输入阶段只清除错误，不即时报错，避免键入过程中被反复打断
+                    if (nameErr) setErr(null);
+                  }}
+                  onBlur={() => setErr(validateGroupName(name, groups, selfIdx))}
+                />
               </Field>
               <Field label="测活超时（毫秒，0 表示继承全局）" tip={
                 <InfoTooltip
@@ -225,7 +312,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   recommend="直连建议设为 3000~5000ms；配置了组前置代理时建议适当放宽至 5000ms。"
                 />
               }>
-                <input type="number" value={draft.Timeout ?? draft.timeout ?? 0} onChange={(e) => set({ timeout: parseInt(e.target.value, 10) || 0 })} />
+                <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.Timeout ?? draft.timeout ?? 0} onChange={(e) => set({ timeout: parseInt(e.target.value, 10) || 0 })} />
               </Field>
               <Field label="备注（中文说明）" full>
                 <input type="text" value={draft.Remark ?? draft.remark ?? ''} onChange={(e) => set({ remark: e.target.value })} />
@@ -269,7 +356,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     <InfoTooltip title="最低下载速度门槛 (Min Speed)" desc="剔除带宽测速低于该速率（KB/s）的弱节点。" principle="测速阶段如果节点的测得速率小于此数值，直接标记淘汰。" recommend="填 1024 (1MB/s) 即可过滤龟速节点；填 0 表示不过滤速率。" />
                   }>
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="-?[0-9]*"
                       value={draft.MinSpeed ?? draft.min_speed ?? ''}
                       onChange={(e) => {
                         const raw = e.target.value.trim();
@@ -280,12 +369,12 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   <Field label="单节点测速流量上限（MB）" tip={
                     <InfoTooltip title="单节点测速流量上限 (Download MB)" desc="限制每个节点测速时消耗的最大流量（单位 MB）。" principle="节点测速累计下载达到此大小即立刻截断测试，防止浪费带宽。" recommend="默认 20MB；小流量机场可调小至 10MB。" />
                   }>
-                    <input type="number" value={draft.DownloadMB ?? draft.download_mb ?? ''} onChange={(e) => set({ download_mb: parseInt(e.target.value, 10) || 0 })} />
+                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.DownloadMB ?? draft.download_mb ?? ''} onChange={(e) => set({ download_mb: parseInt(e.target.value, 10) || 0 })} />
                   </Field>
                   <Field label="单组最大保留节点数（0 表示不限）" tip={
                     <InfoTooltip title="单组最大保留节点数量 (Success Limit)" desc="限制此组订阅最终导出的节点数量上限。" principle="测活和排序完成后，截取前 N 个最优质节点导出存盘。" recommend="留空或 0 表示不限；节点过多时建议填 50~100 避免客户端卡顿。" />
                   }>
-                    <input type="number" value={draft.SuccessLimit ?? draft.success_limit ?? ''} onChange={(e) => set({ success_limit: parseInt(e.target.value, 10) || 0 })} />
+                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.SuccessLimit ?? draft.success_limit ?? ''} onChange={(e) => set({ success_limit: parseInt(e.target.value, 10) || 0 })} />
                   </Field>
                 </>
               ) : (
@@ -413,18 +502,42 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
           </div>
         </div>
 
+        {/* 未保存拦截提示：预留高度（visibility 而非 display），避免按钮在指针下移动造成误触 */}
+        <div
+          ref={warnRef}
+          role="alert"
+          tabIndex={-1}
+          style={{
+            padding: '8px 20px', fontSize: '12px', borderTop: '1px solid var(--border)',
+            color: 'var(--danger, #dc2626)',
+            visibility: warn ? 'visible' : 'hidden',
+          }}
+        >
+          本组有未保存的改动。请先点「保存本组」或「放弃改动」。
+        </div>
+
         {err && (
-          <div style={{ padding: '8px 20px', color: 'var(--danger, #dc2626)', fontSize: '12px', borderTop: '1px solid var(--border)' }}>{err}</div>
+          <div role="alert" style={{ padding: '8px 20px', color: 'var(--danger, #dc2626)', fontSize: '12px', borderTop: '1px solid var(--border)' }}>{err}</div>
         )}
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', padding: '14px 20px', borderTop: '1px solid var(--border)' }}>
           <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Esc 关闭 · 保存后点「保存配置」写入</span>
           <div style={{ display: 'flex', gap: '8px' }}>
-            <button className="btn-ghost" onClick={onClose}>取消</button>
-            <button className="btn-primary" onClick={apply} disabled={nameErr !== null} style={nameErr !== null ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}>保存本组</button>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => {
+                // 有改动时走 requestClose，让 cancel 拦截生效；无改动直接关闭
+                const d = dialogRef.current;
+                if (d && dirty) { setWarn(true); return; }
+                onClose();
+              }}
+            >
+              {dirty ? '放弃改动' : '取消'}
+            </button>
+            <button type="button" className="btn-primary" onClick={apply}>保存本组</button>
           </div>
         </div>
-      </div>
-    </div>
+    </dialog>
   );
 };

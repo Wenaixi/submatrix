@@ -178,8 +178,9 @@ export const MonitorView: React.FC = () => {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <input
-              type="text"
+              type="search"
               placeholder="过滤日志..."
+              aria-label="过滤运行日志"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               style={{ width: '160px', padding: '4px 8px', fontSize: '12px' }}
@@ -192,10 +193,10 @@ export const MonitorView: React.FC = () => {
               {autoScroll ? "自动滚屏: 开" : "自动滚屏: 关"}
             </button>
             <button onClick={copyLogs} className="btn-ghost" style={{ fontSize: '12px', padding: '4px 8px' }}>
-              <Copy size={12} /> 复制
+              <Copy size={12} aria-hidden="true" /> 复制
             </button>
             <button onClick={handleClear} className="btn-ghost" style={{ fontSize: '12px', padding: '4px 8px' }}>
-              <Trash2 size={12} /> 清屏
+              <Trash2 size={12} aria-hidden="true" /> 清屏
             </button>
           </div>
         </div>

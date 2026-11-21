@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pencil, Eye, Trash2 } from 'lucide-react';
+import { Pencil, Eye, Trash2, ArrowUp, ArrowDown } from 'lucide-react';
 import { GroupItem } from '../../api/client';
 import { Switch } from '../../components/Switch';
 import { NumericSpinner } from './NumericSpinner';
@@ -17,6 +17,8 @@ interface GroupsTableProps {
   onOpenDetail: (idx: number) => void;
   onOpenNodes: (idx: number) => void;
   onDelete: (idx: number) => void;
+  // 键盘可达的重排出口：与拖拽共用同一重编号逻辑
+  onMove: (from: number, to: number) => void;
   onDragStart: (idx: number) => void;
   onDragEnter: (idx: number) => void;
   onDrop: (idx: number) => void;
@@ -31,18 +33,20 @@ const TD: React.CSSProperties = { padding: '8px 12px', fontSize: '12px', vertica
 
 export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
   return (
-    <div style={{ border: '1px solid var(--border)', background: 'var(--surface-2)', overflowX: 'auto' }}>
-      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+    <div className="table-wrapper" tabIndex={0} role="region" aria-labelledby="groups-table-caption">
+      <table>
+        {/* 表格必须有可访问名称；caption 视觉隐藏但保留在无障碍树中 */}
+        <caption id="groups-table-caption" className="visually-hidden">节点分组列表，可横向滚动</caption>
         <thead>
           <tr>
-            <th style={TH}>组名</th>
-            <th style={TH}>备注</th>
-            <th style={TH}>启用</th>
-            <th style={TH}>优先级</th>
-            <th style={TH}>测活总控</th>
-            <th style={TH}>摘要</th>
-            <th style={TH}>源数</th>
-            <th style={{ ...TH, textAlign: 'right' }}>操作</th>
+            <th scope="col" style={TH}>组名</th>
+            <th scope="col" style={TH}>备注</th>
+            <th scope="col" style={TH}>启用</th>
+            <th scope="col" style={TH}>优先级</th>
+            <th scope="col" style={TH}>测活总控</th>
+            <th scope="col" style={TH}>摘要</th>
+            <th scope="col" style={TH}>源数</th>
+            <th scope="col" style={{ ...TH, textAlign: 'right' }}>操作</th>
           </tr>
         </thead>
         <tbody>
@@ -68,7 +72,6 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                 onDragEnter={() => p.onDragEnter(idx)}
                 onDrop={(e) => { e.preventDefault(); p.onDrop(idx); }}
                 onDragEnd={p.onDragEnd}
-                onDoubleClick={() => p.onOpenDetail(idx)}
                 style={{
                   borderBottom: '1px solid var(--border)',
                   opacity: isDrag ? 0.5 : enabled ? 1 : 0.6,
@@ -78,36 +81,45 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                   cursor: 'grab',
                 }}
               >
-                <td style={{ ...TD, fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{name}</td>
-                <td style={{ ...TD, color: 'var(--text-secondary)' }}>{remark || '—'}</td>
-                <td style={TD}>
-                  <Switch checked={enabled} onChange={(c) => p.onToggleEnabled(idx, c)} />
+                {/* 行表头：桌面上粘性置左，窄屏堆叠时成为卡片标题 */}
+                <th scope="row" style={{ ...TD, fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{name}</th>
+                <td className="stack-label" style={{ ...TD, color: 'var(--text-secondary)', ['--stack-label' as any]: "'备注：'" }}>{remark || '—'}</td>
+                <td className="stack-label" style={{ ...TD, ['--stack-label' as any]: "'启用：'" }}>
+                  <Switch checked={enabled} ariaLabel={`启用分组 ${name}`} onChange={(c) => p.onToggleEnabled(idx, c)} />
                 </td>
-                <td style={TD}>
-                  <NumericSpinner value={getPriority(g)} onChange={(n) => p.onPriorityChange(idx, n)} min={-999} />
+                <td className="stack-label" style={{ ...TD, ['--stack-label' as any]: "'优先级：'" }}>
+                  <NumericSpinner value={getPriority(g)} ariaLabel={`分组 ${name} 的优先级`} onChange={(n) => p.onPriorityChange(idx, n)} min={-999} />
                 </td>
-                <td style={TD}>
-                  <Switch checked={getCheckAlive(g)} onChange={(c) => p.onToggleCheckAlive(idx, c)} />
+                <td className="stack-label" style={{ ...TD, ['--stack-label' as any]: "'测活总控：'" }}>
+                  <Switch checked={getCheckAlive(g)} ariaLabel={`分组 ${name} 的连通测活`} onChange={(c) => p.onToggleCheckAlive(idx, c)} />
                 </td>
-                <td style={TD}>
+                <td className="stack-label" style={{ ...TD, ['--stack-label' as any]: "'摘要：'" }}>
                   <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                     {describeGroup(g).map((tag) => (
                       <span key={tag} className="badge">{tag}</span>
                     ))}
                   </div>
                 </td>
-                <td style={{ ...TD, color: urls.length === 0 ? 'var(--danger, #dc2626)' : 'var(--text-secondary)' }}>
+                <td className="stack-label" style={{ ...TD, color: urls.length === 0 ? 'var(--danger, #dc2626)' : 'var(--text-secondary)', ['--stack-label' as any]: "'源数：'" }}>
                   {urls.length === 0 ? '0（保存会被拒绝）' : urls.length}
                 </td>
-                <td style={{ ...TD, textAlign: 'right', whiteSpace: 'nowrap' }}>
-                  <button className="btn-ghost" style={{ padding: '4px 6px' }} onClick={() => p.onOpenDetail(idx)} title="详细编辑">
-                    <Pencil size={13} />
+                <td className="stack-label" style={{ ...TD, textAlign: 'right', whiteSpace: 'nowrap', ['--stack-label' as any]: "'操作：'" }}>
+                  {/* 图标按钮必须有可访问名称，且重名按钮要用分组名消歧 */}
+                  <button className="btn-ghost" style={{ padding: '4px 6px' }} onClick={() => p.onOpenDetail(idx)} aria-label={`详细编辑分组 ${name}`}>
+                    <Pencil size={13} aria-hidden="true" />
                   </button>
-                  <button className="btn-ghost" style={{ padding: '4px 6px', marginLeft: '4px' }} onClick={() => p.onOpenNodes(idx)} title="查看节点">
-                    <Eye size={13} />
+                  <button className="btn-ghost" style={{ padding: '4px 6px', marginLeft: '4px' }} onClick={() => p.onOpenNodes(idx)} aria-label={`查看分组 ${name} 的节点`}>
+                    <Eye size={13} aria-hidden="true" />
                   </button>
-                  <button className="btn-danger" style={{ padding: '4px 6px', marginLeft: '4px' }} onClick={() => p.onDelete(idx)} title="删除分组">
-                    <Trash2 size={13} />
+                  {/* 键盘可达的重排：替代不可访问的双击与拖拽 */}
+                  <button className="btn-ghost" style={{ padding: '4px 6px', marginLeft: '4px' }} onClick={() => p.onMove(idx, idx - 1)} disabled={idx === 0} aria-label={`上移分组 ${name}`}>
+                    <ArrowUp size={13} aria-hidden="true" />
+                  </button>
+                  <button className="btn-ghost" style={{ padding: '4px 6px', marginLeft: '4px' }} onClick={() => p.onMove(idx, idx + 1)} disabled={idx === p.groups.length - 1} aria-label={`下移分组 ${name}`}>
+                    <ArrowDown size={13} aria-hidden="true" />
+                  </button>
+                  <button className="btn-danger" style={{ padding: '4px 6px', marginLeft: '4px' }} onClick={() => p.onDelete(idx)} aria-label={`删除分组 ${name}`}>
+                    <Trash2 size={13} aria-hidden="true" />
                   </button>
                 </td>
               </tr>

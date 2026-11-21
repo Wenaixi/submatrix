@@ -110,7 +110,7 @@ export const AnalysisView: React.FC = () => {
         </div>
 
         <button onClick={loadData} className="btn-ghost" disabled={loading}>
-          <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> 重新加载
+          <RefreshCw size={13} aria-hidden="true" className={loading ? "animate-spin" : ""} /> 重新加载
         </button>
       </div>
 
@@ -370,11 +370,12 @@ export const AnalysisView: React.FC = () => {
                       {sub.url.length > 60 ? sub.url.slice(0, 58) + '...' : sub.url}
                     </span>
                     <button
+                      type="button"
                       onClick={() => copyUrl(sub.url)}
+                      aria-label={`复制订阅源地址 ${sub.url}`}
                       style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px', color: 'var(--text-secondary)' }}
-                      title="复制订阅源地址"
                     >
-                      <Copy size={12} />
+                      <Copy size={12} aria-hidden="true" />
                     </button>
                   </div>
                   {sub.top_locations && sub.top_locations.length > 0 && (
@@ -538,6 +539,7 @@ const NodeDetailSection: React.FC<{
           </select>
           <select
             value={stateFilter}
+            aria-label="按节点状态筛选"
             onChange={(e) => setStateFilter(e.target.value as any)}
             style={{ padding: '5px 10px', fontSize: '12px', background: 'var(--surface-1)', color: 'var(--text-primary)', border: '1px solid var(--border)', borderRadius: '4px' }}
           >
@@ -548,6 +550,8 @@ const NodeDetailSection: React.FC<{
           </select>
           <input
             placeholder="搜索名称或服务器"
+            aria-label="搜索名称或服务器"
+            type="search"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
             style={{ padding: '5px 10px', fontSize: '12px', background: 'var(--surface-1)', color: 'var(--text-primary)', border: '1px solid var(--border)', borderRadius: '4px', width: '180px' }}

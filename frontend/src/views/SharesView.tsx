@@ -119,7 +119,7 @@ export const SharesView: React.FC<SharesViewProps> = ({ groups }) => {
         </div>
         <div style={{ display: 'flex', gap: '8px' }}>
           <button onClick={load} className="btn-ghost" disabled={loading}>
-            <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> 刷新
+            <RefreshCw size={13} aria-hidden="true" className={loading ? "animate-spin" : ""} /> 刷新
           </button>
           <button onClick={() => setShowCreate(v => !v)} className="btn-primary">
             <Plus size={14} /> 新建分享
@@ -146,8 +146,10 @@ export const SharesView: React.FC<SharesViewProps> = ({ groups }) => {
               </select>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label style={{ fontSize: '13px' }}>备注（给谁）</label>
+              <label htmlFor="share-note" style={{ fontSize: '13px' }}>备注（给谁）</label>
               <input
+                id="share-note"
+                autoComplete="off"
                 value={newNote}
                 onChange={e => setNewNote(e.target.value)}
                 placeholder="例如：给朋友的免费节点"
@@ -155,8 +157,9 @@ export const SharesView: React.FC<SharesViewProps> = ({ groups }) => {
               />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label style={{ fontSize: '13px' }}>过期时间（留空 = 永不过期）</label>
+              <label htmlFor="share-expires" style={{ fontSize: '13px' }}>过期时间（留空 = 永不过期）</label>
               <input
+                id="share-expires"
                 type="datetime-local"
                 value={newExpires}
                 onChange={e => setNewExpires(e.target.value)}
@@ -191,17 +194,18 @@ export const SharesView: React.FC<SharesViewProps> = ({ groups }) => {
                 <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
                   拉取 {s.total_hits} 次 / 唯一 IP {s.unique_ips}
                 </span>
-                <button onClick={() => copy(s.link)} className="btn-ghost" title="复制分享链接">
-                  <Link2 size={13} /> 复制链接
+                <button onClick={() => copy(s.link)} className="btn-ghost">
+                  <Link2 size={13} aria-hidden="true" /> 复制链接<span className="visually-hidden">（{s.group} 分组）</span>
                 </button>
-                <button onClick={() => handleExpand(s)} className="btn-ghost" title="查看统计">
-                  <Eye size={13} /> {expanded === s.id ? '收起' : '统计'}
+                <button onClick={() => handleExpand(s)} className="btn-ghost" aria-expanded={expanded === s.id}>
+                  <Eye size={13} aria-hidden="true" /> {expanded === s.id ? '收起' : '统计'}<span className="visually-hidden">（{s.group} 分组）</span>
                 </button>
-                <button onClick={() => handleToggle(s)} className="btn-ghost" title={s.enabled ? '停用' : '启用'}>
-                  <Power size={13} /> {s.enabled ? '停用' : '启用'}
+                <button onClick={() => handleToggle(s)} className="btn-ghost">
+                  <Power size={13} aria-hidden="true" /> {s.enabled ? '停用' : '启用'}<span className="visually-hidden">（{s.group} 分组）</span>
                 </button>
-                <button onClick={() => handleDelete(s)} className="btn-ghost" style={{ color: 'var(--danger, #dc2626)' }} title="删除分享">
-                  <Trash2 size={13} />
+                {/* 图标按钮无可见文字，用 aria-label 提供可访问名称并按分组消歧 */}
+                <button onClick={() => handleDelete(s)} className="btn-ghost" style={{ color: 'var(--danger, #dc2626)' }} aria-label={`删除 ${s.group} 分组的分享`}>
+                  <Trash2 size={13} aria-hidden="true" />
                 </button>
               </div>
             </div>

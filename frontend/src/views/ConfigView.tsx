@@ -168,7 +168,7 @@ export const ConfigView: React.FC = () => {
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
           {dirty && <span style={{ fontSize: '12px', color: 'var(--warning, #d97706)' }}>有未保存的改动</span>}
           <button onClick={loadConfig} className="btn-ghost" disabled={loading}>
-            <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> 重载
+            <RefreshCw size={13} aria-hidden="true" className={loading ? "animate-spin" : ""} /> 重载
           </button>
           <button onClick={handleSave} className="btn-primary" disabled={saving || !dirty}>
             <Save size={13} /> {saving ? "保存中..." : "保存配置"}
@@ -227,6 +227,7 @@ export const ConfigView: React.FC = () => {
                   ) : (
                     <input
                       type={item.type === 'number' ? 'number' : 'text'}
+                      aria-label={item.label ?? item.key}
                       value={raw}
                       onChange={(e) => updateQuick(item, e.target.value)}
                       style={{
@@ -235,8 +236,7 @@ export const ConfigView: React.FC = () => {
                         fontFamily: 'var(--font-mono)',
                         border: '1px solid var(--border)',
                         background: 'var(--surface-1)',
-                        color: 'var(--text-primary)',
-                        outline: 'none'
+                        color: 'var(--text-primary)'
                       }}
                     />
                   )}
@@ -271,8 +271,8 @@ export const ConfigView: React.FC = () => {
             textAlign: 'left'
           }}
         >
-          {showAdvanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          <Code2 size={14} />
+          {showAdvanced ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          <Code2 size={14} aria-hidden="true" />
           <span>进阶：直接编辑 config.yaml</span>
           <span style={{ fontSize: '11px', opacity: 0.7 }}>（全部 {yamlContent.split('\n').length} 行）</span>
         </button>
@@ -280,6 +280,7 @@ export const ConfigView: React.FC = () => {
         {showAdvanced && (
           <textarea
             rows={26}
+            aria-label="直接编辑 config.yaml 内容"
             value={yamlContent}
             onChange={(e) => { setYamlContent(e.target.value); setDirty(true); }}
             spellCheck={false}
@@ -291,7 +292,6 @@ export const ConfigView: React.FC = () => {
               lineHeight: '1.6',
               padding: '16px',
               border: 'none',
-              outline: 'none',
               background: 'var(--surface-1)',
               color: 'var(--text-primary)',
               resize: 'vertical'

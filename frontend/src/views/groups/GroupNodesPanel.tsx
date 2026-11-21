@@ -58,7 +58,7 @@ export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) 
             <option value="skipped">仅协议禁用</option>
             <option value="slow">仅速度禁用</option>
           </select>
-          <input placeholder="搜索名称/原始名/服务器" value={keyword}
+          <input placeholder="搜索名称/原始名/服务器" aria-label="搜索节点名称或服务器" type="search" value={keyword}
             onChange={(e) => { setKeyword(e.target.value); setPage(0); }}
             style={{ padding: '4px 8px', fontSize: '12px', background: 'var(--surface-1)', color: 'var(--text-primary)', border: '1px solid var(--border)', borderRadius: '4px', width: '190px' }} />
         </div>
