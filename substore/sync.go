@@ -647,7 +647,7 @@ func newDefaultSub(data []byte) sub {
 func newMihomoFile() file {
 	overwriteURL := config.GlobalConfig.MihomoOverwriteURL
 	if overwriteURL == "" {
-		overwriteURL = "http://127.0.0.1:8199/Mihomo-Rules-CDN.yaml"
+		overwriteURL = config.LocalBaseURL() + "/Mihomo-Rules-CDN.yaml"
 	}
 	remark := "默认 Mihomo 订阅 (带分流规则)"
 	return file{
@@ -936,11 +936,7 @@ func SyncSubStorePartial(yamlData []byte, doSub, doMihomo, doSbLatest, doSbOld b
 	}
 
 	// 构建订阅流量信息 URL
-	listenPort := strings.TrimSpace(config.GlobalConfig.ListenPort)
-	if listenPort == "" {
-		listenPort = "8199"
-	}
-	listenPort = strings.TrimPrefix(listenPort, ":")
+	listenPort := config.ListenPortNumber(config.GlobalConfig.ListenPort)
 	SubUserInfoURL = fmt.Sprintf("http://127.0.0.1:%s%s#noCache", listenPort, SubInfoPath)
 
 	config.GlobalConfig.SubStorePort = formatPort(config.GlobalConfig.SubStorePort)
