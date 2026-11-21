@@ -12,7 +12,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/Wenaixi/submatrix/config"
-	"github.com/Wenaixi/submatrix/save/method"
 )
 
 // FileEntry 表示目录中的单个文件条目
@@ -251,55 +250,4 @@ func (app *App) handleFileShare(basePath string, _ bool) gin.HandlerFunc {
 		}
 		serveFileNoCache(c, absPath)
 	}
-}
-
-// handleFilesIndex 仅渲染空壳 HTML，不再注入业务数据
-func (app *App) handleFilesIndex(c *gin.Context) {
-	c.HTML(http.StatusOK, "files.html", gin.H{})
-}
-
-// getFilesData 提供给前端 API，返回 JSON 格式的文件列表和配置状态
-func (app *App) getFilesData(c *gin.Context) {
-	type StaticFileEntry struct {
-		Route    string `json:"route"`
-		Name     string `json:"name"`
-		IconName string `json:"iconName"`
-	}
-
-	saver, err := method.NewLocalSaver()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	// 只保留磁盘上实际存在的文件
-	entries := make([]StaticFileEntry, 0, len(publicStaticFileList))
-	for _, f := range publicStaticFileList {
-		absPath := filepath.Join(saver.OutputPath, f.File)
-		if _, err := os.Stat(absPath); err == nil {
-			// 根据文件名判断分配的图标（假定扩展名均为 .svg）
-			iconName := "mihomo.svg"
-			if strings.Contains(f.File, "Shadowrocket") {
-				iconName = "shadowrocket.svg"
-			}
-
-			filename := f.File
-			ext := filepath.Ext(filename)                       // 获取扩展名，例如 ".svg"
-			nameWithoutExt := strings.TrimSuffix(filename, ext) // 去掉扩展名
-			nameWithoutExt = strings.TrimSuffix(nameWithoutExt, "-CDN")
-			nameWithoutExt = strings.TrimSuffix(nameWithoutExt, "-RAW")
-
-			entries = append(entries, StaticFileEntry{
-				Route:    f.Route,
-				Name:     nameWithoutExt,
-				IconName: iconName,
-			})
-		}
-	}
-
-	// 统一返回 JSON 给前端
-	c.JSON(http.StatusOK, gin.H{
-		"has_password": config.GlobalConfig.SharePassword != "",
-		"public_files": entries,
-	})
 }

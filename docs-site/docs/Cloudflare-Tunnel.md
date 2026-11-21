@@ -44,7 +44,6 @@
 | `scp.你的域名.com/static`   | `localhost:8199` | ico, js, css 文件 |
 | `scp.你的域名.com/api`      | `localhost:8199` | 软件运行状态      |
 | `scp.你的域名.com/analysis` | `localhost:8199` | 检测结果分析报告  |
-| `scp.你的域名.com/files`    | `localhost:8199` | 内置文件服务      |
 | `scp.你的域名.com/sub`      | `localhost:8199` | 🔒分享码分享       |
 | `scp.你的域名.com/share`    | `localhost:8199` | 🔒分享码分享       |
 | `scp.你的域名.com/more`     | `localhost:8199` | 🔒无密码分享       |

@@ -23,7 +23,6 @@
 - 🚀 [自建测速地址](Speedtest)
 - ✨ [新增功能与性能优化](Features-Details)
 - 📙 [订阅使用方法](Subscriptions)
-- 📕 [内置文件服务](File-Service)
 - 📗 [通知渠道（Apprise）](Notifications)
 - 🚦 [系统与 GitHub 代理](System-Proxy)
 - 💾 [保存方法](Storage)
@@ -34,7 +33,7 @@
 
 ### 🌏 WebUI 控制面板
 
-WebUI 集成了配置编辑、订阅分享、订阅管理，内置文件服务，检测结果分析报告，日志查看等功能，请务必使用 WebUI 作为主要管理入口
+WebUI 集成了配置编辑、订阅分享、订阅管理、检测结果分析报告、日志查看等功能，请务必使用 WebUI 作为主要管理入口
 
 请主动修改 `config.yaml` `api-key` 作为 WebUI 访问密码，如未设置，请查看终端日志获取 `api-key`
 
