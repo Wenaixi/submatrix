@@ -115,6 +115,26 @@
 - ConfigView 重构：常用设置表单（4 区 16 项）+ 进阶 YAML 折叠编辑器
 - 表单项读写 YAML 文本（行级精确替换），单一数据源；`min-speed` 标注 KB/s 单位
 - 导航 Tab「系统设置」独立
+- 每个常用参数带 `InfoTooltip`（`text` 一句说明 + 可选 `hint` 一句建议），不再用常驻小字
+- **检测调度用控件而非表达式**（2026-11-21）：`ConfigView.parseSchedule` / `toCron`
+  把 `cron-expression` 与 `check-interval` 合成一套 UI——每天 / 每周某天 / 每月某号 /
+  固定间隔 / 自定义表达式。时刻类写 cron（清空间隔），间隔类清空 cron 只写间隔。
+  只认单一时刻的 5 字段表达式（`0 2 * * *` 形态）才还原成控件，其余（含 `*/2`、带秒 6 字段）
+  一律落到「自定义表达式」原样保留，绝不丢用户写过的内容。
+- 间隔下限 60 分钟是服务端硬约束（`app/app.go` 的 interval 计算 `<=60 → 60`），
+  控件直接标明，避免允许填 15 却静默变 60。
+- **敏感值脱敏与还原必须成对**（2026-11-21）：`getConfig` 用 `redactConfigSecrets` 把
+  10 个敏感键（`sensitiveConfigKeys`，含 api-key/github-token/各类密码）替换为
+  `***REDACTED***` 再下发；前端保存时原样带回整份文本，`updateConfig` 必须先调用
+  `restoreRedactedSecrets` 把占位符换回磁盘真实值，再做 YAML 解析与写盘。
+  漏掉这一步的后果是保存直接 400（`***REDACTED***` 不是合法标量），
+  即使用户只改了监听端口也存不进去。回归见 `app/redact_test.go`。
+
+### 检测调度（后端）
+- `app/app.go` 的 cron 解析器用 `SecondOptional`，与 `app/sub_info.go` 的 `nextCronTime` 对齐，
+  5 字段与 6 字段都能调度。
+- 「下次检测时间」统一走 `App.nextRunTime(now)` 按当前时刻重算，不用 `cron.Entry.Next`
+  （那个值在检测跑超一个周期时已经过去，会把「过去」报成「下次」）。
 
 ### 命名格式
 - 当前 `🇺🇸US_1|30KB/s|免费A`（no enhanced-tag，config 缺 `enhanced-tag: true`）
