@@ -149,11 +149,11 @@ total-speed-limit: 0
 # 尽量不要使用Speedtest，Cloudflare提供的下载链接，因为很多节点屏蔽测速网站
 # 如果找不到稳定的测速地址，可以自建测速地址
 # speed-test-url: 'https://github.com/2dust/v2rayN/releases/download/7.16.2/v2rayN-windows-64-SelfContained.zip'
-# speed-test-url: 'random'
-# (留空关闭测速，如节点数量少，网络环境差，请确保测速功能关闭)
+# 'random' 表示从内置测速地址里随机挑一个（推荐，开箱即用）
+# 留空会关闭所有组的测速；节点少、网络差时可以有意留空
 # 建议在深夜、早上、下午等空闲时段检测，避开网络拥堵的晚高峰
 # 出口水管就那么大，运营商只能优先保障直播、影视和游戏之类的正常流量
-speed-test-url: ''
+speed-test-url: 'random'
 
 # 相似度阈值(Threshold)映射
 # 1.00 /32 (同 IP / 域名)

@@ -128,8 +128,11 @@
   同理，`pinnedMode` 用于压住 YAML 反推（同一串 cron 既可能是「每天」也可能是「自定义」），
   重载配置时才清空。
 - **`speed-test-url` 留空会关闭所有组的测速**（`config/group.go:162` 的
-  `CheckSpeed = global.SpeedTestURL != ""`）。载入设置页时若该键为空，前端自动补
-  `random`（内置 69 条测速地址里随机挑）并标记为「未保存改动」，由用户决定是否落盘。
+  `CheckSpeed = global.SpeedTestURL != ""`）。因此启动迁移 `ensureSpeedTestURL`
+  会在配置里**完全没有该键或键存在但值为空**时补 `random`（内置 69 条测速地址里随机挑），
+  启动即落盘，页面打开就是已保存状态，不需要用户手动确认。
+  用户显式写成 `''` 或具体地址都视为有意选择，不覆盖。`config.yaml.example` 的默认值
+  同样是 `random`。
 - `writeYamlValue` 追加缺失的键时要跟随文件既有行尾（CRLF 文件补 `\r`），
   否则一行 LF 混进 CRLF 文件。
 - **敏感值脱敏与还原必须成对**（2026-11-21）：`getConfig` 用 `redactConfigSecrets` 把

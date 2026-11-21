@@ -237,18 +237,10 @@ export const ConfigView: React.FC = () => {
     setLoading(true);
     try {
       const res = await getConfig();
-      const content = res.content || '';
-      // 测速地址为空会让所有组的测速静默关闭，很多人并不知道。
-      // 载入时若该键为空，自动补 random（内置测速地址），并标记为待保存，
-      // 让用户看得见这次改动，保存与否仍由用户决定。
-      const speedEmpty = readYamlValue(content, 'speed-test-url').trim() === '';
-      if (speedEmpty) {
-        setYamlContent(writeYamlValue(content, 'speed-test-url', 'random', 'text'));
-        setDirty(true);
-      } else {
-        setYamlContent(content);
-        setDirty(false);
-      }
+      // 测速地址缺省由后端 migrateConfig 在启动时补齐（见 ensureSpeedTestURL），
+      // 前端不再重复处理，避免页面一打开就显示「未保存」。
+      setYamlContent(res.content || '');
+      setDirty(false);
       // 重新载入时让「检测调度」回到按 YAML 反推，清掉用户手选的模式覆盖
       setPinnedMode(null);
     } catch (e: any) {
