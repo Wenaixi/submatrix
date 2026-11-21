@@ -29,12 +29,14 @@ const DUAL_KEYS: Array<[keyof GroupItem, keyof GroupItem, keyof GroupItem]> = [
   ['priority', 'Priority', 'priority'],
 ];
 
-// DownstreamPascal 是少数没有 camel 形态的字段（Name/Remark 等），
-// 映射表统一按「规范键 -> 全部别名」查找，避免调用方记键名。
+// 映射表按「任意别名 -> 该字段的全部别名」建立索引，调用方传 snake、Pascal 还是 camel
+// 都能定位到同一组键，避免只承认规范键导致 Pascal 调用在运行时抛错。
 const ALIAS_MAP: Record<string, Array<keyof GroupItem>> = {};
 for (const [snake, pascal, camel] of DUAL_KEYS) {
   const list = [snake, pascal, camel].filter((k, i, a) => i === 0 || a.indexOf(k) === i);
-  ALIAS_MAP[snake as string] = list;
+  for (const alias of list) {
+    ALIAS_MAP[alias as string] = list;
+  }
 }
 
 export function patchGroup(list: GroupItem[], idx: number, patch: Partial<GroupItem>): GroupItem[] {
