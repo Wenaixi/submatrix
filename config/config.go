@@ -64,6 +64,9 @@ type Config struct {
 
 	CheckInterval        int     `yaml:"check-interval"`
 	CronExpression       string  `yaml:"cron-expression"`
+	// Timeout 已废弃（v2026-11-21 起）：组级连接超时改由每组 timeout 控制，
+	// 缺省取 config.GroupDefaultTimeout。字段保留仅为兼容旧配置与 YAML 解析，
+	// 不再参与任何超时计算；请改用每个 group 的 timeout。
 	Timeout              int     `yaml:"timeout"`
 	SpeedTestURL         string  `yaml:"speed-test-url"`
 	DownloadTimeout      int     `yaml:"download-timeout"`
@@ -220,9 +223,9 @@ type Config struct {
 }
 
 var OriginDefaultConfig = &Config{
-	ListenPort:         ":8199",
+	ListenPort:         ":" + DefaultListenPort,
 	NotifyTitle:        "🔔 节点状态更新",
-	MihomoOverwriteURL: "http://127.0.0.1:8199/Mihomo-Rules-CDN.yaml",
+	MihomoOverwriteURL: "http://127.0.0.1:" + DefaultListenPort + "/Mihomo-Rules-CDN.yaml",
 	Platforms: []string{
 		"iprisk",
 		"openai",

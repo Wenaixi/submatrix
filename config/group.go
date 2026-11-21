@@ -1,9 +1,49 @@
 package config
 
 import (
+	"net"
 	"sort"
+	"strconv"
 	"strings"
 )
+
+// DefaultListenPort 是监听端口缺省值（纯数字，不含冒号），与 config.Config 默认值一致。
+const DefaultListenPort = "8199"
+
+// ListenPortNumber 从 listen-port 配置值中提取纯端口号。
+// 兼容 ":8199"、"8199"、"0.0.0.0:8199"、"127.0.0.1:8199" 等写法；
+// 无法解析时回退 DefaultListenPort，保证调用方永远拿到可拼接的端口。
+func ListenPortNumber(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return DefaultListenPort
+	}
+	if n, err := strconv.Atoi(s); err == nil && n > 0 && n <= 65535 {
+		return s
+	}
+	if _, port, err := net.SplitHostPort(s); err == nil {
+		if n, err := strconv.Atoi(port); err == nil && n > 0 && n <= 65535 {
+			return port
+		}
+		return DefaultListenPort
+	}
+	if strings.HasPrefix(s, ":") {
+		if n, err := strconv.Atoi(s[1:]); err == nil && n > 0 && n <= 65535 {
+			return s[1:]
+		}
+	}
+	return DefaultListenPort
+}
+
+// LocalBaseURL 返回后台自拉本机订阅时使用的基准地址（无尾部斜杠）。
+// 供 public-url 未配置时的组间引用回退，以及本地导入场景的 provider 直链兜底。
+func LocalBaseURL() string {
+	port := DefaultListenPort
+	if GlobalConfig != nil {
+		port = ListenPortNumber(GlobalConfig.ListenPort)
+	}
+	return "http://127.0.0.1:" + port
+}
 
 // 规则集预设标识符定义
 const (
@@ -13,6 +53,10 @@ const (
 	RulePresetDirectPure = "direct_pure" // 纯节点直通 (仅节点列表，不带策略组)
 	RulePresetCustom     = "custom"      // 自定义外部/内部链接 (使用 OverwriteURL)
 )
+
+// GroupDefaultTimeout 是组级测活连接超时的默认值（毫秒）。
+// 组级 timeout <= 0 时统一取该值；全局 Config.Timeout 已废弃，不再参与计算。
+const GroupDefaultTimeout = 8000
 
 // GroupConfig 代表用户在 config.yaml 的 groups 节点下定义的单组配置
 type GroupConfig struct {
@@ -123,7 +167,7 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 		DropOnFail:      true,
 		RulePreset:      rulePreset,
 		OverwriteURL:    g.OverwriteURL,
-		Timeout:         global.Timeout,
+		Timeout:         GroupDefaultTimeout,
 		URLs:            g.URLs,
 		Proxy:           proxy,
 		FetchProxy:      fetchProxy,
@@ -203,7 +247,7 @@ func ResolveAllGroups(global Config) []ResolvedGroupConfig {
 				// 否则测速环节会构造空 URL 请求并必然失败，把可用节点全判成 speed_fail。
 				CheckSpeed:         strings.TrimSpace(global.SpeedTestURL) != "",
 				MinSpeed:           global.MinSpeed,
-				Timeout:            resolveTimeout(global.Timeout),
+				Timeout:            GroupDefaultTimeout,
 				DropOnFail:         true,
 				MediaCheck:         global.MediaCheck,
 				EnhancedTag:        global.EnhancedTag,
@@ -241,13 +285,6 @@ func sortResolvedGroups(groups []ResolvedGroupConfig) {
 	})
 }
 
-
-func resolveTimeout(t int) int {
-	if t <= 0 {
-		return 5000
-	}
-	return t
-}
 
 func filterCleanUrls(raw []string) []string {
 	out := make([]string, 0, len(raw))

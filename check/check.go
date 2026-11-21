@@ -1540,12 +1540,13 @@ type ProxyClient struct {
 }
 
 // effectiveTimeout 返回本组生效的连接超时（毫秒）。
-// 组级 Timeout 优先，未配置（<=0）时回退全局值，保持旧配置的行为不变。
+// 组级 Timeout <= 0 时统一取默认值 GroupDefaultTimeout；
+// 全局 Config.Timeout 已废弃，不再作为回退来源。
 func (pc *ProxyChecker) effectiveTimeout() int {
 	if pc.grp.Timeout > 0 {
 		return pc.grp.Timeout
 	}
-	return config.GlobalConfig.Timeout
+	return config.GroupDefaultTimeout
 }
 
 // CreateClient 创建独立的代理客户端。
