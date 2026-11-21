@@ -17,7 +17,6 @@ const QUICK_GROUPS: { title: string; items: QuickSetting[] }[] = [
   {
     title: '服务与访问',
     items: [
-      { key: 'public-url', label: '公网访问地址', hint: '组间引用与订阅直链的基准地址，必须填写完整 https 域名', type: 'text' },
       { key: 'api-key', label: 'API 密钥', hint: '所有接口与订阅链接的鉴权令牌', type: 'text' },
       { key: 'listen-port', label: '监听端口', hint: 'WebUI 与订阅服务的端口', type: 'text', unit: '端口' },
       { key: 'enable-web-ui', label: '启用 WebUI', hint: '关闭后只能通过 CLI 操作', type: 'boolean' },
@@ -244,6 +243,17 @@ export const ConfigView: React.FC = () => {
                 </div>
               );
             })}
+            {group.title === '服务与访问' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label style={{ fontSize: '13px', color: 'var(--text-primary)' }}>当前访问地址</label>
+                <span style={{ padding: '7px 10px', fontSize: '13px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', background: 'var(--surface-0)', color: 'var(--text-primary)', wordBreak: 'break-all' }}>
+                  {window.location.origin}
+                </span>
+                <span style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: '1.5' }}>
+                  由浏览器自动识别，订阅直链与分享链接据此生成；后台组间引用回退 127.0.0.1 与本机监听端口。
+                </span>
+              </div>
+            )}
           </div>
         </div>
       ))}

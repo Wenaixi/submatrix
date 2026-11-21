@@ -83,6 +83,17 @@ export const SharesView: React.FC<SharesViewProps> = ({ groups }) => {
     }
   };
 
+  // 后端在未配置公网地址时返回相对路径（/share/<id>），
+  // 这里用浏览器实际访问的 origin 补全，保证复制出去的链接在别的设备上也能打开。
+  const shareURL = (link: string): string => {
+    if (!link) return '';
+    try {
+      return new URL(link, window.location.origin).href;
+    } catch {
+      return link;
+    }
+  };
+
   const copy = (text: string) => {
     // http 明文访问下 navigator.clipboard 为 undefined，直接调用会抛 TypeError，
     // 导致复制静默失败。这里既做存在性判断，也捕获剪贴板被拒（非用户手势/权限拒绝）。
@@ -194,7 +205,7 @@ export const SharesView: React.FC<SharesViewProps> = ({ groups }) => {
                 <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
                   拉取 {s.total_hits} 次 / 唯一 IP {s.unique_ips}
                 </span>
-                <button onClick={() => copy(s.link)} className="btn-ghost">
+                <button onClick={() => copy(shareURL(s.link))} className="btn-ghost">
                   <Link2 size={13} aria-hidden="true" /> 复制链接<span className="visually-hidden">（{s.group} 分组）</span>
                 </button>
                 <button onClick={() => handleExpand(s)} className="btn-ghost" aria-expanded={expanded === s.id}>
