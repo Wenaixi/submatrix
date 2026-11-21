@@ -73,7 +73,7 @@
 - `app.checkProxies` 组循环：ResolveAllGroups → priority 排序 → 逐个 `check.CheckGroup` → `save.SaveGroup`
 - `check.CheckGroup(grp)` 用 `proxy.FetchGroupProxies` 拉组 URLs（不再走全局 GetProxies）
 - `save.SaveGroup(grp, results, historyPool)` 落盘 `groups/<name>/{all,mihomo,history}.yaml`
-- 相对路径 URL（`/group/x/all.yaml`）→ `expandGroupRelativeURL` 拼接 `public-url + token`；**public-url 为空则组报错跳过**（防止回环引用）
+- 相对路径 URL（`/group/x/all.yaml`）→ `expandGroupRelativeURL` 拼接 `基准地址 + token`；基准地址优先 `public-url`，为空则回退 `http://127.0.0.1:<listen-port>`（服务端自拉自身产物）
 - 组内跨 URL 凭证指纹去重（GenerateProxyKey）；同 IP 不同账号保留
 
 ### 已删除
@@ -87,9 +87,9 @@
 - subctl `groups list` 显示优先级，`set groups.N.priority N` 可改
 
 ### 配置要求
-- `public-url` 必须配置公网域名，聚合组（相对路径 URL）才可用
+- `public-url` 可留空：浏览器下载订阅时网关按请求域名自动识别；后台组间引用回退 `127.0.0.1:<listen-port>`。显式填本机地址仍被拒绝（防误配回环）
 - `min-speed` 阈值直接影响可用节点数（free-a 当前 4 个节点，因 min-speed=1 太严）
-- 当前实测：`public-url = https://sub-s.wenxi.dev`（Cloudflare Tunnel 公网入口）
+- 当前实测：`public-url = https://sub-s.wenxi.dev`（Cloudflare Tunnel 公网入口）；该值是可选覆盖项，不是必填
 
 ## 6. 过滤双轨制 + 126 模板 + 设置界面（2026-11-07 完成）
 
@@ -799,7 +799,7 @@ curl -s http://127.0.0.1:8199/static/dist/app.js | grep -c "<新功能的某个�
 - **保存前前端预校验三项**：组名匹配 `^[A-Za-z0-9_-]+$`、组名不重名、每组 `urls` 至少一条。
   任一不满足本地拦截并 toast，不发请求，避免必然的 400。
 - **三态继承不可压平**：`min_speed` 留空发 `null`（继承全局）、填 `0`（不过滤）；
-  `timeout` 填 0（继承全局）。用 `??` 不 `||`，否则 0 会被误判成空。
+  `timeout` 填 `0` 或留空取默认 8000ms（2026-11-21 起不再继承全局 `timeout`，该全局项已废弃）。用 `??` 不 `||`，否则 0 会被误判成空。
 - **`check_alive` 关闭时折叠质检项**：免检模式下测速/流媒体/ISP/最低速度等开关不生效，
   抽屉内整块折叠为一行说明，但「连通测活总控」开关本身保留（否则关不掉）。
 - **组名实时校验**：抽屉内 `name` 变化即算 `validateGroupName`，不合法则显示错误并禁用「保存本组」。

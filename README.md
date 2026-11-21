@@ -81,9 +81,11 @@ groups:
 组 URL 支持两种写法：
 
 - **绝对地址**：`https://example.com/sub.yaml` —— 直接拉取。指向本机回环地址（`127.0.0.1` / `localhost`）会被拒绝。
-- **相对路径**：`/group/<name>/all.yaml` —— 系统内引用，自动展开为 `https://<public-url>/group/<name>/all.yaml?token=<api-key>`，并附加鉴权参数。
+- **相对路径**：`/group/<name>/all.yaml` —— 系统内引用，自动展开为 `<基准地址>/group/<name>/all.yaml?token=<api-key>`，并附加鉴权参数。
 
-相对路径展开依赖 `public-url` 配置。未配置时该组报错跳过（防止回环引用）。
+基准地址的取法：配置了 `public-url` 就用它；未配置时回退 `http://127.0.0.1:<listen-port>`（服务端自拉自己的产物，属于预期回环，不对外暴露）。显式把 `public-url` 配成本机地址仍会被拒绝，避免误配。
+
+浏览器下载订阅时不需要填 `public-url`：网关会按当前请求的域名（含反向代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`）自动替换 provider 直链。
 
 ### 过滤双轨制
 
@@ -165,7 +167,7 @@ subctl presets                 # 查看规则集目录与各组预设
 关键配置项（完整见 `config/config.yaml.example`）：
 
 ```yaml
-public-url: ""          # 公网访问地址（组间相对路径引用依赖此项）
+public-url: ""          # 公网访问地址（可留空；留空时浏览器端自动识别、后台回退本机端口）
 api-key: ""             # 所有接口与订阅链接的鉴权令牌
 listen-port: ":8199"    # 监听端口
 min-speed: 0            # 最低测速门槛（KB/s）

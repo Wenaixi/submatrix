@@ -17,7 +17,7 @@ groups:
     drop-on-fail: true           # 检测失败是否淘汰
     rule-preset: pro_full        # 规则集预设：pro_full/pro_lite/acl4ssr/direct_pure/custom
     overwrite-url: ""            # rule-preset=custom 时的自定义模板地址
-    timeout: 3000                # 单节点超时（毫秒）
+    timeout: 3000                # 单节点超时（毫秒），留空或 0 取默认 8000
     success-limit: 0             # 本组最多保留节点数，0 = 不限制
     download-mb: 10              # 测速下载上限（MB）
     proxy: ""                    # 本组测活测速走的前置代理（如 http://127.0.0.1:7890）
@@ -40,8 +40,8 @@ groups:
     rule-preset: pro_full
     filter-protocols: []
     urls:
-      # 相对路径 = 系统内引用，自动展开为 https://<public-url>/group/<name>/all.yaml?token=<api-key>
-      # 注意：必须配置 public-url，否则该组会报错跳过（防止回环引用）
+      # 相对路径 = 系统内引用，自动展开为 <基准地址>/group/<name>/all.yaml?token=<api-key>
+      # 基准地址优先取 public-url；未配置则回退 http://127.0.0.1:<listen-port>
       - /group/free-a/all.yaml
       - /group/free-b/all.yaml
 
@@ -111,6 +111,8 @@ proxy-server-nameserver-policy:
   +.githubusercontent.com: 223.5.5.5
 
 # 超时时间(毫秒)(节点的最大延迟)，主要影响测活任务
+# 【已废弃 2026-11-21】此全局项不再生效，组级连接超时改由每组 timeout 控制，
+# 未配置的组取默认 8000ms。此行保留仅为兼容旧版配置解析。
 timeout: 6000
 
 # 并发线程数，用于未设置测活、测速、媒体解锁检测时，自动计算并发数的基准
@@ -191,9 +193,11 @@ update-timeout: 10
 listen-port: ':8199'
 # 公网访问地址（https:// 开头，不含尾部斜杠）
 # 用途：
-#   1. 组间相对路径引用自动展开为 https://<public-url>/group/<name>/all.yaml
+#   1. 组间相对路径引用自动展开为 <public-url>/group/<name>/all.yaml
 #   2. 生成订阅直链时作为基准地址
-# 留空时组间相对路径引用会报错跳过（防止回环）
+# 可以留空：浏览器下载订阅时网关会按当前请求域名自动识别；
+# 留空时后台组间引用回退 http://127.0.0.1:<listen-port>（服务端自拉自身产物）。
+# 注意：若填写，必须是真实公网域名；填 127.0.0.1/localhost 会被拒绝（防止误配回环）。
 public-url: ''
 # 是否启用Web控制面板
 # 如果为false，则不启动Web控制界面，仅启动订阅服务相关接口
