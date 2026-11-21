@@ -162,3 +162,59 @@ func TestResolveGroupEnhancedTagInheritance(t *testing.T) {
 		}
 	}
 }
+
+// TestGroupTimeoutNoGlobalInheritance 锁定 2026-11-21 的语义变更：
+// 组级 timeout <= 0 时取 GroupDefaultTimeout，全局 Config.Timeout 不再参与任何计算。
+func TestGroupTimeoutNoGlobalInheritance(t *testing.T) {
+	cases := []struct {
+		name          string
+		globalTimeout int
+		groupTimeout  int
+		want          int
+	}{
+		{"组未配置、全局有值也不继承", 20000, 0, GroupDefaultTimeout},
+		{"组显式填 5000 用组值", 20000, 5000, 5000},
+		{"全局为 0、组未配置取默认", 0, 0, GroupDefaultTimeout},
+		{"组负值视为未配置", 20000, -1, GroupDefaultTimeout},
+	}
+	for _, tc := range cases {
+		got := ResolveGroup(
+			GroupConfig{Name: "g", Timeout: tc.groupTimeout},
+			Config{Timeout: tc.globalTimeout},
+		)
+		if got.Timeout != tc.want {
+			t.Errorf("%s: Timeout = %d, want %d", tc.name, got.Timeout, tc.want)
+		}
+	}
+
+	// 无 groups 时的 default 组同样不受全局 timeout 影响
+	for _, globalTimeout := range []int{0, 20000} {
+		groups := ResolveAllGroups(Config{Timeout: globalTimeout, SubUrls: []string{"https://example.com/sub"}})
+		if len(groups) != 1 {
+			t.Fatalf("expected 1 default group, got %d", len(groups))
+		}
+		if groups[0].Timeout != GroupDefaultTimeout {
+			t.Errorf("global timeout=%d: default 组 Timeout = %d, want %d",
+				globalTimeout, groups[0].Timeout, GroupDefaultTimeout)
+		}
+	}
+}
+
+// TestListenPortNumber 覆盖 listen-port 的各种写法，确保本机兜底地址拼装正确。
+func TestListenPortNumber(t *testing.T) {
+	cases := []struct{ raw, want string }{
+		{":8199", "8199"},
+		{"8199", "8199"},
+		{"0.0.0.0:9000", "9000"},
+		{"127.0.0.1:9100", "9100"},
+		{"", DefaultListenPort},
+		{"abc", DefaultListenPort},
+		{":0", DefaultListenPort},
+		{":99999", DefaultListenPort},
+	}
+	for _, tc := range cases {
+		if got := ListenPortNumber(tc.raw); got != tc.want {
+			t.Errorf("ListenPortNumber(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
