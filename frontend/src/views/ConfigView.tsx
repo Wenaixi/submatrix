@@ -2,12 +2,16 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { getConfig, saveConfig } from '../api/client';
 import { Save, RefreshCw, Code2, Settings, ChevronDown, ChevronRight } from 'lucide-react';
 import { useToast } from '../components/Toast';
+import { InfoTooltip } from '../components/InfoTooltip';
 
 // 常用设置项定义：key 对应 config.yaml 的顶层键，type 决定输入控件
 interface QuickSetting {
   key: string;
   label: string;
-  hint: string;
+  /** 一句话说明这个参数做什么 */
+  text: string;
+  /** 可选的一句实用提示，只在真有可操作建议时才写 */
+  hint?: string;
   type: 'text' | 'number' | 'boolean';
   unit?: string;
 }
@@ -17,24 +21,55 @@ const QUICK_GROUPS: { title: string; items: QuickSetting[] }[] = [
   {
     title: '服务与访问',
     items: [
-      { key: 'api-key', label: 'API 密钥', hint: '所有接口与订阅链接的鉴权令牌', type: 'text' },
-      { key: 'listen-port', label: '监听端口', hint: 'WebUI 与订阅服务的端口', type: 'text', unit: '端口' },
-      { key: 'enable-web-ui', label: '启用 WebUI', hint: '关闭后只能通过 CLI 操作', type: 'boolean' },
+      {
+        key: 'api-key', label: 'API 密钥', type: 'text',
+        text: '访问 WebUI、订阅链接和接口都要带这个密钥。',
+        hint: '留空会自动生成一个，可在终端日志里看到。',
+      },
+      {
+        key: 'listen-port', label: '监听端口', type: 'text', unit: '端口',
+        text: 'WebUI 和订阅服务共用的端口。',
+        hint: '改了要重启程序才生效。',
+      },
+      {
+        key: 'enable-web-ui', label: '启用 WebUI', type: 'boolean',
+        text: '关掉后没有网页界面，只能用命令行和订阅接口。',
+      },
     ],
   },
   {
     title: '检测参数',
     items: [
-      { key: 'concurrent', label: '全局并发数', hint: '同时检测的节点数，过大会拖垮本机网络', type: 'number', unit: '个' },
-      { key: 'download-timeout', label: '测速超时', hint: '下载测速的最长等待时间', type: 'number', unit: '秒' },
+      {
+        key: 'concurrent', label: '全局并发数', type: 'number', unit: '个',
+        text: '同一时刻最多测几个节点，也用作拉取订阅和自动算测活并发的基准。',
+        hint: '默认 10，最大 100；调太大会拖垮本机网络。',
+      },
+      {
+        key: 'download-timeout', label: '测速超时', type: 'number', unit: '秒',
+        text: '单个节点下载测速最多跑多久。',
+        hint: '默认 10 秒。',
+      },
     ],
   },
   {
     title: '调度与订阅',
     items: [
-      { key: 'cron-expression', label: '定时检测计划', hint: '标准 cron 表达式；留空则用检测间隔', type: 'text' },
-      { key: 'check-interval', label: '检测间隔', hint: '未设置 cron 时按此分钟数循环检测', type: 'number', unit: '分钟' },
-      { key: 'speed-test-url', label: '测速地址', hint: '下载测速使用的文件地址，填 random 则自动挑选', type: 'text' },
+      {
+        key: 'cron-expression', label: '定时检测计划', type: 'text',
+        text: '按 cron 表达式定时跑检测，填了它就会盖住下面的检测间隔。',
+        hint: '例如 0 2 * * * 表示每天凌晨 2 点。',
+      },
+      {
+        key: 'check-interval', label: '检测间隔', type: 'number', unit: '分钟',
+        text: '没填 cron 时，每隔多少分钟跑一次检测。',
+        hint: '填 1 到 60 按 60 分钟算；填 0 或空则按 2880 分钟（两天）。',
+      },
+      {
+        key: 'speed-test-url', label: '测速地址', type: 'text',
+        text: '下载测速用的文件地址，填 random 会从内置地址里随机挑一个。',
+        hint: '留空会整组关掉测速，只做连通测活。',
+      },
     ],
   },
   // 组级命名/检测参数已下放到 GroupsView 的组编辑卡片，此处只保留影响整机的全局项
@@ -131,6 +166,9 @@ export const ConfigView: React.FC = () => {
     setDirty(true);
   };
 
+  // 把配置键转成稳定的 DOM id，让 label 与控件通过 htmlFor 关联
+  const fieldId = (key: string) => `cfg-${key}`;
+
   // 预计算各常用项的当前值（避免每次渲染扫描全文本）
   const quickValues = useMemo(() => {
     const out: Record<string, string> = {};
@@ -203,13 +241,18 @@ export const ConfigView: React.FC = () => {
               const raw = quickValues[item.key] ?? '';
               return (
                 <div key={item.key} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ fontSize: '13px', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    {item.label}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '2px', fontSize: '13px', color: 'var(--text-primary)' }}>
+                    <label htmlFor={fieldId(item.key)} style={{ cursor: 'default' }}>
+                      {item.label}
+                    </label>
                     {item.unit && <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>({item.unit})</span>}
-                  </label>
+                    <InfoTooltip title={item.label} text={item.text} hint={item.hint} />
+                  </div>
 
                   {item.type === 'boolean' ? (
                     <button
+                      id={fieldId(item.key)}
+                      aria-pressed={raw === 'true'}
                       onClick={() => updateQuick(item, raw === 'true' ? 'false' : 'true')}
                       style={{
                         alignSelf: 'flex-start',
@@ -225,6 +268,7 @@ export const ConfigView: React.FC = () => {
                     </button>
                   ) : (
                     <input
+                      id={fieldId(item.key)}
                       type={item.type === 'number' ? 'number' : 'text'}
                       aria-label={item.label ?? item.key}
                       value={raw}
@@ -239,18 +283,21 @@ export const ConfigView: React.FC = () => {
                       }}
                     />
                   )}
-                  <span style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: '1.5' }}>{item.hint}</span>
                 </div>
               );
             })}
             {group.title === '服务与访问' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '13px', color: 'var(--text-primary)' }}>当前访问地址</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '2px', fontSize: '13px', color: 'var(--text-primary)' }}>
+                  <span>当前访问地址</span>
+                  <InfoTooltip
+                    title="当前访问地址"
+                    text="由浏览器自动识别，订阅直链和分享链接都按它生成。"
+                    hint="后台自己拉组间引用时走 127.0.0.1 加监听端口，不经过这个域名。"
+                  />
+                </div>
                 <span style={{ padding: '7px 10px', fontSize: '13px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', background: 'var(--surface-0)', color: 'var(--text-primary)', wordBreak: 'break-all' }}>
                   {window.location.origin}
-                </span>
-                <span style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: '1.5' }}>
-                  由浏览器自动识别，订阅直链与分享链接据此生成；后台组间引用回退 127.0.0.1 与本机监听端口。
                 </span>
               </div>
             )}
