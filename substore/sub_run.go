@@ -541,6 +541,27 @@ func WaitSubStoreStopped(timeout time.Duration) bool {
 	}
 }
 
+// FrontendDir 返回 Sub-Store 面板前端资源所在目录。
+//
+// 主程序把面板挂在自己的根路径上（面板路由与静态资源都是根绝对路径，
+// web history 且无 base，无法挂在子路径下），需要直接读这个目录里的文件。
+// 目录不存在时返回空串，调用方据此判断面板未就绪。
+func FrontendDir() string {
+	saver, err := method.NewLocalSaver()
+	if err != nil {
+		return ""
+	}
+	outputPath := saver.OutputPath
+	if !filepath.IsAbs(outputPath) {
+		outputPath = filepath.Join(saver.BasePath, outputPath)
+	}
+	dir := filepath.Join(outputPath, "sub-store", "frontend")
+	if _, err := os.Stat(dir); err != nil {
+		return ""
+	}
+	return dir
+}
+
 // removeOldSinspiredFiles 移除旧的 Sinspired_Rules_* 规则文件
 func removeOldSinspiredFiles() {
 	if saver, err := method.NewLocalSaver(); err == nil {

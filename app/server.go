@@ -166,10 +166,14 @@ func (app *App) initHTTPServer() error {
 	// 注册按组分发订阅端点
 	RegisterGroupRoutes(router, saver.OutputPath, UnifiedAuthMiddleware(config.GlobalConfig.APIKey))
 
-	// 注册内部 Sub-Store 单端口反向代理。
+	// 注册内部 Sub-Store 单端口反向代理（面板接口走这里，8299 不对外暴露）。
 	// 目标端口在 handler 内每次请求现算，不传启动时的快照，
 	// 这样配置热重载改端口后立刻生效（详见 RegisterSubStoreProxy 的注释）。
-	_ = RegisterSubStoreProxy(router, UnifiedAuthMiddleware(config.GlobalConfig.APIKey))
+	// 鉴权用面板专用中间件：面板 XHR 不带任何鉴权头，靠首次 ?token= 种下的 Cookie 过闸。
+	_ = RegisterSubStoreProxy(router, SubStoreAuthMiddleware())
+
+	// 面板页面与静态资源挂在根路径，用 NoRoute 兜底（主程序路由优先）。
+	RegisterSubStorePanelRoutes(router)
 
 	listenAddr := normalizeListenAddr(config.GlobalConfig.ListenPort)
 	srv := &http.Server{

@@ -229,13 +229,14 @@ export const App: React.FC = () => {
               );
             })}
 
-            {/* Sub-Store 链接：直接打开面板需要 api 路径与鉴权 token，
-                只写 /sub-store/ 会被鉴权中间件拦成 401。 */}
+            {/* Sub-Store 入口：面板页面挂在根路径 /subs（面板路由是根绝对路径，
+                不能挂子路径），接口地址走 /sub-store/<随机串> 反向代理。
+                带 ?token= 首次进入时主程序会种下面板专用 Cookie，后续 XHR 才能过闸。 */}
             <a
               href={
                 telemetry?.subStorePort
-                  ? `/sub-store/subs?api=${encodeURIComponent(telemetry.subStorePath || '')}&token=${encodeURIComponent(apiKey)}`
-                  : '/sub-store/'
+                  ? `/subs?api=${encodeURIComponent('/sub-store' + (telemetry.subStorePath || ''))}&token=${encodeURIComponent(apiKey)}`
+                  : '/subs'
               }
               target="_blank"
               rel="noopener noreferrer"
