@@ -2,17 +2,18 @@ import React, { useState, useRef, useEffect } from 'react';
 import { HelpCircle, X } from 'lucide-react';
 
 export interface InfoTooltipProps {
+  /** 参数名，同时用于按钮的无障碍标签 */
   title: string;
-  desc: string;
-  principle?: string;
-  recommend?: string;
+  /** 这个参数做什么、怎么起作用，一两句白话 */
+  text: string;
+  /** 可选的一句实用提示，只在真有可操作的建议时才写 */
+  hint?: string;
 }
 
 export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   title,
-  desc,
-  principle,
-  recommend,
+  text,
+  hint,
 }) => {
   const [visible, setVisible] = useState(false);
   const [position, setPosition] = useState<'top' | 'bottom'>('top');
@@ -148,32 +149,13 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
             </button>
           </div>
 
-          {/* 1. 功能作用 */}
-          <div style={{ marginBottom: '6px', color: 'var(--text-primary)' }}>
-            <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>【作用】</span>
-            {desc}
+          <div style={{ marginBottom: hint ? '6px' : 0, color: 'var(--text-primary)' }}>
+            {text}
           </div>
 
-          {/* 2. 技术原理 */}
-          {principle && (
-            <div style={{ marginBottom: '6px', color: 'var(--text-secondary)', fontSize: '10.5px' }}>
-              <span style={{ fontWeight: 500 }}>【原理】</span>
-              {principle}
-            </div>
-          )}
-
-          {/* 3. 建议配置 */}
-          {recommend && (
-            <div style={{
-              background: 'var(--surface-1)',
-              padding: '4px 6px',
-              borderLeft: '2px solid var(--border-black)',
-              fontSize: '10.5px',
-              color: 'var(--text-primary)',
-              marginTop: '4px'
-            }}>
-              <span style={{ fontWeight: 500 }}>【建议】</span>
-              {recommend}
+          {hint && (
+            <div style={{ color: 'var(--text-secondary)', fontSize: '10.5px' }}>
+              {hint}
             </div>
           )}
         </div>

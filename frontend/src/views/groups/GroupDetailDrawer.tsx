@@ -307,9 +307,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
               <Field label="测活超时（毫秒）" tip={
                 <InfoTooltip
                   title="测活超时 (Timeout)"
-                  desc="单节点建立 TCP/TLS 握手的最大等待时间（毫秒）。"
-                  principle="底层 Dialer 超过此时间未完成握手则判定为连接超时失败。"
-                  recommend="留空或填 0 使用默认 8000ms；免费节点握手慢可调至 20000ms，配置了组前置代理时可适当放宽。"
+                  text="单个节点建立连接最多等多久，超时就判失败。"
+                  hint="常用 5000ms；免费节点握手慢可以放宽，留空或填 0 用默认 8000ms。"
                 />
               }>
                 <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.Timeout ?? draft.timeout ?? 0} onChange={(e) => set({ timeout: parseInt(e.target.value, 10) || 0 })} />
@@ -322,7 +321,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
             <Section id="probe" title="探测与质检" count={probeCount}>
               <SwitchField
                 label="连通测活总控"
-                tip={<InfoTooltip title="连通测活总控 (Check Alive)" desc="决定此组节点是否发起真实的连通性握手测试。" principle="通过 Mihomo 内核向目标服务器建立真实 TCP/TLS 握手并测算往返 RTT 延时。" recommend="主力节点务必开启；纯备用/免检聚合组建议关闭（进入零 I/O 毫秒级免检放行）。" />}
+                tip={<InfoTooltip title="连通测活总控 (Check Alive)" text="决定这组节点要不要真的连一下、测出延时。" hint="主力节点开启；纯备用或聚合组关掉，省时间。" />}
                 checked={checkAlive}
                 onChange={(c) => set({ check_alive: c })}
               />
@@ -330,30 +329,30 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                 <>
                   <SwitchField
                     label="带宽测速"
-                    tip={<InfoTooltip title="带宽测速 (Check Speed)" desc="测试节点的真实下载速度，甄别并淘汰低速慢速节点。" principle="通过节点下载真实文件测算瞬时带宽并进行抗抖动加权衰减计算。" recommend="节点适中（<500）时建议开启；海量节点免检时建议关闭以节约网络开销。" />}
+                    tip={<InfoTooltip title="带宽测速 (Check Speed)" text="实测节点下载速度，把慢的挑出来。" hint="节点不多时开着更好；几千个节点建议关掉，否则耗时很久。" />}
                     checked={checkSpeed}
                     onChange={(c) => set({ check_speed: c })}
                   />
                   <SwitchField
                     label="流媒体AI检测"
-                    tip={<InfoTooltip title="流媒体AI检测 (Media Check)" desc="检测节点对 Netflix、ChatGPT、Gemini、YouTube 等平台的内容解锁能力。" principle="模拟真实客户端请求特定的鉴权与地域接口，识别解锁级别并打标。" recommend="解锁大户建议开启；测活耗时会随开启的平台数量略有增加。" />}
+                    tip={<InfoTooltip title="流媒体AI检测 (Media Check)" text="逐个测试节点能不能解锁 Netflix、ChatGPT 这类平台，并在名字上打标。" hint="需要专线节点时开启；会明显拉长检测时间。" />}
                     checked={mediaCheck}
                     onChange={(c) => set({ media_check: c })}
                   />
                   <SwitchField
                     label="失败丢弃"
-                    tip={<InfoTooltip title="失败丢弃 (Drop On Fail)" desc="自动剔除测活失败、超时或不可用的死节点。" principle="握手失败的节点在落盘时直接被抛弃，绝不写入导出的最终订阅。" recommend="强烈建议开启，确保客户端拿到 100% 真实可用的健康节点。" />}
+                    tip={<InfoTooltip title="失败丢弃 (Drop On Fail)" text="测活不合格的节点直接不写进最终订阅。" hint="建议开着，客户端拿到的都是能用的。" />}
                     checked={dropOnFail}
                     onChange={(c) => set({ drop_on_fail: c })}
                   />
                   <SwitchField
                     label="ISP 类型打标"
-                    tip={<InfoTooltip title="ISP 类型打标 (ISP Check)" desc="检测并标记节点的出口网络类型（如 |家宽、|机房 或 |移动）。" principle="开启后会查询节点出口 IP 的归属组织与网络属性；独立生效，无需先开启改名。" recommend="对流媒体或游戏防封有特定需求（如需要住宅 IP）时开启。" />}
+                    tip={<InfoTooltip title="ISP 类型打标 (ISP Check)" text="查节点出口 IP 属于家宽还是机房，并在名字上标出来。" hint="需要住宅 IP（比如解锁流媒体）时开启。" />}
                     checked={ispCheck}
                     onChange={(c) => set({ isp_check: c })}
                   />
                   <Field label="最低下载速度门槛（KB/s，留空继承全局，0 表示不过滤）" tip={
-                    <InfoTooltip title="最低下载速度门槛 (Min Speed)" desc="剔除带宽测速低于该速率（KB/s）的弱节点。" principle="测速阶段如果节点的测得速率小于此数值，直接标记淘汰。" recommend="填 1024 (1MB/s) 即可过滤龟速节点；填 0 表示不过滤速率。" />
+                    <InfoTooltip title="最低下载速度门槛 (Min Speed)" text="测速低于这个值的节点直接淘汰。" hint="填 1024 就是要求至少 1MB/s；填 0 或不填则不看速度。" />
                   }>
                     <input
                       type="text"
@@ -367,12 +366,12 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     />
                   </Field>
                   <Field label="单节点测速流量上限（MB）" tip={
-                    <InfoTooltip title="单节点测速流量上限 (Download MB)" desc="限制每个节点测速时消耗的最大流量（单位 MB）。" principle="节点测速累计下载达到此大小即立刻截断测试，防止浪费带宽。" recommend="默认 20MB；小流量机场可调小至 10MB。" />
+                    <InfoTooltip title="单节点测速流量上限 (Download MB)" text="每个节点测速时最多下多少流量，够了就停，别白白耗带宽。" hint="默认 20MB；机场流量紧张可调到 10MB。" />
                   }>
                     <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.DownloadMB ?? draft.download_mb ?? ''} onChange={(e) => set({ download_mb: parseInt(e.target.value, 10) || 0 })} />
                   </Field>
                   <Field label="单组最大保留节点数（0 表示不限）" tip={
-                    <InfoTooltip title="单组最大保留节点数量 (Success Limit)" desc="限制此组订阅最终导出的节点数量上限。" principle="测活和排序完成后，截取前 N 个最优质节点导出存盘。" recommend="留空或 0 表示不限；节点过多时建议填 50~100 避免客户端卡顿。" />
+                    <InfoTooltip title="单组最大保留节点数量 (Success Limit)" text="这组最终最多导出多少个节点，超出的按质量从低到高砍掉。" hint="留空或 0 不限制；节点太多客户端会卡，填 50 到 100 比较合适。" />
                   }>
                     <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.SuccessLimit ?? draft.success_limit ?? ''} onChange={(e) => set({ success_limit: parseInt(e.target.value, 10) || 0 })} />
                   </Field>
@@ -388,23 +387,23 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
             <Section id="naming" title="命名与打标" count={namingCount}>
               <SwitchField
                 label="统一命名"
-                tip={<InfoTooltip title="统一命名 (Unify Name)" desc="开启后本组所有节点使用同一个基础名，由系统自动追加 -1 / -2 序号。" principle="丢弃国家角标等修饰，只保留基础名（优先取节点名前缀，其次取组名标识），重名由改名阶段自动编号。" recommend="想要 mtf-1、mtf-2 这种整齐名字时开启；需要一眼看出节点地区时保持关闭。" />}
+                tip={<InfoTooltip title="统一命名 (Unify Name)" text="整组节点只用同一个基础名，系统自动补 -1、-2 编号。" hint="要 mtf-1、mtf-2 这种整齐名字时开；想一眼看出地区就关掉。" />}
                 checked={unifyName}
                 onChange={(c) => set({ unify_name: c })}
               />
               <SwitchField
                 label="增强位置角标"
-                tip={<InfoTooltip title="增强位置角标 (Enhanced Tag)" desc="把节点重命名为 国旗+国家+序号（如 香港HK_01），并可补充 Cloudflare 状态角标。" principle="依据节点 IP 归属地生成国旗与国家码，按 CF 边缘机房关系生成上标。" recommend="想要国旗+国家格式的名字时开启；只填前缀或只想用统一命名时可关闭。" />}
+                tip={<InfoTooltip title="增强位置角标 (Enhanced Tag)" text="把节点改名为国旗加国家加编号，比如 香港HK_01，Cloudflare 节点还会加上机房上标。" hint="想要国旗加国家这种格式时开启。" />}
                 checked={enhancedTag}
                 onChange={(c) => set({ enhanced_tag: c })}
               />
               <Field label="节点名前缀" tip={
-                <InfoTooltip title="节点名前缀 (Node Prefix)" desc="给本组所有节点加一段统一前缀。单独开启时只在原始名前加前缀；与增强角标或统一命名搭配时前缀在前。" principle="改名阶段先生成标准名称，再在名称最前方拼接该前缀字符串。" recommend="如填写“专线|”或“免费|”；留空表示不加前缀。" />
+                <InfoTooltip title="节点名前缀 (Node Prefix)" text="给这组所有节点名最前面加一段字，比如「专线|」。" hint="留空就不加前缀。" />
               }>
                 <input type="text" value={draft.NodePrefix ?? draft.node_prefix ?? ''} onChange={(e) => set({ node_prefix: e.target.value })} />
               </Field>
               <Field label="节点名后缀" tip={
-                <InfoTooltip title="节点名后缀 (Suffix)" desc="追加在节点名末尾的标签（如 香港HK_1|免费A）。与来源归属无关，只影响展示名。" principle="在节点名初步生成后，以 | 为分隔拼在末尾；统一命名开启时跳过后缀以保证名字整齐。" recommend="填写简短标识如“免费A”“专线”；留空表示不加后缀。" />
+                <InfoTooltip title="节点名后缀 (Suffix)" text="在节点名末尾加一段标签，用竖线隔开，比如「免费A」。" hint="留空就不加后缀；开启统一命名时后缀会被忽略。" />
               }>
                 <input type="text" value={draft.Suffix ?? draft.suffix ?? ''} onChange={(e) => set({ suffix: e.target.value })} />
               </Field>
@@ -412,7 +411,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
 
             <Section id="rules" title="分流模板">
               <Field full label="分流规则模板（客户端导入订阅时生效）" tip={
-                <InfoTooltip title="分流规则集模板 (Rule Preset)" desc="决定客户端导入此组订阅时，所包含的分流策略组与规则矩阵。" principle="在生成 mihomo.yaml 时将该组节点自动注入所选模板的策略组中。" recommend="日常推荐使用【最详分流矩阵】（126个策略组全分流）。" />
+                <InfoTooltip title="分流规则集模板 (Rule Preset)" text="决定客户端导入这组订阅后，带哪些策略组和分流规则。" hint="日常用最详分流矩阵，规则最全。" />
               }>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                   {RULE_PRESETS.map((r) => {
@@ -460,17 +459,17 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                 />
               </Field>
               <Field label="检测代理（选填）" tip={
-                <InfoTooltip title="检测代理 (Check Proxy)" desc="测活与测速流量使用的代理，只影响检测环节。" principle="仅该组的连通测活、带宽测速流量经此代理打向目标节点。" recommend="需要在特定网络出口测活时填写，如 http://127.0.0.1:10808。" />
+                <InfoTooltip title="检测代理 (Check Proxy)" text="测活和测速走哪个代理出去，只管检查，不影响生成的订阅。" hint="要在指定出口测活时填，比如 http://127.0.0.1:10808。" />
               }>
                 <input type="text" value={draft.Proxy ?? draft.proxy ?? ''} onChange={(e) => set({ proxy: e.target.value.trim() })} />
               </Field>
               <Field label="拉取代理（选填）" tip={
-                <InfoTooltip title="拉取代理 (Fetch Proxy)" desc="从订阅源下载节点列表时使用的代理，只影响订阅拉取。" principle="拉取只走这一个代理，不再混入直连与镜像重写策略，确保配置即生效。" recommend="容器内访问宿主机代理请填 http://host.docker.internal:10801，勿用 127.0.0.1（那是容器自己）。" />
+                <InfoTooltip title="拉取代理 (Fetch Proxy)" text="下载订阅源时走哪个代理，只管拉取。" hint="容器里访问宿主机的代理要填 http://host.docker.internal:10801，写 127.0.0.1 指的是容器自己。" />
               }>
                 <input type="text" value={draft.FetchProxy ?? draft.fetch_proxy ?? ''} onChange={(e) => set({ fetch_proxy: e.target.value.trim() })} />
               </Field>
               <Field full label="已过滤协议" tip={
-                <InfoTooltip title="协议过滤配置 (Protocol Filter)" desc="剔除指定代理协议类型的节点。" principle="订阅流式拉取时若节点协议匹配过滤列表，直接阻断丢弃。" recommend="默认已勾选排除 HTTP 明文废节点；按需可排除特定协议。" />
+                <InfoTooltip title="协议过滤配置 (Protocol Filter)" text="选中的协议类型不参与检测，但仍会保存进 all-raw.yaml。" hint="默认排除 http 明文节点；清空则所有协议都检测。" />
               }>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                   {['http', 'socks5', 'vless', 'ss', 'anytls', 'trojan', 'ssr', 'hysteria2', 'tuic'].map((proto) => {
