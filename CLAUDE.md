@@ -148,6 +148,27 @@
 - 「下次检测时间」统一走 `App.nextRunTime(now)` 按当前时刻重算，不用 `cron.Entry.Next`
   （那个值在检测跑超一个周期时已经过去，会把「过去」报成「下次」）。
 
+### 内置 Sub-Store（2026-11-21 定位与修复）
+- **是什么**：订阅格式转换器，能力是「把同一批节点转成别的客户端格式」——
+  `?target=sing-box / Surge / V2Ray / URI / ShadowRocket / QX`（见 `docs-site/docs/Subscriptions.md`）。
+  本项目自身只产出 `mihomo.yaml`（Clash 带分流规则），所以只有 Clash 客户端时**不需要它**；
+  要在 sing-box/Surge/手机 Shadowrocket 上订阅同一批节点才用得上。
+- **是内置的**：`assets/assets.go` 用 `go:embed` 打包 `sub-store.min.js`，
+  由 `substore/loon_engine.go` 的 JS 引擎执行，HTTP 服务是主程序自己起的
+  （`substore/loon_server.go` 的 `http.Server`）。不需要 Node 或额外容器。
+- **为什么占独立端口**：`substore/sub_run.go` 有硬检查——端口与 `listen-port` 相同时
+  直接禁用。默认 `:8299`，绑 `127.0.0.1` 只对本机开放，外部经主服务 `/sub-store/` 反代访问。
+- **`/sub-store/` 是反代不是功能页**：`app/gateway.go` 的 `RegisterSubStoreProxy`
+  把 `/sub-store/*` 转发到 `127.0.0.1:<sub-store-port>`。
+- **反代目标必须请求时现算**（本次修复的缺陷）：原先在 `initHTTPServer` 里拼好
+  `http://127.0.0.1:+port` 就固化进 `ReverseProxy`。若启动时配置还没写 `sub-store-port`，
+  拼出的地址是 `http://127.0.0.1:` → 实际拨到 80 端口 → 502（日志
+  `http: proxy error: dial tcp 127.0.0.1:80: connect: connection refused`），
+  且配置热重载改了端口也不会生效。现在 handler 内每次请求重新解析端口，
+  未启用时返回 503 并给出明确提示。回归见 `app/gateway_test.go` 的两个 Sub-Store 用例。
+- **配置默认值**：`OriginDefaultConfig.SubStorePort = ":8299"`（默认启用）；
+  现网 `config.yaml` 也写了 `sub-store-port: ":8299"`。留空即禁用。
+
 ### 命名格式
 - 当前 `🇺🇸US_1|30KB/s|免费A`（no enhanced-tag，config 缺 `enhanced-tag: true`）
 - 若要恢复 CF 角标（HK² 等）：config.yaml 加 `enhanced-tag: true` 即可
