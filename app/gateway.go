@@ -129,9 +129,11 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 				}
 
 				content := string(data)
-				// 动态替换 Provider 直链的基准网络地址与鉴权 Token
-				content = strings.ReplaceAll(content, "http://127.0.0.1:8199", baseURL)
-				content = strings.ReplaceAll(content, "https://127.0.0.1:8199", baseURL)
+				// 动态替换 Provider 直链的基准网络地址与鉴权 Token。
+				// 本机兜底端口必须按实际 listen-port 拼，硬编码 8199 在改端口后会整体失配。
+				localBase := "http://127.0.0.1:" + config.ListenPortNumber(config.GlobalConfig.ListenPort)
+				content = strings.ReplaceAll(content, localBase, baseURL)
+				content = strings.ReplaceAll(content, strings.Replace(localBase, "http://", "https://", 1), baseURL)
 				if token != "" && token != defaultAPIKeyLiteral {
 					content = strings.ReplaceAll(content, "token="+defaultAPIKeyLiteral, "token="+token)
 				}
@@ -160,7 +162,7 @@ func GetCanonicalBaseURL(c *gin.Context) string {
 		host = c.Request.Host
 	}
 	if host == "" {
-		host = "127.0.0.1:8199"
+		host = "127.0.0.1:" + config.ListenPortNumber(config.GlobalConfig.ListenPort)
 	}
 	return proto + "://" + host
 }

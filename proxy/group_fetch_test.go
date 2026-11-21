@@ -39,10 +39,11 @@ func TestExpandGroupRelativeURL(t *testing.T) {
 			want:  "https://example.com/group/b/all.yaml",
 		},
 		{
-			name: "相对路径但 public-url 为空",
-			raw:  "/group/a/all.yaml",
+			name:   "相对路径且 public-url 为空时回退本机端口",
+			raw:    "/group/a/all.yaml",
 			public: "",
-			wantErr: true,
+			apiKey: "k",
+			want:   "http://127.0.0.1:8199/group/a/all.yaml?token=k",
 		},
 		{
 			name: "绝对地址保留原样",
@@ -88,6 +89,44 @@ func TestExpandGroupRelativeURL(t *testing.T) {
 				t.Fatalf("expandGroupRelativeURL(%q) = %q, want %q", tc.raw, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestExpandGroupRelativeURLFallsBackToListenPort(t *testing.T) {
+	// public-url 为空时回退本机地址，端口必须跟随 listen-port，
+	// 否则改端口后组间引用会指向错误端口。
+	for _, tc := range []struct {
+		port string
+		want string
+	}{
+		{":9000", "http://127.0.0.1:9000/group/a/all.yaml"},
+		{"0.0.0.0:9100", "http://127.0.0.1:9100/group/a/all.yaml"},
+		{"8080", "http://127.0.0.1:8080/group/a/all.yaml"},
+		{"", "http://127.0.0.1:8199/group/a/all.yaml"},
+	} {
+		withGlobalOpts(t, config.Config{ListenPort: tc.port})
+		got, err := expandGroupRelativeURL("/group/a/all.yaml")
+		if err != nil {
+			t.Fatalf("listen-port=%q 时回退不应报错: %v", tc.port, err)
+		}
+		if got != tc.want {
+			t.Errorf("listen-port=%q: got %q, want %q", tc.port, got, tc.want)
+		}
+	}
+}
+
+func TestExpandGroupRelativeURLRejectsExplicitLocalPublicURL(t *testing.T) {
+	// 显式把 public-url 配成本机地址仍视为误配，必须拒绝；
+	// 只有「未配置」这一种情况才走本机兜底。
+	for _, public := range []string{
+		"http://127.0.0.1:8199",
+		"http://localhost",
+		"https://0.0.0.0",
+	} {
+		withGlobalOpts(t, config.Config{PublicURL: public})
+		if _, err := expandGroupRelativeURL("/group/a/all.yaml"); err == nil {
+			t.Errorf("public-url=%q 应被拒绝", public)
+		}
 	}
 }
 

@@ -156,13 +156,14 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 	return deduped, rawCount, nil
 }
 
-// expandGroupRelativeURL 把组内相对路径展开为公网绝对地址。
+// expandGroupRelativeURL 把组内相对路径展开为可拉取的绝对地址。
 //
 // 支持两种写法：
 //   - 绝对地址（http:// 或 https:// 开头）：原样返回，但拒绝指向本机环回的地址
-//   - 相对路径（/ 开头）：拼接 public-url + 路径 + token 查询参数
+//   - 相对路径（/ 开头）：拼接 public-url（未配置则以本机 listen-port 兜底）+ 路径 + token
 //
-// public-url 未配置时直接报错——相对路径必须依赖公网入口。
+// public-url 未配置时回退 http://127.0.0.1:<listen-port>：
+// 这是服务端拉取自己产物的场景，回环是预期行为，不构成外部回环风险。
 func expandGroupRelativeURL(raw string) (string, error) {
 	u := strings.TrimSpace(raw)
 	if u == "" {
@@ -183,11 +184,13 @@ func expandGroupRelativeURL(raw string) (string, error) {
 	}
 
 	base := strings.TrimRight(strings.TrimSpace(config.GlobalConfig.PublicURL), "/")
-	if base == "" {
-		return "", fmt.Errorf("配置 public-url 为空，无法展开相对路径: %s", u)
-	}
-	if utils.IsLocalURL(base) {
+	// 显式配置了 public-url 却指向本机，仍视为误配并拒绝，
+	// 避免把「想配公网域名却填了 127.0.0.1」的配置静默跑通。
+	if base != "" && utils.IsLocalURL(base) {
 		return "", fmt.Errorf("public-url 指向本机地址，无法用于组间引用: %s", base)
+	}
+	if base == "" {
+		base = config.LocalBaseURL()
 	}
 
 	// 拼接 token（订阅鉴权），与网关 UnifiedAuthMiddleware 的 ?token= 通道对齐。

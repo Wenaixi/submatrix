@@ -51,7 +51,8 @@ func mergeMihomoTemplate(templateData []byte, proxies []map[string]any) ([]byte,
 func fetchMihomoTemplate() ([]byte, error) {
 	source := strings.TrimSpace(config.GlobalConfig.MihomoOverwriteURL)
 	if source == "" {
-		source = "http://127.0.0.1:8199/Mihomo-Rules-CDN.yaml"
+		// 默认模板同样按实际 listen-port 拼，硬编码 8199 在改端口后会失配。
+		source = config.LocalBaseURL() + "/Mihomo-Rules-CDN.yaml"
 	}
 
 	// 【安全修复 2026-11-10】本地文件读取限制在 output/ 目录内，并拒绝绝对路径与 ..
@@ -331,8 +332,7 @@ func groupProviderURL(grp config.ResolvedGroupConfig) string {
 	base := strings.TrimRight(strings.TrimSpace(config.GlobalConfig.PublicURL), "/")
 	if base == "" {
 		// 未配置 public-url 时退回本机（仅用于本地导入场景）
-		port := strings.TrimPrefix(config.GlobalConfig.ListenPort, ":")
-		base = "http://127.0.0.1:" + port
+		base = config.LocalBaseURL()
 	}
 	url := base + "/group/" + grp.Name + "/all.yaml"
 	apiKey := strings.TrimSpace(config.GlobalConfig.APIKey)
