@@ -761,3 +761,71 @@ curl -s http://127.0.0.1:8199/static/dist/app.js | grep -c "<新功能的某个�
 - 既有红灯（与命名改动无关，HEAD 上就已失败）：`app` 的 `TestShareAllowedFiles`
   期望 `mihomo.yaml`/`history.yaml` 在 `shareAllowedFiles` 白名单，
   而实现只有 `all.yaml`/`all-raw.yaml`。属遗留不一致，勿误判为本次回归。
+
+## 12. 分组界面表格化重构 + 后端保存缺陷修复（2026-11-21 完成）
+
+### 起因与范式来源
+参照 New-API（`calciumion/new-api` rc.48）渠道列表的 UI 范式：
+**列表行只放单值可即时落库的轻量控件，复杂配置点「详细编辑」进详情面板**。
+原 `frontend/src/views/GroupsView.tsx` 是 972 行单文件，卡片网格把所有字段平铺在卡面，
+改一个开关要在满屏输入框里找，且组名输入框暴露在卡面（误改会让 `output/groups/<name>/`
+与订阅端点 `/group/<name>/all.yaml` 同时失效）。
+
+### 现在的结构（`frontend/src/views/groups/`）
+| 文件 | 职责 |
+|---|---|
+| `index.ts` | 只导出 `GroupsView`；`App.tsx` 导入路径为 `'./views/groups'` |
+| `GroupsView.tsx` | 容器：顶栏、批量启停、增删、保存、未保存标记、编排表格与抽屉 |
+| `GroupsTable.tsx` | 八列表格 + 行内启用 Switch 与优先级 NumericSpinner + 拖拽重排 |
+| `GroupDetailDrawer.tsx` | 右侧抽屉（`min(560px,100vw)`），六分区 |
+| `GroupNodesPanel.tsx` | 节点明细面板（自旧文件原样搬移，仅改导入路径） |
+| `NumericSpinner.tsx` | 受控数字微调器，无副作用 |
+| `model.ts` | 双键归一写入、摘要推导、组名校验、模板生成 |
+
+表格八列：组名(只读) / 备注(只读) / 启用 / 优先级 / 测活总控 / 摘要徽章 / 源数 / 操作(详情·节点·删除)。
+抽屉六分区：基本 / 探测与质检 / 命名与打标 / 分流模板 / 订阅源与代理 / 危险区。
+
+### 关键约定（改代码前必读）
+- **双键写入唯一出口**：所有字段更新只经 `patchGroup(list, idx, patch)`。
+  后端 `config.GroupConfig` 的 JSON tag 是下划线风格，Pascal 键会被 `ShouldBindJSON` 丢弃；
+  `patchGroup` 内部按映射表把 snake/Pascal/camel 三键一次性写齐，未登记字段直接抛错。
+  映射表覆盖 `GroupItem` 全部 61 个字段，已实测。
+- **优先级与拖拽的统一出口**：两者都**不即时落库**，只标记未保存，统一随「保存配置」提交。
+  同一次未保存会话内先改数字后又拖拽，以拖拽为重（拖拽会把全部 priority 重编号为连续整数）。
+  不新增单字段优先级接口的理由：优先级决定 `app.go` 各组检测执行顺序，属结构性改动，
+  应有一次显式确认；且可避免与既有 toggle 形成双写竞争。
+- **例外**：行内「启用」开关走 `POST /api/groups/toggle` 单字段即时落库，失败回滚本地状态
+  （沿用旧实现范式）。
+- **保存前前端预校验三项**：组名匹配 `^[A-Za-z0-9_-]+$`、组名不重名、每组 `urls` 至少一条。
+  任一不满足本地拦截并 toast，不发请求，避免必然的 400。
+- **三态继承不可压平**：`min_speed` 留空发 `null`（继承全局）、填 `0`（不过滤）；
+  `timeout` 填 0（继承全局）。用 `??` 不 `||`，否则 0 会被误判成空。
+- **`check_alive` 关闭时折叠质检项**：免检模式下测速/流媒体/ISP/最低速度等开关不生效，
+  抽屉内整块折叠为一行说明，但「连通测活总控」开关本身保留（否则关不掉）。
+- **组名实时校验**：抽屉内 `name` 变化即算 `validateGroupName`，不合法则显示错误并禁用「保存本组」。
+
+### 后端修复（`app/server.go`）
+两个 handler 原有「静默假成功」缺陷，本次修掉：
+- `saveGroupsHandler`：`yaml.Unmarshal` / `yaml.Marshal` 失败时原本静默跳过写盘并返回 200，
+  用户会看到「已保存」而配置未变。现改为各自显式返回 500 带错误文本。
+- `toggleGroupHandler`：读、解析、序列化、写盘四步原本全部吞错误（`_ = os.WriteFile`），
+  恒返回 200。现改为四步各自显式 500。
+- **失败分支的 `_ = app.loadConfig()` 是必要的回滚**，不是静默丢错：
+  `LoadConfig` 会整份替换 `*config.GlobalConfig`（`app/config.go:50`），
+  `toggleGroupHandler` 在落盘前已改写内存 `Enabled`，失败时必须重读磁盘对齐，
+  否则 GET `/api/groups` 会读到「已翻转但未落盘」的脏值。每处失败分支旁配一条 `slog.Error`。
+- 回归测试 `app/groups_handler_test.go`：用「内容非法 YAML」构造解析失败
+  （而非 chmod 只读文件，规避 Windows 无法阻止写入的平台差异），断言 500 且 body 含 `error`。
+
+### 验收基准（新增改动需回归）
+- `cd frontend && npm run build` 零 TS 错误；产物 `webui/static/dist/app.js` + `app.css` 必须重建并提交
+  （`webui/embed.go` 用 `//go:embed static/*`，不重建则容器跑旧产物——见第 7 节）。
+- `go build ./...` 通过；`go test ./app/ ./config/` 仅 `TestShareAllowedFiles` 既有红灯可忽略。
+- 浏览器实测项：八列顺序、摘要徽章推导、空源组红字提示、优先级改值→未保存→保存→刷新生效、
+  预校验拦截、抽屉六分区、组名实时校验禁用保存、免检折叠、窄屏 400px 抽屉全屏、深浅主题对比度。
+
+### 已知遗留（延迟项，非本次引入）
+- `os.WriteFile` 分支无自动化测试覆盖（Windows 无法稳定构造写盘失败，建议 Linux CI 补）。
+- 磁盘 YAML 本身已损坏时，失败分支的 `loadConfig` 回滚不生效（解析失败即 return，不替换内存）。
+- `--danger` 未在 `styles/index.css` 定义，靠 `#dc2626` 回退（与 `SharesView` 现状一致）。
+- `--accent` 全仓未定义，拖拽高亮改用 `--border-black`（浅色 `#09090b` / 深色 `#ffffff`）。
