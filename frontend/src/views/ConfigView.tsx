@@ -218,7 +218,9 @@ function writeYamlValue(content: string, key: string, raw: string, type: string)
     }
   }
   if (!found) {
-    lines.push(`${key}: ${value}`);
+    // 追加新键时要跟随文件既有行尾，避免 CRLF 文件里混入一行 LF。
+    const cr = lines.some(l => l.endsWith('\r')) ? '\r' : '';
+    lines.push(`${key}: ${value}${cr}`);
   }
   return lines.join('\n');
 }
@@ -235,8 +237,18 @@ export const ConfigView: React.FC = () => {
     setLoading(true);
     try {
       const res = await getConfig();
-      setYamlContent(res.content || '');
-      setDirty(false);
+      const content = res.content || '';
+      // 测速地址为空会让所有组的测速静默关闭，很多人并不知道。
+      // 载入时若该键为空，自动补 random（内置测速地址），并标记为待保存，
+      // 让用户看得见这次改动，保存与否仍由用户决定。
+      const speedEmpty = readYamlValue(content, 'speed-test-url').trim() === '';
+      if (speedEmpty) {
+        setYamlContent(writeYamlValue(content, 'speed-test-url', 'random', 'text'));
+        setDirty(true);
+      } else {
+        setYamlContent(content);
+        setDirty(false);
+      }
       // 重新载入时让「检测调度」回到按 YAML 反推，清掉用户手选的模式覆盖
       setPinnedMode(null);
     } catch (e: any) {
@@ -293,27 +305,24 @@ export const ConfigView: React.FC = () => {
   // YAML 里无法区分。用户手动选过模式后，用本地状态压住反推结果，避免选完立刻被弹回去。
   // 重载配置时清空，让反推结果重新接管。
   const [pinnedMode, setPinnedMode] = useState<ScheduleMode | null>(null);
-  const schedule = useMemo(
-    () => (pinnedMode ? { ...parsedSchedule, mode: pinnedMode } : parsedSchedule),
-    [parsedSchedule, pinnedMode],
-  );
+  const schedule = useMemo(() => {
+    if (!pinnedMode) return parsedSchedule;
+    // 切到自定义模式时，把当前 cron 原文带入 expr，避免空串被判成格式错误。
+    if (pinnedMode === 'custom' && !parsedSchedule.expr) {
+      return { ...parsedSchedule, mode: pinnedMode, expr: readYamlValue(yamlContent, 'cron-expression') };
+    }
+    return { ...parsedSchedule, mode: pinnedMode };
+  }, [parsedSchedule, pinnedMode, yamlContent]);
 
   // applySchedule 把控件状态写回两个字段：
   //   - 时刻类：写 cron，并清空 check-interval（cron 非空时它本就不生效）
   //   - 间隔类：清空 cron，写 check-interval
   const applySchedule = (next: ScheduleState) => {
     setYamlContent(prev => {
-      // 自定义模式的 expr 是唯一数据源；切入该模式时若还是空的，
-      // 沿用当前 cron 原文，避免「切过去看一眼」就把已配的表达式清掉。
-      let effective = next;
-      if (next.mode === 'custom' && !next.expr.trim()) {
-        const current = readYamlValue(prev, 'cron-expression');
-        effective = { ...next, expr: current };
-      }
-      const cron = toCron(effective).trim();
+      const cron = toCron(next).trim();
       let out = writeYamlValue(prev, 'cron-expression', cron, 'text');
       if (!cron) {
-        out = writeYamlValue(out, 'check-interval', String(effective.intervalMinutes), 'number');
+        out = writeYamlValue(out, 'check-interval', String(next.intervalMinutes), 'number');
       }
       return out;
     });
@@ -416,21 +425,43 @@ export const ConfigView: React.FC = () => {
                       {raw === 'true' ? '已开启' : '已关闭'}
                     </button>
                   ) : (
-                    <input
-                      id={fieldId(item.key)}
-                      type={item.type === 'number' ? 'number' : 'text'}
-                      aria-label={item.label ?? item.key}
-                      value={raw}
-                      onChange={(e) => updateQuick(item, e.target.value)}
-                      style={{
-                        padding: '7px 10px',
-                        fontSize: '13px',
-                        fontFamily: 'var(--font-mono)',
-                        border: '1px solid var(--border)',
-                        background: 'var(--surface-1)',
-                        color: 'var(--text-primary)'
-                      }}
-                    />
+                    <>
+                      <input
+                        id={fieldId(item.key)}
+                        type={item.type === 'number' ? 'number' : 'text'}
+                        aria-label={item.label ?? item.key}
+                        value={raw}
+                        onChange={(e) => updateQuick(item, e.target.value)}
+                        placeholder={item.key === 'speed-test-url' ? '留空表示关闭测速' : undefined}
+                        style={{
+                          padding: '7px 10px',
+                          fontSize: '13px',
+                          fontFamily: 'var(--font-mono)',
+                          border: '1px solid var(--border)',
+                          background: 'var(--surface-1)',
+                          color: 'var(--text-primary)'
+                        }}
+                      />
+                      {item.key === 'speed-test-url' && raw.trim() === '' && (
+                        // 留空会关闭整组测速，这里给一个直接用内置地址的入口。
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            onClick={() => updateQuick(item, 'random')}
+                            style={{
+                              padding: '3px 10px', fontSize: '11px', cursor: 'pointer',
+                              border: '1px solid var(--border)', background: 'var(--surface-1)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            使用内置测速地址
+                          </button>
+                          <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                            当前留空，所有组的测速都会关闭
+                          </span>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               );
@@ -477,9 +508,14 @@ export const ConfigView: React.FC = () => {
                         type="button"
                         aria-pressed={sel}
                         onClick={() => {
+                          // 切到自定义只是换一种编辑视图，不能立刻写 YAML：
+                          // 此刻 schedule.expr 还是空串，写进去会把已配好的 cron 清掉。
+                          if (mode === 'custom') {
+                            setPinnedMode('custom');
+                            return;
+                          }
                           setPinnedMode(mode);
-                          const next: ScheduleState = { ...schedule, mode };
-                          applySchedule(next);
+                          applySchedule({ ...schedule, mode });
                         }}
                         style={{
                           padding: '4px 10px', fontSize: '12px', cursor: 'pointer',
