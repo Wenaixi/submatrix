@@ -499,16 +499,21 @@ func maskSecret(s string) string {
 	return s[:2] + "***" + s[len(s)-2:]
 }
 
+// sensitiveConfigKeys 是需要脱敏（保存时需还原）的 YAML 键。
+// 读取与写回共用这一份清单，避免两处各自维护而漂移。
+var sensitiveConfigKeys = []string{
+	"api-key", "github-token", "github-gist-id", "webdav-password",
+	"share-password", "s3-secret-key", "s3-access-key", "apprise-api-server",
+	"callback-script", "mihomo-overwrite-url",
+}
+
+// redactedPlaceholder 是脱敏时写入的占位符。
+const redactedPlaceholder = "***REDACTED***"
+
 // redactConfigSecrets 对 YAML 配置文本中的敏感字段做占位替换（不破坏结构，仅掩码值）。
 func redactConfigSecrets(content string) string {
-	// 需要掩码的 YAML 键（行级匹配 key: value 或 key = value）
-	sensitiveKeys := []string{
-		"api-key", "github-token", "github-gist-id", "webdav-password",
-		"share-password", "s3-secret-key", "s3-access-key", "apprise-api-server",
-		"callback-script", "mihomo-overwrite-url",
-	}
 	out := content
-	for _, k := range sensitiveKeys {
+	for _, k := range sensitiveConfigKeys {
 		re := regexp.MustCompile(`(?m)^(\s*` + regexp.QuoteMeta(k) + `\s*:\s*)(.+)$`)
 		out = re.ReplaceAllStringFunc(out, func(line string) string {
 			m := re.FindStringSubmatch(line)
@@ -519,7 +524,39 @@ func redactConfigSecrets(content string) string {
 			if strings.Trim(strings.TrimSpace(m[2]), `"'`) == "" {
 				return line
 			}
-			return m[1] + "***REDACTED***"
+			return m[1] + redactedPlaceholder
+		})
+	}
+	return out
+}
+
+// restoreRedactedSecrets 把提交内容里的占位符换回磁盘上的真实值。
+//
+// getConfig 会把敏感值脱敏成占位符，前端保存时原样带回整份文本，
+// 若不还原，占位符会被当成真实密钥写进磁盘（api-key 变成 ***REDACTED***，
+// 且 YAML 解析直接失败）。这里逐键与磁盘现值对齐：内容未变的键沿用旧值，
+// 用户改了明文的键则采用用户输入。
+func restoreRedactedSecrets(submitted, onDisk string) string {
+	out := submitted
+	for _, k := range sensitiveConfigKeys {
+		// 取出磁盘上该键的真实值（行级，只看顶层与缩进键）
+		re := regexp.MustCompile(`(?m)^(\s*` + regexp.QuoteMeta(k) + `\s*:\s*)(.+)$`)
+		diskMatch := re.FindStringSubmatch(onDisk)
+		if len(diskMatch) != 3 {
+			continue
+		}
+		realVal := strings.TrimSpace(diskMatch[2])
+
+		// 只在提交内容里出现占位符的位置做替换
+		out = re.ReplaceAllStringFunc(out, func(line string) string {
+			m := re.FindStringSubmatch(line)
+			if len(m) != 3 {
+				return line
+			}
+			if strings.TrimSpace(m[2]) != redactedPlaceholder {
+				return line // 用户填了新明文，按用户的来
+			}
+			return m[1] + realVal
 		})
 	}
 	return out
@@ -536,9 +573,18 @@ func (app *App) updateConfig(c *gin.Context) {
 		return
 	}
 
+	// 0. 还原脱敏占位符：前端读到的是掩码文本，保存时会原样带回整份内容，
+	//    直接用掩码解析会因 ***REDACTED*** 不是合法标量而失败，也会把假密钥写进磁盘。
+	onDisk, readErr := os.ReadFile(app.configPath)
+	if readErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取现有配置失败: " + readErr.Error()})
+		return
+	}
+	content := restoreRedactedSecrets(req.Content, string(onDisk))
+
 	// 1. 解析并对比
 	var newConfig config.Config
-	if err := yaml.Unmarshal([]byte(req.Content), &newConfig); err != nil {
+	if err := yaml.Unmarshal([]byte(content), &newConfig); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "YAML格式或解析错误: " + err.Error()})
 		slog.Error("配置更新失败，YAML格式或解析错误", "error", err)
 		return
@@ -550,7 +596,7 @@ func (app *App) updateConfig(c *gin.Context) {
 	doLatest := !reflect.DeepEqual(newConfig.SingboxLatest, config.GlobalConfig.SingboxLatest)
 	doOld := !reflect.DeepEqual(newConfig.SingboxExtra, config.GlobalConfig.SingboxExtra)
 
-	if err := os.WriteFile(app.configPath, []byte(req.Content), 0o644); err != nil {
+	if err := os.WriteFile(app.configPath, []byte(content), 0o644); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置文件失败" + err.Error()})
 		return
 	}
