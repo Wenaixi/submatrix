@@ -304,17 +304,17 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   onBlur={() => setErr(validateGroupName(name, groups, selfIdx))}
                 />
               </Field>
-              <Field label="测活超时（毫秒，0 表示继承全局）" tip={
+              <Field label="测活超时（毫秒）" tip={
                 <InfoTooltip
                   title="测活超时 (Timeout)"
                   desc="单节点建立 TCP/TLS 握手的最大等待时间（毫秒）。"
                   principle="底层 Dialer 超过此时间未完成握手则判定为连接超时失败。"
-                  recommend="直连建议设为 3000~5000ms；配置了组前置代理时建议适当放宽至 5000ms。"
+                  recommend="留空或填 0 使用默认 8000ms；免费节点握手慢可调至 20000ms，配置了组前置代理时可适当放宽。"
                 />
               }>
                 <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.Timeout ?? draft.timeout ?? 0} onChange={(e) => set({ timeout: parseInt(e.target.value, 10) || 0 })} />
               </Field>
-              <Field label="备注（中文说明）" full>
+              <Field label="备注" full>
                 <input type="text" value={draft.Remark ?? draft.remark ?? ''} onChange={(e) => set({ remark: e.target.value })} />
               </Field>
             </Section>
@@ -448,6 +448,11 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                 <textarea
                   rows={5}
                   value={urlsText}
+                  // 关闭软换行：长 URL 折行会让「一条订阅」看起来占了两行，
+                  // 还会把光标位置与直觉错开。改为横向滚动，一条恒占一行。
+                  wrap="off"
+                  spellCheck={false}
+                  style={{ whiteSpace: 'pre', overflowX: 'auto' }}
                   onChange={(e) => {
                     const lines = e.target.value.split('\n').map((s) => s.trim()).filter(Boolean);
                     set({ urls: lines });
