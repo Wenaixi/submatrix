@@ -123,37 +123,18 @@ func (app *App) setTheme(c *gin.Context) {
 // 需先初始化配置加载
 //
 // err := app.InitConfigLoad()
-func (app *App) CheckPortConflict() (httpPortAvailable bool, subStorePortAvailable bool) {
+func (app *App) CheckPortConflict() (httpPortAvailable bool) {
 	if config.GlobalConfig.ListenPort == "" {
 		if err := app.loadConfig(); err != nil {
-			return false, false
+			return false
 		}
 	}
 
 	if config.GlobalConfig.ListenPort != "" {
 		listenAddr := normalizeListenAddr(config.GlobalConfig.ListenPort)
-		if checkPortFree(listenAddr) {
-			httpPortAvailable = true
-		} else {
-			httpPortAvailable = false
-		}
-	} else {
-		httpPortAvailable = true
+		return checkPortFree(listenAddr)
 	}
-
-	if config.GlobalConfig.SubStorePort != "" {
-		subStoreAddr := normalizeListenAddr(config.GlobalConfig.SubStorePort)
-		// 不再依赖外部 Node 环境，移除 Linux 386 架构限制，直接检查端口
-		if checkPortFree(subStoreAddr) {
-			subStorePortAvailable = true
-		} else {
-			subStorePortAvailable = false
-		}
-	} else {
-		subStorePortAvailable = true
-	}
-
-	return httpPortAvailable, subStorePortAvailable
+	return true
 }
 
 // SetPorts 更新端口配置。

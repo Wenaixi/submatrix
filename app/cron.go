@@ -5,11 +5,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/robfig/cron/v3"
 	"github.com/Wenaixi/submatrix/assets"
 	"github.com/Wenaixi/submatrix/config"
-	"github.com/Wenaixi/submatrix/substore"
-	"github.com/Wenaixi/submatrix/utils"
+	"github.com/robfig/cron/v3"
 )
 
 // 判断是否运行在 Docker 容器中
@@ -44,10 +42,8 @@ func (app *App) SetupUpdateTasks() {
 	// 2. 独立注册各项定时任务
 	app.UpdateSelfUpdateCron()
 	app.UpdateGeoDBCron()
-	app.UpdateSubStoreCron()
 }
 
-// runStartupUpdateCheck 启动时的版本检查和更新逻辑
 func (app *App) runStartupUpdateCheck() {
 	enableSelfUpdate := config.GlobalConfig.EnableSelfUpdate
 	updateOnStartup := config.GlobalConfig.UpdateOnStartup
@@ -168,69 +164,5 @@ func (app *App) UpdateGeoDBCron() {
 	app.idGeoDB = id
 	if entry := app.updateCron.Entry(id); entry.Valid() {
 		slog.Debug("设置 GeoLite2 数据库更新 任务", "next", app.formatNextRunTime(entry.Next, app.updateCron.Location()))
-	}
-}
-
-// UpdateSubStoreCron 独立配置 Sub-Store 更新任务
-func (app *App) UpdateSubStoreCron() {
-	if app.updateCron == nil {
-		return
-	}
-	if app.idSubStore != 0 {
-		app.updateCron.Remove(app.idSubStore)
-	}
-
-	subStoreSchedule := config.GlobalConfig.SubStoreUpdateCron
-	if subStoreSchedule == "" {
-		subStoreSchedule = "0 12 * * 5"
-	}
-
-	id, err := app.updateCron.AddFunc(subStoreSchedule, func() {
-		if !app.checking.Load() {
-			app.updateMu.Lock()
-			defer app.updateMu.Unlock()
-
-			slog.Debug("定时检查并更新 Sub-Store 前后端...")
-			// 接收更新结果对象
-			result, err := substore.UpdateSubStoreAssets()
-			if err != nil {
-				slog.Error("更新 Sub-Store 失败", "error", err)
-				return
-			}
-
-			// 如果有任何一端更新了
-			if result != nil && (result.UpdatedBackend || result.UpdatedFrontend) {
-				// 组装成功信息
-				args := []any{}
-
-				if result.UpdatedFrontend {
-					args = append(args,
-						"前端", result.NewFrontendVer,
-					)
-				}
-				if result.UpdatedBackend {
-					args = append(args,
-						"后端", result.NewBackendVer,
-					)
-				}
-
-				slog.Info("Sub-Store 更新成功", args...)
-
-				// 发送通知
-				utils.SendNotifySubStoreAssets(
-					result.UpdatedFrontend, result.NewFrontendVer,
-					result.UpdatedBackend, result.NewBackendVer,
-				)
-			}
-		}
-	})
-	if err != nil {
-		slog.Error("注册 Sub-Store 更新任务失败", "error", err)
-		return
-	}
-
-	app.idSubStore = id
-	if entry := app.updateCron.Entry(id); entry.Valid() {
-		slog.Debug("设置 Sub-Store 资源更新 任务", "next", app.formatNextRunTime(entry.Next, app.updateCron.Location()))
 	}
 }

@@ -20,6 +20,8 @@ config/*.yaml
 secrets.*
 *.secret
 credentials*
+# 运行时配置备份（含明文凭据，绝不入库）
+config/*.bak.*
 
 # ---------- ② 运行时产物（落盘数据与检测产物） ----------
 # output/ 是检测落盘目录（all.yaml/mihomo.yaml/history.yaml/sub-store.json），
