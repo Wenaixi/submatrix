@@ -978,3 +978,241 @@ curl -s http://127.0.0.1:8199/static/dist/app.js | grep -c "<新功能的某个�
 - 堆叠：窗口 <720px 时 `thead` 隐藏、行单元格变块级、`::before` 注入「备注：」等列名。
 - 重排：键盘下移后顺序由 `hneko,mtf,...` 变为 `mtf,hneko,...` 并出现未保存标记。
 - 触控目标：表格内按钮实测 24×24 以上（鼠标环境）。
+
+
+## 24. 内置 Sub-Store 升级与自动更新修复（2026-11-23）
+
+### 结论先行：不需要重写，submatrix 跑的就是官方原版
+
+`substore/update_substore_assets.go:225` 明确从官方 Releases 下载：
+
+```go
+updater.updateComponent("后端", "sub-store-org/Sub-Store", "sub-store.min.js", ...)
+updater.updateComponent("前端", "sub-store-org/Sub-Store-Front-End", "dist.zip", ...)
+```
+
+配合 `substore/loon_engine.go` 的 quickjs 执行 + Loon 环境模拟
+（`$httpClient` / `$persistentStore` / `$notification` / `$dns` / `$done` / `console`）。
+**没有改官方一行逻辑**，只是给它造了一个 Loon 运行时。
+
+任何「用 Go 重写官方 65,309 行」的方案都是死路：官方 2026-11-06 到 11-21 之间
+发了 18 个版本，重写永远追不上。详见归档说明
+`fuwuq/.claude/worktrees/feat+substore-go/substore-go/ARCHIVED.md`。
+
+### 升级兼容性实测（2026-11-23 完成）
+
+用本仓自己的 `NewLoonEngine()` 驱动两版 JS 跑真实 HTTP 请求：
+
+| 版本 | 结果 | 耗时 | Loon API 使用次数 |
+|---|---|---|---|
+| 旧版 2.44.5 | status 200，合法信封 | 112ms | 基准 |
+| 新版 2.44.24 | status 200，合法信封 | 121ms | 逐项一致（仅 require 58→60）|
+
+**升级不需要改任何代码。**
+
+### 停更 16 天的真实根因（三重）
+
+1. **cron 周期太长**：默认 `"0 12 * * 5"` 每周五 12:00 才跑一次
+2. **撞上检测锁即跳过**：回调里 `if !app.checking.Load()`，检测进行中直接跳过
+3. **启动时不检查 Sub-Store 资产**：`runStartupUpdateCheck` 只检查主程序更新
+
+三者叠加的结果：容器反复重启十几次，Sub-Store 一次都没更新过。
+另外 2026-11-22 实测那一次失败的直接原因是 **容器内直连 GitHub 超时**
+（`dial tcp 57.155.223.240:443: i/o timeout`），但次日重试即成功——属网络抖动，非持续阻断。
+
+### 本次修复（`app/cron.go`）
+
+- 新增 `checkSubStoreAssetsOnStartup()`：启动时检查一次资产，让「重启容器」本身成为更新契机
+- `SetupUpdateTasks` 里以 `go app.checkSubStoreAssetsOnStartup()` 异步调用，不阻塞启动
+- cron 默认周期 `"0 12 * * 5"` → `"0 12 * * *"`（每周 → 每天）
+- 回归测试 `app/substore_startup_test.go`：
+  断言限定在 `SetupUpdateTasks` **函数体内**（早先整文件搜索会被第 195 行 cron 回调
+  里的 `UpdateSubStoreAssets()` 命中而假通过）
+
+### 升级结果（2026-11-23 实测）
+
+| 项 | 升级前 | 升级后 |
+|---|---|---|
+| 后端 | 2.44.5（11-06） | **2.44.24**（11-23，最新） |
+| 后端 JS | 1,381,149 字节 | 1,409,243 字节 |
+| 前端 | 2.34.3 | 2.34.3（已是最新，无需更新）|
+| 热重载 | — | 成功，无需重启容器 |
+
+验证方式：`/api/status` 的 `subStoreUpdateMsg` 返回 `"Sub-Store 更新成功: 后端 2.44.24"`；
+`/api/utils/env` 返回 `status: success` 且 `guide` 含新版特征 `xream`。
+
+### 18 个版本的实质收益
+
+| 版本 | 内容 | 对本仓相关度 |
+|---|---|---|
+| 2.44.18 | **Loon 支持 Snell v4/v5、VLESS、VMess(AEAD)、Trojan XHTTP** | 高——引擎就是 Loon 环境 |
+| 2.44.10 | **Loon 支持 Tailscale** | 高 |
+| 2.44.17 | QX 支持 Hysteria 2 | 中 |
+| 2.44.20/19 | Surge 支持 ech-config / client-fingerprint | 中 |
+| 2.44.21/22 | YAML 解析与正则排序效率优化 | 中 |
+| 2.44.23 | Surfboard 支持 VLESS | 中 |
+
+### 清理掉的错误认知（避免后人重复踩）
+
+- **接口 200 不等于更新成功**：`POST /api/substore/update` 是异步设计，
+  立即返回 `"启动 Sub-Store 资源更新任务"`（表示任务已排队），真实结果要看
+  `/api/status` 的 `subStoreUpdateMsg`。首次见到 200 + 后续失败时，
+  不要判定为「静默假成功」缺陷——错误处理本身是正确的。
+- **容器内没有 curl**：验证外部连通性要用 `wget`，或用容器内的 Go；
+  `sh -c 'echo > /dev/tcp/...'` 会给出假阴性（记于第 10 节同类坑）。
+- **`system-proxy` 未配置时**更新器只走直连，四条降级策略全部超时后报错。
+  容器内 `host.docker.internal:10801` 可达（`nc -z` 实测 PORT_OPEN），
+  但 `--add-host` 写死的宿主 IP 会随网络切换失效，重建容器前需重新确认
+  （当前实测为 `192.168.1.141`，历史记录里的 `192.168.2.13` 已失效）。
+
+### 既有红灯（勿误判为本次回归）
+
+`app` 的 `TestShareAllowedFiles` 期望 `mihomo.yaml` / `history.yaml` 在白名单，
+而 `share_handler.go:22` 出于**安全考虑**已经只剩 `all.yaml` / `all-raw.yaml`：
+
+```
+【安全修复 2026-11-10】mihomo.yaml 内嵌真实 API key（groupProviderURL 写入 token=），
+history.yaml 保留上游订阅原始 URL（sub_url 含 token），
+仅凭分享码即可拉取 = 分享码即管理员钥匙（CRITICAL）。
+```
+
+**这是测试过时，不是实现有错。修测试会让安全倒退**——正确做法是更新测试断言，
+而不是把文件加回白名单。
+
+---
+
+## 25. Sub-Store 面板隐藏开关（2026-11-23）
+
+### 25.1 为什么需要
+
+本程序只借用 Sub-Store 的订阅转换能力，不需要在网页上暴露它的管理界面。
+但面板原先有两个出口，都要分别处理，只关一个仍能访问：
+
+| 出口 | 位置 | 说明 |
+|:---|:---|:---|
+| A. 主程序根路径 | `app/gateway.go` `registerPanelNoRoute` | gin `NoRoute` 兜底，面板挂在根路径 |
+| B. 引擎自带静态服务 | `substore/loon_server.go` `handleFrontend` | 直接访问 8299 端口也能看到面板 |
+
+### 25.2 实现
+
+配置项 `sub-store-panel-hidden`（`config/config.go`，默认 `false` 保持既有行为）：
+
+- `false`：面板可见，与改动前完全一致
+- `true`：两个出口同时返回 404
+
+门禁都放在「读取前端目录之前」，否则目录存在与否会泄漏面板是否存在这一信息。
+
+**功能链路完全不受影响**：`/sub-store/` 的 API 反代（`RegisterSubStoreProxy`）、
+保存配置触发的 `SyncSubStorePartial`、`StartSubStoreCronJobs` 定时任务、
+官方 JS 的自动更新，全部照常工作。隐藏的只是页面。
+
+### 25.3 验证
+
+| 测试 | 覆盖 |
+|:---|:---|
+| `app/substore_panel_test.go` | 出口 A：隐藏时 404 / 可见时返回 index.html |
+| `substore/loon_frontend_test.go` | 出口 B：隐藏时 404 / 可见时 200 |
+
+两个测试都刻意构造**真实存在的** `index.html`：
+若用不存在的目录，「目录不存在」本身就会 404，开关有没有生效都能通过，测试会假绿。
+
+### 25.4 与「不要重写」的关系
+
+这次只加了开关，没有碰官方 JS、没有碰引擎模拟层、没有改 API 契约。
+符合第 24 节结论：用官方原版 + 自动更新，不重写。
+
+---
+
+## 26. Sub-Store 整体移除与本地格式转换内核（2026-11-25）
+
+### 26.1 为什么移除
+
+Sub-Store 在本项目里承担的唯一职责是**把节点转成各客户端格式**。
+但它带来三份成本：内嵌 1.38 MB 官方 JS、3.82 MB 前端资源、一套 quickjs + Loon 模拟层（3,937 行 Go），
+还要跟进官方每几天一版的发布节奏。
+
+决定：删除整套 Sub-Store，改由本地 `converter` 包做格式转换。
+**这不是重写官方 Sub-Store**（那条路 2026-11-23 已证伪并归档），
+只移植它里面纯函数式的格式转换内核 —— 无 API、无存储、无脚本调度。
+
+### 26.2 移植了哪些
+
+从归档的 `substore-go` 移入 `converter/`，五个子包共 53 个文件：
+
+| 子包 | 职责 | 行数 |
+|:---|:---|---:|
+| `model` | 规范化节点（map 底存，未知字段透传） | 115 |
+| `parser` | 输入识别与解析：URI / ClashYAML / ClashJSON / PairList / Base64 | 1,163 |
+| `producer` | 14 个输出 target 别名 | 903 |
+| `processor` | 算子管线：正则筛选排序、重命名、DNS 解析、节点裂变 | 1,032 |
+| `script` | goja 脚本引擎，官方脚本算子契约 | 1,654 |
+
+外部依赖只有两个：`github.com/dop251/goja`（纯 Go JS 引擎，无 CGO）与 `goccy/go-yaml`。
+
+### 26.3 移植时踩过的坑（重要）
+
+**YAML 库不兼容导致整数静默变 0。**
+本项目用 `goccy/go-yaml`，归档项目用 `gopkg.in/yaml.v3`。两者对 YAML 整数的解码类型不同：
+前者产出 `uint64`，后者产出 `int`。`model.Proxy.int()` 原先只认 `int`/`int64`/`float64`，
+换库后节点 `port` 静默变成 0，**不报任何错误**，下游会生成非法配置。
+
+修复：`int()` 补全 int8/16/32/64、uint/8/16/32/64、float32/64 全部分支。
+教训：跨库移植后必须跑真实数据测试，单元测试的手写样本容易漏掉这类类型差异。
+
+`Marshal`/`Unmarshal` 的 API 两边兼容，只改 import 路径即可，无需改调用。
+
+### 26.4 产物：每组多格式
+
+`SaveGroup` 落盘原有 YAML 后，追加 `writeGroupMultiFormat`（`save/multiformat.go`），
+在同一个组目录下额外产出：
+
+| 文件 | 平台 |
+|:---|:---|
+| `surge.conf` | Surge |
+| `loon.conf` | Loon |
+| `qx.conf` | Quantumult X |
+| `singbox.json` | sing-box |
+| `stash.yaml` | Stash |
+| `egern.yaml` | Egern |
+
+实测 340 个真实节点 / 10 种协议全部转出，各格式 35 KB ~ 78 KB。
+
+**egern.yaml 与 surge.conf 字节数相同不是 bug**：官方设计里 Egern 与 Surge 同源，
+`produceEgern` 复用 `surgeLine`，只换协议白名单。
+
+### 26.5 删掉了什么
+
+| 项 | 规模 |
+|:---|---:|
+| `substore/` 整个包 | 3,937 行 / 11 文件 |
+| `assets/sub-store.min.js` | 1,382,247 字节 |
+| `assets/frontend/` | 3,818,109 字节 |
+| `assets/backend.version` | 版本记录文件 |
+
+主程序侧连带清理：`app.go` 的服务启停、`config.go` 的生命周期与端口校验、
+`cron.go` 的资产更新任务、`server.go` 的同步调用与 `/sub-store` 反代、
+`gateway.go` 的面板路由与 Cookie 鉴权。
+
+### 26.6 配置字段的处理方式
+
+`config.go` 里 8 个 `sub-store-*` 字段**保留定义但不产生任何行为**，
+默认值 `SubStorePort` 改为空串。理由：用户现有 `config.yaml` 里仍写着这些键，
+删字段虽不影响解析（未知键被忽略），但保留并标注废弃更不容易让人困惑。
+新配置不需要写它们。
+
+### 26.7 验证
+
+```
+go build ./...        → 通过
+go vet ./...          → 通过
+go test ./app ./config ./save ./proxy ./check ./converter/...  → 全部 ok
+```
+
+真实数据测试：340 节点 / 10 协议，解析→规范化→六格式输出，零丢失。
+
+### 26.8 仍需注意
+
+- `proxy/proxies.go` 的 `identifyLocalSubType` 仍接收 `storePort` 参数，
+  现在恒为空串，只影响「用户把 Sub-Store 订阅地址填进 subs-urls」的场景 —— 该场景已不再存在。
+- 冷备在 `D:\newC\CCC\ref\submatrix-before-substore-removal-20261125-002450`（5.28 MB），
+  确认稳定后可删。
