@@ -12,7 +12,6 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/goccy/go-yaml"
 	"github.com/Wenaixi/submatrix/config"
-	"github.com/Wenaixi/submatrix/substore"
 	"github.com/Wenaixi/submatrix/utils"
 )
 
@@ -334,100 +333,14 @@ func (app *App) onConfigChange() {
 
 	oldUpdateSwitcher := config.GlobalConfig.EnableSelfUpdate
 	oldCronCheckUpdateExpr := config.GlobalConfig.CronCheckUpdate
-	oldSubStoreUpdateCron := config.GlobalConfig.SubStoreUpdateCron
-	oldSubStorePath := config.GlobalConfig.SubStorePath
-	oldSubStorePort := config.GlobalConfig.SubStorePort
-
-	// 记录旧的 Sub-Store 定时同步任务配置
-	oldSubStoreSyncCron := config.GlobalConfig.SubStoreSyncCron
-	oldSubStoreProduceCron := config.GlobalConfig.SubStoreProduceCron
 
 	if err := app.loadConfig(); err != nil {
 		slog.Error("重新加载配置文件失败", "error", err)
 		return
 	}
 
-	// 去掉开头的冒号，统一格式
-	subStorePort := strings.TrimPrefix(config.GlobalConfig.SubStorePort, ":")
-	listenPort := strings.TrimPrefix(config.GlobalConfig.ListenPort, ":")
-
-	// 校验两个端口不能相同
-	if subStorePort != "" && listenPort != "" && subStorePort == listenPort {
-		slog.Error("SubStore端口 与 WebUI端口 冲突，请修改配置",
-			"ListenPort", listenPort,
-			"SubStorePort", subStorePort,
-		)
-		slog.Error("SubStore 服务因端口冲突禁用，请修改端口配置")
-		config.GlobalConfig.SubStorePort = ""
-	}
-
-	if config.GlobalConfig.APIKey == "" {
-		if apiKey := os.Getenv("API_KEY"); apiKey != "" {
-			config.GlobalConfig.APIKey = apiKey
-		} else {
-			if initAPIKey != "" {
-				config.GlobalConfig.APIKey = utils.GenerateRandomString(10)
-				slog.Warn("未设置api-key，已随机生成", "api-key", config.GlobalConfig.APIKey)
-			} else {
-				config.GlobalConfig.APIKey = geneAPIKey
-				slog.Debug("保留首次运行自动生成的API key", "api-key", config.GlobalConfig.APIKey)
-			}
-		}
-	}
-
-	switch {
-	case oldSubStorePort != "" && config.GlobalConfig.SubStorePort != "" && oldSubStorePort != config.GlobalConfig.SubStorePort:
-		// 端口变更 → 重启
-		slog.Info("Sub-Store 端口变更", "old", oldSubStorePort, "new", config.GlobalConfig.SubStorePort)
-		if err := substore.ReStartSubStore(app.ctx); err != nil {
-			slog.Error("Sub-Store 重启失败", "error", err)
-		}
-
-	case oldSubStorePort == "" && config.GlobalConfig.SubStorePort != "":
-		// 首次配置端口 → 启动
-		slog.Debug("启动 sub-store")
-		go substore.RunSubStoreService(app.ctx)
-
-	case oldSubStorePort != "" && config.GlobalConfig.SubStorePort == "":
-		// 端口被清空 → 停止
-		substore.StopSubStore()
-		slog.Info("Sub-Store 服务已禁用", "port", "未设置")
-	}
-
-	// 去掉开头斜杠以进行比对
-	oldSubStorePath = strings.TrimPrefix(oldSubStorePath, "/")
-	config.GlobalConfig.SubStorePath = strings.TrimPrefix(config.GlobalConfig.SubStorePath, "/")
-
-	// 如果sub-store路径变化，重启sub-store服务
-	if config.GlobalConfig.SubStorePath == "" {
-		if subStorePath := os.Getenv("SUB_STORE_PATH"); subStorePath != "" {
-			if subStorePath != oldSubStorePath {
-				slog.Info("从环境变量获取sub-store路径", "sub-store-path", subStorePath)
-				config.GlobalConfig.SubStorePath = subStorePath
-				// 重启sub-store服务
-				if err := substore.ReStartSubStore(app.ctx); err != nil {
-					slog.Error("Sub-Store 重启失败", "error", err)
-				}
-			}
-		} else {
-			if substore.InitSubStorePath != "" {
-				slog.Warn("Sub-Store 路径清空，将使用随机路径")
-				config.GlobalConfig.SubStorePath = utils.GenerateRandomString(20)
-				slog.Info("已随机生成", "sub-store-path", config.GlobalConfig.SubStorePath)
-				if err := substore.ReStartSubStore(app.ctx); err != nil {
-					slog.Error("Sub-Store 重启失败", "error", err)
-				}
-			} else {
-				config.GlobalConfig.SubStorePath = oldSubStorePath
-				slog.Debug("保留首次运行自动生成的sub-store路径", "sub-store-path", config.GlobalConfig.SubStorePath)
-			}
-		}
-	} else if oldSubStorePath != config.GlobalConfig.SubStorePath {
-		slog.Warn("sub-store路径发生变化", "path", config.GlobalConfig.SubStorePath)
-		if err := substore.ReStartSubStore(app.ctx); err != nil {
-			slog.Error("Sub-Store 重启失败", "error", err)
-		}
-	}
+	// Sub-Store 已于 2026-11-25 移除：端口冲突校验、服务启停、路径管理
+	// 全部不再需要。格式转换改由 save 包在本地完成。
 
 	// 检查测活/测速调度（主测速流程调度）是否发生变化
 	if oldCronExpr != config.GlobalConfig.CronExpression || oldInterval != config.GlobalConfig.CheckInterval {
@@ -450,15 +363,4 @@ func (app *App) onConfigChange() {
 		app.UpdateSelfUpdateCron()
 	}
 
-	// 检查后台 Sub-Store 资源更新任务是否发生变化
-	if oldSubStoreUpdateCron != config.GlobalConfig.SubStoreUpdateCron {
-		slog.Warn("Sub-Store 资源更新设置变化，重新配置 Sub-Store 定时资源更新任务")
-		app.UpdateSubStoreCron()
-	}
-
-	// 检查 Sub-Store 原生定时任务（Gist 同步和缓存更新）是否发生变化
-	if oldSubStoreSyncCron != config.GlobalConfig.SubStoreSyncCron || oldSubStoreProduceCron != config.GlobalConfig.SubStoreProduceCron {
-		slog.Warn("Sub-Store 定时同步任务设置变化，重新配置 Sub-Store 定时同步任务")
-		substore.ReloadSubStoreCronJobs()
-	}
 }
