@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,7 +26,6 @@ import (
 	"github.com/Wenaixi/submatrix/check"
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/save/method"
-	"github.com/Wenaixi/submatrix/substore"
 	"github.com/Wenaixi/submatrix/utils"
 	"github.com/Wenaixi/submatrix/webui"
 	"github.com/gin-gonic/gin"
@@ -46,7 +44,7 @@ const (
 	SharePath       = "/share"
 	PublicPath      = "/more"
 	AnalysisPath    = "/analysis"
-	SubInfoPath     = substore.SubInfoPath
+	SubInfoPath     = subInfoPath
 	APIAuthHeader   = "X-API-Key"
 	HeaderFromCheck = "X-From-Subs-Check-pro"
 	QueryFromCheck  = "from_subs_check_pro"
@@ -170,10 +168,8 @@ func (app *App) initHTTPServer() error {
 	// 目标端口在 handler 内每次请求现算，不传启动时的快照，
 	// 这样配置热重载改端口后立刻生效（详见 RegisterSubStoreProxy 的注释）。
 	// 鉴权用面板专用中间件：面板 XHR 不带任何鉴权头，靠首次 ?token= 种下的 Cookie 过闸。
-	_ = RegisterSubStoreProxy(router, SubStoreAuthMiddleware())
 
 	// 面板页面与静态资源挂在根路径，用 NoRoute 兜底（主程序路由优先）。
-	RegisterSubStorePanelRoutes(router)
 
 	listenAddr := normalizeListenAddr(config.GlobalConfig.ListenPort)
 	srv := &http.Server{
@@ -408,7 +404,6 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 		api.POST("/groups", app.saveGroupsHandler)
 		api.POST("/groups/toggle", app.toggleGroupHandler)
 		api.POST("/notify/test", app.notifyTestHandler)
-		api.POST("/substore/update", app.updateSubStoreHandler)
 
 		// 分享管理
 		api.GET("/shares", app.listSharesHandler)
@@ -595,252 +590,18 @@ func (app *App) updateConfig(c *gin.Context) {
 		return
 	}
 
-	// 使用 reflect.DeepEqual 替代高开销和产生内存分配的 yaml.Marshal 对比方式
-	doSub := !reflect.DeepEqual(newConfig.SubProcess, config.GlobalConfig.SubProcess)
-	doMihomo := newConfig.MihomoOverwriteURL != config.GlobalConfig.MihomoOverwriteURL
-	doLatest := !reflect.DeepEqual(newConfig.SingboxLatest, config.GlobalConfig.SingboxLatest)
-	doOld := !reflect.DeepEqual(newConfig.SingboxExtra, config.GlobalConfig.SingboxExtra)
-
 	if err := os.WriteFile(app.configPath, []byte(content), 0o644); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置文件失败" + err.Error()})
 		return
 	}
 
-	isAllLocal := func(urls ...string) bool {
-		for _, u := range urls {
-			if !utils.IsLocalURL(u) {
-				return false
-			}
-		}
-		return true
-	}
+	// Sub-Store 已于 2026-11-25 移除。原先这里会在配置变更后异步推送
+	// sub / mihomo / singbox 三类资源到内置 Sub-Store；格式转换改由 save 包
+	// 在检测落盘时本地完成（见 save/multiformat.go），不再需要这段同步。
 
-	hasSubStoreSync := doSub || doMihomo || doLatest || doOld
-	needGetGhProxy := (doMihomo && !isAllLocal(newConfig.MihomoOverwriteURL)) ||
-		(doLatest && !isAllLocal(newConfig.SingboxLatest.JS, newConfig.SingboxLatest.JSON)) ||
-		(doOld && !isAllLocal(newConfig.SingboxExtra.JS, newConfig.SingboxExtra.JSON))
-
-	// 在保存接口内直接启动异步无阻塞 goroutine，彻底剔除前端发起的更新 api 和轮询开销
-	if hasSubStoreSync {
-		subStoreSyncing.Store(true) // 开启后台更新标记
-		go func() {
-			// 无论执行成功或失败，结束时重置后台更新标记
-			defer subStoreSyncing.Store(false)
-
-			if config.GlobalConfig.SubStorePort != "" && substore.IsSubStoreRunning.Load() {
-				// 等待500ms确保后端的 filewatcher（如 fsnotify）已将最新文件重载进 config.GlobalConfig 中
-				time.Sleep(500 * time.Millisecond)
-
-				// 收集所有触发了更新的项目名称
-				var targets []string
-				if doSub {
-					targets = append(targets, substore.SubName)
-				}
-				if doMihomo {
-					targets = append(targets, substore.MihomoName)
-				}
-				if doLatest {
-					targets = append(targets, substore.SingboxName+newConfig.SingboxLatest.Version)
-				}
-				if doOld {
-					targets = append(targets, substore.SingboxName+newConfig.SingboxExtra.Version)
-				}
-
-				// 打印日志，格式如: msg="已触发 Sub-Store 后台同步" name="sub丨mihomo"
-				slog.Info("已触发 Sub-Store 后台同步", "name", strings.Join(targets, "丨"))
-				substore.SyncSubStorePartial(nil, doSub, doMihomo, doLatest, doOld)
-			}
-		}()
-	}
-
-	// 响应结果给前端让它出 UI 提示
-	c.JSON(http.StatusOK, gin.H{
-		"message":               "配置已保存",
-		"substore_syncing":      hasSubStoreSync,
-		"substore_need_ghproxy": needGetGhProxy,
-	})
+	c.JSON(http.StatusOK, gin.H{"message": "配置已保存"})
 }
 
-// getStatus 获取检测状态
-func (app *App) getStatus(c *gin.Context) {
-	lastCheckTime := ""
-	if t, ok := app.lastCheck.time.Load().(time.Time); ok && !t.IsZero() {
-		lastCheckTime = t.Format(LogTimeFormat)
-	}
-
-	lastCheck := gin.H{}
-	if lastCheckTime != "" || app.lastCheck.duration.Load() != 0 || app.lastCheck.Total.Load() != 0 {
-		lastCheck = gin.H{
-			"time":      lastCheckTime,
-			"duration":  app.lastCheck.duration.Load(),
-			"total":     app.lastCheck.Total.Load(),
-			"available": app.lastCheck.available.Load(),
-			"traffic":   app.lastCheck.traffic.Load(),
-		}
-	}
-
-	subStoreUpdateMu.RLock()
-	updateMsg := subStoreUpdateMsg
-	subStoreUpdateMu.RUnlock()
-
-	c.JSON(http.StatusOK, gin.H{
-		"checking":          app.checking.Load(),
-		"fetching":          check.Fetching.Load(),
-		"stepName":          check.CurrentStepName.Load(),
-		"proxyCount":        check.ProxyCount.Load(),
-		"processed":         check.Processed.Load(),
-		"available":         check.Available.Load(),
-		"progress":          check.Progress.Load(),
-		"forceClose":        check.ForceClose.Load(),
-		"successlimited":    check.Successlimited.Load(),
-		"processResults":    check.ProcessResults.Load(),
-		"lastCheck":         lastCheck,
-		"isSubStoreRunning": substore.IsSubStoreRunning.Load(),
-		"subStoreSyncing":   subStoreSyncing.Load(),  // 配置文件同步状态
-		"subStoreUpdating":  subStoreUpdating.Load(), // 程序资源更新状态
-		"subStoreUpdateMsg": updateMsg,
-		"eta":               check.ETASeconds.Load(), // -1=计算中, 0=完成, >0=剩余秒
-
-		"subStorePort":  config.GlobalConfig.SubStorePort,
-		"subStorePath":  config.GlobalConfig.SubStorePath,
-		"singboxExtra":  substore.ExtraSingboxVersion,
-		"singboxLatest": substore.LatestSingboxVersion,
-	})
-}
-
-func (app *App) triggerCheckHandler(c *gin.Context) {
-	app.TriggerCheck()
-	c.JSON(http.StatusOK, gin.H{"message": "已触发检测"})
-}
-
-func (app *App) forceCloseHandler(c *gin.Context) {
-	check.ForceClose.Store(true)
-	c.JSON(http.StatusOK, gin.H{"message": "已强制关闭"})
-}
-
-func (app *App) updateSubStoreHandler(c *gin.Context) {
-	// 使用 CompareAndSwap 防止重复并发触发
-	if !subStoreUpdating.CompareAndSwap(false, true) {
-		c.JSON(http.StatusConflict, gin.H{"error": "Sub-Store 正在更新资源，请稍后再试"})
-		return
-	}
-
-	// 触发前先清空上一次的结果
-	subStoreUpdateMu.Lock()
-	subStoreUpdateMsg = ""
-	subStoreUpdateMu.Unlock()
-
-	// 异步执行更新逻辑，防止阻塞前端 HTTP 响应
-	go func() {
-		// 完成后重置更新状态
-		defer subStoreUpdating.Store(false)
-
-		// 加上互斥锁，避免与后台的定时更新任务产生冲突
-		app.updateMu.Lock()
-		defer app.updateMu.Unlock()
-
-		slog.Info("Sub-Store 触发手动更新检查...")
-		result, err := substore.UpdateSubStoreAssets()
-
-		var finalMsg string
-		if result != nil && (result.UpdatedBackend || result.UpdatedFrontend) {
-			// 有更新成功的部分
-			var parts []string
-			args := []any{}
-
-			if result.UpdatedFrontend {
-				parts = append(parts, "前端 "+result.NewFrontendVer)
-				args = append(args, "前端", result.NewFrontendVer)
-			}
-			if result.UpdatedBackend {
-				parts = append(parts, "后端 "+result.NewBackendVer)
-				args = append(args, "后端", result.NewBackendVer)
-			}
-
-			// 如果部分更新成功，但另一半失败了
-			if err != nil {
-				finalMsg = "Sub-Store 部分更新成功: " + strings.Join(parts, ", ") + "，但伴随错误: " + err.Error()
-				slog.Error("Sub-Store 部分更新成功，但有报错", "error", err)
-			} else {
-				finalMsg = "Sub-Store 更新成功: " + strings.Join(parts, ", ")
-				slog.Info("Sub-Store 更新成功", args...)
-			}
-		} else if err != nil {
-			// 没有任何更新成功，且存在报错
-			slog.Error("更新 Sub-Store 失败", "error", err)
-			finalMsg = "更新 Sub-Store 失败: " + err.Error()
-		} else {
-			finalMsg = "Sub-Store 已是最新版本，无需更新"
-			slog.Info("Sub-Store 已是最新版本，无需更新")
-		}
-
-		// 写入最终结果供前端轮询获取
-		subStoreUpdateMu.Lock()
-		subStoreUpdateMsg = finalMsg
-		subStoreUpdateMu.Unlock()
-
-		// 触发已聚合在 APP 层的通知系统 (增加判空防止 nil panic)
-		if result != nil {
-			utils.SendNotifySubStoreAssets(
-				result.UpdatedFrontend, result.NewFrontendVer,
-				result.UpdatedBackend, result.NewBackendVer,
-			)
-		}
-	}()
-
-	// 立即响应 200，前端轮询 /api/status 看到 subStoreUpdating = true 即可显示对应特效
-	c.JSON(http.StatusOK, gin.H{"message": "启动 Sub-Store 资源更新任务"})
-}
-
-// getLogs 获取日志
-func (app *App) getLogs(c *gin.Context) {
-	logPath, err := GetLogPath()
-	if err != nil {
-		slog.Error("无法获取日志存储路径", "error", err)
-	}
-
-	if _, err := os.Stat(logPath); os.IsNotExist(err) {
-		c.JSON(http.StatusOK, gin.H{"logs": []string{"[暂无日志文件]"}})
-		return
-	}
-
-	lines, err := ReadLastNLines(logPath, MaxLogLines)
-
-	if err != nil {
-		// 自动清理损坏日志
-		slog.Warn("日志文件损坏，自动清理", "path", logPath, "error", err)
-
-		// 删除损坏日志
-		_ = os.Remove(logPath)
-
-		// 自动重建空日志文件（避免前端报错）
-		_ = os.WriteFile(logPath, []byte{}, 0644)
-
-		// 有部分内容 → 提示放在最后
-		if len(lines) > 0 {
-			lines = append(lines,
-				fmt.Sprintf("[日志部分损坏，已自动清理: %v]", err),
-			)
-			c.JSON(http.StatusOK, gin.H{"logs": lines})
-			return
-		}
-
-		// 完全不可读
-		c.JSON(http.StatusOK, gin.H{"logs": []string{
-			fmt.Sprintf("[日志文件损坏，已自动清理: %v]", err),
-		}})
-		return
-	}
-
-	if len(lines) == 0 {
-		c.JSON(http.StatusOK, gin.H{"logs": []string{"[日志为空]"}})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"logs": lines})
-}
-
-// AnalysisReportPath 返回分析报告路径
 func AnalysisReportPath() (string, error) {
 	saver, err := method.NewLocalSaver()
 	if err != nil {
@@ -889,6 +650,113 @@ func (app *App) getAnalysisReport(c *gin.Context) {
 // 只含展示字段、不含任何凭据）。前端「节点明细」区块用它渲染表格。
 //
 // 无 group 参数时返回「全部组」的合并视图：读所有组的 nodes-view.json 拼起来。
+// getNodesView 返回某组的节点明细（含 alive / skipped / slow 三种状态）。
+//
+// 数据源是检测时落盘的 groups/<name>/nodes-view.json（save 层生成，
+// 只含展示字段、不含任何凭据）。前端「节点明细」区块用它渲染表格。
+//
+// 无 group 参数时返回「全部组」的合并视图：读所有组的 nodes-view.json 拼起来。
+func (app *App) getStatus(c *gin.Context) {
+	lastCheckTime := ""
+	if t, ok := app.lastCheck.time.Load().(time.Time); ok && !t.IsZero() {
+		lastCheckTime = t.Format(LogTimeFormat)
+	}
+
+	lastCheck := gin.H{}
+	if lastCheckTime != "" || app.lastCheck.duration.Load() != 0 || app.lastCheck.Total.Load() != 0 {
+		lastCheck = gin.H{
+			"time":      lastCheckTime,
+			"duration":  app.lastCheck.duration.Load(),
+			"total":     app.lastCheck.Total.Load(),
+			"available": app.lastCheck.available.Load(),
+			"traffic":   app.lastCheck.traffic.Load(),
+		}
+	}
+
+	subStoreUpdateMu.RLock()
+	updateMsg := subStoreUpdateMsg
+	subStoreUpdateMu.RUnlock()
+
+	c.JSON(http.StatusOK, gin.H{
+		"checking":          app.checking.Load(),
+		"fetching":          check.Fetching.Load(),
+		"stepName":          check.CurrentStepName.Load(),
+		"proxyCount":        check.ProxyCount.Load(),
+		"processed":         check.Processed.Load(),
+		"available":         check.Available.Load(),
+		"progress":          check.Progress.Load(),
+		"forceClose":        check.ForceClose.Load(),
+		"successlimited":    check.Successlimited.Load(),
+		"processResults":    check.ProcessResults.Load(),
+		"lastCheck":         lastCheck,
+		"subStoreSyncing":   subStoreSyncing.Load(),  // 配置文件同步状态
+		"subStoreUpdating":  subStoreUpdating.Load(), // 程序资源更新状态
+		"subStoreUpdateMsg": updateMsg,
+		"eta":               check.ETASeconds.Load(), // -1=计算中, 0=完成, >0=剩余秒
+
+		"singboxExtra":  singboxExtraVersion(),
+		"singboxLatest": singboxLatestVersion(),
+	})
+}
+
+func (app *App) triggerCheckHandler(c *gin.Context) {
+	app.TriggerCheck()
+	c.JSON(http.StatusOK, gin.H{"message": "已触发检测"})
+}
+
+func (app *App) forceCloseHandler(c *gin.Context) {
+	check.ForceClose.Store(true)
+	c.JSON(http.StatusOK, gin.H{"message": "已强制关闭"})
+}
+
+func (app *App) getLogs(c *gin.Context) {
+	logPath, err := GetLogPath()
+	if err != nil {
+		slog.Error("无法获取日志存储路径", "error", err)
+	}
+
+	if _, err := os.Stat(logPath); os.IsNotExist(err) {
+		c.JSON(http.StatusOK, gin.H{"logs": []string{"[暂无日志文件]"}})
+		return
+	}
+
+	lines, err := ReadLastNLines(logPath, MaxLogLines)
+
+	if err != nil {
+		// 自动清理损坏日志
+		slog.Warn("日志文件损坏，自动清理", "path", logPath, "error", err)
+
+		// 删除损坏日志
+		_ = os.Remove(logPath)
+
+		// 自动重建空日志文件（避免前端报错）
+		_ = os.WriteFile(logPath, []byte{}, 0644)
+
+		// 有部分内容 → 提示放在最后
+		if len(lines) > 0 {
+			lines = append(lines,
+				fmt.Sprintf("[日志部分损坏，已自动清理: %v]", err),
+			)
+			c.JSON(http.StatusOK, gin.H{"logs": lines})
+			return
+		}
+
+		// 完全不可读
+		c.JSON(http.StatusOK, gin.H{"logs": []string{
+			fmt.Sprintf("[日志文件损坏，已自动清理: %v]", err),
+		}})
+		return
+	}
+
+	if len(lines) == 0 {
+		c.JSON(http.StatusOK, gin.H{"logs": []string{"[日志为空]"}})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"logs": lines})
+}
+
+// AnalysisReportPath 返回分析报告路径
 func (app *App) getNodesView(c *gin.Context) {
 	group := strings.TrimSpace(c.Query("group"))
 
@@ -988,7 +856,7 @@ func (app *App) getOriginVersion(c *gin.Context) {
 }
 
 func (app *App) getSingboxVersions(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"latest": substore.LatestSingboxVersion, "extra": substore.ExtraSingboxVersion})
+	c.JSON(http.StatusOK, gin.H{"latest": singboxLatestVersion(), "extra": singboxExtraVersion()})
 }
 
 // ReadLastNLines 读取最新日志

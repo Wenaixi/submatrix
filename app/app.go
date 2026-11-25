@@ -24,7 +24,6 @@ import (
 	"github.com/Wenaixi/submatrix/config"
 	proxyutils "github.com/Wenaixi/submatrix/proxy"
 	"github.com/Wenaixi/submatrix/save"
-	"github.com/Wenaixi/submatrix/substore"
 	"github.com/Wenaixi/submatrix/utils"
 )
 
@@ -139,7 +138,7 @@ func (app *App) Initialize() error {
 	// 初始化可信代理白名单（分享限速/统计的 XFF 信任依据）
 	configureTrustedProxies(config.GlobalConfig.TrustedProxyIPs)
 
-	httpPortAvailable, subStorePortAvailable := app.CheckPortConflict()
+	httpPortAvailable := app.CheckPortConflict()
 
 	if config.GlobalConfig.ListenPort != "" && !httpPortAvailable {
 		listenAddr := normalizeListenAddr(config.GlobalConfig.ListenPort)
@@ -174,40 +173,12 @@ func (app *App) Initialize() error {
 		}
 	}
 
-	if config.GlobalConfig.SubStorePort != "" {
-		// Sub-Store 服务启动时,Singbox 版本号才有意义
-		substore.InitSingboxVersion()
-
-		subStoreAddr := normalizeListenAddr(config.GlobalConfig.SubStorePort)
-		if !subStorePortAvailable {
-			substore.IsSubStoreRunning.Store(false)
-			slog.Warn("Sub-Store 端口已被其他进程占用，Sub-Store 服务未启动，请修改端口后重启",
-				"addr", subStoreAddr)
-		} else {
-			// 使用 app.ctx 启动 sub-store，让其可被取消
-			go substore.RunSubStoreService(app.ctx)
-			// 短暂等待，保证 Sub-Store 启动日志按预期顺序输出
-			time.Sleep(500 * time.Millisecond)
-		}
-	} else {
-		slog.Warn("Sub-Store 服务已禁用", "port", "未设置")
-		substore.IsSubStoreRunning.Store(false)
-	}
 
 	// 启动内存监控
 	monitor.StartMemoryMonitor()
 
 	// 注册退出前清理逻辑（兜底）
 	utils.BeforeExitHook = func() {
-		// 检查内置 Sub-Store 服务是否仍在运行
-		if substore.IsSubStoreRunning.Load() {
-			slog.Warn("强制退出前，尝试关闭 Sub-Store 内置服务及释放端口")
-			if err := substore.StopSubStore(); err != nil {
-				slog.Error("强制停止 Sub-Store 服务失败", "err", err)
-			} else {
-				slog.Info("Sub-Store 服务已成功停止，端口已释放")
-			}
-		}
 	}
 
 	// 注册 ShutdownHook（第二次 Ctrl+C 立即调用）
