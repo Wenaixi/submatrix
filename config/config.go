@@ -145,10 +145,15 @@ type Config struct {
 	AppriseAPIServer     string   `yaml:"apprise-api-server"`
 	RecipientURL         []string `yaml:"recipient-url"`
 	NotifyTitle          string   `yaml:"notify-title"`
+	// 以下 Sub-Store 相关字段已于 2026-11-25 废弃。
+	// Sub-Store 整体移除后，格式转换改由 converter 包在本地完成。
+	// 字段保留只为兼容旧配置文件：现有 config.yaml 里这些键仍能正常解析，
+	// 不会报错，也不产生任何行为。新配置不需要写它们。
 	SubStoreUpdateCron   string   `yaml:"sub-store-update-cron"`
 	SubStoreUpdateNotify bool     `yaml:"sub-store-update-notify"`
 	SubStorePort         string   `yaml:"sub-store-port"`
 	SubStorePath         string   `yaml:"sub-store-path"`
+	SubStorePanelHidden  bool     `yaml:"sub-store-panel-hidden"`
 	SubStoreSyncCron     string   `yaml:"sub-store-sync-cron"`
 	SubStorePushService  string   `yaml:"sub-store-push-service"`
 	SubStoreProduceCron  string   `yaml:"sub-store-produce-cron"`
@@ -258,11 +263,11 @@ var OriginDefaultConfig = &Config{
 	// 默认开启 Sub-Store 更新通知
 	SubStoreUpdateNotify: true,
 
-	// Sub-Store 内置于主程序（JS 引擎 + 自带 HTTP 服务），默认启用。
-	// 它必须监听独立端口：主服务占 8199，两者端口相同会被直接禁用
-	// （见 substore/sub_run.go 的端口冲突检查）。绑定 127.0.0.1 只对本机开放，
-	// 外部通过主服务的 /sub-store/ 反向代理访问，不需要额外暴露端口。
-	SubStorePort: ":8299",
+	// Sub-Store 已于 2026-11-25 移除，端口默认留空。
+	// 保留字段仅为了兼容旧配置文件的解析，不再启动任何内置服务。
+	SubStorePort: "",
+
+
 
 	SubProcess: SubProcessConfig{
 		ResolveDomain: ResolveDomainConfig{
