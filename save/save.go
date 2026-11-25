@@ -480,6 +480,13 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 		}
 	}
 
+	// 6. 产出各客户端平台的配置格式（Surge / Loon / QX / sing-box / Stash / Egern）。
+	// 用 converter 包在本地转，不依赖任何外部服务：客户端按平台直接取对应文件。
+	// 失败只记日志不影响主产物 —— YAML 已经在上面落盘了，多格式是增强不是必需。
+	if len(proxiesList) > 0 {
+		writeGroupMultiFormat(groupDir, grp, proxiesList)
+	}
+
 	// 成功日志已在调用 writeGroupYAML 之后打印（据其返回值决定），此处不再重复
 }
 
