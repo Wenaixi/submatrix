@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pencil, Eye, Trash2, ArrowUp, ArrowDown } from 'lucide-react';
+import { Pencil, Eye, Trash2, ArrowUp, ArrowDown, Link2 } from 'lucide-react';
 import { GroupItem } from '../../api/client';
 import { Switch } from '../../components/Switch';
 import { NumericSpinner } from './NumericSpinner';
@@ -16,6 +16,7 @@ interface GroupsTableProps {
   onPriorityChange: (idx: number, next: number) => void;
   onOpenDetail: (idx: number) => void;
   onOpenNodes: (idx: number) => void;
+  onOpenShares: (idx: number) => void;
   onDelete: (idx: number) => void;
   // 键盘可达的重排出口：与拖拽共用同一重编号逻辑
   onMove: (from: number, to: number) => void;
@@ -110,6 +111,10 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                   </button>
                   <button className="btn-ghost" style={{ padding: '4px 6px', marginLeft: '4px' }} onClick={() => p.onOpenNodes(idx)} aria-label={`查看分组 ${name} 的节点`}>
                     <Eye size={13} aria-hidden="true" />
+                  </button>
+                  {/* 分享入口：点开底部面板管理该组的分享码，取代原侧栏「分享管理」页 */}
+                  <button className="btn-ghost" style={{ padding: '4px 6px', marginLeft: '4px' }} onClick={() => p.onOpenShares(idx)} aria-label={`管理分组 ${name} 的分享链接`}>
+                    <Link2 size={13} aria-hidden="true" />
                   </button>
                   {/* 键盘可达的重排：替代不可访问的双击与拖拽 */}
                   <button className="btn-ghost" style={{ padding: '4px 6px', marginLeft: '4px' }} onClick={() => p.onMove(idx, idx - 1)} disabled={idx === 0} aria-label={`上移分组 ${name}`}>
