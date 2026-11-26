@@ -218,7 +218,7 @@ func (app *App) registerGroupShareRoutes(router *gin.Engine) {
 			BadgeText:   "Share",
 			ShareCode:   code,
 			FooterText:  "Shared via SubMatrix",
-			ExtraHint:   templateHTML("管理分享见 WebUI「分享管理」页。分享码泄漏即可拉取，请妥善保管。"),
+			ExtraHint:   templateHTML("管理分享见 WebUI「节点分组」页，点击对应组的分享图标。分享码泄漏即可拉取，请妥善保管。"),
 		})
 	})
 

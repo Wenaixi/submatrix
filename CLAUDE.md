@@ -1345,3 +1345,60 @@ grep -rn "scp_api_key|submatrix_api_key" app/ frontend/src webui/templates  # �
    无法避免。它是**机器凭据**，不能登录网页——这正是本次改造要保证的边界。
 4. **HTTP 部署下 Cookie 不带 `Secure`**（按协议动态判定）。若部署在公网，
    应通过反代提供 HTTPS 并设置 `X-Forwarded-Proto: https`，否则会话明文传输。
+
+## 28. 分享链接并入组行面板（2026-11-26）
+
+### 28.1 变更内容
+
+「分享管理」不再是侧栏独立页，改为「节点分组」表格每行操作列的一个分享图标，
+点开底部原生 dialog 面板管理该组的全部分享。
+
+| 项 | 变更前 | 变更后 |
+|:---|:---|:---|
+| 入口 | 侧栏「分享管理」标签 | 分组表格行内 `Link2` 图标按钮 |
+| 面板 | 独立整页 `SharesView.tsx` | `GroupSharesPanel.tsx` 原生 `<dialog>` |
+| 新建表单 | 顶部整块表单 | 面板内联展开 |
+| 跨组总览 | 有 | **无**（逐行查看） |
+| 后端接口 | `/api/shares` 等 | **零改动** |
+
+### 28.2 实现要点
+
+- **后端零改动**：`/api/shares` 本就一次返回全部分享（含统计与 `link`），
+  前端 `getShares()` 后按 `s.group === groupName` 过滤即可，不必新增按组查询接口。
+- **面板始终挂载**：`GroupsView` 用 `sharesIdx: number | null` 控制 `open`，
+  面板内部用 `showModal()` / `close()` 驱动显隐。卸载式渲染会让 `dialogRef.current`
+  变 null，遮罩永久残留——这是本仓已记录过的真实事故（第 13 节）。
+- **关闭时传空组名**：`sharesName` 在 `sharesIdx === null` 时为空串，
+  防止组被删除后下标悬空，面板显示上一个组的陈旧名字。
+- **新建表单默认值**：备注、过期时间、文件三项全留空 = 「全部文件、永不过期、无备注」。
+  文件勾选仍保留 `all.yaml` / `all-raw.yaml` 两项，与 `app/share_handler.go` 的
+  `shareAllowedFiles` 白名单严格对齐；`mihomo.yaml`（内嵌 api-key）与 `history.yaml`
+  （含上游 token）不得加入，这是 2026-11-10 的安全修复。
+- **统计按需拉取**：只有展开某项时才请求 `/api/shares/stats?code=`，
+  结果缓存在 `statsDetail`；概览数字（拉取次数 / 唯一 IP / 最近命中）来自列表接口本身。
+- **复制链接**：后端未配置 `public-url` 时 `link` 是相对路径 `/share/<id>`，
+  前端用 `new URL(link, window.location.origin)` 补全，保证复制出去的链接在别的设备可打开。
+
+### 28.3 旧入口的兼容处理
+
+- 侧栏 `navItems` 删除 `shares` 项，`App.tsx` 的 `activeTab` 联合类型收敛为
+  `'groups' | 'monitor' | 'analysis' | 'config'`。
+- `parseTab` 不再识别 `#shares`：旧书签访问会自动落到「节点分组」，不报错不白屏。
+- `frontend/src/views/SharesView.tsx` 整文件删除，`Share2` 图标引用一并移除。
+
+### 28.4 验收基准
+
+```
+cd frontend && npm run build          # tsc 零错误 + vite 产出
+go build ./... && go vet ./app ./save ./config
+```
+
+浏览器实测项：
+1. 点某组行分享图标 → 面板打开，标题显示正确的组名
+2. 新建分享 → 列表出现该分享，默认「全部文件 / 永不过期」
+3. 复制链接 → 粘贴得到绝对地址 `https://<host>/share/<12位码>`
+4. 停用 → 徽章变「已停用」，重复启用可恢复
+5. 展开统计 → 出现拉取历史表，IP 已脱敏
+6. 删除 → 该项消失
+7. 访问 `/#shares` → 落在节点分组页
+8. 面板 Esc / 点遮罩可关闭，关闭后页面可正常点击（无遮罩残留）
