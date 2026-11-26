@@ -26,8 +26,14 @@ func UnifiedAuthMiddleware(expectedKey string) gin.HandlerFunc {
 		if config.GlobalConfig != nil && config.GlobalConfig.APIKey != "" {
 			currentKey = config.GlobalConfig.APIKey
 		}
+		// 空 key 视为「未配置凭据」并拒绝，不再放行。
+		// 此前这里是 c.Next()：一旦 api-key 被清空（配置误写或热重载读到空值），
+		// 全部 /group/* 订阅端点会对匿名完全开放。安全默认应当是失败关闭。
 		if currentKey == "" {
-			c.Next()
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+				"code":    503,
+				"message": "订阅鉴权未配置（api-key 为空），请先在配置中设置 api-key",
+			})
 			return
 		}
 

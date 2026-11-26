@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -44,6 +45,16 @@ func (app *App) loadConfig() error {
 	// 先拷贝一份默认值
 	newConfig := *config.OriginDefaultConfig
 	if err := yaml.Unmarshal(yamlFile, &newConfig); err != nil {
+		// 解析失败时尝试用上一次写入前的备份自愈。
+		// 此前这里是直接返回错误，于是「POST /api/config 写入了非法 YAML」
+		// 会让服务在下次启动时退出码 1、无限重启，且没有任何自动恢复路径。
+		// 备份是 updateConfig 每次写盘前留下的，语义上就是「上一个已知可用的配置」。
+		if recovered, bakPath := app.tryRecoverFromBackup(err); recovered {
+			slog.Warn("配置文件解析失败，已从备份恢复", "backup", bakPath)
+			// 递归一次：此时磁盘上已是备份内容，正常情况下必定解析成功。
+			// 若仍失败则说明备份也坏了，继续走下面的返回错误。
+			return app.loadConfig()
+		}
 		return fmt.Errorf("解析配置文件失败: %w", err)
 	}
 	*config.GlobalConfig = newConfig
@@ -54,6 +65,51 @@ func (app *App) loadConfig() error {
 
 	slog.Info("配置文件读取成功")
 	return nil
+}
+
+// tryRecoverFromBackup 在配置解析失败时，用最近一份备份覆盖当前文件。
+//
+// 两道保护：
+//   - 当前损坏的文件先改名保留（`.corrupt.<时间戳>`），不直接丢弃，
+//     便于事后排查是「用户写坏了」还是「程序写坏了」。
+//   - 备份本身必须能解析成功才采用，否则宁可继续报错，
+//     避免用一份同样损坏的备份把好文件覆盖掉。
+func (app *App) tryRecoverFromBackup(parseErr error) (bool, string) {
+	matches, _ := filepath.Glob(app.configPath + ".bak.*")
+	if len(matches) == 0 {
+		return false, ""
+	}
+
+	// 按文件名倒序取最新一份（备份名带 yyyyMMdd-HHmmss，字典序即时间序）
+	sort.Strings(matches)
+	bakPath := matches[len(matches)-1]
+
+	raw, err := os.ReadFile(bakPath)
+	if err != nil {
+		return false, ""
+	}
+
+	// 备份必须自己也能解析，才值得用来恢复
+	probe := *config.OriginDefaultConfig
+	if err := yaml.Unmarshal(raw, &probe); err != nil {
+		slog.Error("备份文件同样无法解析，放弃自动恢复", "backup", bakPath, "err", err)
+		return false, ""
+	}
+
+	// 保留损坏现场
+	corruptPath := fmt.Sprintf("%s.corrupt.%s", app.configPath, time.Now().Format("20060102-150405"))
+	if err := os.Rename(app.configPath, corruptPath); err != nil {
+		slog.Error("保留损坏配置现场失败", "err", err)
+		return false, ""
+	}
+
+	if err := writeFileAtomic(app.configPath, raw, 0o644); err != nil {
+		slog.Error("从备份恢复配置失败", "err", err)
+		return false, ""
+	}
+
+	slog.Error("原配置文件解析失败，已恢复备份", "original_error", parseErr, "corrupt_file", corruptPath)
+	return true, bakPath
 }
 
 // createDefaultConfig 创建默认配置文件
@@ -327,6 +383,38 @@ func (app *App) applyPendingReload() {
 }
 
 // onConfigChange 配置文件变化时的统一响应逻辑，由 inotify 事件或轮询共同调用。
+// reloadConfigAfterSave 在「用户主动保存配置」之后立即重载并生效。
+//
+// 与文件监听路径（tryReloadByModTime）的区别：
+//   - 监听路径会因「检测进行中」把变更推迟到 pendingReload，用户看到的是
+//     「保存成功但没生效」；主动保存是用户的显式意图，应当立刻应用。
+//   - 主动保存时内存里本来就是用户刚提交的内容，直接走 onConfigChange
+//     让定时器、调度等副作用一并重配，与文件变更路径保持同一出口。
+//
+// 检测进行中时仍不覆盖内存配置（loadConfig 是无锁整结构覆盖），
+// 但也不再静默推迟：把 pendingReload 置位，等本轮结束由 applyPendingReload 应用，
+// 同时向调用方返回成功——配置已经落盘，语义上确实是保存成功了。
+func (app *App) reloadConfigAfterSave() error {
+	// 未走完整生命周期（测试直接构造的 App）时只重载配置内容，不重配定时器：
+	// onConfigChange 会调用 app.setTimer()，那里依赖 app.ctx，而零值 App 没有 ctx。
+	if app.ctx == nil {
+		app.configModMu.Lock()
+		app.lastConfigMod = time.Time{}
+		app.configModMu.Unlock()
+		return app.loadConfig()
+	}
+
+	if app.checking.Load() {
+		app.pendingReload.Store(true)
+		slog.Info("检测进行中，配置已落盘并标记为待应用，将在本轮检测结束后生效")
+		return nil
+	}
+
+	app.onConfigChange()
+	return nil
+}
+
+// onConfigChange 是配置变更的统一出口：重载配置并重配受影响的定时任务。
 func (app *App) onConfigChange() {
 	oldCronExpr := config.GlobalConfig.CronExpression
 	oldInterval := app.interval

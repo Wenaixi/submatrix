@@ -71,8 +71,19 @@ func ParseSubscriptionDataStream(
 	// ── 2b. YAML / JSON 整体解析
 	//    base64 / 逐行链接 / ip:port / 网页等内容不可能解析成 map 或 list，直接跳过，
 	//    省下对整份数据构建一遍 YAML AST 的时间和内存。
+	//
+	// 【2026-11-26 加固】含 YAML 别名的文档不整体解析，直接放弃。
+	// 此前分块解析遇到别名会「退回整体解析」，而整体解析会完整展开别名：
+	// 385 字节的别名词典可展开出上百万个对象（goccy 的 maxDecodeDepth=10000
+	// 只限制嵌套深度，挡不住横向指数膨胀）。这条退回路径正好把
+	// 「内存可控的分块解析」换成了「内存不可控的整体解析」，方向是反的。
+	// 含别名的 Clash 订阅在实践中罕见，放弃后由上层行级解析兜底，不会丢节点。
 	var generic any
-	if !looksStructured(data) {
+	hasAlias := hasYamlAlias(data)
+	if !looksStructured(data) || hasAlias {
+		if hasAlias {
+			slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", subURL)
+		}
 		generic = nil
 	} else if err := yaml.Unmarshal(data, &generic); err != nil {
 		generic = nil

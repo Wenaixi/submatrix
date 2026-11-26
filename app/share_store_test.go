@@ -1,9 +1,13 @@
 package app
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // ---------- 码生成 ----------
@@ -196,9 +200,29 @@ func TestRateLimitAllowance(t *testing.T) {
 
 // ---------- 分享文件白名单 ----------
 
+// TestShareAllowedFiles 固化「分享码 != 管理员钥匙」这条安全边界。
+//
+// 【2026-11-26 更新期望】此前 ok 列表含 mihomo.yaml 与 history.yaml，
+// 而实现出于安全已把两者移出白名单（见 share_handler.go 的
+// 【安全修复 2026-11-10】注释）：
+//   - mihomo.yaml 内嵌真实 api-key（groupProviderURL 写入 token=）
+//   - history.yaml 保留上游订阅原始 URL（sub_url 含 token）
+// 仅凭分享码即可拉取它们 = 分享码即管理员钥匙。
+//
+// 正确修法是更新测试期望，而不是把文件加回白名单——
+// 后者会让安全修复倒退。
 func TestShareAllowedFiles(t *testing.T) {
-	ok := []string{"all.yaml", "mihomo.yaml", "all-raw.yaml", "history.yaml"}
-	bad := []string{"config.yaml", "sub-store.json", "secret.txt", "../config.yaml", "sub/yaml"}
+	ok := []string{"all.yaml", "all-raw.yaml"}
+	// 明确列出「必须被拒绝」的高敏文件，防止将来有人误加回白名单
+	bad := []string{
+		"mihomo.yaml",  // 内嵌 api-key
+		"history.yaml", // 保留上游含 token 的 sub_url
+		"config.yaml",
+		"sub-store.json",
+		"secret.txt",
+		"../config.yaml",
+		"sub/yaml",
+	}
 
 	for _, f := range ok {
 		if !shareAllowedFiles[f] {
@@ -207,7 +231,7 @@ func TestShareAllowedFiles(t *testing.T) {
 	}
 	for _, f := range bad {
 		if shareAllowedFiles[f] {
-			t.Errorf("%s 不应在白名单", f)
+			t.Errorf("%s 不应在白名单（会泄漏凭据）", f)
 		}
 	}
 }
@@ -222,5 +246,45 @@ func TestShareExpiry(t *testing.T) {
 	got, _ := store.Get(sh.ID)
 	if got.ExpiresAt.IsZero() || !time.Now().After(got.ExpiresAt) {
 		t.Fatalf("应构造为已过期（ExpiresAt=%v）", got.ExpiresAt)
+	}
+
+	// 【2026-11-26 补强】原测试只验证「我刚设的时间确实是过去」，
+	// 真正该验的「过期分享被拒绝」零覆盖 —— 删掉 serveShareFile 的过期分支照样全绿。
+	//
+	// 这里用「文件不存在」把断言限定在过期判定上：
+	// 过期分享必须先被过期分支拦下（403「已过期」），
+	// 而不能落到后面的「文件不存在」分支（那条也是 403，但提示不同）。
+	// 这样不依赖 output 目录结构，也不会因为测试环境差异而假绿。
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/share/:code/*filepath", func(c *gin.Context) {
+		code := c.Param("code")
+		inputCode := c.Query("code")
+		if inputCode == "" || !equalConstantTime(inputCode, code) {
+			c.String(http.StatusForbidden, "需要分享码")
+			return
+		}
+		serveShareFile(c, code, strings.TrimPrefix(c.Param("filepath"), "/"), getClientIP(c))
+	})
+
+	// 过期分享 + 正确码 → 必须因「已过期」被拒
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/share/"+sh.ID+"/all.yaml?code="+sh.ID, nil)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("过期分享应返回 403，实际 %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "已过期") {
+		t.Errorf("过期分享应因「已过期」被拒，实际提示=%q", w.Body.String())
+	}
+
+	// 对照：未设过期（零值 = 永不过期）的分享应通过过期判定，
+	// 落到「文件不存在」分支（提示里不再出现「已过期」）
+	live, _ := store.Create("free-a", "永久", time.Time{}, nil)
+	w2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodGet, "/share/"+live.ID+"/all.yaml?code="+live.ID, nil)
+	r.ServeHTTP(w2, req2)
+	if strings.Contains(w2.Body.String(), "已过期") {
+		t.Errorf("未设过期的分享不应被判过期，实际提示=%q", w2.Body.String())
 	}
 }

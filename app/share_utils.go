@@ -2,7 +2,9 @@
 package app
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"html/template"
 	"net/http"
 	"os"
@@ -107,14 +109,56 @@ func readDirFiles(dirPath string) []FileEntry {
 	return files
 }
 
+// subShareCookieName 是加密分享验证通过后种下的会话 Cookie。
+//
+// 【2026-11-26 加固】此前验证通过后，把全局 share-password 明文塞进
+// SharePageData.ShareCode，模板再把它拼进文件直链（/sub/<密码>/<文件>）
+// 和按钮的 data-code。后果：密码随页面源码、截图、「复制订阅链接」进入剪贴板、
+// 浏览器历史与代理日志，而它是**全局**密码，泄漏一次整个加密分享体系失效。
+//
+// 现在改为：验证通过后种一枚 HttpOnly Cookie，页面与后续请求都不再出现密码。
+// Cookie 存的是 sha256("sub-share|" + share-password) 的十六进制摘要，
+// 不落明文；轮换 share-password 后旧 Cookie 自动失效。
+const subShareCookieName = "scp_sub_share"
+
+// subShareCookieValue 计算分享会话 Cookie 的值（摘要而非明文）。
+func subShareCookieValue(password string) string {
+	sum := sha256.Sum256([]byte("sub-share|" + password))
+	return hex.EncodeToString(sum[:16])
+}
+
+// setSubShareCookie 下发分享会话 Cookie。
+// Path 限定在 /sub 与 /share 之下，避免影响主控台接口。
+func setSubShareCookie(c *gin.Context, password string) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     subShareCookieName,
+		Value:    subShareCookieValue(password),
+		Path:     SubPath,
+		MaxAge:   3600, // 一小时后需重新验证，降低 Cookie 泄漏的窗口
+		HttpOnly: true,
+		Secure:   isHTTPSRequest(c),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// hasValidSubShareCookie 判断请求是否已通过分享码验证。
+func hasValidSubShareCookie(c *gin.Context, password string) bool {
+	got, err := c.Cookie(subShareCookieName)
+	if err != nil || got == "" {
+		return false
+	}
+	return equalConstantTime(got, subShareCookieValue(password))
+}
+
 // handleEncryptedShare 处理加密分享目录 /sub/:code/*filepath
 //
 // 访问流程：
 //  1. 未配置 share-password → 403 提示已锁定
-//  2. 未输入分享码 → 401 显示输入框
-//  3. 分享码错误  → 401 显示错误提示
-//  4. 分享码正确且无子路径 → 200 展示文件列表
-//  5. 分享码正确有子路径  → 返回文件内容
+//  2. 已持有效分享 Cookie（或本次带对分享码）→ 放行
+//  3. 未验证 → 401 显示输入框
+//  4. 分享码错误 → 401 显示错误提示
+//  5. 验证通过且无子路径 → 200 展示文件列表（种 Cookie）
+//  6. 验证通过有子路径 → 返回文件内容
 func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		inputCode := c.Param("code")
@@ -135,24 +179,39 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 			return
 		}
 
-		// ② 未输入分享码，显示输入框
-		if inputCode == "" {
-			renderSharePage(c, http.StatusUnauthorized, SharePageData{
-				Title:       "加密分享",
-				HeaderColor: "var(--accent)",
-				HeaderIcon:  template.HTML(svgShieldLock),
-				HeaderTitle: "需要验证",
-				Description: template.HTML("此订阅目录受分享码保护，验证通过后可查看并复制订阅直链。"),
-				ShowInput:   true,
-				BadgeStyle:  "idle",
-				BadgeText:   "Encrypted",
-				ExtraHint:   template.HTML("开启 <code>use-last-result: true</code> 加载上次检测节点 all.yaml；开启 <code>use-history-result: true</code> 加载并保存历史节点 history.html"),
-			})
-			return
+		// ② 本次带了正确分享码 → 种 Cookie 后放行（此后页面不再回显密码）
+		//    也支持 /sub/<文件名> 这种「已持 Cookie、地址不带码」的形态：
+		//    此时 code 参数实际是文件名，由 Cookie 完成鉴权。
+		verified := false
+		hasCookie := hasValidSubShareCookie(c, serverPassword)
+		if inputCode != "" && equalConstantTime(inputCode, serverPassword) {
+			setSubShareCookie(c, serverPassword)
+			verified = true
+		} else if hasCookie {
+			verified = true
+			// 地址形如 /sub/<文件名>：把该段当文件路径处理。
+			if inputCode != "" && relPath == "" {
+				relPath = "/" + inputCode
+				inputCode = ""
+			}
 		}
 
-		// ③ 分享码错误
-		if !equalConstantTime(inputCode, serverPassword) {
+		// ③ 未通过验证，显示输入框或错误提示
+		if !verified {
+			if inputCode == "" {
+				renderSharePage(c, http.StatusUnauthorized, SharePageData{
+					Title:       "加密分享",
+					HeaderColor: "var(--accent)",
+					HeaderIcon:  template.HTML(svgShieldLock),
+					HeaderTitle: "需要验证",
+					Description: template.HTML("此订阅目录受分享码保护，验证通过后可查看并复制订阅直链。"),
+					ShowInput:   true,
+					BadgeStyle:  "idle",
+					BadgeText:   "Encrypted",
+					ExtraHint:   template.HTML("开启 <code>use-last-result: true</code> 加载上次检测节点 all.yaml；开启 <code>use-history-result: true</code> 加载并保存历史节点 history.html"),
+				})
+				return
+			}
 			renderSharePage(c, http.StatusUnauthorized, SharePageData{
 				Title:       "验证失败",
 				HeaderColor: "var(--danger)",
@@ -166,7 +225,8 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 			return
 		}
 
-		// ④ 验证通过，无子路径 → 展示文件列表
+		// ④ 验证通过且无子路径 → 展示文件列表
+		//    ShareCode 留空：验证已由 Cookie 承担，页面不再携带明文密码。
 		if relPath == "" || relPath == "/" {
 			renderSharePage(c, http.StatusOK, SharePageData{
 				Title:       "加密分享",
@@ -177,7 +237,6 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 				BadgeStyle:  "success",
 				BadgeText:   "Verified",
 				Files:       readDirFiles(basePath),
-				ShareCode:   serverPassword,
 				FooterText:  "Encrypted Access",
 				ExtraHint:   template.HTML("开启 <code>use-last-result: true</code> 加载上次检测节点 all.yaml；开启 <code>use-history-result: true</code> 加载并保存历史节点 history.html"),
 			})
@@ -186,7 +245,13 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 
 		// ⑤ 验证通过，有子路径 → 防路径穿越后返回文件
 		absPath := filepath.Join(basePath, filepath.Clean(relPath))
-		if !strings.HasPrefix(absPath, basePath) {
+		// 判据用 filepath.Rel 而非字符串前缀比较。
+		// 前缀比较对「basePath 的兄弟目录」不成立：basePath=output/sub 时，
+		// output/subevil/all.yaml 也以 "output/sub" 开头，HasPrefix 会误判为合法。
+		// Rel 直接回答「目标相对 basePath 往哪走」，以 .. 开头或为绝对路径即拒绝。
+		rel, relErr := filepath.Rel(basePath, absPath)
+		if relErr != nil || rel == "." || filepath.IsAbs(rel) ||
+			rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
@@ -200,7 +265,6 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 				Description: template.HTML("请求的文件不存在或已被移除，请返回列表重新选择。"),
 				BadgeStyle:  "danger",
 				BadgeText:   "Not Found",
-				ShareCode:   serverPassword, // 保留分享码方便返回
 			})
 			return
 		}
@@ -229,9 +293,11 @@ func (app *App) handleFileShare(basePath string, _ bool) gin.HandlerFunc {
 			return
 		}
 
-		// 防路径穿越
+		// 防路径穿越（与 handleEncryptedShare 同一判据，统一用 filepath.Rel）
 		absPath := filepath.Join(basePath, filepath.Clean(relPath))
-		if !strings.HasPrefix(absPath, basePath) {
+		rel, relErr := filepath.Rel(basePath, absPath)
+		if relErr != nil || rel == "." || filepath.IsAbs(rel) ||
+			rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}

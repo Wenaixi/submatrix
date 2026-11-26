@@ -147,3 +147,5 @@ test
 !frontend/package-lock.json
 # 构建产物目录保留占位文件（便于目录结构入库）
 !.gitkeep
+# 黑白盒测试现场（含靶场配置、凭据与崩溃证据），不入版本库
+.blackbox/

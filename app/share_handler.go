@@ -206,6 +206,37 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 func (app *App) registerGroupShareRoutes(router *gin.Engine) {
 	router.GET("/share/:code", func(c *gin.Context) {
 		code := c.Param("code")
+
+		// 先查 store：此前这里对任意随机码都渲染「分享已启用」的 200 页面，
+		// 于是任何人都能构造一个看起来有效的分享入口用于钓鱼。
+		// 不存在或已停用时，与文件下载保持同一语义（403），不暗示码有效。
+		store := GetShareStore()
+		sh, ok := store.Get(code)
+		if !ok || !sh.Enabled {
+			renderSharePage(c, http.StatusForbidden, SharePageData{
+				Title:       "分享不可用",
+				HeaderColor: "var(--muted)",
+				HeaderIcon:  templateHTML(svgLockOff),
+				HeaderTitle: "分享不存在或已停用",
+				Description: templateHTML("该分享链接无效或已被管理员停用。"),
+				BadgeStyle:  "danger",
+				BadgeText:   "Unavailable",
+			})
+			return
+		}
+		if !sh.ExpiresAt.IsZero() && time.Now().After(sh.ExpiresAt) {
+			renderSharePage(c, http.StatusForbidden, SharePageData{
+				Title:       "分享已过期",
+				HeaderColor: "var(--danger)",
+				HeaderIcon:  templateHTML(svgXCircle),
+				HeaderTitle: "分享已过期",
+				Description: templateHTML("该分享链接已过期，请联系分享者获取新的链接。"),
+				BadgeStyle:  "danger",
+				BadgeText:   "Expired",
+			})
+			return
+		}
+
 		renderSharePage(c, http.StatusOK, SharePageData{
 			Title:       "订阅分享",
 			HeaderColor: "var(--accent)",

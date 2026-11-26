@@ -421,6 +421,12 @@ func (app *App) checkProxies() error {
 
 	startTime := time.Now()
 
+	// 内存防护（GOMEMLIMIT + GCPercent）：整轮检测期间生效，结束即恢复。
+	// 此前只在 proxy.GetProxies（旧全局入口）里设置，而生产走组级路径，
+	// 全程没有内存上限——一份含 YAML 别名的订阅就能把堆撑过 cgroup 限额。
+	restoreMem := proxyutils.InitMemory()
+	defer restoreMem()
+
 	loadHistoricalCheckRate() // 注入历史速率后再开始检测
 
 	// 每轮完整检测开始时清空全局节点集合，避免上一轮的节点残留在本轮报告里

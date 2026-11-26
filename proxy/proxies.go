@@ -208,13 +208,15 @@ func getErrorReason(err error) string {
 	return "获取失败"
 }
 
-// initMemory 设置内存防护，返回用于恢复原设置的函数，调用方应 defer 执行。
+// InitMemory 设置内存防护，返回用于恢复原设置的函数，调用方应 defer 执行。
 //
-// 原实现在函数体内 defer debug.SetGCPercent(prev) / debug.SetMemoryLimit(prev)，
-// 而 defer 在 initMemory 自己返回时就会执行——刚设置完立刻又还原了，
-// GCPercent 与 GOMEMLIMIT 在整个拉取/解析阶段实际从未生效，
-// 订阅较多时堆会按默认 GOGC=100 且无上限地膨胀。
-func initMemory() (restore func()) {
+// 导出原因：GOMEMLIMIT 此前只在 GetProxies（旧全局入口）里设置，
+// 而生产实际走「app.checkProxies → check.CheckGroup → proxy.FetchGroupProxies」
+// 这条组级路径，整条链路没有任何内存上限。叠加含 YAML 别名的订阅，
+// 单份订阅即可把堆撑过 cgroup 限额。
+// 现在由 app.checkProxies 在整轮检测开始时调用一次（而非每组一次，
+// 避免反复设置/恢复造成抖动）。
+func InitMemory() (restore func()) {
 	// 内存防护：避免长时间大并发拉取把内存占满，触发 OOM Kill / 系统卡顿。
 	//
 	// GCPercent：日常情况下的内存/CPU 取舍旋钮，不是防 OOM 的主力。
@@ -287,7 +289,7 @@ func GetProxies(progressCallback func(stepName string, done, total, available in
 	initEnvironment()
 
 	// 内存防护：在整个「拉取 + 解析 + 去重」阶段生效，函数返回时恢复进入前的设置
-	restoreMem := initMemory()
+	restoreMem := InitMemory()
 	defer restoreMem()
 
 	// 获取远程订阅列表

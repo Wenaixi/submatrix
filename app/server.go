@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -51,6 +52,11 @@ const (
 	// gateway 判断当前访问 token 是否等于它：等于则不做替换（本就是默认 key）。
 	// 若运行配置的 api-key 仍是这个字面值，替换逻辑自然跳过。
 	defaultAPIKeyLiteral = "wenxi-admin"
+
+	// maxConfigBodyBytes 是 POST /api/config 请求体的上限。
+	// 正常配置文本在 20KB 量级，1MB 已非常宽松；设上限是为了挡住
+	// 「一条请求写入 10MB 垃圾、重启后服务再也起不来」这条瘫痪路径。
+	maxConfigBodyBytes = 1 << 20
 )
 
 // publicStaticFileList 公共规则文件入口，无需鉴权
@@ -201,7 +207,9 @@ func (app *App) ensureAPIKey() {
 			config.GlobalConfig.APIKey = utils.GenerateRandomString(10)
 			geneAPIKey = config.GlobalConfig.APIKey
 			os.Setenv("GUI_KEY_IS_RANDOM", "1") // 告知 GUI 主页显示提示
-			slog.Warn("未设置api-key，已随机生成", "api-key", config.GlobalConfig.APIKey)
+			// 打码输出：日志会落盘、被轮转备份与导出，而 /api/logs 恰恰由该 key 保护，
+			// 明文写进日志属自我循环的凭据暴露。与同文件启动日志的 maskSecret 口径一致。
+			slog.Warn("未设置api-key，已随机生成", "api-key", maskSecret(config.GlobalConfig.APIKey))
 		}
 	}
 }
@@ -361,7 +369,9 @@ func (app *App) pageAuthMiddleware() gin.HandlerFunc {
 func (app *App) registerPublicRoutes(router *gin.Engine) {
 	router.GET(AdminPath+"/version", app.getOriginVersion)
 
-	// 主题 API：无需鉴权，仅本机可访问
+	// 主题 API：读接口无需鉴权（前端首次渲染就要用）；
+	// 写接口需要会话或 api-key —— 此前 POST /admin/theme 完全裸奔，
+	// 任何能访问服务的人都能改所有访问者看到的主题。
 	router.OPTIONS(AdminPath+"/theme", func(c *gin.Context) {
 		corsWails(c)
 		c.Status(http.StatusNoContent)
@@ -370,7 +380,7 @@ func (app *App) registerPublicRoutes(router *gin.Engine) {
 		corsWails(c)
 		app.getTheme(c)
 	})
-	router.POST(AdminPath+"/theme", func(c *gin.Context) {
+	router.POST(AdminPath+"/theme", app.authMiddleware(), func(c *gin.Context) {
 		corsWails(c)
 		app.setTheme(c)
 	})
@@ -501,7 +511,10 @@ func maskSecret(s string) string {
 	if s == "" {
 		return ""
 	}
-	if len(s) <= 4 {
+	// 短密钥全掩码：10 字符的自动生成 key 若按「首尾各留 2」处理，
+	// 会暴露 4/10 字符（ab***89），对暴力破解的削减小得可以忽略。
+	// 12 是「留 2+2 后仍隐藏大半」的经验下限。
+	if len(s) <= 12 {
 		return "***"
 	}
 	return s[:2] + "***" + s[len(s)-2:]
@@ -571,17 +584,45 @@ func restoreRedactedSecrets(submitted, onDisk string) string {
 }
 
 // updateConfig 更新配置
+//
+// 写盘前的五道闸（2026-11-26 加固，对应测试报告 H-1b / H-1c）：
+//
+//	① 请求体大小上限：避免超大体把内存撑爆
+//	② content 不得为空 / 缺失：空文档是合法 YAML，会静默清空整份配置
+//	③ 解析必须成功：非法 YAML 写进去后，下次启动 yaml.Unmarshal 失败、进程退出，
+//	   且没有自动回滚，服务再也起不来
+//	④ 保留写入前备份：给人工恢复留一条路
+//	⑤ 原子替换 + 显式重载：要么旧内容要么新内容，且写入即生效
 func (app *App) updateConfig(c *gin.Context) {
+	// ① 限制请求体上限。配置文本正常在 20KB 量级，1MB 已经非常宽松。
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxConfigBodyBytes)
+
 	var req struct {
 		Content string `json:"content"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
+		// MaxBytesReader 超限时返回的是 *http.MaxBytesError，单独给出可读提示
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{
+				"error": fmt.Sprintf("配置内容过大，上限 %d 字节", maxConfigBodyBytes),
+			})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求格式"})
 		slog.Error("配置更新失败，请求格式错误", "error", err)
 		return
 	}
 
-	// 0. 还原脱敏占位符：前端读到的是掩码文本，保存时会原样带回整份内容，
+	// ② 空内容是合法 YAML，解析不会报错，但会把整份配置写成 0 字节。
+	//    必须在这里拦，不能指望后面的解析。
+	if strings.TrimSpace(req.Content) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "配置内容为空，已拒绝写入"})
+		slog.Warn("配置更新被拒绝：内容为空")
+		return
+	}
+
+	// ③ 还原脱敏占位符：前端读到的是掩码文本，保存时会原样带回整份内容，
 	//    直接用掩码解析会因 ***REDACTED*** 不是合法标量而失败，也会把假密钥写进磁盘。
 	onDisk, readErr := os.ReadFile(app.configPath)
 	if readErr != nil {
@@ -590,22 +631,39 @@ func (app *App) updateConfig(c *gin.Context) {
 	}
 	content := restoreRedactedSecrets(req.Content, string(onDisk))
 
-	// 1. 解析并对比
-	var newConfig config.Config
-	if err := yaml.Unmarshal([]byte(content), &newConfig); err != nil {
+	// ④ 解析校验。与 loadConfig 用同一套默认值打底，保证「先校验后落盘」，
+	//    不会出现写进去能过、启动时读不出来的情况。
+	probe := *config.OriginDefaultConfig
+	if err := yaml.Unmarshal([]byte(content), &probe); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "YAML格式或解析错误: " + err.Error()})
 		slog.Error("配置更新失败，YAML格式或解析错误", "error", err)
 		return
 	}
 
-	if err := os.WriteFile(app.configPath, []byte(content), 0o644); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置文件失败" + err.Error()})
+	// ⑤ 备份 → 原子替换 → 显式重载。
+	//    备份失败不阻断（可能是只读目录），但要留日志，别静默。
+	if bakPath, err := backupConfigFile(app.configPath); err != nil {
+		slog.Warn("配置写入前备份失败，继续写入", "err", err)
+	} else if bakPath != "" {
+		slog.Info("配置已备份", "path", bakPath)
+	}
+
+	if err := writeFileAtomic(app.configPath, []byte(content), 0o644); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置文件失败: " + err.Error()})
+		slog.Error("配置写入失败", "err", err)
 		return
 	}
 
-	// Sub-Store 已于 2026-11-25 移除。原先这里会在配置变更后异步推送
-	// sub / mihomo / singbox 三类资源到内置 Sub-Store；格式转换改由 save 包
-	// 在检测落盘时本地完成（见 save/multiformat.go），不再需要这段同步。
+	// 写入后显式重载。此前这里不调用 loadConfig，改动只能靠 3 秒轮询生效；
+	// 若此时正在检测，还会被记成 pendingReload 推迟到本轮结束——
+// 表现就是「保存成功但没生效」。与 saveGroupsHandler / toggleGroupHandler 保持一致。
+	if err := app.reloadConfigAfterSave(); err != nil {
+		slog.Error("配置已写入但重载失败", "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "配置已写入磁盘，但重新加载失败，请重启服务: " + err.Error(),
+		})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "配置已保存"})
 }
@@ -965,6 +1023,12 @@ func parseHistNodeCount(s string) float64 {
 // proxyCheckHandler 检测指定代理是否可用
 // POST /api/proxy/check
 // body: {"proxy": "http://127.0.0.1:10808"}  （空 / "direct" = 直连）
+// proxyCheckHandler 测试代理连通性。
+//
+// 安全约束：不接受指向内网/回环的地址。
+// 该端点只凭 api-key 即可调用，而 api-key 明文写在订阅产物里，
+// 任何订阅使用者都持有它。若不拦截内网地址，这个端点就成了
+// 「拿订阅 = 拿内网端口扫描器」的原语。
 func (app *App) proxyCheckHandler(c *gin.Context) {
 	var req struct {
 		Proxy string `json:"proxy"`
@@ -974,8 +1038,34 @@ func (app *App) proxyCheckHandler(c *gin.Context) {
 		return
 	}
 
-	result := utils.CheckProxy(strings.TrimSpace(req.Proxy))
+	proxyAddr := strings.TrimSpace(req.Proxy)
+	if msg := rejectLocalTarget(proxyAddr); msg != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+		return
+	}
+
+	result := utils.CheckProxy(proxyAddr)
 	c.JSON(http.StatusOK, result)
+}
+
+// rejectLocalTarget 判断目标地址是否指向本机/内网，返回非空字符串表示应拒绝。
+// 用于所有「由请求参数决定拨号目标」的接口。
+func rejectLocalTarget(raw string) string {
+	if raw == "" {
+		return "地址不能为空"
+	}
+	host, _, err := net.SplitHostPort(raw)
+	if err != nil {
+		// 没有端口时按主机名处理
+		host = raw
+	}
+	host = strings.Trim(host, "[]")
+
+	// 逐项复用 utils.IsLocalURL 的判定口径（含 DNS 解析校验）
+	if utils.IsLocalURL(host) {
+		return "不允许对内网或本机地址发起探测: " + raw
+	}
+	return ""
 }
 
 // notifyTestHandler 测试通知发送
@@ -1052,6 +1142,34 @@ func (app *App) getGroupsHandler(c *gin.Context) {
 // 包级变量供 gateway.go 的 /group/:name 路由共用。
 var groupNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+// windowsReservedNames 是 Windows 上的保留设备名（不区分大小写）。
+//
+// 这些名字即使字符合法，在 Windows 上也无法作为目录名创建：
+// 建 output/groups/CON/ 会失败，且失败后很难用常规手段清理。
+// 本项目发布 Windows 二进制（.goreleaser.yaml），因此必须显式排除。
+var windowsReservedNames = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
+	"COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
+	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+}
+
+// validateGroupName 校验组名：字符集 + Windows 保留名。
+// 返回空字符串表示通过，否则返回给用户看的错误原因。
+func validateGroupName(name string) string {
+	if name == "" {
+		return "组名不能为空"
+	}
+	if !groupNamePattern.MatchString(name) {
+		return "组名只能包含字母、数字、下划线、连字符: " + name
+	}
+	if windowsReservedNames[strings.ToUpper(name)] {
+		return "组名不能使用 Windows 保留设备名: " + name
+	}
+	return ""
+}
+
 // saveGroupsHandler 全量更新分组列表并保存到配置文件
 func (app *App) saveGroupsHandler(c *gin.Context) {
 	var req struct {
@@ -1066,13 +1184,10 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 	seen := make(map[string]bool)
 	for _, g := range req.Groups {
 		trimmed := strings.TrimSpace(g.Name)
-		if trimmed == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "组名不能为空"})
-			return
-		}
-		// 组名参与文件路径（output/groups/<name>/），必须限制字符集防路径穿越
-		if !groupNamePattern.MatchString(trimmed) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "组名只允许字母、数字、下划线和连字符: " + trimmed})
+		// 组名参与文件路径（output/groups/<name>/），需限制字符集防路径穿越，
+		// 并排除 Windows 保留设备名（CON/PRN/AUX 等在 Windows 上无法作为目录名）。
+		if msg := validateGroupName(trimmed); msg != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 			return
 		}
 		if seen[trimmed] {
@@ -1219,6 +1334,8 @@ func (app *App) registerAuthRoutes(router *gin.Engine, outputDir string) {
 	sess.Use(app.requireSessionMiddleware())
 	{
 		sess.POST("/setup", app.handleSetup)
+		// 已初始化后的改密入口，要求提供当前密码，与会话被盗的损害边界对齐。
+		sess.POST("/change-password", app.handleChangePassword)
 	}
 
 	export := router.Group("/api/export")

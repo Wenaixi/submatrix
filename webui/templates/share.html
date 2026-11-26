@@ -417,7 +417,9 @@
     <div class="file-list">
       {{ range .Files }}
       <div class="file-item">
-        <a class="file-link" href="/sub/{{ $.ShareCode }}/{{ .Name }}" target="_blank" title="{{ .Name }}">
+        {{/* 链接不再携带分享码：验证已由 HttpOnly Cookie 承担。
+             此前是 /sub/<明文密码>/<文件>，会把全局密码写进浏览器历史、剪贴板与截图。 */}}
+        <a class="file-link" href="/sub/{{ .Name }}" target="_blank" title="{{ .Name }}">
           <span class="file-icon">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
               stroke-linejoin="round">
@@ -428,8 +430,7 @@
           <span class="file-name">{{ .Name }}</span>
           <span class="file-meta">{{ .Size }}&nbsp;&nbsp;{{ .ModTime }}</span>
         </a>
-        {{/* 使用 data-* 属性传参，避免 JS 注入风险 */}}
-        <button class="copy-btn" title="复制订阅链接" data-name="{{ .Name }}" data-code="{{ $.ShareCode }}"
+        <button class="copy-btn" title="复制订阅链接（需在同一浏览器已完成验证）" data-name="{{ .Name }}"
           onclick="copyItem(this)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
             stroke-linejoin="round">
@@ -518,10 +519,11 @@
     // ── 复制订阅链接（通过 data-* 属性取值，安全无注入） ─────
     function copyItem(btn) {
       const name = btn.dataset.name;
-      const code = btn.dataset.code;
+      // 链接不再包含分享码：验证状态由 HttpOnly Cookie 承载。
+      // 复制出的地址只指向 /sub/<文件名>，同一浏览器已验证过即可直接拉取。
       const url =
         window.location.origin +
-        (code ? "/sub/" + encodeURIComponent(code) + "/" : "/more/") +
+        "/sub/" +
         encodeURIComponent(name);
 
       // 优先使用 Clipboard API

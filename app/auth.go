@@ -51,6 +51,14 @@ type AuthConfig struct {
 
 // LoadAuth 从 dir 读取 auth.json。
 // 文件不存在时返回 (nil, os.ErrNotExist)，调用方据此判断是否首次启动。
+//
+// 解析失败时返回错误而不静默重建：静默重建会掩盖磁盘或权限问题，
+// 且让用户以为数据还在（见 ensureAuth 的注释与规格 4.4 节）。
+// 恢复方式是删除 auth.json 后重启。
+//
+// 与损坏文件的关系：Save 已改为原子写（临时文件 + rename），
+// 正常写入不会再产生截断文件；若仍读到损坏内容，说明来自更早的版本
+// 或外部改动，此时应当报错而非自动覆盖——留给用户判断。
 func LoadAuth(dir string) (*AuthConfig, error) {
 	path := filepath.Join(dir, AuthFileName)
 	raw, err := os.ReadFile(path)
@@ -68,13 +76,19 @@ func LoadAuth(dir string) (*AuthConfig, error) {
 }
 
 // Save 把凭据写回 dir，权限固定 0600。
+//
+// 【2026-11-26 加固】改用「临时文件 + 重命名」原子写。
+// 原先直接 os.WriteFile：写到一半（磁盘满 / 进程被杀 / Windows 文件锁）会留下
+// 截断的 JSON；下次启动 LoadAuth 返回「解析失败」而非「文件不存在」，
+// ensureAuth 走报错分支直接拒绝启动 —— 服务再也起不来，且没有自愈路径。
+// 重命名在同一文件系统内是原子的，因此磁盘上要么是旧内容，要么是完整新内容。
 func (a *AuthConfig) Save(dir string) error {
 	raw, err := json.MarshalIndent(a, "", "  ")
 	if err != nil {
 		return fmt.Errorf("序列化凭据失败: %w", err)
 	}
 	path := filepath.Join(dir, AuthFileName)
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	if err := writeFileAtomic(path, raw, 0o600); err != nil {
 		return fmt.Errorf("写入 auth.json 失败: %w", err)
 	}
 	// WriteFile 对已存在的文件不改权限，显式校正一次。
@@ -336,20 +350,54 @@ var setupUsernamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{3,32}$`)
 // MinPasswordLength 是最短密码长度。
 const MinPasswordLength = 8
 
-// UpdateCredentials 应用初始化或改密请求：更新用户名、重设密码、置 initialized。
-// 密码重设会轮换 session_secret，因此调用方应先完成落盘再让旧会话失效。
-func (a *AuthConfig) UpdateCredentials(username, password string) error {
+// WithNewCredentials 产出一份应用了「改用户名 + 重设密码 + 置 initialized」的新凭据副本。
+// 密码重设会轮换 session_secret，因此旧会话在替换生效后自然失效。
+//
+// 【2026-11-26 重构】原 UpdateCredentials 直接原地改写接收者字段，
+// 而 currentAuth() 返回的是共享指针，登录与会话校验正在并发读同一对象——
+// 属真实数据竞争（-race 必报）。且 Save 失败时内存已是新密码、磁盘仍是旧值，
+// 进程会带着「当前能登录、重启后登不上」的分裂状态继续跑。
+// 现在本方法只在副本上改、不碰任何共享状态，由调用方 Save 成功后整体替换。
+func (a *AuthConfig) WithNewCredentials(username, password string) (*AuthConfig, error) {
 	if !setupUsernamePattern.MatchString(username) {
-		return errors.New("用户名只能包含字母、数字、下划线、连字符，长度 3-32")
+		return nil, errors.New("用户名只能包含字母、数字、下划线、连字符，长度 3-32")
 	}
 	if len(password) < MinPasswordLength {
-		return fmt.Errorf("密码长度至少 %d 位", MinPasswordLength)
+		return nil, fmt.Errorf("密码长度至少 %d 位", MinPasswordLength)
 	}
-	a.Username = username
-	if err := a.SetPassword(password); err != nil {
-		return err
+
+	next := *a // 值拷贝：字段全是标量与 time.Time，无指针需深拷贝
+	next.Username = username
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+	if err != nil {
+		return nil, fmt.Errorf("生成密码哈希失败: %w", err)
 	}
-	a.Initialized = true
-	a.UpdatedAt = time.Now().UTC()
-	return nil
+	secret, err := randomBytes(32)
+	if err != nil {
+		return nil, err
+	}
+	next.PasswordHash = string(hash)
+	next.SessionSecret = hex.EncodeToString(secret)
+	next.Initialized = true
+	next.UpdatedAt = time.Now().UTC()
+	return &next, nil
 }
+
+// RotateSessionSecret 产出一份轮换了会话密钥的新凭据副本，
+// 令该凭据此前签发的全部会话立即失效。
+//
+// 登出必须调用它：无状态 HMAC 会话没有服务端会话表，
+// 不轮换密钥的话「退出登录」只是浏览器丢掉了 Cookie，
+// 被窃取的 Cookie 在 MaxAge（7 天）内依然完全可用。
+func (a *AuthConfig) RotateSessionSecret() (*AuthConfig, error) {
+	secret, err := randomBytes(32)
+	if err != nil {
+		return nil, err
+	}
+	next := *a
+	next.SessionSecret = hex.EncodeToString(secret)
+	next.UpdatedAt = time.Now().UTC()
+	return &next, nil
+}
+
