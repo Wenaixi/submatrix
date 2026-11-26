@@ -26,6 +26,8 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
   const [showCreate, setShowCreate] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [statsDetail, setStatsDetail] = useState<Record<string, ShareIPHit[]>>({});
+  // 请求序号：快速连续切换组时，只接受最后一次发起的那轮响应，防止旧组数据覆盖新组。
+  const reqSeq = useRef(0);
 
   // 新建表单：三项全留空即「全部文件、永不过期、无备注」，最省事的默认值。
   const [newNote, setNewNote] = useState('');
@@ -53,15 +55,20 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
   }, [open]);
 
   const load = async () => {
+    const seq = ++reqSeq.current;
+    const targetGroup = groupName;
     setLoading(true);
     try {
       const res = await getShares();
+      // 只接受本次发起的响应；组名也再校验一次，双保险。
+      if (seq !== reqSeq.current) return;
       // /api/shares 返回全部分享，这里按组名过滤；后端无需新增按组查询接口。
-      setShares((res.shares || []).filter((s) => s.group === groupName));
+      setShares((res.shares || []).filter((s) => s.group === targetGroup));
     } catch (e: any) {
+      if (seq !== reqSeq.current) return;
       showToast(`加载分享失败: ${e.message}`, true);
     } finally {
-      setLoading(false);
+      if (seq === reqSeq.current) setLoading(false);
     }
   };
 
