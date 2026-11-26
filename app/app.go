@@ -67,7 +67,6 @@ type App struct {
 	// 用于独立管理各项更新任务的 ID
 	idSelfUpdate cron.EntryID
 	idGeoDB      cron.EntryID
-	idSubStore   cron.EntryID
 
 	version       string
 	originVersion string

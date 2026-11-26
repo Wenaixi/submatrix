@@ -1216,3 +1216,80 @@ go test ./app ./config ./save ./proxy ./check ./converter/...  → 全部 ok
   现在恒为空串，只影响「用户把 Sub-Store 订阅地址填进 subs-urls」的场景 —— 该场景已不再存在。
 - 冷备在 `D:\newC\CCC\ref\submatrix-before-substore-removal-20261125-002450`（5.28 MB），
   确认稳定后可删。
+
+## 27. 账号密码鉴权与订阅导出（2026-11-26）
+
+### 27.1 凭据职责分离
+
+改造前 `api-key` 一个值同时管网页登录、API 调用、订阅 token。最严重的耦合是
+`save/save.go:340` 把 api-key 明文拼进 `mihomo.yaml` 的 `?token=`，
+导致任何拿到该文件的人都同时获得了管理面板的钥匙。
+
+改造后两套凭据职责不重叠：
+
+| 凭据 | 用途 | 存储 |
+|:---|:---|:---|
+| 用户名 + 密码 | 只登录网页 | `auth.json`（0600，已 gitignore） |
+| `api-key` | 只服务订阅下载与程序化 API | `config.yaml`（不变） |
+
+`api-key` **无法登录网页**。用户已明确否决兜底方案，因此 `auth.json` 丢失时的
+唯一恢复方式是删除该文件后重启，会重新生成随机初始账号并写入 `auth-initial-password.txt`。
+
+### 27.2 会话机制
+
+`scp_session` Cookie，HMAC-SHA256 签名，7 天有效，无服务端会话表。
+改密码或改用户名会轮换 `session_secret`，令全部历史会话立即失效。
+这正是"初始化后必须重新登录"的机制来源。
+
+Cookie 的 `Secure` 属性按请求实际协议动态决定（`TLS != nil || X-Forwarded-Proto == https`），
+不在代码里写死：本项目默认监听 `:8199`，多数自托管部署走明文 HTTP，
+写死 `Secure: true` 会让浏览器直接拒收 Cookie，表现为登录成功后立刻掉线。
+
+### 27.3 订阅导出
+
+组列表页的「导出」按钮打开底部面板，八个格式选项：
+`mihomo.yaml` / `all.yaml` / `surge.conf` / `loon.conf` / `qx.conf` /
+`singbox.json` / `stash.yaml` / `egern.yaml`。
+
+链接形态 `.../group/<name>/<file>?token=<api-key>#<英文组名>`。
+`#` 后为碎片段，不发送到服务器，仅用于客户端显示订阅名称。
+
+### 27.4 旧版清理
+
+前端删除四层 localStorage 回退链（`submatrix_api_key` / `scp_api_key` /
+`sessionStorage.scp_api_key` / `apiKey`），删除 `X-API-Key` 头发送与
+API URL 拼 token 的逻辑，401 改为跳 `/login`。
+
+后端删除 `scp_api_key` Cookie 种下逻辑，`pageAuthMiddleware` 改会话校验。
+`server.go` 里 Sub-Store 遗留的四个状态变量
+（`subStoreSyncing` / `subStoreUpdating` / `subStoreUpdateMsg` / `subStoreUpdateMu`）
+及其在 `/api/status` 的响应字段一并删除，`app.go` 的 `idSubStore` 同上。
+旧前端 `webui/static/js/admin.js`、`analysis.js` 已不再被任何模板加载，
+其中残留的 `scp_api_key` 字样不参与运行时链路。
+
+### 27.5 验证
+
+```
+go build ./... && go vet ./... && go test ./app/ ./config/ ./save/
+grep -rn "scp_api_key|submatrix_api_key" app/ frontend/src webui/templates  # 必须为空
+```
+
+### 27.6 改造中发现并修复的既有缺陷
+
+1. **初始密码曾明文进日志**。`ensureAuth` 原本把初始账号密码打 `slog.Warn`，
+   而 `/api/logs`（`server.go`）只需 api-key 即可读该日志，api-key 又明文进入订阅产物
+   （`save/save.go`），导致任何订阅使用者都能读到管理密码。
+   现改为写入 `auth-initial-password.txt`（0600），初始化成功后自动删除。
+
+2. **`authMiddleware` 在配置未加载时 panic**。原实现直接访问
+   `config.GlobalConfig.APIKey`，`GlobalConfig` 为 nil 时空指针崩溃。
+   现加 nil 保护。
+
+3. **`Secure` Cookie 在 HTTP 部署下使登录失效**。`setSessionCookie` 原本硬编码
+   `Secure: true`，浏览器在明文 HTTP 下拒绝存储，登录后立刻掉线。
+   现按 `TLS != nil || X-Forwarded-Proto == https` 动态决定。
+
+4. **api-key 曾被明文写入启动日志**。WebUI 禁用时
+   `slog.Info(..., "api-key", config.GlobalConfig.APIKey)` 把握有凭据的人
+   不需要的信息写进日志。现只保留"仍可通过已配置的 api-key 访问订阅文件"的文案，
+   不再打印值本身。
