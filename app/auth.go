@@ -296,18 +296,23 @@ func (app *App) ensureAuth() error {
 	if err != nil {
 		return fmt.Errorf("生成初始凭据失败: %w", err)
 	}
+	// 先写初始密码文件，成功后再落盘 auth.json。
+	// 顺序不能反：若先落盘 auth.json 而密码文件写失败，
+	// 下次启动会读到 auth.json 走「已存在」分支，跳过生成，
+	// 导致密码从未交付、也永远不会再生成——用户被永久锁在门外。
+	if err := saveInitialPassword(dir, fresh.Username, password); err != nil {
+		return fmt.Errorf("写入初始密码文件失败，已中止初始化（auth.json 未落盘）: %w", err)
+	}
 	if err := fresh.Save(dir); err != nil {
-		return err
+		// auth.json 写失败：把已写出的密码文件删掉，避免留下一个
+		// 指向不存在凭据的孤立文件。
+		_ = RemoveInitialPassword(dir)
+		return fmt.Errorf("保存 auth.json 失败，已回滚初始密码文件: %w", err)
 	}
 	app.authMu.Lock()
 	app.auth = fresh
 	app.authMu.Unlock()
 
-	if err := saveInitialPassword(dir, fresh.Username, password); err != nil {
-		// 写不了文件也不能让明文进日志（那正是本次修复要杜绝的泄露通道）。
-		// 退化为只打用户名，密码由用户从 auth.json 无法恢复——此时应让启动失败更安全。
-		return fmt.Errorf("初始凭据已生成但无法落盘到 %s: %w", InitialPasswordFileName, err)
-	}
 	slog.Warn("已生成初始管理账号，密码已写入独立文件（不进日志）",
 		"用户名", fresh.Username,
 		"密码文件", filepath.Join(dir, InitialPasswordFileName),
