@@ -70,7 +70,10 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
       await createShare({
         group: groupName,
         note: newNote.trim() || undefined,
-        expires_at: newExpires || undefined,
+        // datetime-local 输出 2026-11-26T18:30（无秒、无时区），
+        // 后端 ExpiresAt 是 time.Time，只认 RFC3339，原样发会 400。
+        // 这里按浏览器本地时区补齐秒与偏移量。
+        expires_at: newExpires ? new Date(newExpires).toISOString() : undefined,
         files: newFiles.length > 0 ? newFiles : undefined,
       });
       showToast(`已为 ${groupName} 创建分享`);

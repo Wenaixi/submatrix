@@ -1378,6 +1378,13 @@ grep -rn "scp_api_key|submatrix_api_key" app/ frontend/src webui/templates  # �
   结果缓存在 `statsDetail`；概览数字（拉取次数 / 唯一 IP / 最近命中）来自列表接口本身。
 - **复制链接**：后端未配置 `public-url` 时 `link` 是相对路径 `/share/<id>`，
   前端用 `new URL(link, window.location.origin)` 补全，保证复制出去的链接在别的设备可打开。
+- **`expires_at` 必须转 RFC3339（本次修掉的真实缺陷）**：`<input type="datetime-local">`
+  的值形如 `2026-11-26T18:30`（无秒、无时区），后端 `ExpiresAt time.Time` 只认 RFC3339，
+  原样提交会让整个创建请求 400 失败。前端用 `new Date(v).toISOString()` 补齐，
+  实测 `2026-11-26T18:30` → `2026-11-26T10:30:00.000Z`（本地时区换算正确），
+  Go 的 `time.Time` 能解析带毫秒的该格式（已用 `go run` 实测）。
+  空值分支用 `newExpires ? ... : undefined` 守住，`new Date('')` 是 `Invalid Date`。
+  **这个坑在旧 `SharesView` 里就存在**（原样传 `newExpires`），属迁移时顺带修掉。
 
 ### 28.3 旧入口的兼容处理
 
