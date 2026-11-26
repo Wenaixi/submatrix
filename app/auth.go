@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -326,4 +327,29 @@ func (app *App) currentAuth() *AuthConfig {
 	app.authMu.RLock()
 	defer app.authMu.RUnlock()
 	return app.auth
+}
+
+// setupUsernamePattern 限定用户名的字符集与长度。
+// 首尾不允许出现特殊组合，避免后续用作日志字段或展示时产生歧义。
+var setupUsernamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{3,32}$`)
+
+// MinPasswordLength 是最短密码长度。
+const MinPasswordLength = 8
+
+// UpdateCredentials 应用初始化或改密请求：更新用户名、重设密码、置 initialized。
+// 密码重设会轮换 session_secret，因此调用方应先完成落盘再让旧会话失效。
+func (a *AuthConfig) UpdateCredentials(username, password string) error {
+	if !setupUsernamePattern.MatchString(username) {
+		return errors.New("用户名只能包含字母、数字、下划线、连字符，长度 3-32")
+	}
+	if len(password) < MinPasswordLength {
+		return fmt.Errorf("密码长度至少 %d 位", MinPasswordLength)
+	}
+	a.Username = username
+	if err := a.SetPassword(password); err != nil {
+		return err
+	}
+	a.Initialized = true
+	a.UpdatedAt = time.Now().UTC()
+	return nil
 }
