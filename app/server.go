@@ -19,8 +19,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Wenaixi/submatrix/check"
@@ -71,11 +69,6 @@ var (
 	initAPIKey string
 	geneAPIKey string
 
-	subStoreSyncing  atomic.Bool // 标记 SubStore 是否正在后台同步
-	subStoreUpdating atomic.Bool // 标记 SubStore 是否正在后台更新
-
-	subStoreUpdateMsg string
-	subStoreUpdateMu  sync.RWMutex
 )
 
 func init() {
@@ -141,8 +134,7 @@ func (app *App) initHTTPServer() error {
 			})
 		} else {
 			// WebUI 禁用 + APIKey 已设置
-			slog.Info("Web控制面板已禁用, 仍可通过 api-key 访问订阅文件",
-				"api-key", config.GlobalConfig.APIKey)
+			slog.Info("Web控制面板已禁用, 仍可通过已配置的 api-key 访问订阅文件")
 			router.GET(AdminPath, func(c *gin.Context) {
 				c.String(http.StatusForbidden,
 					"Web 控制面板已禁用，请在配置中启用 EnableWebUI")
@@ -691,10 +683,6 @@ func (app *App) getStatus(c *gin.Context) {
 		}
 	}
 
-	subStoreUpdateMu.RLock()
-	updateMsg := subStoreUpdateMsg
-	subStoreUpdateMu.RUnlock()
-
 	c.JSON(http.StatusOK, gin.H{
 		"checking":          app.checking.Load(),
 		"fetching":          check.Fetching.Load(),
@@ -707,9 +695,6 @@ func (app *App) getStatus(c *gin.Context) {
 		"successlimited":    check.Successlimited.Load(),
 		"processResults":    check.ProcessResults.Load(),
 		"lastCheck":         lastCheck,
-		"subStoreSyncing":   subStoreSyncing.Load(),  // 配置文件同步状态
-		"subStoreUpdating":  subStoreUpdating.Load(), // 程序资源更新状态
-		"subStoreUpdateMsg": updateMsg,
 		"eta":               check.ETASeconds.Load(), // -1=计算中, 0=完成, >0=剩余秒
 
 		"singboxExtra":  singboxExtraVersion(),

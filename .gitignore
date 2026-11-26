@@ -23,6 +23,9 @@ credentials*
 # 运行时配置备份（含明文凭据，绝不入库）
 config/*.bak.*
 
+# 管理面板凭据（bcrypt 哈希与会话签名密钥），绝不入库
+auth.json
+
 # ---------- ② 运行时产物（落盘数据与检测产物） ----------
 # output/ 是检测落盘目录（all.yaml/mihomo.yaml/history.yaml/sub-store.json），
 # 内含明文节点（含密码）与统计，属运行时数据不入库。

@@ -93,9 +93,15 @@ func (app *App) handleAuthStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
+// isHTTPSRequest 判断当前请求是否走加密通道。
+// 反代场景下 TLS 在网关终止，此时靠 X-Forwarded-Proto 判断。
+func isHTTPSRequest(c *gin.Context) bool {
+	return c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https"
+}
+
 // setSessionCookie 下发会话 Cookie。
-// Secure 恒为 true：管理面板只应在 HTTPS 或本机回环下使用，
-// 明文 HTTP 下发会话会让同网段嗅探者直接接管会话。
+// Secure 按请求实际协议决定：HTTPS 下设 Secure 防嗅探；
+// HTTP 下必须不设，否则浏览器会直接丢弃这个 Cookie，用户登录后立刻掉线。
 func (app *App) setSessionCookie(c *gin.Context, value string, maxAge int) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     SessionCookieName,
@@ -103,7 +109,7 @@ func (app *App) setSessionCookie(c *gin.Context, value string, maxAge int) {
 		Path:     "/",
 		MaxAge:   maxAge,
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   isHTTPSRequest(c),
 		SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -116,7 +122,7 @@ func (app *App) clearSessionCookie(c *gin.Context) {
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   isHTTPSRequest(c),
 		SameSite: http.SameSiteLaxMode,
 	})
 }
