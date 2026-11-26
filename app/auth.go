@@ -27,6 +27,13 @@ import (
 // AuthFileName 是凭据文件名，与 config.yaml 同目录。
 const AuthFileName = "auth.json"
 
+// InitialPasswordFileName 是首次启动时存放初始明文密码的文件名。
+// 与 auth.json 同目录，权限 0600。
+//
+// 为什么不打日志：本项目日志同时写文件，且 /api/logs 只凭 api-key 即可读取，
+// 而 api-key 会明文进入订阅产物。把密码写进日志等于把它交给每一个订阅使用者。
+const InitialPasswordFileName = "auth-initial-password.txt"
+
 // bcryptCost 取 12：单次校验约 200-400ms，对登录接口足够慢，
 // 对正常的每秒几次请求又不至于拖垮服务。
 const bcryptCost = 12
@@ -228,10 +235,42 @@ func (a *AuthConfig) sign(payloadB64 string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// saveInitialPassword 把初始凭据写到独立文件，供运维人员首次登录使用。
+// 内容包含用户名、密码与使用提示。
+func saveInitialPassword(dir, username, password string) error {
+	content := fmt.Sprintf(`初始管理账号（仅用于首次登录）
+
+用户名: %s
+密码:   %s
+
+登录后请在初始化页面设置自己的账号密码。
+设置完成后本文件会被自动删除；也可手动删除。
+`, username, password)
+	path := filepath.Join(dir, InitialPasswordFileName)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return fmt.Errorf("写入初始密码文件失败: %w", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("校正初始密码文件权限失败: %w", err)
+	}
+	return nil
+}
+
+// RemoveInitialPassword 删除初始密码文件。初始化成功后调用。
+// 文件不存在不算错误：可能已被运维人员手动删除。
+func RemoveInitialPassword(dir string) error {
+	err := os.Remove(filepath.Join(dir, InitialPasswordFileName))
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("删除初始密码文件失败: %w", err)
+	}
+	return nil
+}
+
 // ensureAuth 在服务启动时准备凭据。
 //
 // 三种情况：
-//   - auth.json 不存在：首次启动，生成随机凭据、落盘、把明文密码打到日志（仅此一次）
+//   - auth.json 不存在：首次启动，生成随机凭据、落盘，
+//     并把明文密码写入独立文件（不入日志，理由见 InitialPasswordFileName）
 //   - auth.json 存在且可解析：直接加载
 //   - auth.json 存在但损坏：返回错误，不静默重建
 //
@@ -264,10 +303,15 @@ func (app *App) ensureAuth() error {
 	app.auth = fresh
 	app.authMu.Unlock()
 
-	slog.Warn("已生成初始管理账号，请登录后立即修改",
+	if err := saveInitialPassword(dir, fresh.Username, password); err != nil {
+		// 写不了文件也不能让明文进日志（那正是本次修复要杜绝的泄露通道）。
+		// 退化为只打用户名，密码由用户从 auth.json 无法恢复——此时应让启动失败更安全。
+		return fmt.Errorf("初始凭据已生成但无法落盘到 %s: %w", InitialPasswordFileName, err)
+	}
+	slog.Warn("已生成初始管理账号，密码已写入独立文件（不进日志）",
 		"用户名", fresh.Username,
-		"密码", password,
-		"提示", "此密码只显示这一次，请立即保存")
+		"密码文件", filepath.Join(dir, InitialPasswordFileName),
+		"提示", "登录后请在初始化页面修改，完成后该文件会自动删除")
 	return nil
 }
 
