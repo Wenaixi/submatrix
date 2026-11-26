@@ -1721,3 +1721,23 @@ go build ./... && go vet ./app ./save ./config
 **双凭据头的固定顺序**：`X-API-Key` 优先、为空才看 `Authorization`。
 若改成「任一命中即放行」，攻击者塞 `X-API-Key: sub-key` + `Bearer: admin-key`
 就可能触发错误放行。已用测试固化这个顺序。
+
+### 31.6 补齐 P0 测试缺口（2026-11-27）
+
+报告第 3.2 节点名了 8 个关键覆盖缺口。本喵只补**有安全价值**的三项，
+其余（`pendingReload`、worker 池、`CheckGroup`）属检测编排核心，
+需要构造完整检测环境，留待专门的测试轮次。
+
+**已补**：
+
+| 缺口 | 测试 | 为什么值得补 |
+|---|---|---|
+| 会话过期拒绝 | `TestVerifySessionRejectsExpired` | 现有测试全是「刚签发就验」，走不到 `p.Exp < now` 分支。删掉该分支照样全绿，过期机制等于无人守护。构造手法：直接篡改 payload 的 exp 再用凭据自己的 secret 重新签名，这样签名校验能通过，唯一能拒绝它的就是过期判定。 |
+| 改名即全下线 | `TestVerifySessionRejectsOtherUsername` | 「payload 用户名与当前凭据不一致即失效」是改名的强制下线机制，此前零覆盖。 |
+| 签名篡改 | `TestVerifySessionRejectsTamperedSignature` | 翻转签名末位字符，验证 `hmac.Equal` 真的在比较。 |
+| `nodes-view` 不含凭据 | `TestNodesViewNeverLeaksCredentials` | 记忆库第 18 节的安全承诺。`buildNodeViewPayload` 靠**白名单结构体**（只挑 8 个字段）实现隔离，若将来有人加个 `Raw map[string]any` 把整个 map 塞进去，凭据就随前端接口泄露，而旧测试一条都发现不了。测试同时正向断言展示字段仍在（防止白名单收得过紧）。 |
+| Bearer 边界解析 | `TestExtractBearerEdge` | `"bearerx"` 必须返回空串。若实现写成 `TrimPrefix(ToLower(h), "bearer")`，任何以 bearer 开头的垃圾串都会被当作凭据参与比对。 |
+
+**仍未覆盖（已知，非本次范围）**：`pendingReload` 语义、`CheckGroup` worker
+池取消/背压、`releaseMemory`、`per_group_geography`。这些需要完整检测环境，
+属独立测试轮次的工作量。
