@@ -11,7 +11,6 @@ import { GroupsView } from './views/groups';
 import { MonitorView } from './views/MonitorView';
 import { AnalysisView } from './views/AnalysisView';
 import { ConfigView } from './views/ConfigView';
-import { SharesView } from './views/SharesView';
 import { useToast } from './components/Toast';
 import {
   Layers,
@@ -21,23 +20,22 @@ import {
   Play,
   Github,
   Sun,
-  Moon,
-  Share2 } from 'lucide-react';
+  Moon } from 'lucide-react';
 
 export const App: React.FC = () => {
   const { showToast } = useToast();
 
-  const parseTab = (): 'groups' | 'monitor' | 'analysis' | 'shares' | 'config' => {
+  // 分享已并入「节点分组」页的行内面板，旧的 #shares 书签统一回落到分组页。
+  const parseTab = (): 'groups' | 'monitor' | 'analysis' | 'config' => {
     const p = window.location.pathname;
     const h = window.location.hash;
     if (p.includes('/analysis') || h === '#analysis') return 'analysis';
-    if (h === '#shares') return 'shares';
     if (h === '#monitor') return 'monitor';
     if (h === '#config') return 'config';
     return 'groups';
   };
 
-  const [activeTab, setActiveTab] = useState<'groups' | 'monitor' | 'analysis' | 'shares' | 'config'>(parseTab);
+  const [activeTab, setActiveTab] = useState<'groups' | 'monitor' | 'analysis' | 'config'>(parseTab);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     return (localStorage.getItem('submatrix_theme') as 'light' | 'dark') || 'light';
@@ -65,7 +63,7 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const switchTab = (tabId: 'groups' | 'monitor' | 'analysis' | 'shares' | 'config') => {
+  const switchTab = (tabId: 'groups' | 'monitor' | 'analysis' | 'config') => {
     setActiveTab(tabId);
     window.location.hash = tabId === 'groups' ? '' : tabId;
   };
@@ -130,7 +128,6 @@ export const App: React.FC = () => {
     { id: 'groups', label: '节点分组', icon: Layers },
     { id: 'monitor', label: '运行日志', icon: Activity },
     { id: 'analysis', label: '节点统计', icon: BarChart2 },
-    { id: 'shares', label: '分享管理', icon: Share2 },
     { id: 'config', label: '系统设置', icon: Settings },
   ] as const;
 
@@ -286,7 +283,6 @@ export const App: React.FC = () => {
           )}
           {activeTab === 'monitor' && <MonitorView />}
           {activeTab === 'analysis' && <AnalysisView />}
-          {activeTab === 'shares' && <SharesView groups={groups} />}
           {activeTab === 'config' && <ConfigView />}
         </main>
       </div>

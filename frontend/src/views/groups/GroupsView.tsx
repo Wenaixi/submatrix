@@ -5,6 +5,7 @@ import { useToast } from '../../components/Toast';
 import { GroupsTable } from './GroupsTable';
 import { GroupDetailDrawer } from './GroupDetailDrawer';
 import { GroupNodesPanel } from './GroupNodesPanel';
+import { GroupSharesPanel } from './GroupSharesPanel';
 import { ExportDialog } from './ExportDialog';
 import {
   patchGroup, getGroupName, getGroupUrls, newGroupTemplate, validateGroupName,
@@ -23,6 +24,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   const [overIdx, setOverIdx] = useState<number | null>(null);
   const [detailIdx, setDetailIdx] = useState<number | null>(null);
   const [nodesIdx, setNodesIdx] = useState<number | null>(null);
+  // 分享面板当前瞄准的组下标，null 表示面板关闭
+  const [sharesIdx, setSharesIdx] = useState<number | null>(null);
   const [dirty, setDirty] = useState(0);
   // 导出面板当前瞄准的组名，null 表示面板关闭
   const [exportGroup, setExportGroup] = useState<string | null>(null);
@@ -139,6 +142,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
 
   const detailGroup = detailIdx !== null ? groups[detailIdx] : null;
   const nodesName = nodesIdx !== null ? getGroupName(groups[nodesIdx]) : '';
+  // 面板始终挂载，关闭时用空组名，避免组被删后下标悬空导致面板显示陈旧组名
+  const sharesName = sharesIdx !== null ? getGroupName(groups[sharesIdx]) : '';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -173,6 +178,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         onPriorityChange={handlePriorityChange}
         onOpenDetail={(i) => setDetailIdx(i)}
         onOpenNodes={(i) => setNodesIdx(nodesIdx === i ? null : i)}
+        onOpenShares={(i) => setSharesIdx(i)}
         onDelete={handleDelete}
         onMove={handleMove}
         onDragStart={setDragIdx}
@@ -205,6 +211,13 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       {exportGroup && (
         <ExportDialog open groupName={exportGroup} onClose={() => setExportGroup(null)} />
       )}
+
+      {/* 分享面板：始终挂载，避免 dialog 卸载后遮罩残留 */}
+      <GroupSharesPanel
+        open={sharesIdx !== null}
+        groupName={sharesName}
+        onClose={() => setSharesIdx(null)}
+      />
     </div>
   );
 };
