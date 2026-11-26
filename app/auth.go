@@ -7,13 +7,17 @@ package app
 // 意味着任何人拿到订阅文件就拿到了管理面板的钥匙。两者必须分开。
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -154,4 +158,71 @@ func randomBytes(n int) ([]byte, error) {
 		return nil, fmt.Errorf("生成随机数失败: %w", err)
 	}
 	return b, nil
+}
+
+// SessionMaxAge 是会话 Cookie 的有效期，单位秒（7 天）。
+const SessionMaxAge = 604800
+
+// SessionCookieName 是会话 Cookie 的键名。
+const SessionCookieName = "scp_session"
+
+// sessionPayload 是 Cookie 里签名保护的内容。
+type sessionPayload struct {
+	User string `json:"u"`
+	Exp  int64  `json:"exp"`
+}
+
+// IssueSession 签发一个签名会话，返回 Cookie 值与有效期秒数。
+func (a *AuthConfig) IssueSession(username string) (string, int, error) {
+	payload := sessionPayload{
+		User: username,
+		Exp:  time.Now().Add(SessionMaxAge * time.Second).Unix(),
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", 0, fmt.Errorf("序列化会话失败: %w", err)
+	}
+	payloadB64 := base64.RawURLEncoding.EncodeToString(raw)
+	sig := a.sign(payloadB64)
+	return payloadB64 + "." + sig, SessionMaxAge, nil
+}
+
+// VerifySession 校验 Cookie 值，返回其中的用户名与是否有效。
+// 任何一处不匹配都返回 false，不区分失败原因（避免给攻击者提供侧信道）。
+func (a *AuthConfig) VerifySession(cookieValue string) (string, bool) {
+	parts := strings.Split(cookieValue, ".")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", false
+	}
+	payloadB64, providedSig := parts[0], parts[1]
+
+	expectedSig := a.sign(payloadB64)
+	// hmac.Equal 是常数时间比较；普通 == 会因提前返回而泄露前缀匹配长度。
+	if !hmac.Equal([]byte(providedSig), []byte(expectedSig)) {
+		return "", false
+	}
+
+	raw, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	if err != nil {
+		return "", false
+	}
+	var p sessionPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return "", false
+	}
+	if p.Exp < time.Now().Unix() {
+		return "", false
+	}
+	// 用户名与当前凭据不一致即失效，因此改名等同于强制全体下线。
+	if p.User != a.Username {
+		return "", false
+	}
+	return p.User, true
+}
+
+// sign 用 session_secret 对 payload 做 HMAC-SHA256，返回十六进制签名。
+func (a *AuthConfig) sign(payloadB64 string) string {
+	mac := hmac.New(sha256.New, []byte(a.SessionSecret))
+	mac.Write([]byte(payloadB64))
+	return hex.EncodeToString(mac.Sum(nil))
 }
