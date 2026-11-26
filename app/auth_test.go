@@ -95,3 +95,84 @@ func TestAuthPasswordNotStoredInPlaintext(t *testing.T) {
 		t.Errorf("bcrypt 哈希长度异常: %d", len(a.PasswordHash))
 	}
 }
+
+func TestIssueAndVerifySession(t *testing.T) {
+	a, _, err := NewRandomAuth()
+	if err != nil {
+		t.Fatalf("NewRandomAuth 失败: %v", err)
+	}
+	cookie, maxAge, err := a.IssueSession(a.Username)
+	if err != nil {
+		t.Fatalf("IssueSession 失败: %v", err)
+	}
+	if maxAge != SessionMaxAge {
+		t.Errorf("有效期应为 %d，实际 %d", SessionMaxAge, maxAge)
+	}
+	user, ok := a.VerifySession(cookie)
+	if !ok {
+		t.Fatalf("刚签发的会话应有效")
+	}
+	if user != a.Username {
+		t.Errorf("用户名不一致: %q vs %q", user, a.Username)
+	}
+}
+
+func TestSessionRejectsTamperedPayload(t *testing.T) {
+	a, _, err := NewRandomAuth()
+	if err != nil {
+		t.Fatalf("NewRandomAuth 失败: %v", err)
+	}
+	cookie, _, err := a.IssueSession(a.Username)
+	if err != nil {
+		t.Fatalf("IssueSession 失败: %v", err)
+	}
+	// 篡改 payload 段（把用户名首字符换掉），签名应不再匹配
+	tampered := "X" + cookie[1:]
+	if _, ok := a.VerifySession(tampered); ok {
+		t.Errorf("篡改后的会话不应通过校验")
+	}
+}
+
+func TestSessionRejectedAfterSecretRotation(t *testing.T) {
+	a, pwd, err := NewRandomAuth()
+	if err != nil {
+		t.Fatalf("NewRandomAuth 失败: %v", err)
+	}
+	cookie, _, err := a.IssueSession(a.Username)
+	if err != nil {
+		t.Fatalf("IssueSession 失败: %v", err)
+	}
+	if err := a.SetPassword(pwd); err != nil {
+		t.Fatalf("SetPassword 失败: %v", err)
+	}
+	if _, ok := a.VerifySession(cookie); ok {
+		t.Errorf("改密码后旧会话必须失效（session_secret 已轮换）")
+	}
+}
+
+func TestSessionRejectedAfterUsernameChange(t *testing.T) {
+	a, _, err := NewRandomAuth()
+	if err != nil {
+		t.Fatalf("NewRandomAuth 失败: %v", err)
+	}
+	cookie, _, err := a.IssueSession(a.Username)
+	if err != nil {
+		t.Fatalf("IssueSession 失败: %v", err)
+	}
+	a.Username = "someone-else"
+	if _, ok := a.VerifySession(cookie); ok {
+		t.Errorf("用户名变更后旧会话必须失效")
+	}
+}
+
+func TestVerifySessionRejectsMalformed(t *testing.T) {
+	a, _, err := NewRandomAuth()
+	if err != nil {
+		t.Fatalf("NewRandomAuth 失败: %v", err)
+	}
+	for _, bad := range []string{"", "onlyonepart", "a.b.c", "...."} {
+		if _, ok := a.VerifySession(bad); ok {
+			t.Errorf("畸形会话值 %q 不应通过校验", bad)
+		}
+	}
+}
