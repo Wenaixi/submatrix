@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -222,5 +223,63 @@ func TestEnsureAuthDoesNotRebuildOnCorruptFile(t *testing.T) {
 	}
 	if app.currentAuth() != nil {
 		t.Errorf("损坏时不应持有任何凭据")
+	}
+}
+
+func TestEnsureAuthWritesInitialPasswordFile(t *testing.T) {
+	dir := t.TempDir()
+	app := &App{configPath: filepath.Join(dir, "config.yaml")}
+	if err := app.ensureAuth(); err != nil {
+		t.Fatalf("ensureAuth 失败: %v", err)
+	}
+
+	path := filepath.Join(dir, InitialPasswordFileName)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("初始密码文件应已生成: %v", err)
+	}
+	content := string(raw)
+	username := app.currentAuth().Username
+	if !strings.Contains(content, username) {
+		t.Errorf("文件中应含用户名 %q", username)
+	}
+	// 文件里必须含一个能通过校验的密码：从内容里取出密码行再验一次。
+	var pwd string
+	for _, line := range strings.Split(content, "\n") {
+		if strings.HasPrefix(line, "密码:") {
+			pwd = strings.TrimSpace(strings.TrimPrefix(line, "密码:"))
+		}
+	}
+	if pwd == "" {
+		t.Fatalf("文件中未找到密码行")
+	}
+	if !app.currentAuth().VerifyPassword(pwd) {
+		t.Errorf("文件中的密码应能通过校验")
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat 失败: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("初始密码文件权限应为 0600，实际 %v", info.Mode().Perm())
+	}
+}
+
+func TestRemoveInitialPasswordIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	// 文件不存在时也不应报错
+	if err := RemoveInitialPassword(dir); err != nil {
+		t.Errorf("文件不存在时不应报错: %v", err)
+	}
+	// 建了再删
+	if err := os.WriteFile(filepath.Join(dir, InitialPasswordFileName), []byte("x"), 0o600); err != nil {
+		t.Fatalf("准备文件失败: %v", err)
+	}
+	if err := RemoveInitialPassword(dir); err != nil {
+		t.Errorf("删除应成功: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, InitialPasswordFileName)); !os.IsNotExist(err) {
+		t.Errorf("删除后文件不应存在")
 	}
 }
