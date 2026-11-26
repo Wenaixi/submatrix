@@ -15,16 +15,16 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
-	"github.com/gin-gonic/gin"
-	"github.com/metacubex/mihomo/component/resolver"
-	"github.com/robfig/cron/v3"
 	"github.com/Wenaixi/submatrix/app/monitor"
 	"github.com/Wenaixi/submatrix/check"
 	"github.com/Wenaixi/submatrix/config"
 	proxyutils "github.com/Wenaixi/submatrix/proxy"
 	"github.com/Wenaixi/submatrix/save"
 	"github.com/Wenaixi/submatrix/utils"
+	"github.com/fsnotify/fsnotify"
+	"github.com/gin-gonic/gin"
+	"github.com/metacubex/mihomo/component/resolver"
+	"github.com/robfig/cron/v3"
 )
 
 // App 结构体用于管理应用程序状态
@@ -55,10 +55,10 @@ type App struct {
 	debounceTimerMu sync.Mutex
 	debounceTimer   *time.Timer
 	checkChan       chan struct{} // 触发检测的通道
-	checking      atomic.Bool   // 检测状态标志
-	ticker        *time.Ticker
-	done          chan struct{} // 用于结束ticker goroutine的信号
-	cron          *cron.Cron    // crontab调度器（代理检测定时任务）
+	checking        atomic.Bool   // 检测状态标志
+	ticker          *time.Ticker
+	done            chan struct{} // 用于结束ticker goroutine的信号
+	cron            *cron.Cron    // crontab调度器（代理检测定时任务）
 	// updateCron 版本更新定时任务调度器，独立存储以便 SetupUpdateTasks 重调时先停止旧实例，
 	// 避免每次配置变更触发重建时 goroutine 持续累积。
 	updateCron *cron.Cron
@@ -176,7 +176,6 @@ func (app *App) Initialize() error {
 			return fmt.Errorf("初始化HTTP服务器失败: %w", err)
 		}
 	}
-
 
 	// 启动内存监控
 	monitor.StartMemoryMonitor()
@@ -430,10 +429,10 @@ func (app *App) checkProxies() error {
 	slog.Info("开始按组检测", "组数", len(groups))
 
 	var (
-		totalResults  int
-		totalTx       int64
-		totalPulled   int
-		activeGroups  int
+		totalResults int
+		totalTx      int64
+		totalPulled  int
+		activeGroups int
 	)
 
 	for _, grp := range groups {

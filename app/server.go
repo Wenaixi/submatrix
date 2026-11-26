@@ -68,7 +68,6 @@ var publicStaticFileList = []struct {
 var (
 	initAPIKey string
 	geneAPIKey string
-
 )
 
 func init() {
@@ -256,7 +255,6 @@ func (app *App) registerShareRoutes(router *gin.Engine, outputPath string) error
 		}
 	}
 	router.GET(PublicPath+"/*filepath", app.handleFileShare(moreDirPath, false))
-
 
 	return nil
 }
@@ -684,18 +682,18 @@ func (app *App) getStatus(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"checking":          app.checking.Load(),
-		"fetching":          check.Fetching.Load(),
-		"stepName":          check.CurrentStepName.Load(),
-		"proxyCount":        check.ProxyCount.Load(),
-		"processed":         check.Processed.Load(),
-		"available":         check.Available.Load(),
-		"progress":          check.Progress.Load(),
-		"forceClose":        check.ForceClose.Load(),
-		"successlimited":    check.Successlimited.Load(),
-		"processResults":    check.ProcessResults.Load(),
-		"lastCheck":         lastCheck,
-		"eta":               check.ETASeconds.Load(), // -1=计算中, 0=完成, >0=剩余秒
+		"checking":       app.checking.Load(),
+		"fetching":       check.Fetching.Load(),
+		"stepName":       check.CurrentStepName.Load(),
+		"proxyCount":     check.ProxyCount.Load(),
+		"processed":      check.Processed.Load(),
+		"available":      check.Available.Load(),
+		"progress":       check.Progress.Load(),
+		"forceClose":     check.ForceClose.Load(),
+		"successlimited": check.Successlimited.Load(),
+		"processResults": check.ProcessResults.Load(),
+		"lastCheck":      lastCheck,
+		"eta":            check.ETASeconds.Load(), // -1=计算中, 0=完成, >0=剩余秒
 
 		"singboxExtra":  singboxExtraVersion(),
 		"singboxLatest": singboxLatestVersion(),
