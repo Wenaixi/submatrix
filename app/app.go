@@ -137,6 +137,12 @@ func (app *App) Initialize() error {
 		return err
 	}
 
+	// 凭据必须在读配置之后、开监听之前就准备好：
+	// auth.json 缺失时这里会生成随机初始账号并写独立密码文件。
+	if err := app.ensureAuth(); err != nil {
+		return fmt.Errorf("初始化管理凭据失败: %w", err)
+	}
+
 	// 初始化分享存储（全新按组分发子系统，不做旧版兼容）
 	GetShareStore()
 	// 初始化可信代理白名单（分享限速/统计的 XFF 信任依据）
