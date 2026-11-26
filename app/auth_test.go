@@ -1,11 +1,14 @@
 package app
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNewRandomAuthGeneratesDistinctCredentials(t *testing.T) {
@@ -304,5 +307,94 @@ func TestEnsureAuthDoesNotLeaveOrphanedCredentials(t *testing.T) {
 	}
 	if loaded.SessionSecret != app.currentAuth().SessionSecret {
 		t.Errorf("内存与磁盘的 session_secret 应一致")
+	}
+}
+
+// TestVerifySessionRejectsExpired 锁定会话过期拒绝。
+//
+// 这是 FINDINGS.md 指出的 P0 覆盖缺口：现有测试都是「刚签发就验」，
+// 永远走不到 `p.Exp < now` 那条分支，因此把该分支整段删掉测试照样全绿。
+//
+// 构造方式：直接篡改 payload 里的 exp 再重新签名（用凭据自己的 secret），
+// 这样签名校验能通过，唯一能拒绝它的就是过期判定本身。
+func TestVerifySessionRejectsExpired(t *testing.T) {
+	a := &AuthConfig{
+		Username:      "tester",
+		PasswordHash:  "x",
+		SessionSecret: "0123456789abcdef0123456789abcdef",
+	}
+
+	// 先确认正常会话可用
+	valid, _, err := a.IssueSession(a.Username)
+	if err != nil {
+		t.Fatalf("IssueSession 失败: %v", err)
+	}
+	if _, ok := a.VerifySession(valid); !ok {
+		t.Fatal("刚签发的会话应当有效")
+	}
+
+	// 构造一个签名正确但已过期的会话
+	past := sessionPayload{User: a.Username, Exp: time.Now().Add(-time.Hour).Unix()}
+	raw, err := json.Marshal(past)
+	if err != nil {
+		t.Fatalf("序列化失败: %v", err)
+	}
+	payloadB64 := base64.RawURLEncoding.EncodeToString(raw)
+	cookie := payloadB64 + "." + a.sign(payloadB64)
+
+	if _, ok := a.VerifySession(cookie); ok {
+		t.Fatal("已过期的会话（签名正确）必须被拒绝，否则过期机制形同虚设")
+	}
+}
+
+// TestVerifySessionRejectsOtherUsername 锁定改名即全下线。
+//
+// payload 里的用户名与当前凭据不一致即失效。这是「改名等同于强制全体下线」
+// 的实现方式，此前无测试覆盖。
+func TestVerifySessionRejectsOtherUsername(t *testing.T) {
+	a := &AuthConfig{
+		Username:      "tester",
+		PasswordHash:  "x",
+		SessionSecret: "0123456789abcdef0123456789abcdef",
+	}
+
+	p := sessionPayload{User: "someone-else", Exp: time.Now().Add(time.Hour).Unix()}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatalf("序列化失败: %v", err)
+	}
+	payloadB64 := base64.RawURLEncoding.EncodeToString(raw)
+	cookie := payloadB64 + "." + a.sign(payloadB64)
+
+	if _, ok := a.VerifySession(cookie); ok {
+		t.Fatal("用户名与会话不一致时必须拒绝")
+	}
+}
+
+// TestVerifySessionRejectsTamperedSignature 锁定签名篡改。
+func TestVerifySessionRejectsTamperedSignature(t *testing.T) {
+	a := &AuthConfig{
+		Username:      "tester",
+		PasswordHash:  "x",
+		SessionSecret: "0123456789abcdef0123456789abcdef",
+	}
+
+	valid, _, err := a.IssueSession(a.Username)
+	if err != nil {
+		t.Fatalf("IssueSession 失败: %v", err)
+	}
+
+	// 翻转签名最后一个字符
+	parts := strings.SplitN(valid, ".", 2)
+	sig := []byte(parts[1])
+	if sig[len(sig)-1] == 'a' {
+		sig[len(sig)-1] = 'b'
+	} else {
+		sig[len(sig)-1] = 'a'
+	}
+	tampered := parts[0] + "." + string(sig)
+
+	if _, ok := a.VerifySession(tampered); ok {
+		t.Fatal("签名被篡改的会话必须拒绝")
 	}
 }

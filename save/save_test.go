@@ -1,8 +1,10 @@
 package save
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/goccy/go-yaml"
@@ -136,5 +138,73 @@ func TestSaveGroupSuccessLimitTakesRaw(t *testing.T) {
 	_ = yaml.Unmarshal(rawData, &rawDoc)
 	if n := len(rawDoc["proxies"].([]any)); n != 2 {
 		t.Fatalf("all-raw.yaml 应含 2 节点（不受 limit 限制）, 实际 %d", n)
+	}
+}
+// TestNodesViewNeverLeaksCredentials 固化记忆库第 18 节的安全承诺：
+// nodes-view.json 是前端展示载荷，绝不能含任何凭据。
+//
+// 为什么需要这条测试：buildNodeViewPayload 是**白名单结构体**（只挑 8 个
+// 字段），这正是它的安全边界。若将来有人图省事把整个 map 塞进去
+// （比如加个 `Raw map[string]any`），凭据就会随前端接口一起泄露，
+// 而现有测试一条都发现不了。
+func TestNodesViewNeverLeaksCredentials(t *testing.T) {
+	nodes := []map[string]any{
+		{
+			"name":      "node-1",
+			"raw_name":  "原始名",
+			"type":      "vless",
+			"server":    "example.com",
+			"port":      443,
+			"network":   "ws",
+			"_state":    "alive",
+			"password":  "super-secret-password",
+			"uuid":      "550e8400-e29b-41d4-a716-446655440000",
+			"private-key": "-----BEGIN PRIVATE KEY-----",
+			"psk":       "psk-secret",
+			"auth":      "auth-token",
+			"username":  "upstream-user",
+		},
+		{
+			"name":    "node-2",
+			"type":    "hysteria2",
+			"server":  "1.2.3.4",
+			"port":    8443,
+			"_state":  "slipped",
+			"password": "another-secret",
+		},
+	}
+
+	payload := buildNodeViewPayload("test-group", nodes)
+
+	// 序列化成 JSON 后逐项检查——结构体字段白名单若有遗漏，
+	// 这里会立刻暴露（而不是等到线上接口返回了才被发现）。
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("序列化失败: %v", err)
+	}
+	txt := string(raw)
+
+	for _, secret := range []string{
+		"super-secret-password", "550e8400-e29b-41d4-a716-446655440000",
+		"PRIVATE KEY", "psk-secret", "auth-token", "upstream-user", "another-secret",
+	} {
+		if strings.Contains(txt, secret) {
+			t.Errorf("nodes-view 不应含凭据 %q，实际 JSON:\n%s", secret, txt)
+		}
+	}
+
+	// 该有的展示字段必须在（否则白名单收得太紧，前端拿不到东西）
+	for _, want := range []string{"node-1", "vless", "example.com"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("nodes-view 缺少展示字段 %q，实际 JSON:\n%s", want, txt)
+		}
+	}
+
+	// 统计口径必须自洽
+	if payload.Total != 2 {
+		t.Errorf("Total = %d, want 2", payload.Total)
+	}
+	if payload.Alive != 1 {
+		t.Errorf("Alive = %d, want 1", payload.Alive)
 	}
 }
