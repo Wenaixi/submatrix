@@ -82,6 +82,11 @@ type App struct {
 	// currentTheme 存储用户选择的主题，"auto"/"dark"/"light"
 	currentTheme string
 	themeMu      sync.RWMutex
+
+	// auth 是管理面板的凭据，nil 表示尚未加载成功。
+	// authMu 保护它的读写：ensureAuth 写一次，中间件与登录接口每次请求现读。
+	auth   *AuthConfig
+	authMu sync.RWMutex
 }
 
 type lastCheckResult struct {
