@@ -1293,3 +1293,55 @@ grep -rn "scp_api_key|submatrix_api_key" app/ frontend/src webui/templates  # �
    `slog.Info(..., "api-key", config.GlobalConfig.APIKey)` 把握有凭据的人
    不需要的信息写进日志。现只保留"仍可通过已配置的 api-key 访问订阅文件"的文案，
    不再打印值本身。
+	
+5. **`ensureAuth` 从未被生产代码调用（本次最严重的缺陷）**。`ensureAuth` 只存在于测试里，
+   `App.Initialize()` 的调用链上完全没有它。真实进程启动后 `app.auth` 永远是 nil，
+   所有鉴权接口返回 503「凭据未加载」，登录页永远点不进去。
+   **计划文档从头到尾都没有"在 Initialize 里调用 ensureAuth"这一步**，
+   是端到端验收（启动真实进程）才暴露出来的。
+   现已在 `Initialize()` 的 `InitConfigLoad()` 之后、开监听之前调用。
+
+6. **导出接口的鉴权口径与其他 `/api` 接口不一致**。`registerAuthRoutes` 最初给
+   `/api/export` 挂了只认会话的 `requireSessionMiddleware`，导致脚本用
+   `X-API-Key` 调导出接口得 401，而 `/api` 下其余业务接口都能用 api-key。
+   现改用 `authMiddleware`（会话或 X-API-Key），与其余接口统一。
+
+### 27.7 端到端验收结论（2026-11-26 实测）
+
+启动真实进程（临时目录、`:18199`、独立 api-key）逐项验证：
+
+| 验收项 | 命令 | 结果 |
+|:---|:---|:---|
+| 首次启动生成凭据 | 启动进程 | `auth.json`(320B) + `auth-initial-password.txt`(224B) 均生成 |
+| 日志不含明文密码 | 用密码文件里的真实密码串 grep 日志 | 0 命中 |
+| api-key 不能登录网页 | `Cookie: scp_api_key=...` → `/admin` | 302 |
+| api-key 不能登录网页 | `?token=...` → `/admin` | 302 |
+| 无凭据访问面板 | `/admin` | 302 |
+| 无凭据访问导出 | `/api/export/links` | 401 |
+| api-key 访问导出 | `X-API-Key` → `/api/export/links` | 200 |
+| api-key 拉订阅 | `/group/e2e-group/all.yaml?token=...` | 404（产物未生成，非 401） |
+| 无凭据访问初始化页 | `/setup` | 302 |
+| 初始密码登录 | `POST /api/auth/login` | `{"needSetup":true,"ok":true}` |
+| 会话 Cookie | 响应头 | `#HttpOnly_...scp_session=eyJ1Ijoi...`（HMAC 格式） |
+| 会话访问面板 | Cookie → `/admin` | 200 |
+| 会话访问导出 | Cookie → `/api/export/links` | 200 |
+| 状态接口 | Cookie → `/api/auth/status` | `{"authenticated":true,"needSetup":true,...}` |
+| 初始化改账号 | `POST /api/auth/setup` | `{"ok":true,"message":"账号已更新..."}` |
+| 初始密码文件清理 | setup 成功后检查 | 已删除 |
+| `auth.json` 落盘 | setup 后检查 | 用户名变 `myadmin`、`initialized:true`，无明文密码 |
+| 旧会话失效 | 旧 Cookie → `/admin` | 302（`session_secret` 已轮换） |
+| 新密码登录 | `POST /api/auth/login` | `{"needSetup":false,"ok":true}` |
+| 新会话可用 | 新 Cookie → `/admin` | 200 |
+| 错误密码 | `POST /api/auth/login` | 401 + 统一文案「用户名或密码错误」 |
+
+**结论：账号密码鉴权、会话签发校验、初始化流程、凭据职责分离全部按设计工作。**
+
+### 27.8 部署与升级注意
+
+1. **首次启动后必须立即登录并完成初始化**，否则 `auth-initial-password.txt` 会一直留在磁盘上。
+2. **升级到本版本后，旧日志仍可能含历史明文密码**（旧版 `ensureAuth` 把密码打进日志，
+   lumberjack 保留 `MaxBackups 3` / `MaxAge 7` 天）。升级后应清理一次日志。
+3. **`api-key` 依然会明文写进订阅产物**（`save/save.go`），这是订阅协议决定的，
+   无法避免。它是**机器凭据**，不能登录网页——这正是本次改造要保证的边界。
+4. **HTTP 部署下 Cookie 不带 `Secure`**（按协议动态判定）。若部署在公网，
+   应通过反代提供 HTTPS 并设置 `X-Forwarded-Proto: https`，否则会话明文传输。
