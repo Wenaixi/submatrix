@@ -5,6 +5,7 @@ import { useToast } from '../../components/Toast';
 import { GroupsTable } from './GroupsTable';
 import { GroupDetailDrawer } from './GroupDetailDrawer';
 import { GroupNodesPanel } from './GroupNodesPanel';
+import { ExportDialog } from './ExportDialog';
 import {
   patchGroup, getGroupName, getGroupUrls, newGroupTemplate, validateGroupName,
 } from './model';
@@ -16,17 +17,6 @@ interface GroupsViewProps {
   onRefresh: () => void;
 }
 
-// 订阅直链只在非标准端口时拼接端口：从 443/80 打开时 location.port 为空。
-function groupLinks(name: string, apiKey: string) {
-  const portStr = location.port ? ':' + location.port : '';
-  const base = `${location.protocol}//${location.hostname}${portStr}/group/${encodeURIComponent(name)}`;
-  const token = apiKey ? `?token=${encodeURIComponent(apiKey)}` : '';
-  return {
-    mihomo: `${base}/mihomo.yaml${token}`,
-    all: `${base}/all.yaml${token}`,
-  };
-}
-
 export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKey, onRefresh }) => {
   const { showToast } = useToast();
   const [saving, setSaving] = useState(false);
@@ -35,22 +25,10 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
   const [detailIdx, setDetailIdx] = useState<number | null>(null);
   const [nodesIdx, setNodesIdx] = useState<number | null>(null);
   const [dirty, setDirty] = useState(0);
+  // 导出面板当前瞄准的组名，null 表示面板关闭
+  const [exportGroup, setExportGroup] = useState<string | null>(null);
 
   const markDirty = () => setDirty((n) => n + 1);
-
-  const copyLink = (url: string) => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(url).then(() => showToast('订阅链接已复制'));
-      return;
-    }
-    const inp = document.createElement('input');
-    inp.value = url;
-    document.body.appendChild(inp);
-    inp.select();
-    document.execCommand('copy');
-    inp.remove();
-    showToast('订阅链接已复制');
-  };
 
   const handleToggleEnabled = async (idx: number, checked: boolean) => {
     const g = groups[idx];
@@ -208,8 +186,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
         <div style={{ border: '1px solid var(--border)', background: 'var(--surface-2)', padding: '12px 16px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '13px' }}>节点明细：{nodesName}</span>
-            <button className="btn-primary" style={{ padding: '4px 8px' }} onClick={() => copyLink(groupLinks(nodesName, apiKey).mihomo)}>复制完整订阅</button>
-            <button className="btn-ghost" style={{ padding: '4px 8px' }} onClick={() => copyLink(groupLinks(nodesName, apiKey).all)}>复制纯节点池</button>
+            <button className="btn-primary" style={{ padding: '4px 8px' }} onClick={() => setExportGroup(nodesName)}>导出订阅</button>
           </div>
           <GroupNodesPanel groupName={nodesName} />
         </div>
@@ -225,6 +202,10 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKe
         onApply={handleApplyDetail}
         onDelete={() => detailIdx !== null && handleDelete(detailIdx)}
       />
+
+      {exportGroup && (
+        <ExportDialog open groupName={exportGroup} onClose={() => setExportGroup(null)} />
+      )}
     </div>
   );
 };
