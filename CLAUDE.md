@@ -1474,3 +1474,124 @@ go build ./... && go vet ./app ./save ./config
   `ResolveDomain` 的原始 YAML 值做迁移。`converter/processor` 里的同名能力是**另一套独立实现**，
   不读这份配置。是否整体移除需单独评估（涉及老配置兼容）。
 - `utils/utils/memlimit_other.go`：仓库内既有的奇特路径，非本次产物，未动。
+
+## 30. 全栈黑白盒安全测试与修复（2026-11-26）
+
+> 完整报告见 `.blackbox/FINDINGS.md`（已 gitignore），修复台账见 `.blackbox/FIX-PROGRESS.md`，
+> 可复现脚本 `.blackbox/probe.py` / `probe2.py` / `verify_fixes.py`。
+
+### 30.1 测试方法
+
+- **白盒**：5 路并行审查（鉴权/凭据、外部输入攻击面、并发与资源、配置迁移、测试质量），
+  另有 2 路交叉核实与黑盒发现复核。
+- **黑盒**：用当前源码构建独立镜像（`submatrix:blackbox-20261126`），在独立端口/卷上
+  跑 100+ 条真实 HTTP 请求：路径穿越 10 种编码变体、鉴权绕过、SSRF、状态机、
+  并发压测、巨型/畸形输入、注入。
+- **端到端**：造上游组产物 → 消费组引用它 → 触发检测 → 校验 11 个产物内容与凭据剥离。
+
+### 30.2 最严重的三条（均已修复）
+
+1. **一条请求即可让服务永久瘫痪**
+   `POST /api/config` 无大小限制、无内容校验、无备份、缺字段也写；而启动时
+   `yaml.Unmarshal` 失败直接 `os.Exit(1)`，**没有任何自动回滚**。
+   实测：容器 `Exited (1)`，唯一出路是手工修文件。
+   附带发现：提交 `api-key: 'x'` 后热重载立刻生效，**操作者自己也被锁在门外**。
+
+2. **订阅 token 就是管理凭据**（安全审查员认定为本轮唯一 HIGH 级提权路径）
+   `save/save.go` 把 `api-key` 明文写进每份 `mihomo.yaml` 发给所有订阅客户端，
+   而 `/api` 中间件接受同一个 `X-API-Key`。
+   于是「拿到任意一条订阅链接 → 拿到 api-key → 重写整份服务器配置」。
+   **本条未修复**：彻底修需拆出独立的 `admin-api-key`，属破坏性变更
+   （现有部署的订阅链接全部要换），需主人决策。
+
+3. **初始化完成后仍可改账号密码**
+   `handleSetup` 只校验会话、不检查 `a.Initialized`。
+   实测：持有效会话 → 改成 `hacker/NewPass12345` → 新账号登录成功、原密码立刻 401。
+   即「会话即所有权」，被盗 Cookie 可把主人锁在门外。
+
+### 30.3 SSRF：防护只做了一半
+
+项目对「拉取」有防护（`proxy/fetch.go` 的 `guardDialer`），对「连接」没有——
+而连接离外部数据更近。三条 HIGH 全在出站边界：
+
+| 位置 | 缺陷 | 后果 |
+|---|---|---|
+| `check/check.go` DialContext | 节点 `server` 直接决定拨号目标，零校验 | 恶意订阅源可做内网端口扫描 |
+| `proxy/fetch.go` 白名单 | 按裸 IP 放行**全部端口** + 对该本机请求注入真实 `X-API-Key` | 302 到任意本机端口即送管理密钥 |
+| `proxy/parse/yamlchunk.go` | 检测到 YAML 别名**退回整体解析** | 385 字节别名词典可展开出百万级对象 |
+
+第三条的关键认知：goccy 的 `maxDecodeDepth=10000` 只限制**嵌套深度**，
+别名是横向指数膨胀、深度只加 1，那条限制完全不奏效。实测 goccy v1.19.2 **真的会展开别名**。
+
+### 30.4 值得保留的正确设计（不要误改）
+
+- **路径穿越**五处重复校验（`save.go:363`、`writeGroupYAML:611`、`gateway.go:79`、
+  `share_handler.go:250`、`nodes-view:771`），判据用 `filepath.Rel` 而非前缀比较。
+- **`utils.IsLocalURL`** 做真实 DNS 解析查私网/回环，是防 `nip.io` 绕过的正解。
+- **YAML 序列化注入不存在**：goccy 的 `IsNeedQuoted` 会自动给含 `: `、`#`、`*`
+  或首字符 `-` 的值加引号，实测恶意节点名反向解析结构完好。
+- **配置脱敏还原成对**：读时 `***REDACTED***`，存时 `restoreRedactedSecrets`；
+  用户显式改成空串时**尊重用户意图**不强行还原。
+- **前端零 `dangerouslySetInnerHTML`**；`/api/logs` 走 `c.JSON`。
+- **ensureAuth 的失败顺序**（先写密码文件、后落盘 auth.json，失败则回滚密码文件）
+  考虑到了「用户被永久锁在门外」这一最坏结局。
+
+### 30.5 测试质量：9 条假绿
+
+最典型三条：
+
+- `check/decay_test.go` 整个文件是打印程序，`else { t.Log("测试通过") }`
+  —— **把「没触发上界」自我宣告为通过**。
+- `utils/notify_test.go` 三个测试**零断言**，且 `TestURLs` 全被注释成空切片，
+  函数在门口 `len(RecipientURL)==0` 直接 return。
+- `app/share_store_test.go` 的 `TestShareExpiry` 只验证「我设的时间是过去的」，
+  真正该验的「过期分享被拒绝」零覆盖。
+
+以及 3 条**未门控的真实外网测试**（`TestCheckGemini`、`TestCheckCopilot_Success`、
+`TestCheckSpeedConcurrently` 下载 93 个外网地址、`utils/proxy_test.go` 扫 280 个域名），
+无网络环境下必然失败或空跑。
+
+既有红灯 `TestShareAllowedFiles` 已在本轮修正：mihomo.yaml / history.yaml
+移入「必须拒绝」列表，固化「分享码 != 管理员钥匙」。
+
+### 30.6 修复清单（24 文件 +1262/-103，commit c8b9f54）
+
+新增文件：
+- `app/atomicfile.go`：`writeFileAtomic`（临时文件 + rename）、`backupConfigFile`
+- `check/dialguard.go`：`isForbiddenDialTarget`（字面 IP + DNS 解析后判定）
+- `app/fixes_regression_test.go`：8 条回归
+
+关键改动：
+- `updateConfig` 五道闸（1MB 上限 / 空内容拒绝 / YAML 预检 / 写前备份 / 原子替换 + 显式重载）
+- `loadConfig` 从 `.bak` 自愈，损坏现场留 `.corrupt.<时间戳>`
+- `handleSetup` 检查 `Initialized`（409）+ 新增 `change-password`（要求旧密码）
+- `handleLogout` 轮换 `session_secret`
+- `WithNewCredentials` / `RotateSessionSecret` 产出副本，Save 成功后整体替换
+- `auth.json` 原子写（`LoadAuth` 保持严格报错，尊重原设计「不静默重建」）
+- 加密分享改用 HttpOnly Cookie（`Path=/sub`，值 = sha256 摘要），模板与 URL 不再带密码
+- `share_utils` 两处改 `filepath.Rel`；`/share/:code` 先查 store
+- 拉取白名单收窄到 `host:port`；加 `CheckRedirect`（限 3 次 + 跨主机剥凭据头）
+- 测活加私网拦截 + `allow-private-targets` 开关
+- 含 YAML 别名的订阅跳过整体解析
+- `InitMemory` 导出并在 `checkProxies` 入口调用一次
+- `stripQuery` 改 `url.Redacted()`
+- 组名加 Windows 保留名黑名单；`/api/proxy/check` 拦内网；`/admin/theme` 写接口加鉴权
+- `UnifiedAuthMiddleware` 空 key 改 503
+
+### 30.7 验证证据
+
+- `go build ./...` + `go vet ./...` 通过
+- 全仓 `go test` 13 包全绿（仅 `check/platform` 2 条外网测试因容器无外网失败）
+- 修复后镜像端到端复测 **29/29 通过**
+
+### 30.8 部署影响（升级必读）
+
+1. **`allow-private-targets` 默认 false**：若你订阅的是自建内网中转节点
+   （局域网里的 hysteria 等），升级后需在配置里显式置 `true`。
+2. **加密分享 `/sub/<密码>` 仍可用**，但验证通过后改由 Cookie 承载；
+   页面上的「复制订阅链接」现在复制的是 `/sub/<文件名>`，**同一浏览器需先验证过**。
+3. **`POST /admin/theme` 需凭据**：Web 前端未调用该接口（那是 Wails 桌面版用的），
+   不受影响。
+4. **`/api/config` 拒绝空内容**：前端若在某处会提交空 payload，需修正。
+5. **配置文件损坏时自动回滚到 `.bak`**：若真发生，日志会打印
+   `已从备份恢复` 与损坏文件路径，请据此排查是谁写坏的。
