@@ -245,9 +245,17 @@
 - `save` 包内无任何 base64 生成代码，`/group/<组名>/base64.txt` 同样恒 404，
   `GroupsView` 的「复制通用订阅 (Base64)」按钮已移除。
 
-### 死代码备忘（未清理，改动时勿当真）
-- `App.tsx` 的 `if (gRes.apiKey) setKey(...)`：后端 `getGroupsHandler` 从不返回该字段。
-- `webui/static/js/admin.js` 整文件无模板引用（`templates/*.html` 只加载 `dist/app.js` 与 `login.js`）。
+### 死代码备忘（2026-11-26 部分清理）
+- `App.tsx` 的 `if (gRes.apiKey) setKey(...)`：后端 `getGroupsHandler` 从不返回该字段（未清理）。
+- **旧版静态脚本已全部删除**（2026-11-26，commit `095be2f`）：`admin.js`、`analysis.js`、
+  `config-form.js`、`cfg-quickpreview.js`、`icons.js`、`reg-sw.js`、`sw.js`、
+  `libs/codemirror.bundle.js`、`libs/yaml.bundle.js`。`webui/static/js/` 现只剩 `login.js`。
+  同时删除 `admin-cfg-form.css`、`analysis.css`（commit `39b17dd`），
+  以及孤儿包 `utils/script/` 与 `webui/{codemirror,yaml}-build/`（commit `1d98ea4`）。
+  三者合计使二进制体积由 130,774,016 降至 127,757,312 字节（-2.88 MB / -2.31%）。
+  如需恢复任一分包，从上述提交的父提交取回即可。
+- **`admin.css` 必须保留**：`share.html:11` 仍以 `?v20260324` 引用它渲染分享页，
+  它不是死文件。
 
 ### .gitignore 的 dist/ 规则曾误伤内嵌产物（2026-11-14 修正）
 - 规则 `dist/` 会匹配**任意层级**的 `dist` 目录，包括 `webui/static/dist/`；
@@ -1264,8 +1272,9 @@ API URL 拼 token 的逻辑，401 改为跳 `/login`。
 `server.go` 里 Sub-Store 遗留的四个状态变量
 （`subStoreSyncing` / `subStoreUpdating` / `subStoreUpdateMsg` / `subStoreUpdateMu`）
 及其在 `/api/status` 的响应字段一并删除，`app.go` 的 `idSubStore` 同上。
-旧前端 `webui/static/js/admin.js`、`analysis.js` 已不再被任何模板加载，
-其中残留的 `scp_api_key` 字样不参与运行时链路。
+旧前端 `webui/static/js/admin.js`、`analysis.js` 已不再被任何模板加载；
+这两个文件连同同批 7 个零引用脚本已于 2026-11-26 整体删除（见第 7 节「死代码备忘」），
+其中残留的 `scp_api_key` 字样已不随仓库分发。
 
 ### 27.5 验证
 
@@ -1409,3 +1418,59 @@ go build ./... && go vet ./app ./save ./config
 6. 删除 → 该项消失
 7. 访问 `/#shares` → 落在节点分组页
 8. 面板 Esc / 点遮罩可关闭，关闭后页面可正常点击（无遮罩残留）
+
+## 29. 前端语言构成审计与死资产清理（2026-11-26）
+
+### 29.1 结论：主控台全 TS，全仓不是全 TS
+
+| 区域 | 构成 | 是否 TS |
+|:---|:---|:---|
+| `frontend/src/` | 16 `.tsx` + 3 `.ts` + 1 JSON + 1 CSS，4,353 行 | **100% TS** |
+| `docs-site/` | 4 个 `.ts`/`.tsx` | **100% TS** |
+| `webui/static/js/login.js` | 289 行裸 JS，`login.html:85` 与 `setup.html:102` 实际加载 | 否（活的） |
+| `webui/templates/share.html:460-572` | 113 行内联 JS（主题切换 + 复制链接） | 否（活的） |
+| `doc/cloudflare/worker.js` | Cloudflare 边缘脚本，独立部署物 | 边界外 |
+| `webui/static/dist/app.js` | TS 构建产物（故意入库） | 产物非手写 |
+
+**`frontend/` 在物理上拒绝 JS**，三重证据：`tsconfig.json` 无 `allowJs`/`checkJs` 且
+`include: ["src"]`；`package.json` 的 build 是 `tsc && vite build`；`strict: true`。
+
+按文件后缀数 JS 会把 `webui/static/dist/app.js`（TS 产物）误算成手写代码，必须区分。
+
+### 29.2 `login.js` 与 share 内联脚本为何不并入 React
+
+登录页与初始化页处于**未认证状态**，拉入 326 KB 主包会让首屏变慢；分享页面向外部访客，
+是独立页面。两者走「独立模板 + 独立小脚本」是架构分层结果，不是遗漏。
+若要 TS 化，正确做法是在 `vite.config.ts` 增加第二个 entry 产出 `dist/login.js`
+（需把 `entryFileNames` 从固定 `'app.js'` 改为函数形式），而非并入主 SPA。
+
+### 29.3 本次清理（三个提交，已端到端验证）
+
+| 提交 | 内容 |
+|:---|:---|
+| `095be2f` | 删 9 个零引用 JS：`admin.js`、`analysis.js`、`config-form.js`、`cfg-quickpreview.js`、`icons.js`、`reg-sw.js`、`sw.js`、`libs/codemirror.bundle.js`、`libs/yaml.bundle.js` |
+| `39b17dd` | 删 2 个零引用 CSS：`admin-cfg-form.css`、`analysis.css`（**保留 `admin.css`**，`share.html:11` 在用） |
+| `1d98ea4` | 删孤儿包 `utils/script/`（`go:embed` 两个 JS 但零 import、变量零消费，Sub-Store 移除残渣）与 `webui/{codemirror,yaml}-build/` 脚手架 |
+
+**体积实测**：`130,774,016` → `127,757,312` 字节，减少 **2.88 MB（2.31%）**。
+比静态资产本身（约 1.24 MB）更多，因 `//go:embed` 内嵌还有对齐与索引开销。
+
+### 29.4 验证手法（改前端静态资源后照做）
+
+删除前必须六条 grep 门禁全空，任一非空即停：
+`admin.js|analysis.js|config-form.js|cfg-quickpreview.js|icons.js`、
+`codemirror|yaml.bundle|reg-sw|serviceWorker`、`admin-cfg-form|analysis.css`、
+`utils/script`（Go import）、`EmbeddedSubInfoJS|EmbeddedNodeSplitScript`（需 `-E`，
+否则 `|` 是字面量假通过）、`static/js` 在 `*_test.go`。
+
+删除后运行时验收：`go build ./...`、`go vet ./...`、`go test ./app/ ./config/ ./save/`
+（仅 `TestShareAllowedFiles` 既有红灯可忽略）。起真实进程后逐页抓取 `/login`、`/setup`、
+`/admin`、`/analysis`、`/share/<id>`，断言存活资源 200、已删资源 404、页面无残留引用。
+
+### 29.5 遗留线索（本次未动，属更大议题）
+
+- `config.SubProcessConfig`（含 `NodeSplit` / `SubInfo` / `RegexFilter` / `RegexSort` /
+  `ResolveDomain`）**整个结构体无运行时消费点**，仅 `app/config_migrate.go` 读取
+  `ResolveDomain` 的原始 YAML 值做迁移。`converter/processor` 里的同名能力是**另一套独立实现**，
+  不读这份配置。是否整体移除需单独评估（涉及老配置兼容）。
+- `utils/utils/memlimit_other.go`：仓库内既有的奇特路径，非本次产物，未动。
