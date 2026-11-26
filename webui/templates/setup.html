@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>SubMatrix · 初始化账号</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icon/favicon.svg" />
+  <link rel="stylesheet" href="/static/dist/app.css" />
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--surface-1);
+    }
+    .login-box {
+      width: 100%;
+      max-width: 380px;
+      padding: 32px 28px;
+      background: var(--surface-0);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field > label { font-size: 12px; color: var(--text-secondary); }
+    .field > input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 9px 12px;
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      font-size: 13px;
+      border-radius: 4px;
+    }
+    .field > input:focus { outline: none; border-color: var(--accent, #4f8cff); }
+    .strength { height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
+    .strength > i { display: block; height: 100%; width: 0; background: var(--accent, #4f8cff); transition: width .2s; }
+    .btn-ghost {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-size: 12px;
+      padding: 7px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="login-box">
+    <div style="display: flex; align-items: center; gap: 12px;">
+      <svg width="28" height="28" viewBox="0 0 100 100" fill="none">
+        <rect width="100" height="100" fill="#000000" />
+        <path d="M25 25 H75 M25 50 H75 M25 75 H75 M25 25 V75 M50 25 V75 M75 25 V75" stroke="#FFFFFF" stroke-width="5" stroke-linecap="square"/>
+        <rect x="17" y="17" width="16" height="16" fill="#000000" stroke="#FFFFFF" stroke-width="5" />
+        <rect x="42" y="17" width="16" height="16" fill="#000000" stroke="#FFFFFF" stroke-width="5" />
+        <rect x="67" y="17" width="16" height="16" fill="#000000" stroke="#FFFFFF" stroke-width="5" />
+        <rect x="17" y="42" width="16" height="16" fill="#000000" stroke="#FFFFFF" stroke-width="5" />
+        <rect x="42" y="42" width="16" height="16" fill="#000000" stroke="#FFFFFF" stroke-width="5" />
+        <rect x="67" y="42" width="16" height="16" fill="#000000" stroke="#FFFFFF" stroke-width="5" />
+        <rect x="17" y="67" width="16" height="16" fill="#000000" stroke="#FFFFFF" stroke-width="5" />
+        <rect x="42" y="67" width="16" height="16" fill="#000000" stroke="#FFFFFF" stroke-width="5" />
+        <rect x="67" y="67" width="16" height="16" fill="#000000" stroke="#FFFFFF" stroke-width="5" />
+      </svg>
+      <div>
+        <h2 style="font-size: 18px; font-weight: 500; color: var(--text-primary); margin: 0;">SubMatrix</h2>
+        <div style="font-size: 11px; color: var(--text-secondary);">初始化管理员账号</div>
+      </div>
+    </div>
+
+    <p style="margin: 0; font-size: 12px; color: var(--text-secondary); line-height: 1.6;">
+      首次登录必须先设置管理员账号。保存后当前会话会失效，需要用新密码重新登录。
+    </p>
+
+    <div class="field">
+      <label for="usernameInput">用户名</label>
+      <input id="usernameInput" type="text" placeholder="3-32 位，字母数字下划线连字符" autocomplete="username" />
+    </div>
+
+    <div class="field">
+      <label for="passwordInput">新密码</label>
+      <input id="passwordInput" type="password" placeholder="至少 8 位" autocomplete="new-password" />
+      <div class="strength"><i id="strengthBar"></i></div>
+    </div>
+
+    <div class="field">
+      <label for="confirmInput">确认密码</label>
+      <input id="confirmInput" type="password" placeholder="再次输入新密码" autocomplete="new-password" />
+    </div>
+
+    <button type="button" id="genBtn" class="btn-ghost">生成强密码</button>
+    <button type="button" id="login-button" class="btn-primary" style="width: 100%; padding: 8px;">保存并重新登录</button>
+    <div id="loginError" style="color: #ef4444; font-size: 12px; text-align: center; display: none;"></div>
+  </div>
+
+  <script src="/static/js/login.js"></script>
+</body>
+</html>

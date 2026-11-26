@@ -26,6 +26,19 @@
       flex-direction: column;
       gap: 18px;
     }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field > label { font-size: 12px; color: var(--text-secondary); }
+    .field > input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 9px 12px;
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      font-size: 13px;
+      border-radius: 4px;
+    }
+    .field > input:focus { outline: none; border-color: var(--accent, #4f8cff); }
   </style>
 </head>
 <body>
@@ -50,16 +63,19 @@
       </div>
     </div>
 
-    <div>
-      <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 4px;">API 访问密钥 (API Key)</label>
-      <input id="apiKeyInput" type="password" placeholder="请输入 API Key 凭证..." />
+    <div class="field">
+      <label for="usernameInput">用户名</label>
+      <input id="usernameInput" type="text" placeholder="请输入用户名" autocomplete="username" />
     </div>
 
-    <div style="display: flex; align-items: center; justify-content: space-between; font-size: 12px;">
-      <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-        <input id="rememberKey" type="checkbox" checked /> 记住凭证
-      </label>
-      <button type="button" id="show-apikey" class="btn-ghost" style="padding: 2px 6px; font-size: 11px;">显示明文</button>
+    <div class="field">
+      <label for="passwordInput">密码</label>
+      <input id="passwordInput" type="password" placeholder="请输入密码" autocomplete="current-password" />
+    </div>
+
+    <div style="display: flex; align-items: center; gap: 6px; font-size: 12px;">
+      <input id="showPassword" type="checkbox" style="width: auto; cursor: pointer;" />
+      <label for="showPassword" style="cursor: pointer; color: var(--text-secondary);">显示密码</label>
     </div>
 
     <button id="login-button" class="btn-primary" style="width: 100%; padding: 8px;">进入控制台</button>
