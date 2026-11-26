@@ -1206,7 +1206,7 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 //   - 会话组（setup）：改管理员账号密码，必须有有效会话。
 //     虽然 handleSetup 内部也验一次会话，这里再用中间件守一道，
 //     避免将来误删内部校验后变成匿名可改密码。
-//   - 导出组（export）：链接与文件下载，同样要求有效会话。
+//   - 导出组（export）：链接与文件下载，接受会话或 X-API-Key（与 /api 下其余接口同口径）。
 func (app *App) registerAuthRoutes(router *gin.Engine, outputDir string) {
 	anon := router.Group("/api/auth")
 	{
@@ -1222,7 +1222,9 @@ func (app *App) registerAuthRoutes(router *gin.Engine, outputDir string) {
 	}
 
 	export := router.Group("/api/export")
-	export.Use(app.requireSessionMiddleware())
+	// 导出既服务于网页（会话 Cookie），也服务于脚本（X-API-Key），
+	// 与 /api 下其余业务接口用同一个中间件，避免出现两套鉴权口径。
+	export.Use(app.authMiddleware())
 	// 输出目录用中间件注入，避免把目录塞进 App 结构体
 	// 造成「同一 App 不能服务两个输出目录」的限制。
 	export.Use(func(c *gin.Context) {
