@@ -71,11 +71,6 @@ var publicStaticFileList = []struct {
 	{"/bdg.yaml", "bdg.yaml"},
 }
 
-var (
-	initAPIKey string
-	geneAPIKey string
-)
-
 func init() {
 	// 全局注册扩展名的 MIME 类型并强制指定 utf-8 编码，解决浏览器直接打开时的乱码问题
 	// 使用 text/plain 可以让浏览器直接展示 yaml 而不是触发下载
@@ -199,14 +194,15 @@ func (app *App) initHTTPServer() error {
 
 // ensureAPIKey 如未设置，生成一个随机值
 func (app *App) ensureAPIKey() {
-	initAPIKey = config.GlobalConfig.APIKey
 	if config.GlobalConfig.APIKey == "" {
 		if apiKey := os.Getenv("API_KEY"); apiKey != "" {
 			config.GlobalConfig.APIKey = apiKey
 		} else {
 			config.GlobalConfig.APIKey = utils.GenerateRandomString(10)
-			geneAPIKey = config.GlobalConfig.APIKey
-			os.Setenv("GUI_KEY_IS_RANDOM", "1") // 告知 GUI 主页显示提示
+			// GUI_KEY_IS_RANDOM 是给 Wails 桌面版的约定信号（主页据此提示
+			// 「key 是随机生成的，请去看终端」）。Go 侧不消费它，但删掉会改变
+			// 桌面版行为，因此保留。
+			os.Setenv("GUI_KEY_IS_RANDOM", "1")
 			// 打码输出：日志会落盘、被轮转备份与导出，而 /api/logs 恰恰由该 key 保护，
 			// 明文写进日志属自我循环的凭据暴露。与同文件启动日志的 maskSecret 口径一致。
 			slog.Warn("未设置api-key，已随机生成", "api-key", maskSecret(config.GlobalConfig.APIKey))
@@ -460,7 +456,14 @@ func (app *App) authMiddleware() gin.HandlerFunc {
 		if config.GlobalConfig != nil {
 			apiKey = config.GlobalConfig.APIKey
 		}
-		if key := c.GetHeader(APIAuthHeader); key != "" && apiKey != "" &&
+		// 凭据来源与 /group 保持同一口径：X-API-Key 或 Authorization: Bearer。
+		// 改造前只认 X-API-Key，而 /group 认 Bearer，同一把 key 在两种入口
+		// 表现不一致，脚本作者反复踩坑。解析走 extractBearerToken 后两处共用。
+		key := c.GetHeader(APIAuthHeader)
+		if key == "" {
+			key = extractBearerToken(c.GetHeader("Authorization"))
+		}
+		if key != "" && apiKey != "" &&
 			subtle.ConstantTimeCompare([]byte(key), []byte(apiKey)) == 1 {
 			c.Next()
 			return
@@ -470,7 +473,7 @@ func (app *App) authMiddleware() gin.HandlerFunc {
 		// 若它也能通过本中间件，「拿到订阅链接 = 拿到配置写权限」就又成立了。
 		// 只有用户显式把 api-key 与 subscription-key 设成同一个值时才不触发，
 		// 因为这属于用户自己的选择，不再强行拆分。
-		if key := c.GetHeader(APIAuthHeader); config.IsSubscriptionOnlyKey(key) {
+		if config.IsSubscriptionOnlyKey(key) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"error": "订阅凭据不能用于管理接口，请使用会话登录或 api-key",
 			})
@@ -479,6 +482,20 @@ func (app *App) authMiddleware() gin.HandlerFunc {
 
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "未登录或凭据无效"})
 	}
+}
+
+// extractBearerToken 从 Authorization 头中取出 Bearer 令牌。
+// 前缀大小写不敏感（RFC 7235 规定 scheme 不区分大小写），
+// 没有 Bearer 前缀时返回空串。
+func extractBearerToken(authHeader string) string {
+	const prefix = "bearer "
+	if len(authHeader) <= len(prefix) {
+		return ""
+	}
+	if !strings.EqualFold(authHeader[:len(prefix)], prefix) {
+		return ""
+	}
+	return strings.TrimSpace(authHeader[len(prefix):])
 }
 
 // checkPortFree 在启动服务前检测端口是否可用。
@@ -521,9 +538,11 @@ func (app *App) getConfig(c *gin.Context) {
 	}
 	// 【安全修复 2026-11-10】响应脱敏：配置内 secrets（api-key/github-token/各类密码）不再明文下发。
 	// 前端管理页仍可读配置结构，但敏感值替换为占位符，避免「持 key 即读全站秘密」。
+	//
+	// sub_store_path 曾在此一并下发，但 Sub-Store 已于 2026-11-25 整体移除，
+	// 前端只声明了该字段类型、无任何消费，故一并删除（避免下发无意义的状态）。
 	c.JSON(http.StatusOK, gin.H{
-		"content":        redactConfigSecrets(string(configData)),
-		"sub_store_path": config.GlobalConfig.SubStorePath,
+		"content": redactConfigSecrets(string(configData)),
 	})
 }
 
@@ -677,7 +696,7 @@ func (app *App) updateConfig(c *gin.Context) {
 
 	// 写入后显式重载。此前这里不调用 loadConfig，改动只能靠 3 秒轮询生效；
 	// 若此时正在检测，还会被记成 pendingReload 推迟到本轮结束——
-// 表现就是「保存成功但没生效」。与 saveGroupsHandler / toggleGroupHandler 保持一致。
+	// 表现就是「保存成功但没生效」。与 saveGroupsHandler / toggleGroupHandler 保持一致。
 	if err := app.reloadConfigAfterSave(); err != nil {
 		slog.Error("配置已写入但重载失败", "err", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -1176,6 +1195,26 @@ var windowsReservedNames = map[string]bool{
 	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
 }
 
+// isValidSubURL 判断订阅源地址的协议是否安全。
+//
+// 两类放行：
+//   - 绝对地址：必须以 http:// 或 https:// 开头（大小写不敏感）
+//   - 系统内引用：以 / 开头，由 expandGroupRelativeURL 拼成当前服务的产物地址
+//
+// 其余一律拒绝。重点是 file:// ——它会让「订阅源」变成「读本地任意文件」，
+// 虽然在执行层已被拦，但在配置层就拒绝能给出更直接的反馈。
+func isValidSubURL(raw string) bool {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return false
+	}
+	if strings.HasPrefix(u, "/") {
+		return true // 系统内相对引用，不是外部协议
+	}
+	lower := strings.ToLower(u)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
 // validateGroupName 校验组名：字符集 + Windows 保留名。
 // 返回空字符串表示通过，否则返回给用户看的错误原因。
 func validateGroupName(name string) string {
@@ -1222,6 +1261,19 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 		if len(g.URLs) == 0 {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "组必须包含至少一个订阅 URL: " + trimmed})
 			return
+		}
+
+		// 订阅源协议白名单（M-4）：执行层 expandGroupRelativeURL 已经拦得住
+		// file:// 等危险 scheme，但那要等到检测时才看到一条间接错误。
+		// 在保存入口就拒绝，反馈更直接；也避免将来某个新调用点绕过执行层时
+		// 直接变成本地文件读取。
+		for _, u := range g.URLs {
+			if !isValidSubURL(u) {
+				c.JSON(http.StatusBadRequest, gin.H{
+					"error": "订阅 URL 必须以 http:// 或 https:// 开头，或以 / 开头的系统内引用: " + u,
+				})
+				return
+			}
 		}
 	}
 

@@ -48,10 +48,8 @@ func UnifiedAuthMiddleware(expectedKey string) gin.HandlerFunc {
 			token = c.GetHeader("X-API-Key")
 		}
 		if token == "" {
-			authHeader := c.GetHeader("Authorization")
-			if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
-				token = strings.TrimSpace(authHeader[7:])
-			}
+			// 与 /api 共用同一个 Bearer 解析函数，避免两处判定分叉。
+			token = extractBearerToken(c.GetHeader("Authorization"))
 		}
 
 		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(currentKey)) != 1 {
