@@ -1,0 +1,144 @@
+import React, { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
+import { apiRequest } from '../../api/client';
+import { useToast } from '../../components/Toast';
+
+// 八个可导出格式。文件名与后端 exportableFiles 白名单必须一一对应，
+// 任何一侧新增都要同步改另一侧，否则下载会 400。
+const FORMATS = [
+  { key: 'mihomo.yaml', label: 'Clash / mihomo' },
+  { key: 'all.yaml', label: '纯节点池' },
+  { key: 'surge.conf', label: 'Surge' },
+  { key: 'loon.conf', label: 'Loon' },
+  { key: 'qx.conf', label: 'Quantumult X' },
+  { key: 'singbox.json', label: 'sing-box' },
+  { key: 'stash.yaml', label: 'Stash' },
+  { key: 'egern.yaml', label: 'Egern' },
+];
+
+interface LinkInfo { base: string; token: string }
+
+interface ExportDialogProps {
+  open: boolean;
+  groupName: string;
+  onClose: () => void;
+}
+
+export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onClose }) => {
+  const { showToast } = useToast();
+  const [selected, setSelected] = useState(FORMATS[0].key);
+  const [linkInfo, setLinkInfo] = useState<LinkInfo | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setLoading(true);
+    apiRequest<Record<string, LinkInfo>>('/api/export/links')
+      .then((data) => setLinkInfo(data[groupName] || null))
+      .catch(() => setLinkInfo(null))
+      .finally(() => setLoading(false));
+  }, [open, groupName]);
+
+  if (!open) return null;
+
+  // 链接由 base + 文件名 + token + #组名 拼成。
+  // # 后为碎片段，不会发给服务器，仅用于客户端显示订阅名称。
+  const buildURL = () => {
+    if (!linkInfo) return '';
+    const token = linkInfo.token ? `?token=${encodeURIComponent(linkInfo.token)}` : '';
+    // 组名已被后端 groupNamePattern 限制为 ASCII，无需再编码。
+    return `${linkInfo.base}/${selected}${token}#${groupName}`;
+  };
+
+  const handleCopy = () => {
+    const url = buildURL();
+    if (!url) { showToast('链接尚未就绪'); return; }
+    navigator.clipboard.writeText(url)
+      .then(() => showToast('订阅链接已复制'))
+      .catch(() => showToast('复制失败，请手动选中', true));
+  };
+
+  const handleDownload = () => {
+    if (!linkInfo) { showToast('链接尚未就绪'); return; }
+    // 走会话鉴权的后端端点，避免把 token 作为下载 URL 暴露给浏览器历史记录
+    const href = `/api/export/${encodeURIComponent(groupName)}/${selected}`;
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = `${groupName}-${selected}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  return (
+    <div style={{
+      position: 'fixed', inset: 0, background: 'rgba(0,0,0,.5)',
+      display: 'flex', alignItems: 'flex-end', justifyContent: 'center', zIndex: 60,
+    }} onClick={onClose}>
+      <div style={{
+        width: '100%', maxWidth: '560px', background: 'var(--card, #151b26)',
+        borderTopLeftRadius: '14px', borderTopRightRadius: '14px',
+        padding: '18px 20px 24px', border: '1px solid var(--border, #232b38)',
+      }} onClick={(e) => e.stopPropagation()}>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)' }}>
+            导出订阅 · {groupName}
+          </div>
+          <button onClick={onClose} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}>
+            <X size={16} />
+          </button>
+        </div>
+
+        {loading && <div style={{ marginTop: '16px', fontSize: '12px', color: 'var(--text-secondary)' }}>正在获取链接信息...</div>}
+
+        {!loading && !linkInfo && (
+          <div style={{ marginTop: '16px', fontSize: '12px', color: 'var(--danger, #dc2626)' }}>
+            无法获取链接信息。请确认该组已启用，且服务端已配置 api-key。
+          </div>
+        )}
+
+        {linkInfo && (
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '16px' }}>
+              {FORMATS.map((f) => (
+                <button
+                  key={f.key}
+                  onClick={() => setSelected(f.key)}
+                  style={{
+                    padding: '10px 12px', textAlign: 'left', cursor: 'pointer',
+                    background: selected === f.key ? 'var(--accent, #4f8cff)' : 'transparent',
+                    border: '1px solid var(--border, #232b38)', borderRadius: '8px',
+                    color: selected === f.key ? '#fff' : 'var(--text-primary)',
+                  }}
+                >
+                  <div style={{ fontSize: '13px', fontWeight: 500 }}>{f.label}</div>
+                  <div style={{ fontSize: '11px', opacity: .7, marginTop: '2px' }}>{f.key}</div>
+                </button>
+              ))}
+            </div>
+
+            <div style={{ marginTop: '16px' }}>
+              <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '6px' }}>订阅链接</div>
+              <div style={{
+                padding: '10px', background: '#0e131c', border: '1px solid var(--border, #232b38)',
+                borderRadius: '8px', fontSize: '11px', wordBreak: 'break-all', color: 'var(--text-secondary)',
+              }}>
+                {buildURL()}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '8px', marginTop: '14px' }}>
+              <button onClick={handleCopy} style={{ flex: 1, padding: '9px', cursor: 'pointer', border: '1px solid var(--accent, #4f8cff)', background: 'transparent', color: 'var(--accent, #4f8cff)', borderRadius: '8px', fontSize: '13px' }}>
+                复制链接
+              </button>
+              <button onClick={handleDownload} style={{ flex: 1, padding: '9px', cursor: 'pointer', border: 'none', background: 'var(--accent, #4f8cff)', color: '#fff', borderRadius: '8px', fontSize: '13px' }}>
+                下载文件
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
