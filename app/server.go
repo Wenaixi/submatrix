@@ -288,13 +288,9 @@ func (app *App) registerWebUIRoutes(router *gin.Engine) {
 		})
 	})
 
-	// 初始化页同样公开：用户此刻只有初始账号，必须先能打开这个页面才能改密码。
-	// 真正的鉴权由页面内提交时调的 POST /api/auth/setup 负责（那一路有会话中间件）。
-	router.GET("/setup", func(c *gin.Context) {
-		c.HTML(http.StatusOK, "setup.html", gin.H{
-			"configPath": app.configPath,
-		})
-	})
+	// 初始化页要求已登录会话：未登录者重定向到登录页，
+	// 避免匿名用户看到初始化表单。提交动作另有 POST /api/auth/setup 守门。
+	router.GET("/setup", app.setupPageHandler())
 
 	// 2. 受保护的管理面板路由组 (必须鉴权)
 	protectedPages := router.Group("/")
@@ -309,61 +305,65 @@ func (app *App) registerWebUIRoutes(router *gin.Engine) {
 	}
 }
 
-// pageAuthMiddleware 专门给 HTML 页面使用的鉴权中间件
-// 作用：防止未登录用户强行访问 /admin 偷窥网页 UI 结构
+// setupPageHandler 渲染初始化页，要求已登录会话。
+// 抽成独立方法是为了能被单测直接挂到测试路由上。
+// 这里没有复用 pageAuthMiddleware：它一律 302，而本页需要区分
+// 「凭据未加载」与「未登录」两种情况，前者给出可操作的提示。
+func (app *App) setupPageHandler() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		a := app.currentAuth()
+		if a == nil {
+			c.String(http.StatusServiceUnavailable,
+				"凭据未加载：请检查 auth.json，或删除它后重启以重新生成初始账号")
+			return
+		}
+		cookie, err := c.Cookie(SessionCookieName)
+		if err != nil {
+			c.Redirect(http.StatusFound, "/login")
+			return
+		}
+		if _, ok := a.VerifySession(cookie); !ok {
+			c.Redirect(http.StatusFound, "/login")
+			return
+		}
+		c.HTML(http.StatusOK, "setup.html", gin.H{
+			"configPath": app.configPath,
+		})
+	}
+}
+
+// pageAuthMiddleware 给 HTML 页面用的鉴权：只认会话 Cookie。
+//
+// api-key 不再是网页凭据——它是机器凭据，会写进订阅产物、出现在客户端 URL 里。
+// 允许它登录面板等于让任何拿到订阅文件的人接管管理后台。
 func (app *App) pageAuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 优先尝试从 Cookie 读取凭证
-		cookie, err := c.Cookie("scp_api_key")
-		apiKey := ""
-		if err == nil {
-			apiKey = cookie
-		} else {
-			// 从 Query 参数读取凭证 (兼容 api_key 与 token)
-			apiKey = c.Query("api_key")
-			if apiKey == "" {
-				apiKey = c.Query("token")
-			}
-		}
-
-		// 对比密钥
-		if subtle.ConstantTimeCompare([]byte(apiKey), []byte(config.GlobalConfig.APIKey)) != 1 {
-			// 记录用户本来想要访问的路径
-			target := c.Request.URL.Path
-			if c.Request.URL.RawQuery != "" {
-				target += "?" + c.Request.URL.RawQuery
-			}
-
-			// 组装带 redirect 的登录地址
-			redirectURL := "/login"
-			// 防止死循环重定向到 login 自身
-			if target != "" && target != "/" && target != "/login" {
-				redirectURL += "?redirect=" + url.QueryEscape(target)
-			}
-
-			// 凭证无效，带上 redirect 标识重定向到登录页
-			c.Redirect(http.StatusFound, redirectURL)
+		a := app.currentAuth()
+		if a == nil {
+			c.String(http.StatusServiceUnavailable,
+				"凭据未加载：请检查 auth.json，或删除它后重启以重新生成初始账号")
 			c.Abort()
 			return
 		}
 
-		// 如果是通过 Query 带参访问的，顺手帮浏览器种下 Cookie
-		// httpOnly=true 防 XSS 窃取；SameSite=Lax 防跨站请求
-		if err != nil && apiKey != "" {
-			// 通过原生 http.Cookie 设置 SameSite=Lax（gin SetCookie 无该参数）
-			// 【安全修复 2026-11-10】SameSite=Lax 防 CSRF 跨站提交。
-			http.SetCookie(c.Writer, &http.Cookie{
-				Name:     "scp_api_key",
-				Value:    apiKey,
-				Path:     "/",
-				MaxAge:   2592000,
-				HttpOnly: true,
-				Secure:   true,
-				SameSite: http.SameSiteLaxMode,
-			})
+		cookie, err := c.Cookie(SessionCookieName)
+		if err == nil {
+			if _, ok := a.VerifySession(cookie); ok {
+				c.Next()
+				return
+			}
 		}
 
-		c.Next()
+		target := c.Request.URL.Path
+		if c.Request.URL.RawQuery != "" {
+			target += "?" + c.Request.URL.RawQuery
+		}
+		redirectURL := "/login"
+		if target != "" && target != "/" && target != "/login" {
+			redirectURL += "?redirect=" + url.QueryEscape(target)
+		}
+		c.Redirect(http.StatusFound, redirectURL)
+		c.Abort()
 	}
 }
 
@@ -426,30 +426,37 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 	}
 }
 
-// authMiddleware 认证中间件
+// authMiddleware 保护 /api 下的业务接口。
+//
+// 接受两种凭据：
+//   - 会话 Cookie：网页 Ajax 用
+//   - X-API-Key：脚本与外部工具用
+//
+// 不再接受 scp_api_key 形式的 api-key Cookie，也不接受查询参数——
+// 那会让"用订阅凭据访问管理接口"成为可能。
 func (app *App) authMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 1. 优先从 Header 获取 (App端/跨域请求常用)
-		apiKey := c.GetHeader(APIAuthHeader)
-
-		// 2. 如果 Header 中没有，尝试从 Cookie 兜底读取 (Web端 Ajax 常用)
-		if apiKey == "" {
-			apiKey, _ = c.Cookie("scp_api_key")
-		}
-
-		// 3. 如果还是没有，尝试从 URL Query 参数读取 (客户端订阅直链常用 ?token=xxx 或 ?api_key=xxx)
-		if apiKey == "" {
-			apiKey = c.Query("api_key")
-			if apiKey == "" {
-				apiKey = c.Query("token")
+		if a := app.currentAuth(); a != nil {
+			if cookie, err := c.Cookie(SessionCookieName); err == nil {
+				if _, ok := a.VerifySession(cookie); ok {
+					c.Next()
+					return
+				}
 			}
 		}
 
-		if subtle.ConstantTimeCompare([]byte(apiKey), []byte(config.GlobalConfig.APIKey)) != 1 {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "无效的API密钥"})
+		// 配置可能尚未加载（测试与启动早期），此时没有任何 api-key 可比对。
+		apiKey := ""
+		if config.GlobalConfig != nil {
+			apiKey = config.GlobalConfig.APIKey
+		}
+		if key := c.GetHeader(APIAuthHeader); key != "" && apiKey != "" &&
+			subtle.ConstantTimeCompare([]byte(key), []byte(apiKey)) == 1 {
+			c.Next()
 			return
 		}
-		c.Next()
+
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "未登录或凭据无效"})
 	}
 }
 
