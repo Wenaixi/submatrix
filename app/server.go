@@ -288,6 +288,14 @@ func (app *App) registerWebUIRoutes(router *gin.Engine) {
 		})
 	})
 
+	// 初始化页同样公开：用户此刻只有初始账号，必须先能打开这个页面才能改密码。
+	// 真正的鉴权由页面内提交时调的 POST /api/auth/setup 负责（那一路有会话中间件）。
+	router.GET("/setup", func(c *gin.Context) {
+		c.HTML(http.StatusOK, "setup.html", gin.H{
+			"configPath": app.configPath,
+		})
+	})
+
 	// 2. 受保护的管理面板路由组 (必须鉴权)
 	protectedPages := router.Group("/")
 	protectedPages.Use(app.pageAuthMiddleware())
