@@ -340,9 +340,11 @@ func groupProviderURL(grp config.ResolvedGroupConfig) string {
 		base = config.LocalBaseURL()
 	}
 	url := base + "/group/" + grp.Name + "/all.yaml"
-	apiKey := strings.TrimSpace(config.GlobalConfig.APIKey)
-	if apiKey != "" {
-		url += "?token=" + apiKey
+	// 走 config.SubscriptionToken() 而非直接读 APIKey：
+	// 该函数会在配置了 subscription-key 时优先用它，
+	// 避免把管理凭据写进每一份发出去的订阅产物。
+	if token := config.SubscriptionToken(); token != "" {
+		url += "?token=" + token
 	}
 	return url
 }

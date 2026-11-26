@@ -869,7 +869,10 @@ func fetchOnce(target string, useProxy bool, timeoutSec int, ua string, proxyOve
 	// 4.2 处理本地请求特殊 Header
 	if isLocalRequest(req.URL) {
 		req.Header.Set("X-From-Subs-Check-pro", "true")
-		req.Header.Set("X-API-Key", config.GlobalConfig.APIKey)
+		// 注入订阅凭据，不是管理凭据：这条请求拉的是本机 /group/* 产物，
+		// 只需要订阅级权限。配置了 subscription-key 时若还注入 api-key，
+		// 等于程序自己把管理钥匙塞进每一次内部拉取，一旦产物或日志外泄就全盘失守。
+		req.Header.Set("X-API-Key", config.SubscriptionToken())
 		q := req.URL.Query()
 		q.Set("from_subs_check", "true")
 		req.URL.RawQuery = q.Encode()

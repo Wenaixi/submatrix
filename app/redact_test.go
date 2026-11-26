@@ -54,3 +54,53 @@ func TestRestoreKeepsUserEditedSecret(t *testing.T) {
 		t.Errorf("不应回退成磁盘旧值，实际:\n%s", got)
 	}
 }
+
+// TestRedactSubscriptionKey 锁定新字段的脱敏：
+// subscription-key 与 api-key 一样会经 /api/config 下发给前端，
+// 不脱敏就等于把它明文写进每一次 GET 响应与浏览器内存。
+//
+// 同时验证两个键不会互相误伤：`api-key` 的正则若写成不带行首锚定的
+// 子串匹配，会把 `subscription-key:` 里的 `-key` 也一起换成占位符。
+func TestRedactSubscriptionKey(t *testing.T) {
+	src := "api-key: admin-secret-value\n" +
+		"subscription-key: sub-secret-value\n" +
+		"listen-port: \":8199\"\n"
+
+	got := redactConfigSecrets(src)
+
+	if strings.Contains(got, "admin-secret-value") {
+		t.Errorf("api-key 应被脱敏，实际:\n%s", got)
+	}
+	if strings.Contains(got, "sub-secret-value") {
+		t.Errorf("subscription-key 应被脱敏，实际:\n%s", got)
+	}
+	// 键名本身必须完整保留，否则 YAML 结构会被破坏
+	if !strings.Contains(got, "api-key: ") {
+		t.Errorf("api-key 键名不应被破坏，实际:\n%s", got)
+	}
+	if !strings.Contains(got, "subscription-key: ") {
+		t.Errorf("subscription-key 键名不应被破坏（可能被 api-key 的规则误伤），实际:\n%s", got)
+	}
+	if !strings.Contains(got, "\":8199\"") {
+		t.Errorf("非敏感字段不应被改动，实际:\n%s", got)
+	}
+}
+
+// TestRestoreSubscriptionKey 锁定还原成对：
+// 读时脱敏、存时还原，两者必须覆盖同一批键，否则保存会写进占位符。
+func TestRestoreSubscriptionKey(t *testing.T) {
+	onDisk := "api-key: admin-real\nsubscription-key: sub-real\n"
+	submitted := "api-key: " + redactedPlaceholder + "\nsubscription-key: " + redactedPlaceholder + "\n"
+
+	got := restoreRedactedSecrets(submitted, onDisk)
+
+	if !strings.Contains(got, "admin-real") {
+		t.Errorf("api-key 应还原，实际:\n%s", got)
+	}
+	if !strings.Contains(got, "sub-real") {
+		t.Errorf("subscription-key 应还原，实际:\n%s", got)
+	}
+	if strings.Contains(got, redactedPlaceholder) {
+		t.Errorf("还原后不应残留占位符，实际:\n%s", got)
+	}
+}

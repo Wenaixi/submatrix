@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -37,6 +38,23 @@ func (app *App) handleLogin(c *gin.Context) {
 		})
 		return
 	}
+
+	// 限流必须在 bcrypt 之前判定：bcrypt cost 12 单次约 200-400ms，
+	// 若先跑完 bcrypt 再拒绝，「限流」就失去了保护 CPU 的意义。
+	//
+	// 来源必须用 getClientIP() 而不是 gin 的 c.ClientIP()：
+	// 后者会无条件采信 X-Forwarded-For，攻击者每次换一个伪造值就能
+	// 让失败计数各自归零，限流形同虚设；更糟的是能反过来把别人的 IP
+	// 打进封禁名单。getClientIP() 默认只认 TCP 真实来源，
+	// 仅在 trusted-proxy-ips 命中时才信 XFF，与分享限速同一口径。
+	source := getClientIP(c)
+	throttle := app.loginThrottleState()
+	if !throttle.allow(source, time.Now()) {
+		slog.Warn("登录被限流拒绝", "ip", source)
+		rejectThrottled(c)
+		return
+	}
+
 	// 用户名不等时也走一次 bcrypt 比对，让两条失败路径耗时接近，
 	// 避免通过响应时间差判断用户名是否存在。
 	userOK := req.Username == a.Username
@@ -46,10 +64,17 @@ func (app *App) handleLogin(c *gin.Context) {
 	if !userOK || !a.VerifyPassword(req.Password) {
 		// 记录失败尝试用于事后追溯（不含密码本身）。
 		// 此前登录接口一条日志都没有，暴力破解在 /api/logs 里完全隐身。
-		slog.Warn("登录失败", "ip", c.ClientIP(), "username", req.Username)
+		//
+		// fail 返回 false 表示记录表已满（正被大量来源灌表），
+		// 此时同样按「登录失败」处理而不是放行，安全默认必须失败关闭。
+		_ = throttle.fail(source, time.Now())
+		slog.Warn("登录失败", "ip", source, "username", req.Username)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "用户名或密码错误"})
 		return
 	}
+
+	// 成功登录清零该来源的失败计数：输错几次后输对，不该被此前的失败拖累。
+	throttle.success(source)
 
 	session, maxAge, err := a.IssueSession(a.Username)
 	if err != nil {
@@ -57,7 +82,7 @@ func (app *App) handleLogin(c *gin.Context) {
 		return
 	}
 	app.setSessionCookie(c, session, maxAge)
-	slog.Info("登录成功", "ip", c.ClientIP(), "username", a.Username)
+	slog.Info("登录成功", "ip", source, "username", a.Username)
 	c.JSON(http.StatusOK, gin.H{
 		"ok":        true,
 		"needSetup": !a.Initialized,

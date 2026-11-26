@@ -212,6 +212,17 @@ enable-web-ui: true
 # 配置文件为空时，支持使用环境变量设置 API_KEY
 api-key: ''
 
+# 订阅专用凭据（可选）。留空则订阅产品沿用上面的 api-key，行为与旧版一致。
+#
+# 为什么建议单独配一个：订阅文件（mihomo.yaml 的 proxy-providers 直链）必须
+# 内嵌一个 token 客户端才能拉到 all.yaml，这个值天然会外泄给每个订阅使用者。
+# 若它就是 api-key，那么拿到任意一条订阅链接即可重写整份服务器配置。
+# 配了 subscription-key 之后：订阅产物只写它、/group/* 只认它，
+# 而它永远无法通过 /api 的管理鉴权——泄露的影响面收窄为「只能读订阅」。
+#
+# 注意：配置后需要重新生成一次组产物，产物里的 token 才会更新。
+subscription-key: ''
+
 # 如果你要分享订阅，请设置订阅分享密码
 # 访问 http://127.0.0.1:8199/sub 验证后查看分享的订阅文件列表
 # 文件位置放在 output/sub/filename.yaml

@@ -86,6 +86,11 @@ type App struct {
 	// authMu 保护它的读写：ensureAuth 写一次，中间件与登录接口每次请求现读。
 	auth   *AuthConfig
 	authMu sync.RWMutex
+
+	// loginThrottle 是按来源的登录失败退避记录。
+	// 惰性初始化（见 loginThrottleState），因此字面量构造的 App 也能安全使用。
+	loginThrottle     *loginThrottle
+	loginThrottleOnce sync.Once
 }
 
 type lastCheckResult struct {

@@ -45,8 +45,11 @@ func (app *App) handleExportLinks(c *gin.Context) {
 			continue
 		}
 		out[g.Name] = gin.H{
-			"base":  exportBaseURL(c, g.Name),
-			"token": config.GlobalConfig.APIKey,
+			"base": exportBaseURL(c, g.Name),
+			// 下发订阅专用 token，不是管理用的 api-key。
+			// 前端拿到它拼出的链接只对 /group/* 有效；即便被旁观，
+			// 攻击者也拿不到 /api 的写权限（见 config.SubscriptionToken 注释）。
+			"token": config.SubscriptionToken(),
 		}
 	}
 	c.JSON(http.StatusOK, out)
