@@ -153,6 +153,9 @@ func (app *App) initHTTPServer() error {
 		app.registerWebUIRoutes(router)
 	}
 
+	// 注册鉴权与导出路由（独立于 /api 鉴权组，鉴权强度见 registerAuthRoutes 注释）
+	app.registerAuthRoutes(router, saver.OutputPath)
+
 	// 注册 API 和 主题、版本号、分析报告等路由
 	app.registerPublicRoutes(router)
 	app.registerAPIRoutes(router)
@@ -1195,4 +1198,75 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 		"name":    req.Name,
 		"enabled": req.Enabled,
 	})
+}
+
+// registerAuthRoutes 注册鉴权与导出相关路由。
+//
+// 路由分三组，鉴权强度不同：
+//   - 匿名组（login/logout/status）：登录接口本身必须无鉴权，否则鸡生蛋；
+//     status 供前端判断是否需要跳登录页，也必须匿名可读。
+//   - 会话组（setup）：改管理员账号密码，必须有有效会话。
+//     虽然 handleSetup 内部也验一次会话，这里再用中间件守一道，
+//     避免将来误删内部校验后变成匿名可改密码。
+//   - 导出组（export）：链接与文件下载，同样要求有效会话。
+func (app *App) registerAuthRoutes(router *gin.Engine, outputDir string) {
+	anon := router.Group("/api/auth")
+	{
+		anon.POST("/login", app.handleLogin)
+		anon.POST("/logout", app.handleLogout)
+		anon.GET("/status", app.handleAuthStatus)
+	}
+
+	sess := router.Group("/api/auth")
+	sess.Use(app.requireSessionMiddleware())
+	{
+		sess.POST("/setup", app.handleSetup)
+	}
+
+	export := router.Group("/api/export")
+	export.Use(app.requireSessionMiddleware())
+	// 输出目录用中间件注入，避免把目录塞进 App 结构体
+	// 造成「同一 App 不能服务两个输出目录」的限制。
+	export.Use(func(c *gin.Context) {
+		c.Set("outputDir", outputDir)
+		c.Next()
+	})
+	{
+		export.GET("/links", app.handleExportLinks)
+		export.GET("/:name/:file", app.handleExportFile)
+	}
+}
+
+// requireSessionMiddleware 校验会话 Cookie，未登录直接 401。
+// 这是 T11 切换页面鉴权时会复用的同一套校验逻辑。
+func (app *App) requireSessionMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		a := app.currentAuth()
+		if a == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "凭据未加载"})
+			c.Abort()
+			return
+		}
+		cookie, err := c.Cookie(SessionCookieName)
+		if err != nil {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "未登录"})
+			c.Abort()
+			return
+		}
+		if _, ok := a.VerifySession(cookie); !ok {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录"})
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+// buildRouterForTest 是测试专用装配：注册鉴权路由与导出路由，
+// 不启动监听、不加载完整业务路由，让路由存在性可被快速验证。
+func (app *App) buildRouterForTest(outputDir string) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	app.registerAuthRoutes(r, outputDir)
+	return r
 }
