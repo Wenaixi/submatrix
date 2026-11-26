@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,13 @@ func TestClassifyStatus(t *testing.T) {
 func newTestServer(t *testing.T, h http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	s := httptest.NewServer(h)
+	// httptest 用随机端口，而拉取白名单在生产环境只放行本程序监听端口
+	// （2026-11-26 收窄，防止订阅源被 302 到本机任意端口）。
+	// 测试显式登记自己的端点，避免为了保护测试而放宽防护。
+	if u, err := url.Parse(s.URL); err == nil {
+		unreg := RegisterLocalEndpointForTest(u.Host)
+		t.Cleanup(unreg)
+	}
 	t.Cleanup(s.Close)
 	return s
 }
@@ -114,6 +122,10 @@ func TestFetchOnceRefusedTripsBreaker(t *testing.T) {
 	}
 	addr := l.Addr().String()
 	_ = l.Close() // 关闭监听，后续连接必然被拒绝
+	// 登记该端点：白名单只放行本程序监听端口，这个随机端口需要显式豁免，
+	// 否则会被 SSRF 防护拦下，测不到「拒绝连接」的真实分类。
+	unreg := RegisterLocalEndpointForTest(addr)
+	t.Cleanup(unreg)
 
 	_, f1 := fetchOnce("http://"+addr+"/a", false, 10, "ua", "")
 	if f1 == nil || f1.class != failPermanent || !f1.hostLevel {

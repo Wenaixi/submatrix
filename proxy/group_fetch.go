@@ -215,9 +215,24 @@ func expandGroupRelativeURL(raw string) (string, error) {
 }
 
 // stripQuery 去掉 URL 的查询参数（?token=xxx 等），用于落盘前脱敏。
+// stripQuery 把订阅 URL 归一成「不含凭据」的形态，用于日志、统计键与 sub_url 落盘。
+//
+// 【2026-11-26 加固】原实现只截断 `?` 之后的内容，
+// 对 `https://user:pass@host/sub` 这种 userinfo 形态完全无效 ——
+// 账号密码会原样进入日志、SubStats 的键，以及 history.yaml 的 sub_url（会落盘）。
+// 现在走 url.Parse + Redacted()，同时剥掉查询串与 userinfo，并保留 fragment
+// （组间引用常用 `#tag` 标记来源，剥掉会让不同来源的统计键混在一起）。
+//
+// 解析失败时退回原来的字符串截断，保证行为不至于更差。
 func stripQuery(raw string) string {
-	if idx := strings.IndexByte(raw, '?'); idx >= 0 {
-		return raw[:idx]
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		if idx := strings.IndexByte(raw, '?'); idx >= 0 {
+			return raw[:idx]
+		}
+		return raw
 	}
-	return raw
+	u.RawQuery = ""
+	// Redacted() 把 userinfo 替换为 "xxxxx"，保留结构且不泄漏凭据。
+	return u.Redacted()
 }

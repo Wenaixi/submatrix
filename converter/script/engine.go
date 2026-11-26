@@ -1,3 +1,16 @@
+// Package script 是 Sub-Store 脚本算子的 goja 实现。
+//
+// 【当前状态：未接入生产链路】
+//
+// 本包目前只被自身的 _test.go 引用（全仓 grep 确认），生产代码里
+// save/multiformat.go 只 import converter/producer，没有调用这里的任何符号。
+// 保留它是为了 2026-11-25 从 Sub-Store 移植时记录「官方脚本算子契约」的实现形态。
+//
+// 若要接入，必须先补两件事，否则会引入新的安全问题：
+//  1. RunString 没有 Interrupt 与超时限制 —— 一个 while(true){} 会永久占满
+//     一个 goroutine 且无法取消。需配 rt.Interrupt() + context.WithTimeout。
+//  2. $http.get（proxyutils.go）发起的是无防护的直连 —— 它不经过
+//     proxy/fetch.go 的 guardDialer，可被用来打内网地址。
 package script
 
 import (

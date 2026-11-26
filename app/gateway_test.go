@@ -7,10 +7,17 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Wenaixi/submatrix/config"
 	"github.com/gin-gonic/gin"
 )
 
 func TestUnifiedAuthMiddleware(t *testing.T) {
+	// 隔离全局配置：本用例期望「live api-key 为空时回退到入参 expectedKey」，
+	// 而其它测试（如 updateConfig）会把 GlobalConfig.APIKey 设成非空值。
+	// 不隔离就依赖「执行顺序恰好」这一隐含前提，见测试审计 A9。
+	restoreGlobalConfig(t)
+	config.GlobalConfig = &config.Config{}
+
 	gin.SetMode(gin.TestMode)
 	expectedKey := "test-secret"
 
@@ -52,6 +59,10 @@ func TestUnifiedAuthMiddleware(t *testing.T) {
 }
 
 func TestGroupRoutesDelivery(t *testing.T) {
+	// 同上：隔离全局配置，避免依赖测试执行顺序
+	restoreGlobalConfig(t)
+	config.GlobalConfig = &config.Config{}
+
 	gin.SetMode(gin.TestMode)
 	tmpDir := t.TempDir()
 

@@ -122,6 +122,15 @@ type Config struct {
 	GCPercent int `yaml:"gc-percent"`
 
 	NetGuard         bool     `yaml:"net-guard"`
+
+	// AllowPrivateTargets 允许测活拨号到本机/内网/链路本地地址。
+	//
+	// 默认 false：节点列表来自外部订阅源，是不可信数据；放行等于把检测流程
+	// 变成内网端口扫描器（server 指向 127.0.0.1:6379 的节点会被「测活」）。
+	//
+	// 仅当你订阅的是自建内网中转节点（如局域网里的 hysteria 中转）时才置 true。
+	AllowPrivateTargets bool `yaml:"allow-private-targets"`
+
 	SubUrlsRemote    []string `yaml:"sub-urls-remote"`
 	SubUrls          []string `yaml:"sub-urls"`
 	Groups             []GroupConfig `yaml:"groups"`

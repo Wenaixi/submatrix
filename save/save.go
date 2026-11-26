@@ -213,6 +213,11 @@ func sanitizeProxyForYAML(raw map[string]any) map[string]any {
 	for k, v := range raw {
 		clean[k] = sanitizeYAMLValue(v)
 	}
+	// 顶层已知的标量键统一转字符串。
+	// 其余字符串键（sni / uuid / ws-opts.path / ws-opts.Host / reality 等）由
+	// sanitizeYAMLValue 递归转成 string，sequence 层靠 yaml.Marshal 的
+	// IsNeedQuoted 自动加引号（含 : 、# 、* 或首字符 - 时都会加），
+	// 因此不需要逐键枚举白名单——枚举法容易漏项，已实测 goccy 能正确转义。
 	for _, stringKey := range []string{"cipher", "password", "server", "name", "raw_name", "type", "network"} {
 		if val, exists := clean[stringKey]; exists && val != nil {
 			if _, isStr := val.(string); !isStr {
@@ -350,6 +355,25 @@ func groupProviderURL(grp config.ResolvedGroupConfig) string {
 // 一旦允许 ../ 或绝对路径就是任意目录写入，因此这里必须再校验一次。
 var groupNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+// windowsReservedNames 是 Windows 保留设备名（不区分大小写）。
+// 这些名字无法作为目录名创建，而本项目发布 Windows 二进制，
+// 组名一旦命中就会「组永远不落盘、界面却不报错」。
+var windowsReservedNames = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
+	"COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
+	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+}
+
+// validGroupName 判断组名是否可安全用作目录名。
+func validGroupName(name string) bool {
+	if !groupNamePattern.MatchString(name) {
+		return false
+	}
+	return !windowsReservedNames[strings.ToUpper(name)]
+}
+
 // SaveGroup 保存单个组的检测结果到 groups/<name>/ 目录。
 //   - all.yaml     纯节点列表（供 proxy-providers 引用）
 //   - mihomo.yaml  按组规则预设融合后的完整配置
@@ -360,8 +384,8 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	if grp.Name == "" {
 		return
 	}
-	if !groupNamePattern.MatchString(grp.Name) {
-		slog.Error("组名含非法字符，拒绝落盘（防路径穿越）", "组名", grp.Name)
+	if !validGroupName(grp.Name) {
+		slog.Error("组名非法（含非法字符或是 Windows 保留名），拒绝落盘", "组名", grp.Name)
 		return
 	}
 
@@ -608,8 +632,8 @@ func writeGroupFile(path string, data []byte) bool {
 // 返回是否所有目标文件都写成功：调用方据此决定是否打印「已落盘」，
 // 否则磁盘满/权限不足时日志仍报成功，正是 writeGroupFile 想解决的问题。
 func writeGroupYAML(grp config.ResolvedGroupConfig, proxiesList []map[string]any) bool {
-	if !groupNamePattern.MatchString(grp.Name) {
-		slog.Error("组名含非法字符，拒绝落盘（防路径穿越）", "组名", grp.Name)
+	if !validGroupName(grp.Name) {
+		slog.Error("组名非法（含非法字符或是 Windows 保留名），拒绝落盘", "组名", grp.Name)
 		return false
 	}
 	saver, err := method.NewLocalSaver()

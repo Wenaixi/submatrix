@@ -1623,6 +1623,23 @@ func CreateClient(mapping map[string]any, timeoutMS int) (client *ProxyClient) {
 				u16Port = uint16(port)
 			}
 
+			// SSRF 防护：拒绝拨向本机/内网/链路本地地址。
+			//
+			// 拨号目标由节点数据的 server 字段决定，而节点来自外部订阅源，
+			// 是不可信数据。没有这道拦截时，一个恶意订阅源只要返回
+			// 「server 指向 127.0.0.1:6379 / 10.x.x.x:5432 / 192.168.x.x:22」
+			// 的节点列表，就能借检测流程做内网端口扫描：
+			// 检测结果里的「存活/超时」本身就是扫描输出。
+			//
+			// 拉取侧（proxy/fetch.go 的 guardDialer）早已有同等防护，
+			// 这里补齐连接侧，两侧口径一致。
+			// 自建内网中转节点可通过 allow-private-targets: true 放行。
+			if config.GlobalConfig == nil || !config.GlobalConfig.AllowPrivateTargets {
+				if isForbiddenDialTarget(host) {
+					return nil, fmt.Errorf("拒绝连接到本机/内网地址: %s（如属自建内网节点请开启 allow-private-targets）", host)
+				}
+			}
+
 			// 使用合并后的 ctx 进行拨号
 			rawConn, err := pc.mProxy.DialContext(mergedCtx, &constant.Metadata{
 				Host:    host,

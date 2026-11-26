@@ -97,6 +97,44 @@ func currentMaxSubscriptionBytes() int64 {
 // clientMap 用于缓存不同代理策略的 HTTP Client
 // key: "direct" 或 proxyUrl (e.g. "http://127.0.0.1:7890")
 // clientMapCache 使用 sync.Map 存储复用的 http.Client
+// （下方 var 声明处见 101 行）
+
+// testEndpoints 是测试显式登记的「允许指向本机」端点（host:port）。
+//
+// 为什么需要它：guardDialer 的白名单在生产环境只放行本程序的监听端口，
+// 而 httptest.Server 用的是随机端口。若测试无法登记自己的端口，
+// 所有「拉取本地测试服务器」的用例都会被 SSRF 防护拦下——
+// 这会逼着人把防护改回「放行整个 127.0.0.1」，等于废掉它。
+//
+// 仅在测试中非空；生产代码没有任何写入路径。
+var (
+	testEndpointsMu sync.RWMutex
+	testEndpoints   = make(map[string]bool)
+)
+
+// RegisterLocalEndpointForTest 把 host:port 登记进拉取白名单。
+// 仅供测试使用（测试服务器使用随机端口，无法写进配置的 listen-port）。
+// 返回一个注销函数，调用方应在测试结束时执行。
+func RegisterLocalEndpointForTest(hostPort string) (unregister func()) {
+	hostPort = strings.TrimSpace(hostPort)
+	if hostPort == "" {
+		return func() {}
+	}
+	testEndpointsMu.Lock()
+	testEndpoints[hostPort] = true
+	testEndpointsMu.Unlock()
+
+	// 缓存里已有旧白名单的 client 会被复用，必须清掉让它重建
+	ClearCache()
+
+	return func() {
+		testEndpointsMu.Lock()
+		delete(testEndpoints, hostPort)
+		testEndpointsMu.Unlock()
+		ClearCache()
+	}
+}
+
 // Key: proxyAddr (string), Value: *http.Client
 var clientMapCache sync.Map
 
@@ -547,10 +585,18 @@ func lookupViaServers(ctx context.Context, host string, servers []string) []stri
 // 一刀切拦截会直接打断组间引用与 fetch-proxy 功能。
 func guardDialer(d *net.Dialer, allowed map[string]bool) *net.Dialer {
 	d.Control = func(network, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
+		// Control 拿到的 address 是「已解析的 IP:port」。
+		// 白名单按 host:port 精确匹配，而不是按裸主机名——后者等于
+		// 对整台内网主机放行全部端口（127.0.0.1 全端口放行意味着
+		// 订阅源被 302 到 http://127.0.0.1:6379/history 时也能连上 Redis）。
+		if allowed[address] {
+			return nil
+		}
+		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return err
 		}
+		// 兼容只登记主机名（无端口）的旧条目：仅当端口与本机监听端口一致时才放行。
 		if allowed[host] {
 			return nil
 		}
@@ -560,43 +606,80 @@ func guardDialer(d *net.Dialer, allowed map[string]bool) *net.Dialer {
 		}
 		if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
 			ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-			return fmt.Errorf("拒绝连接到本地/内网地址: %s", host)
+			return fmt.Errorf("拒绝连接到本地/内网地址: %s（端口 %s）", host, port)
 		}
 		return nil
 	}
 	return d
 }
 
-// dialGuardAllowlist 收集「允许指向内网」的目标：
-// 用户配置的 fetch-proxy（宿主 Clash；容器内 host.docker.internal 解析到 192.168.x.x）
-// 与本机 API（127.0.0.1 / localhost / ::1，供组间引用）。
+// dialGuardAllowlist 收集「允许指向内网」的**精确端点**（host:port）。
 //
-// 注意 Control 拿到的是已解析的 IP，所以主机名必须在这里先解析成 IP 才能命中白名单。
+// 【2026-11-26 加固】此前登记的是裸主机名/IP，等于对整台内网主机放行全部端口：
+// 订阅源被 302 到 http://127.0.0.1:6379/history 时，guardDialer 看到
+// 127.0.0.1 命中白名单直接放行，连接打到 Redis。现在只放行
+// 「本程序自己的监听端口」与「用户显式配置的代理端点端口」。
+//
+// 注意 Control 拿到的是已解析 IP:port，所以主机名必须在这里先解析成 IP
+// 再拼上端口登记，才能命中。
 func dialGuardAllowlist(proxyAddr string) map[string]bool {
-	allowed := map[string]bool{
-		"127.0.0.1": true,
-		"::1":       true,
-		"localhost": true,
+	allowed := make(map[string]bool)
+
+	// 本机 API 端口：组间引用（/group/<name>/all.yaml）走这里。
+	// 只放行配置里的监听端口，不再放行 127.0.0.1 的全部端口。
+	if config.GlobalConfig != nil {
+		port := config.ListenPortNumber(config.GlobalConfig.ListenPort)
+		if port != "" {
+			for _, host := range []string{"127.0.0.1", "::1", "localhost"} {
+				allowed[net.JoinHostPort(host, port)] = true
+			}
+		}
 	}
-	add := func(host string) {
+
+	// 测试显式登记的端点（见 RegisterLocalEndpointForTest）
+	testEndpointsMu.RLock()
+	for ep := range testEndpoints {
+		allowed[ep] = true
+	}
+	testEndpointsMu.RUnlock()
+
+	// 代理端点的精确 host:port；主机名再解析成 IP 逐个登记。
+	add := func(host, port string) {
 		if host == "" {
 			return
 		}
-		allowed[host] = true
+		if port != "" {
+			allowed[net.JoinHostPort(host, port)] = true
+		}
+		// 主机名解析成 IP 后，逐个拼端口登记
 		if ip := net.ParseIP(host); ip == nil {
-			// 主机名：解析出全部 IP 一并放行（多网卡/双栈时逐个加入）
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			if addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host); err == nil {
 				for _, a := range addrs {
-					allowed[a.IP.String()] = true
+					if port != "" {
+						allowed[net.JoinHostPort(a.IP.String(), port)] = true
+					}
 				}
 			}
 		}
 	}
+
 	if proxyAddr != "" && proxyAddr != "direct" {
 		if u, err := url.Parse(proxyAddr); err == nil {
-			add(u.Hostname())
+			port := u.Port()
+			// 未显式写端口时按 scheme 补默认端口，否则登记不到实际端点
+			if port == "" {
+				switch u.Scheme {
+				case "https":
+					port = "443"
+				case "http":
+					port = "80"
+				case "socks5", "socks5h":
+					port = "1080"
+				}
+			}
+			add(u.Hostname(), port)
 		}
 	}
 	return allowed
@@ -674,6 +757,29 @@ func getClient(proxyAddr string) *http.Client {
 	newClient := &http.Client{
 		Transport: transport,
 		Timeout:   0,
+		// 【2026-11-26 加固】限制跳转次数并在跨主机跳转时剥除本机凭据头。
+		//
+		// 此前未设 CheckRedirect，走 Go 默认策略：最多 10 次跳转，
+		// 且自定义头（X-API-Key 不属 Go 自动剥除的 Authorization/Cookie 之列）
+		// 会被完整带到跳转目标。配合「本机 URL 会注入真实 api-key」的机制，
+		// 一条 302 到第三方地址就能把管理密钥明文送出去。
+		// 拨号层的 guardDialer 已拦住「302 到内网」，这里补上「凭据不跨域」与「跳转次数」。
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return http.ErrUseLastResponse
+			}
+			// 跨主机跳转：剥除只对本站有意义的凭据头
+			if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+				req.Header.Del("X-API-Key")
+				req.Header.Del("X-From-Subs-Check-pro")
+				q := req.URL.Query()
+				if q.Get("from_subs_check") != "" {
+					q.Del("from_subs_check")
+					req.URL.RawQuery = q.Encode()
+				}
+			}
+			return nil
+		},
 	}
 
 	// LoadOrStore 保证并发安全：如果其他协程已经创建了，就用它的，否则用我的

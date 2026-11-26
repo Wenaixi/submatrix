@@ -44,6 +44,9 @@ func (app *App) handleLogin(c *gin.Context) {
 		_ = a.VerifyPassword("dummy-password-for-timing")
 	}
 	if !userOK || !a.VerifyPassword(req.Password) {
+		// 记录失败尝试用于事后追溯（不含密码本身）。
+		// 此前登录接口一条日志都没有，暴力破解在 /api/logs 里完全隐身。
+		slog.Warn("登录失败", "ip", c.ClientIP(), "username", req.Username)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "用户名或密码错误"})
 		return
 	}
@@ -54,20 +57,46 @@ func (app *App) handleLogin(c *gin.Context) {
 		return
 	}
 	app.setSessionCookie(c, session, maxAge)
+	slog.Info("登录成功", "ip", c.ClientIP(), "username", a.Username)
 	c.JSON(http.StatusOK, gin.H{
 		"ok":        true,
 		"needSetup": !a.Initialized,
 	})
 }
 
-// handleLogout 清除会话 Cookie。服务端不维护会话表，清除即失效。
+// handleLogout 清除会话 Cookie，并轮换会话密钥。
+//
+// 轮换是必须的：无状态 HMAC 会话没有服务端会话表，只清浏览器 Cookie 的话，
+// 被窃取的那枚 Cookie 在 MaxAge（7 天）内依然完全可用——「登出」给出的
+// 是虚假的安全感。轮换后这台服务器签发的全部历史会话立刻失效，
+// 对单管理员模型来说正是期望的语义。
 func (app *App) handleLogout(c *gin.Context) {
+	if a := app.currentAuth(); a != nil {
+		next, err := a.RotateSessionSecret()
+		if err != nil {
+			slog.Error("登出时轮换会话密钥失败", "err", err)
+		} else {
+			dir := filepath.Dir(app.configPath)
+			// 先持久化再替换内存：落盘失败时保持原密钥，避免重启后
+			// 内存里的新密钥与磁盘上的旧密钥不一致。
+			if err := next.Save(dir); err != nil {
+				slog.Error("登出时保存凭据失败", "err", err)
+			} else {
+				app.authMu.Lock()
+				app.auth = next
+				app.authMu.Unlock()
+			}
+		}
+	}
 	app.clearSessionCookie(c)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 // handleAuthStatus 是给前端用的状态查询：是否已登录、是否需要初始化。
 // 未登录也返回 200，避免前端把「尚未登录」当成错误处理。
+//
+// 管理员用户名只在会话校验通过后才下发：未认证分支暴露 username
+// 会把「枚举用户名」的成本降到零，等于替暴力破解省掉一半工作。
 func (app *App) handleAuthStatus(c *gin.Context) {
 	a := app.currentAuth()
 	if a == nil {
@@ -82,7 +111,6 @@ func (app *App) handleAuthStatus(c *gin.Context) {
 		"authenticated": false,
 		"needSetup":     !a.Initialized,
 		"available":     true,
-		"username":      a.Username,
 	}
 	if cookie, err := c.Cookie(SessionCookieName); err == nil {
 		if user, ok := a.VerifySession(cookie); ok {
@@ -129,6 +157,11 @@ func (app *App) clearSessionCookie(c *gin.Context) {
 
 // handleSetup 完成首次初始化：改用户名、改密码、置 initialized。
 //
+// 【2026-11-26 加固】原实现只校验会话、不检查 a.Initialized，
+// 于是「初始化完成后」只要持有任意有效会话，就能反复调用它改账号密码——
+// 相当于「会话即所有权」，被盗 Cookie 可直接把主人锁在门外。
+// 现在：已初始化时拒绝（409），改密需求走独立端点。
+//
 // 成功后不清除会话而是直接轮换——密码重设已让 session_secret 改变，
 // 旧 Cookie 自然失效，前端应引导用户用新密码重新登录。
 func (app *App) handleSetup(c *gin.Context) {
@@ -147,6 +180,14 @@ func (app *App) handleSetup(c *gin.Context) {
 		return
 	}
 
+	// 已初始化后不允许再走「初始化」流程，避免被当作无损改密入口使用。
+	if a.Initialized {
+		c.JSON(http.StatusConflict, gin.H{
+			"error": "账号已完成初始化，如需修改请使用「修改密码」接口（需提供当前密码）",
+		})
+		return
+	}
+
 	var req loginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求格式错误"})
@@ -154,15 +195,22 @@ func (app *App) handleSetup(c *gin.Context) {
 	}
 	req.Username = strings.TrimSpace(req.Username)
 
-	if err := a.UpdateCredentials(req.Username, req.Password); err != nil {
+	next, err := a.WithNewCredentials(req.Username, req.Password)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+
+	// 先落盘再替换内存：落盘失败时共享对象保持原值，
+	// 不会出现「内存已是新密码、磁盘仍是旧值」的分裂状态。
 	dir := filepath.Dir(app.configPath)
-	if err := a.Save(dir); err != nil {
+	if err := next.Save(dir); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存凭据失败"})
 		return
 	}
+	app.authMu.Lock()
+	app.auth = next
+	app.authMu.Unlock()
 
 	// 初始化完成，初始密码文件已完成使命，立即删除。
 	// 删失败不阻断流程：账号已经改好了，文件留着反而是个残留凭据。
@@ -173,4 +221,60 @@ func (app *App) handleSetup(c *gin.Context) {
 	// 会话随密钥轮换已自动失效，这里再显式清一次 Cookie，让浏览器同步丢弃。
 	app.clearSessionCookie(c)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "账号已更新，请用新密码重新登录"})
+}
+
+// handleChangePassword 修改密码：必须提供当前密码。
+//
+// 与 handleSetup 的分工：setup 只在 Initialized=false 时可用；
+// 本端点用于已初始化后改密，要求证明「你确实知道当前密码」，
+// 这样即使会话被盗，攻击者也无法在不知道原密码的情况下接管账号。
+func (app *App) handleChangePassword(c *gin.Context) {
+	a := app.currentAuth()
+	if a == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "凭据未加载"})
+		return
+	}
+	cookie, err := c.Cookie(SessionCookieName)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "未登录"})
+		return
+	}
+	if _, ok := a.VerifySession(cookie); !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录"})
+		return
+	}
+
+	var req struct {
+		OldPassword string `json:"oldPassword"`
+		NewPassword string `json:"newPassword"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求格式错误"})
+		return
+	}
+
+	if !a.VerifyPassword(req.OldPassword) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "当前密码不正确"})
+		slog.Warn("修改密码失败：当前密码校验不通过", "ip", c.ClientIP())
+		return
+	}
+
+	next, err := a.WithNewCredentials(a.Username, req.NewPassword)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	dir := filepath.Dir(app.configPath)
+	if err := next.Save(dir); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存凭据失败"})
+		return
+	}
+	app.authMu.Lock()
+	app.auth = next
+	app.authMu.Unlock()
+
+	slog.Info("密码已修改，历史会话全部失效", "ip", c.ClientIP())
+	app.clearSessionCookie(c)
+	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "密码已修改，请用新密码重新登录"})
 }
