@@ -243,7 +243,6 @@ export const getNodesView = (group: string) => {
 // 6. 配置中心
 export interface ConfigResponse {
   content: string;
-  sub_store_path?: string;
 }
 export const getConfig = () => apiRequest<ConfigResponse>("/api/config");
 export const saveConfig = (content: string) => apiRequest("/api/config", {

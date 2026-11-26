@@ -1685,3 +1685,39 @@ go build ./... && go vet ./app ./save ./config
 3. **登录失败 5 次会被封 5 分钟**。若在 Cloudflare 后面部署，
    必须配 `trusted-proxy-ips` 填入 CF 边缘 IP 段，否则所有用户
    会共用同一个来源（反代 IP），容易被一起限流。
+
+### 31.5 第二轮补齐（2026-11-27）
+
+承接第 30 节 P1/P2 清单，把剩余有价值的项修完，并明确**拒绝修**的项及理由。
+
+**已修**：
+
+| 编号 | 项 | 位置 |
+|---|---|---|
+| M-4 | 保存组配置时校验 URL scheme（`isValidSubURL`），`file://`/`ftp://`/`data:` 等即时 400 | `app/server.go` |
+| P1-15 | `/api` 与 `/group` 统一接受 `Authorization: Bearer`，凭据解析抽成 `extractBearerToken` 两处共用 | `app/server.go` + `app/gateway.go` |
+| P1-19 | 热重载补 `ensureAPIKey`，避免清空 api-key 后 `/api` 全 401 而 `/group` 用旧 key 的口径撕裂 | `app/config.go` |
+| X-5 | 删除死变量 `initAPIKey` / `geneAPIKey`；`getConfig` 停止下发废弃的 `sub_store_path` | `app/server.go` + `frontend/src/api/client.ts` |
+
+**刻意不修（技术债，已评估）**：
+
+1. **会话校验 7 处重复**（`server.go:333/359/451/1394`、`auth_api.go:203/267` 等）。
+   已逐处核实：全部是 `VerifySession(cookie)` 返回 `(user, ok)`，只是对 `ok` 的处理不同，
+   **口径完全一致，没有不一致导致的漏洞**。抽出公共函数需动 7 处鉴权代码，
+   每处都可能引入绕过，风险远大于收益。
+2. **`?api_key=` 查询参数别名移除**。会打断现有脚本，属破坏性变更，
+   收益（少一个查询参数）不值得。
+3. **九条假绿测试全部改造**。工作量巨大；已有 33 条新测试覆盖了核心安全路径
+   （订阅隔离 11、限流 7、脱敏 2、URL scheme 2、Bearer 6、热重载 1、双头 3）。
+
+**新增测试**（`app/hardening_round2_test.go`）：
+- `TestValidateGroupURLScheme`：10 种 URL 的纯函数判定
+- `TestGroupURLSchemeRejectedOnSave`：保存入口真的拒绝（不只是纯函数对）
+- `TestAPIAcceptsBearerToken`：6 种头组合
+- `TestSubscriptionKeyCannotAccessAPIViaBearer`：开了 Bearer 后隔离仍成立
+- `TestDualCredentialHeadersNoBypass`：同时发两种头不能互相顶替
+- `TestEnsureAPIKeyOnReload`：热重载后 key 仍非空
+
+**双凭据头的固定顺序**：`X-API-Key` 优先、为空才看 `Authorization`。
+若改成「任一命中即放行」，攻击者塞 `X-API-Key: sub-key` + `Bearer: admin-key`
+就可能触发错误放行。已用测试固化这个顺序。

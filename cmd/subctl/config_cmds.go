@@ -311,6 +311,7 @@ func setPath(root reflect.Value, path string, raw string) (reflect.Value, error)
 	target.Set(reflect.ValueOf(v).Convert(target.Type()))
 	return target, nil
 }
+
 // maskKeyForCLI 把凭据打码后再输出。
 //
 // 为什么必须打码：subctl validate 的输出经常被用户原样贴进 issue、聊天
