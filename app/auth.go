@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -225,4 +226,55 @@ func (a *AuthConfig) sign(payloadB64 string) string {
 	mac := hmac.New(sha256.New, []byte(a.SessionSecret))
 	mac.Write([]byte(payloadB64))
 	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// ensureAuth 在服务启动时准备凭据。
+//
+// 三种情况：
+//   - auth.json 不存在：首次启动，生成随机凭据、落盘、把明文密码打到日志（仅此一次）
+//   - auth.json 存在且可解析：直接加载
+//   - auth.json 存在但损坏：返回错误，不静默重建
+//
+// 第三种刻意不重建：静默重建会掩盖磁盘或权限问题，且让用户以为数据还在。
+// 恢复方式是手动删除 auth.json 后重启（见规格 4.4 节）。
+func (app *App) ensureAuth() error {
+	dir := filepath.Dir(app.configPath)
+	a, err := LoadAuth(dir)
+	if err == nil {
+		app.authMu.Lock()
+		app.auth = a
+		app.authMu.Unlock()
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		slog.Error("auth.json 读取失败，管理面板将不可用",
+			"err", err,
+			"恢复方式", "删除该文件后重启服务，会重新生成初始账号密码")
+		return err
+	}
+
+	fresh, password, err := NewRandomAuth()
+	if err != nil {
+		return fmt.Errorf("生成初始凭据失败: %w", err)
+	}
+	if err := fresh.Save(dir); err != nil {
+		return err
+	}
+	app.authMu.Lock()
+	app.auth = fresh
+	app.authMu.Unlock()
+
+	slog.Warn("已生成初始管理账号，请登录后立即修改",
+		"用户名", fresh.Username,
+		"密码", password,
+		"提示", "此密码只显示这一次，请立即保存")
+	return nil
+}
+
+// currentAuth 返回当前凭据，nil 表示尚未初始化或加载失败。
+// 每次请求都现读，避免闭包捕获旧值导致改密码后旧会话仍生效。
+func (app *App) currentAuth() *AuthConfig {
+	app.authMu.RLock()
+	defer app.authMu.RUnlock()
+	return app.auth
 }

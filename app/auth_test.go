@@ -176,3 +176,51 @@ func TestVerifySessionRejectsMalformed(t *testing.T) {
 		}
 	}
 }
+func TestEnsureAuthCreatesOnFirstRun(t *testing.T) {
+	dir := t.TempDir()
+	app := &App{configPath: filepath.Join(dir, "config.yaml")}
+	if err := app.ensureAuth(); err != nil {
+		t.Fatalf("ensureAuth 失败: %v", err)
+	}
+	got := app.currentAuth()
+	if got == nil {
+		t.Fatalf("首次启动后 currentAuth 不应为 nil")
+	}
+	if got.Initialized {
+		t.Errorf("首次启动 initialized 应为 false")
+	}
+	if _, err := os.Stat(filepath.Join(dir, AuthFileName)); err != nil {
+		t.Errorf("auth.json 应已落盘: %v", err)
+	}
+}
+
+func TestEnsureAuthLoadsExisting(t *testing.T) {
+	dir := t.TempDir()
+	app := &App{configPath: filepath.Join(dir, "config.yaml")}
+	if err := app.ensureAuth(); err != nil {
+		t.Fatalf("首次 ensureAuth 失败: %v", err)
+	}
+	first := app.currentAuth().Username
+
+	app2 := &App{configPath: filepath.Join(dir, "config.yaml")}
+	if err := app2.ensureAuth(); err != nil {
+		t.Fatalf("二次 ensureAuth 失败: %v", err)
+	}
+	if app2.currentAuth().Username != first {
+		t.Errorf("二次启动应加载已有凭据，而非重建")
+	}
+}
+
+func TestEnsureAuthDoesNotRebuildOnCorruptFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, AuthFileName), []byte("{坏掉的 json"), 0o600); err != nil {
+		t.Fatalf("写坏文件失败: %v", err)
+	}
+	app := &App{configPath: filepath.Join(dir, "config.yaml")}
+	if err := app.ensureAuth(); err == nil {
+		t.Errorf("auth.json 损坏时应返回错误，而不是静默重建")
+	}
+	if app.currentAuth() != nil {
+		t.Errorf("损坏时不应持有任何凭据")
+	}
+}
