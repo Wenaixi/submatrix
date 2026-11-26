@@ -13,11 +13,10 @@ import {
 interface GroupsViewProps {
   groups: GroupItem[];
   setGroups: React.Dispatch<React.SetStateAction<GroupItem[]>>;
-  apiKey: string;
   onRefresh: () => void;
 }
 
-export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, apiKey, onRefresh }) => {
+export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRefresh }) => {
   const { showToast } = useToast();
   const [saving, setSaving] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);

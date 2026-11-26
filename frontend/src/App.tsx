@@ -1,12 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   GroupItem,
   TelemetryStatus,
   getGroups,
   getStatus,
   triggerCheck,
-  getApiKey,
-  setApiKey,
   setUnauthorizedHandler
 } from './api/client';
 import { GroupsView } from './views/groups';
@@ -20,9 +18,7 @@ import {
   Activity,
   BarChart2,
   Settings,
-  ExternalLink,
   Play,
-  KeyRound,
   Github,
   Sun,
   Moon,
@@ -30,7 +26,7 @@ import {
 
 export const App: React.FC = () => {
   const { showToast } = useToast();
-  
+
   const parseTab = (): 'groups' | 'monitor' | 'analysis' | 'shares' | 'config' => {
     const p = window.location.pathname;
     const h = window.location.hash;
@@ -50,31 +46,11 @@ export const App: React.FC = () => {
   const [groups, setGroups] = useState<GroupItem[]>([]);
   const [telemetry, setTelemetry] = useState<TelemetryStatus | null>(null);
   const [listenPort, setListenPort] = useState('8199');
-  const [apiKey, setKey] = useState(getApiKey());
-  const [keyModalOpen, setKeyModalOpen] = useState(false);
-  const [tempKey, setTempKey] = useState(apiKey);
-  const keyDialogRef = useRef<HTMLDialogElement | null>(null);
-
-  // 每次打开密钥弹窗时，把编辑框重置为当前已保存的密钥。
-  // 否则 tempKey 只在挂载时初始化一次，后续打开会显示上一次的旧值，
-  // 用户点保存就会把新密钥覆盖回旧值。
-  const openKeyModal = () => {
-    setTempKey(apiKey);
-    setKeyModalOpen(true);
-  };
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('submatrix_theme', theme);
   }, [theme]);
-
-  // 密钥弹窗走原生 dialog 模态：自带背景 inert、焦点限制与 Esc 关闭
-  useEffect(() => {
-    const d = keyDialogRef.current;
-    if (!d) return;
-    if (keyModalOpen && !d.open) d.showModal();
-    if (!keyModalOpen && d.open) d.close();
-  }, [keyModalOpen]);
 
   // 监听浏览器前进/后退/Hash变化
   useEffect(() => {
@@ -104,9 +80,8 @@ export const App: React.FC = () => {
       const gRes = await getGroups();
       setGroups(gRes.groups || []);
       if (gRes.listenPort) setListenPort(gRes.listenPort);
-      if (gRes.apiKey) setKey(gRes.apiKey);
-    } catch (e: any) {
-      // 401 由 client.ts 的全局回调统一弹密钥框，这里不再单独处理，避免重复弹窗
+    } catch {
+      // 401 由 client.ts 的全局回调统一跳登录，这里不再单独处理
     }
 
     try {
@@ -117,11 +92,17 @@ export const App: React.FC = () => {
     }
   };
 
-  // 注册全局 401 处理：任何视图的 API 请求鉴权失败都会弹密钥框
+  // 注册全局 401 处理：会话失效时跳转登录页。
+  // 已在登录页或初始化页时不再跳，避免登录失败时反复重定向自己。
   useEffect(() => {
-    setUnauthorizedHandler(openKeyModal);
+    setUnauthorizedHandler(() => {
+      const p = window.location.pathname;
+      if (p !== '/login' && p !== '/setup') {
+        window.location.href = '/login';
+      }
+    });
     return () => setUnauthorizedHandler(null);
-  }, [apiKey]);
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -142,14 +123,6 @@ export const App: React.FC = () => {
     } catch (e: any) {
       showToast(`检测启动失败: ${e.message}`, true);
     }
-  };
-
-  const handleSaveKey = () => {
-    setApiKey(tempKey.trim());
-    setKey(tempKey.trim());
-    setKeyModalOpen(false);
-    showToast("访问凭证已保存");
-    loadData();
   };
 
   // 人性化纯中文导航项
@@ -228,41 +201,6 @@ export const App: React.FC = () => {
                 </button>
               );
             })}
-
-            {/* Sub-Store 入口：面板页面挂在根路径 /subs（面板路由是根绝对路径，
-                不能挂子路径），接口地址走 /sub-store/<随机串> 反向代理。
-                带 ?token= 首次进入时主程序会种下面板专用 Cookie，后续 XHR 才能过闸。 */}
-            <a
-              href={
-                telemetry?.subStorePort
-                  ? `/subs?api=${encodeURIComponent('/sub-store' + (telemetry.subStorePath || ''))}&token=${encodeURIComponent(apiKey)}`
-                  : '/subs'
-              }
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="打开 Sub-Store 转换（在新窗口打开）"
-              style={{ textDecoration: 'none' }}
-            >
-              <button
-                style={{
-                  width: '100%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '9px 12px',
-                  background: 'transparent',
-                  color: 'var(--text-secondary)',
-                  borderColor: 'transparent',
-                  marginTop: '8px'
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <ExternalLink size={15} aria-hidden="true" />
-                  <span style={{ fontSize: '13px' }}>Sub-Store 转换</span>
-                </div>
-                <span className="badge">:8199</span>
-              </button>
-            </a>
           </nav>
         </div>
 
@@ -270,9 +208,6 @@ export const App: React.FC = () => {
         <div style={{ padding: '16px 20px', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px' }}>
             <span style={{ color: 'var(--text-secondary)' }}>端口: {listenPort.replace(':', '')}</span>
-            <button onClick={openKeyModal} className="btn-ghost" aria-label="修改 API 密钥" style={{ padding: '2px 6px', fontSize: '11px' }}>
-              <KeyRound size={12} aria-hidden="true" /> API 密钥
-            </button>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
             <a
@@ -346,7 +281,6 @@ export const App: React.FC = () => {
             <GroupsView
               groups={groups}
               setGroups={setGroups}
-              apiKey={apiKey}
               onRefresh={loadData}
             />
           )}
@@ -356,39 +290,6 @@ export const App: React.FC = () => {
           {activeTab === 'config' && <ConfigView />}
         </main>
       </div>
-
-      {/* 密钥弹窗：原生 dialog，自带顶层渲染、背景 inert 与 Esc 关闭，无需手写遮罩 */}
-      <dialog
-        ref={keyDialogRef}
-        aria-labelledby="key-modal-title"
-        onClose={() => setKeyModalOpen(false)}
-        style={{ width: 'min(420px, 92vw)', padding: '24px', border: '1px solid var(--border-black)' }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <h3 id="key-modal-title" style={{ fontSize: '16px', fontWeight: 500, color: 'var(--text-primary)' }}>管理访问密钥 (API Key)</h3>
-          <label htmlFor="api-key-input" style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
-            请输入 config.yaml 中配置的 API Key 凭证：
-          </label>
-          <input
-            id="api-key-input"
-            type="text"
-            autoFocus
-            autoComplete="off"
-            spellCheck={false}
-            autoCapitalize="none"
-            aria-describedby="api-key-hint"
-            value={tempKey}
-            onChange={(e) => setTempKey(e.target.value)}
-          />
-          <p id="api-key-hint" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-            凭证会保存在本机浏览器，用于携带请求鉴权。
-          </p>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-            <button type="button" onClick={() => setKeyModalOpen(false)} className="btn-ghost">取消</button>
-            <button type="button" onClick={handleSaveKey} className="btn-primary">保存凭证</button>
-          </div>
-        </div>
-      </dialog>
     </div>
   );
 };
