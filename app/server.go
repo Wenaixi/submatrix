@@ -212,6 +212,16 @@ func (app *App) ensureAPIKey() {
 			slog.Warn("未设置api-key，已随机生成", "api-key", maskSecret(config.GlobalConfig.APIKey))
 		}
 	}
+	// 两者被设成同一个值时，SubscriptionToken() 会回退到它，
+	// IsSubscriptionOnlyKey() 也永远不会认定它低权限——即「隔离没有生效」。
+	// 这本身是允许的（用户显式选择两者等同），但必须让用户知道自己
+	// 并没有真正把订阅泄露的影响面收窄，否则会误以为已经安全。
+	if sub := strings.TrimSpace(config.GlobalConfig.SubscriptionKey); sub != "" &&
+		sub == strings.TrimSpace(config.GlobalConfig.APIKey) {
+		slog.Warn("subscription-key 与 api-key 相同，订阅凭据与管理凭据未分离",
+			"影响", "拿到订阅链接仍可调用 /api 修改服务器配置",
+			"建议", "把 subscription-key 改成另一个随机值")
+	}
 }
 
 // silentLoggerMiddleware 通过软件自身发出的部分请求，不显示日志
@@ -456,6 +466,17 @@ func (app *App) authMiddleware() gin.HandlerFunc {
 			return
 		}
 
+		// 明确拒绝订阅凭据：订阅 token 会写进每一份发出去的订阅产物，
+		// 若它也能通过本中间件，「拿到订阅链接 = 拿到配置写权限」就又成立了。
+		// 只有用户显式把 api-key 与 subscription-key 设成同一个值时才不触发，
+		// 因为这属于用户自己的选择，不再强行拆分。
+		if key := c.GetHeader(APIAuthHeader); config.IsSubscriptionOnlyKey(key) {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+				"error": "订阅凭据不能用于管理接口，请使用会话登录或 api-key",
+			})
+			return
+		}
+
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "未登录或凭据无效"})
 	}
 }
@@ -523,7 +544,7 @@ func maskSecret(s string) string {
 // sensitiveConfigKeys 是需要脱敏（保存时需还原）的 YAML 键。
 // 读取与写回共用这一份清单，避免两处各自维护而漂移。
 var sensitiveConfigKeys = []string{
-	"api-key", "github-token", "github-gist-id", "webdav-password",
+	"api-key", "subscription-key", "github-token", "github-gist-id", "webdav-password",
 	"share-password", "s3-secret-key", "s3-access-key", "apprise-api-server",
 	"callback-script", "mihomo-overwrite-url",
 }

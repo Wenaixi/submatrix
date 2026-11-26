@@ -56,7 +56,10 @@ var validateCmd = &cli.Command{
 		}
 
 		fmt.Printf("配置文件: %s\n", c.String("config"))
-		fmt.Printf("监听端口: %s  鉴权: %s\n", cfg.ListenPort, cfg.APIKey)
+		fmt.Printf("监听端口: %s  鉴权: %s\n", cfg.ListenPort, maskKeyForCLI(cfg.APIKey))
+		if cfg.SubscriptionKey != "" {
+			fmt.Printf("订阅凭据: %s（与 api-key 分离，泄露不影响管理接口）\n", maskKeyForCLI(cfg.SubscriptionKey))
+		}
 		fmt.Printf("订阅链接: %d 条 (本地) %d 条 (远程)\n", len(cfg.SubUrls), len(cfg.SubUrlsRemote))
 		fmt.Printf("分组: %d 个 (启用 %d)\n", len(cfg.Groups), countEnabledGroups(cfg))
 		if len(problems) == 0 {
@@ -307,4 +310,20 @@ func setPath(root reflect.Value, path string, raw string) (reflect.Value, error)
 	}
 	target.Set(reflect.ValueOf(v).Convert(target.Type()))
 	return target, nil
+}
+// maskKeyForCLI 把凭据打码后再输出。
+//
+// 为什么必须打码：subctl validate 的输出经常被用户原样贴进 issue、聊天
+// 或工单里做排障。把 api-key 明文打印到终端，等于让它经「复制粘贴」离开
+// 那台机器。长度 <= 12 时全掩码，更长的只留首尾各 2 个字符便于人工核对
+// 「是不是同一个值」，同时不足以被复原。
+func maskKeyForCLI(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "(未设置)"
+	}
+	if len(s) <= 12 {
+		return "***"
+	}
+	return s[:2] + "***" + s[len(s)-2:]
 }

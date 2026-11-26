@@ -198,15 +198,17 @@ func expandGroupRelativeURL(raw string) (string, error) {
 	// （如 /group/free/all.yaml#free），token 会被拼到 # 之后，永不随请求发送，
 	// 组间引用会静默 401。
 	full := base + u
-	apiKey := strings.TrimSpace(config.GlobalConfig.APIKey)
-	if apiKey != "" {
+	// 组间引用同样是「拉订阅」，用订阅凭据而非管理凭据。
+	// 见 config.SubscriptionToken 的说明：token 会随产物外泄，
+	// 它绝不能同时具备 /api 的写权限。
+	if token := config.SubscriptionToken(); token != "" {
 		parsed, err := neturl.Parse(full)
 		if err != nil {
 			return "", fmt.Errorf("组 URL 解析失败: %w", err)
 		}
 		if parsed.Query().Get("token") == "" {
 			q := parsed.Query()
-			q.Set("token", apiKey)
+			q.Set("token", token)
 			parsed.RawQuery = q.Encode()
 		}
 		full = parsed.String()

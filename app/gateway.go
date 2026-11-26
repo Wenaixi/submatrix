@@ -21,10 +21,13 @@ import (
 // 杜绝「中间件闭包捕获初始 key、配置热重载后旧 key 永久有效」的凭据轮换失效问题（CRITICAL）。
 func UnifiedAuthMiddleware(expectedKey string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 动态取当前有效 key：优先入参 expectedKey（兼容既有调用），否则实时读全局配置
-		currentKey := expectedKey
-		if config.GlobalConfig != nil && config.GlobalConfig.APIKey != "" {
-			currentKey = config.GlobalConfig.APIKey
+		// 订阅端认哪个凭据，唯一依据是 config.SubscriptionToken()：
+		// 配了 subscription-key 就只认它（此时 api-key 在订阅端失效），
+		// 留空则退回 api-key（现有部署行为不变）。
+		// 入参 expectedKey 仅作兜底：配置尚未加载时（启动早期/单测）用它比对。
+		currentKey := config.SubscriptionToken()
+		if currentKey == "" {
+			currentKey = expectedKey
 		}
 		// 空 key 视为「未配置凭据」并拒绝，不再放行。
 		// 此前这里是 c.Next()：一旦 api-key 被清空（配置误写或热重载读到空值），
@@ -52,6 +55,16 @@ func UnifiedAuthMiddleware(expectedKey string) gin.HandlerFunc {
 		}
 
 		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(currentKey)) != 1 {
+			// 配置了独立的 subscription-key 时，api-key 在订阅端会被拒。
+			// 单独给出提示，避免管理员以为是「订阅坏了」而反复排查。
+			if config.GlobalConfig != nil && strings.TrimSpace(config.GlobalConfig.SubscriptionKey) != "" &&
+				token == strings.TrimSpace(config.GlobalConfig.APIKey) {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+					"code":    401,
+					"message": "订阅端点不接受 api-key（管理凭据），请使用配置中的 subscription-key",
+				})
+				return
+			}
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"code":    401,
 				"message": "API密钥无效或未提供，请通过 ?token=xxx、X-API-Key 或 Bearer Token 进行鉴权",
@@ -115,10 +128,10 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 			data, err := os.ReadFile(targetFile)
 			if err == nil {
 				baseURL := GetCanonicalBaseURL(c)
-				token := c.Query("token")
-				if token == "" {
-					token = c.Query("api_key")
-				}
+				// 产物内嵌的 token 一律取订阅专用凭据，而不是「请求者带来的 token」。
+				// 这是纵深防御：即便上游鉴权环节哪天被绕过、放行了 api-key，
+				// 落进客户端配置里的也只会是低权限的 subscription-key。
+				token := config.SubscriptionToken()
 
 				content := string(data)
 				// 动态替换 Provider 直链的基准网络地址与鉴权 Token。

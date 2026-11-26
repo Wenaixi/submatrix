@@ -209,8 +209,24 @@ type Config struct {
 	NodeType              []string `yaml:"node-type"`
 	NodeLoc               []string `yaml:"node-loc"`
 	EnableWebUI           bool     `yaml:"enable-web-ui"`
-	APIKey                string   `yaml:"api-key"`
-	SharePassword         string   `yaml:"share-password"`
+	// APIKey 是管理凭据（机器可调用 /api，也能被脚本用作 X-API-Key）。
+	// 它同时是订阅 token 的默认值——那会让「拿到订阅链接 = 拿到管理权限」，
+	// 见 SubscriptionKey 的说明。
+	APIKey string `yaml:"api-key"`
+	// SubscriptionKey 是只用于订阅下发的低权限凭据。
+	//
+	// 为什么要独立：订阅产物（mihomo.yaml 的 proxy-providers 直链）必须内嵌
+	// 一个 token 客户端才能拉到 all.yaml，这个值天然会外泄给每个订阅使用者。
+	// 若它就是 APIKey，则拿到任意一条订阅链接即可重写整份服务器配置。
+	//
+	// 语义：
+	//   - 留空：订阅下发退回用 APIKey（与改造前完全一致，现有部署无需更换链接）
+	//   - 非空：订阅产物只写它，/group/* 只认它；APIKey 在订阅端被拒，
+	//     而它永远无法通过 /api 的管理中间件
+	//
+	// 配置它即可把「订阅泄露」的影响面从「整台服务器」收窄到「只能读订阅」。
+	SubscriptionKey string `yaml:"subscription-key"`
+	SharePassword   string `yaml:"share-password"`
 
 	// TrustedProxyIPs 可信代理 IP 白名单（如 Cloudflare 边缘 IP 段）。
 	// 非空时分享限速/统计仅在来源命中白名单时才信任 X-Forwarded-For，防伪造绕过。

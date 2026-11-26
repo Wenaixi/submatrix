@@ -45,6 +45,41 @@ func LocalBaseURL() string {
 	return "http://127.0.0.1:" + port
 }
 
+// SubscriptionToken 返回用于订阅链接的 token。
+//
+// 这是「下发给客户端的订阅凭据」的唯一出口——save 层写 provider 直链、
+// export 接口拼导出链接、gateway 校验 /group/* 都必须走它，
+// 否则又会出现「一处用 subscription-key、一处用 api-key」的分叉。
+//
+// 规则：配置了 subscription-key 就只用它；留空则退回 api-key，
+// 保证未主动收紧的部署升级后行为不变（现有订阅链接继续可用）。
+func SubscriptionToken() string {
+	if GlobalConfig == nil {
+		return ""
+	}
+	if k := strings.TrimSpace(GlobalConfig.SubscriptionKey); k != "" {
+		return k
+	}
+	return strings.TrimSpace(GlobalConfig.APIKey)
+}
+
+// IsSubscriptionOnlyKey 判断某个 key 是否只被授权用于订阅。
+//
+// 用于 /api 管理中间件的拒绝分支：若用户把同一串值同时写进
+// api-key 与 subscription-key，这里返回 false（它是管理凭据，
+// 用户显式选择了两者等同，不再强行拆分）。
+// 只有「subscription-key 与 api-key 不同」时才认定它低权限。
+func IsSubscriptionOnlyKey(key string) bool {
+	if GlobalConfig == nil || key == "" {
+		return false
+	}
+	sub := strings.TrimSpace(GlobalConfig.SubscriptionKey)
+	if sub == "" {
+		return false
+	}
+	return sub == key && strings.TrimSpace(GlobalConfig.APIKey) != sub
+}
+
 // 规则集预设标识符定义
 const (
 	RulePresetProFull    = "pro_full"    // 默认最详分流矩阵 (PRO 全量，126 策略组 + 流媒体 + AI 全分流)
