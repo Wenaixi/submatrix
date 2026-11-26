@@ -1595,3 +1595,93 @@ go build ./... && go vet ./app ./save ./config
 4. **`/api/config` 拒绝空内容**：前端若在某处会提交空 payload，需修正。
 5. **配置文件损坏时自动回滚到 `.bak`**：若真发生，日志会打印
    `已从备份恢复` 与损坏文件路径，请据此排查是谁写坏的。
+
+## 31. 订阅凭据与管理凭据分离 + 登录限流（2026-11-27）
+
+> 承接第 30 节遗留的两项决策项。本次由主人授权后自行拍板实施，
+> 采用「默认向后兼容、可主动收紧」的方式，不打断任何现有部署。
+
+### 31.1 订阅 token 不再等于管理钥匙
+
+**问题**：订阅产物（`mihomo.yaml` 的 `proxy-providers` 直链）必须内嵌一个 token
+客户端才能拉到 `all.yaml`，这个值天然外泄给每个订阅使用者。而它此前就是 `api-key`，
+`/api` 又认同一个 `api-key` —— 拿到任意一条订阅链接 = 拿到服务器配置写权限。
+
+**方案**：新增配置项 `subscription-key`（`config/config.go`）。
+
+| 配置状态 | 订阅端认谁 | 产物写谁 | `/api` 认谁 |
+|---|---|---|---|
+| 留空 | `api-key` | `api-key` | `api-key` |
+| 已填 | 只有 `subscription-key` | `subscription-key` | `api-key`（订阅钥被显式拒绝） |
+
+留空时行为与改造前**完全一致**，因此未主动配置的部署升级后无需更换任何订阅链接。
+
+**实现要点（改这块必看）**：
+
+1. **`config.SubscriptionToken()` 是下发 token 的唯一出口**。以下五处必须走它，
+   任何一处退回直接读 `APIKey` 都会重新制造分叉：
+   - `save/save.go` 的 `groupProviderURL`（写进 `mihomo.yaml` 的 provider 直链）
+   - `app/export_api.go` 的 `handleExportLinks`（前端导出面板的 token）
+   - `app/gateway.go` 的 `UnifiedAuthMiddleware`（`/group/*` 鉴权）
+   - `proxy/group_fetch.go` 的 `expandGroupRelativeURL`（组间引用自拉）
+   - `proxy/fetch.go` 本机请求注入的 `X-API-Key`
+2. **`app/gateway.go` 替换产物内 token 时用 `config.SubscriptionToken()`，
+   不用「请求者带来的 token」**。这是纵深防御：即便上游鉴权哪天被绕过、
+   放行了 api-key，落进客户端配置里的也只会是低权限值。
+3. **`app/server.go` 的 `authMiddleware` 显式拒绝订阅凭据**，且该分支放在
+   「api-key 比对失败之后」，所以不会误伤正常的 api-key 调用。
+4. **两者被设成同一个值时隔离不生效**（`IsSubscriptionOnlyKey` 返回 false）。
+   这是允许的用户选择，但 `ensureAPIKey` 会在启动日志里明确警告，
+   否则用户会误以为已经安全。
+5. **必须加进 `sensitiveConfigKeys`**（`app/server.go`），否则它会以明文
+   经 `/api/config` 下发给前端。脱敏与还原必须成对，回归见
+   `app/redact_test.go` 的 `TestRedactSubscriptionKey` / `TestRestoreSubscriptionKey`。
+   注意 `api-key` 的正则 `^(\s*api-key\s*:\s*)(.+)$` 带行首锚定，
+   不会误伤 `subscription-key:` 行（已用测试固化）。
+6. **`cmd/subctl validate` 不再打印明文 api-key**（输出常被贴进 issue/聊天）。
+
+### 31.2 登录失败按来源退避
+
+**问题**：bcrypt cost 12 单次约 200-400ms（这是防离线爆破的正确设计），
+但它同时让登录接口成为廉价 DoS 开关——并发打几千次错误密码即可吃满 CPU。
+
+**实现**（`app/login_throttle.go`）：
+
+| 参数 | 值 | 理由 |
+|---|---|---|
+| `loginThrottleMaxFailures` | 5 | 正常人手滑两三次不触发，脚本爆破立刻被拦 |
+| `loginThrottleWindow` | 10 分钟 | 滑动窗口 |
+| `loginThrottleCooldown` | 5 分钟 | 冷却期 |
+| `loginThrottleMaxEntries` | 4096 | 记录表上限 |
+
+**四条容易做错的地方**：
+
+1. **限流判定必须在 bcrypt 之前**。先跑完 bcrypt 再拒绝，限流就失去了
+   保护 CPU 的意义，等于没做。
+2. **来源必须用 `getClientIP(c)`，不能用 `c.ClientIP()`**。后者无条件采信
+   `X-Forwarded-For`，攻击者每次换一个伪造值就能让计数各自归零；
+   更糟的是能反过来把别人的 IP 打进封禁名单。`getClientIP` 默认只认
+   TCP 真实来源，仅在 `trusted-proxy-ips` 命中时才信 XFF，与分享限速同口径。
+3. **表满时必须失败关闭，不能整体重置**。原实现的「清不出空间就整表重置」
+   给了攻击者一条解封路径：用 4096 个不同来源灌满表触发重置，
+   自己原本的封禁记录一并消失。回归见 `TestLoginThrottleNoResetBypass`。
+4. **冷却到期必须自动恢复**，否则一次误操作会把管理员永久锁在门外。
+
+成功登录清零计数；限流拒绝返回 429 且不执行 bcrypt。
+
+### 31.3 验证
+
+- 新增 16 条单测：订阅凭据隔离 10 条（`app/subscription_key_test.go`）、
+  限流 6 条（`app/login_throttle_test.go`）、脱敏边界 2 条（`app/redact_test.go`）
+- 六包全绿：`app` / `config` / `save` / `proxy` / `check` / `utils`
+- `go build ./...` 与 `go vet ./...` 通过
+- 端到端脚本 `.blackbox/verify_sub_and_throttle.py`（需真实实例）
+
+### 31.4 部署影响
+
+1. **默认无需任何操作**：不配 `subscription-key` 时行为与升级前完全一致。
+2. **想收紧就配一个随机值**，然后重跑一次检测让产物里的 token 更新。
+   配置后需要注意：**api-key 不能再用来拉订阅**，这是刻意的边界。
+3. **登录失败 5 次会被封 5 分钟**。若在 Cloudflare 后面部署，
+   必须配 `trusted-proxy-ips` 填入 CF 边缘 IP 段，否则所有用户
+   会共用同一个来源（反代 IP），容易被一起限流。
