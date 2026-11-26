@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -66,7 +67,10 @@ func TestAuthSaveAndLoadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("auth.json 未生成: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// Windows 不实现 POSIX 权限位，os.Chmod 在 NTFS 上无效，
+	// 实测恒得 0666，故只在类 Unix 系统上校验。
+	// 真实部署是 Linux，这条断言在那里才有意义。
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("auth.json 权限应为 0600，实际 %v", info.Mode().Perm())
 	}
 }
