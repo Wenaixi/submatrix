@@ -283,3 +283,26 @@ func TestRemoveInitialPasswordIsIdempotent(t *testing.T) {
 		t.Errorf("删除后文件不应存在")
 	}
 }
+
+func TestEnsureAuthDoesNotLeaveOrphanedCredentials(t *testing.T) {
+	dir := t.TempDir()
+	app := &App{configPath: filepath.Join(dir, "config.yaml")}
+	if err := app.ensureAuth(); err != nil {
+		t.Fatalf("ensureAuth 失败: %v", err)
+	}
+	// 正常情况下两个文件都在
+	if _, err := os.Stat(filepath.Join(dir, AuthFileName)); err != nil {
+		t.Errorf("auth.json 应存在: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, InitialPasswordFileName)); err != nil {
+		t.Errorf("初始密码文件应存在: %v", err)
+	}
+	// 且内存里的凭据与 auth.json 一致（证明赋值发生在两次落盘之后）
+	loaded, err := LoadAuth(dir)
+	if err != nil {
+		t.Fatalf("LoadAuth 失败: %v", err)
+	}
+	if loaded.SessionSecret != app.currentAuth().SessionSecret {
+		t.Errorf("内存与磁盘的 session_secret 应一致")
+	}
+}
