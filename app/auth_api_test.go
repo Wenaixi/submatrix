@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -165,5 +166,132 @@ func TestLogoutClearsCookie(t *testing.T) {
 	}
 	if !cleared {
 		t.Errorf("登出应清除 %s Cookie（MaxAge 为负）", SessionCookieName)
+	}
+}
+
+func authRouterWithSetup(app *App) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/auth/login", app.handleLogin)
+	r.POST("/api/auth/setup", app.handleSetup)
+	return r
+}
+
+func loginAndGetCookie(t *testing.T, app *App, router *gin.Engine, password string) string {
+	t.Helper()
+	w := postJSON(router, "/api/auth/login",
+		`{"username":"`+app.currentAuth().Username+`","password":"`+password+`"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("登录失败 %d: %s", w.Code, w.Body.String())
+	}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == SessionCookieName {
+			return c.Value
+		}
+	}
+	t.Fatalf("未拿到会话 Cookie")
+	return ""
+}
+
+func postJSONWithCookie(router *gin.Engine, path, body, session string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if session != "" {
+		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: session})
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
+}
+
+func TestSetupRequiresSession(t *testing.T) {
+	app, _ := newAuthTestApp(t)
+	router := authRouterWithSetup(app)
+
+	w := postJSON(router, "/api/auth/setup",
+		`{"username":"newuser","password":"newpass-1234"}`)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("无会话应返回 401，实际 %d", w.Code)
+	}
+}
+
+func TestSetupRejectsWeakPassword(t *testing.T) {
+	app, _ := newAuthTestApp(t)
+	if err := app.currentAuth().SetPassword("init-123456"); err != nil {
+		t.Fatalf("SetPassword 失败: %v", err)
+	}
+	router := authRouterWithSetup(app)
+	session := loginAndGetCookie(t, app, router, "init-123456")
+
+	w := postJSONWithCookie(router, "/api/auth/setup",
+		`{"username":"newuser","password":"short"}`, session)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("弱密码应返回 400，实际 %d", w.Code)
+	}
+}
+
+func TestSetupRejectsBadUsername(t *testing.T) {
+	app, _ := newAuthTestApp(t)
+	if err := app.currentAuth().SetPassword("init-123456"); err != nil {
+		t.Fatalf("SetPassword 失败: %v", err)
+	}
+	router := authRouterWithSetup(app)
+	session := loginAndGetCookie(t, app, router, "init-123456")
+
+	for _, bad := range []string{"ab", "带空格的 名字", "user@host", strings.Repeat("x", 33)} {
+		w := postJSONWithCookie(router, "/api/auth/setup",
+			`{"username":"`+bad+`","password":"newpass-1234"}`, session)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("非法用户名 %q 应返回 400，实际 %d", bad, w.Code)
+		}
+	}
+}
+
+func TestSetupSuccessRotatesSecretAndPersists(t *testing.T) {
+	app, dir := newAuthTestApp(t)
+	if err := app.currentAuth().SetPassword("init-123456"); err != nil {
+		t.Fatalf("SetPassword 失败: %v", err)
+	}
+	if err := app.currentAuth().Save(dir); err != nil {
+		t.Fatalf("Save 失败: %v", err)
+	}
+	router := authRouterWithSetup(app)
+	oldSession := loginAndGetCookie(t, app, router, "init-123456")
+	oldSecret := app.currentAuth().SessionSecret
+
+	w := postJSONWithCookie(router, "/api/auth/setup",
+		`{"username":"myuser","password":"brandnew-1234"}`, oldSession)
+	if w.Code != http.StatusOK {
+		t.Fatalf("初始化应成功，实际 %d: %s", w.Code, w.Body.String())
+	}
+
+	a := app.currentAuth()
+	if a.Username != "myuser" {
+		t.Errorf("用户名未更新: %q", a.Username)
+	}
+	if !a.Initialized {
+		t.Errorf("初始化后 initialized 应为 true")
+	}
+	if a.SessionSecret == oldSecret {
+		t.Errorf("初始化后 session_secret 必须轮换")
+	}
+	if _, ok := a.VerifySession(oldSession); ok {
+		t.Errorf("初始化前的会话必须失效")
+	}
+	if !a.VerifyPassword("brandnew-1234") {
+		t.Errorf("新密码应生效")
+	}
+
+	loaded, err := LoadAuth(dir)
+	if err != nil {
+		t.Fatalf("重新加载失败: %v", err)
+	}
+	if loaded.Username != "myuser" || !loaded.Initialized {
+		t.Errorf("初始化结果应已落盘")
+	}
+
+	// 初始化完成后，初始密码文件必须已被删除
+	if _, err := os.Stat(filepath.Join(dir, InitialPasswordFileName)); !os.IsNotExist(err) {
+		t.Errorf("初始化完成后初始密码文件应已删除")
 	}
 }

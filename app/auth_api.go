@@ -4,7 +4,9 @@ package app
 // 校验逻辑全部委托给 auth.go，两层分开便于单测。
 
 import (
+	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -117,4 +119,52 @@ func (app *App) clearSessionCookie(c *gin.Context) {
 		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 	})
+}
+
+// handleSetup 完成首次初始化：改用户名、改密码、置 initialized。
+//
+// 成功后不清除会话而是直接轮换——密码重设已让 session_secret 改变，
+// 旧 Cookie 自然失效，前端应引导用户用新密码重新登录。
+func (app *App) handleSetup(c *gin.Context) {
+	a := app.currentAuth()
+	if a == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "凭据未加载"})
+		return
+	}
+	cookie, err := c.Cookie(SessionCookieName)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "未登录"})
+		return
+	}
+	if _, ok := a.VerifySession(cookie); !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录"})
+		return
+	}
+
+	var req loginRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求格式错误"})
+		return
+	}
+	req.Username = strings.TrimSpace(req.Username)
+
+	if err := a.UpdateCredentials(req.Username, req.Password); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	dir := filepath.Dir(app.configPath)
+	if err := a.Save(dir); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存凭据失败"})
+		return
+	}
+
+	// 初始化完成，初始密码文件已完成使命，立即删除。
+	// 删失败不阻断流程：账号已经改好了，文件留着反而是个残留凭据。
+	if err := RemoveInitialPassword(dir); err != nil {
+		slog.Warn("删除初始密码文件失败，请手动清理", "err", err)
+	}
+
+	// 会话随密钥轮换已自动失效，这里再显式清一次 Cookie，让浏览器同步丢弃。
+	app.clearSessionCookie(c)
+	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "账号已更新，请用新密码重新登录"})
 }
