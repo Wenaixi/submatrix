@@ -1374,6 +1374,13 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	// 节点重命名：各子项独立生效，无总开关（已移除 RenameNode 大开关）。
 	// 优先级：UnifyName > EnhancedTag > NodePrefix。全部关闭 = 保持原始名。
 	// 注意：免检路径与协议过滤路径绕过本函数，因此这几个子项对它们本就零生效。
+	//
+	// 【改命名规则必须同步前端预览】
+	// WebUI 抽屉「命名与打标」分区里有一张实时预览卡片，复刻的就是下面这个 switch
+	// 加后面的标签拼接（速度/平台/后缀/ISP）。实现见
+	// frontend/src/views/groups/namingPreview.ts 的 baseName / previewNodeNames。
+	// 只改后端不改前端，预览会开始显示与实际落盘不一致的名字。
+	// 反过来，预览是纯函数、不参与检测，所以它算错不会污染产物——但会骗人。
 	switch {
 	case pc.grp.UnifyName:
 		// 统一命名：同组所有节点用同一个基础名，序号交给 RenameDuplicateNodes 自动追加。

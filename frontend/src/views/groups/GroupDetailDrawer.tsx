@@ -6,6 +6,7 @@ import { InfoTooltip } from '../../components/InfoTooltip';
 import {
   getGroupName, getGroupUrls, validateGroupName, patchGroup,
 } from './model';
+import { previewNodeNames, namingFieldsFromDraft } from './namingPreview';
 
 interface GroupDetailDrawerProps {
   open: boolean;
@@ -198,6 +199,18 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const dropOnFail = (draft.DropOnFail ?? draft.drop_on_fail ?? draft.dropOnFail) !== false;
   const unifyName = (draft.UnifyName ?? draft.unify_name ?? draft.unifyName) === true;
   const enhancedTag = (draft.EnhancedTag ?? draft.enhanced_tag ?? draft.enhancedTag) === true;
+
+  // 命名结果预览：纯函数，随每次输入重算。
+  // 用真实的组名字段与四个命名字段代入，用户改开关就能立刻看到名字变化。
+  // 示例节点固定为香港的一个「原始名」，因为预览的目的只是展示命名规则，
+  // 不是预测某个特定订阅源的某个节点。
+  const previewNodes: string[] = previewNodeNames({
+    ...namingFieldsFromDraft(draft),
+    rawName: 'HK-hy2-01',
+    country: '香港',
+    countryCodeTag: 'HK¹',
+    count: 3,
+  });
 
   // 组名校验：不在键入过程中报错，只在 blur 或提交时暴露。
   // nameErr 表示「当前值是否非法」，用于字段错误提示；按钮始终可点。
@@ -407,6 +420,36 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
               }>
                 <input type="text" value={draft.Suffix ?? draft.suffix ?? ''} onChange={(e) => set({ suffix: e.target.value })} />
               </Field>
+
+              {/* 命名结果预览：把上面四项按后端真实链路算一遍，实时展示最终名字。
+                  纯前端复刻，不调接口；后端实现见 check/check.go 的 updateProxyName。 */}
+              <div style={{ gridColumn: '1 / -1', marginTop: '4px' }}>
+                <div style={{
+                  border: '1px solid var(--border)', background: 'var(--surface-1)',
+                  padding: '10px 12px',
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 600 }}>命名结果预览</span>
+                    <span style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>
+                      示例原始名 HK-hy2-01（香港）
+                    </span>
+                  </div>
+                  <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    {previewNodes.map((name, i) => (
+                      <li key={i} style={{
+                        display: 'flex', alignItems: 'center', gap: '8px',
+                        fontFamily: 'var(--font-mono)', fontSize: '12px',
+                      }}>
+                        <span style={{ color: 'var(--text-secondary)', minWidth: '14px' }}>{i + 1}.</span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <div style={{ marginTop: '8px', fontSize: '10px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                    序号仅为形态示意，实际由检测顺序决定；速度、平台、ISP 标签在检测通过后另行叠加。
+                  </div>
+                </div>
+              </div>
             </Section>
 
             <Section id="rules" title="分流模板">
