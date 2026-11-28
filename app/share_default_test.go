@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -259,4 +260,158 @@ func TestDeleteShareHandlerRejectsDefault(t *testing.T) {
 	if _, ok := s.Get(defaultID); !ok {
 		t.Fatal("被拒绝的删除请求不应真的删除分享")
 	}
+}
+
+// ---- 深度验证：伪造 renames 能否劫持别的组的默认分享 ----
+
+// 这个测试守护一个真实的攻击/缺陷面：
+// 若 renames 里的 old 指向「仍然存在」的组，说明它不是改名而是伪造。
+// 当前实现会照办，把那个组还在用的默认分享改挂到 new，导致：
+//   - 旧组 B 的老链接开始返回另一个组 A 的节点（跨组数据泄漏）
+//   - 旧组 B 被 Ensure 补建一条新的默认分享，码变了，老链接彻底失效
+// 因此 SyncSharesWithGroups 必须只接受「old 确已消失」的改名。
+func TestSyncSharesRejectsForgedRenameOfLiveGroup(t *testing.T) {
+	s := newMemStore(t)
+	s.EnsureDefaultShares([]string{"A", "B"})
+
+	codeA, codeB := "", ""
+	for _, sh := range s.List() {
+		switch sh.GroupName {
+		case "A":
+			codeA = sh.ID
+		case "B":
+			codeB = sh.ID
+		}
+	}
+	if codeA == "" || codeB == "" {
+		t.Fatalf("前置失败：A 或 B 的默认分享缺失 (A=%q B=%q)", codeA, codeB)
+	}
+
+	// 伪造：B 明明还在，却声称「B 改名为 A」。
+	s.SyncSharesWithGroups([]string{"A", "B"}, []GroupRename{{Old: "B", New: "A"}})
+
+	// 断言一：B 的默认分享必须仍挂在 B，且码不变（老链接继续指向 B 的内容）
+	shB, ok := s.Get(codeB)
+	if !ok {
+		t.Fatalf("B 的默认分享码 %s 不应消失", codeB)
+	}
+	if shB.GroupName != "B" {
+		t.Fatalf("伪造改名不应把 B 的默认分享改挂到 %q（跨组内容泄漏）", shB.GroupName)
+	}
+
+	// 断言二：A 必须只有一条默认分享（不能因为劫持变成两条）
+	if c := defaultCount(s, "A"); c != 1 {
+		t.Fatalf("A 应恰好 1 条默认分享，实际 %d 条（伪造改名造成了重复）", c)
+	}
+	// 断言三：B 也只能有一条
+	if c := defaultCount(s, "B"); c != 1 {
+		t.Fatalf("B 应恰好 1 条默认分享，实际 %d 条", c)
+	}
+}
+
+// 改名到不存在的组：必须忽略，不能凭空造出一个指向不存在组的默认分享。
+func TestSyncSharesIgnoresRenameToMissingGroup(t *testing.T) {
+	s := newMemStore(t)
+	s.EnsureDefaultShares([]string{"real"})
+
+	var code string
+	for _, sh := range s.List() {
+		if sh.GroupName == "real" {
+			code = sh.ID
+		}
+	}
+
+	s.SyncSharesWithGroups([]string{"real"}, []GroupRename{{Old: "real", New: "ghost"}})
+
+	sh, ok := s.Get(code)
+	if !ok {
+		t.Fatalf("默认分享码 %s 不应消失", code)
+	}
+	if sh.GroupName != "real" {
+		t.Fatalf("改名目标组不存在时应忽略，实际改挂到了 %q", sh.GroupName)
+	}
+}
+
+// 重启幂等：同一份数据连跑三次 Ensure，码与条数都不变。
+func TestEnsureDefaultSharesStableAcrossRestarts(t *testing.T) {
+	s := newMemStore(t)
+	s.EnsureDefaultShares([]string{"g1", "g2"})
+	s.Flush()
+
+	before := map[string]string{}
+	for _, sh := range s.List() {
+		before[sh.GroupName] = sh.ID
+	}
+	for i := 0; i < 3; i++ {
+		if n := s.EnsureDefaultShares([]string{"g1", "g2"}); n != 0 {
+			t.Fatalf("第 %d 次重复 Ensure 新建了 %d 条", i+1, n)
+		}
+	}
+	for _, sh := range s.List() {
+		if want := before[sh.GroupName]; want != sh.ID {
+			t.Fatalf("组 %s 的默认分享码变了：%s -> %s", sh.GroupName, want, sh.ID)
+		}
+	}
+}
+
+
+// ---- 深度验证：并发下的一致性 ----
+//
+// SyncSharesWithGroups 由三个独立加锁的方法组成（迁移/剔除/补齐），
+// 中间存在瞬时状态。这个测试确认：并发读不会看到「同一组两条默认分享」
+// 这类破坏不变式的状态。
+//
+// 结构上刻意让读者的生命周期严格包在写者之内：
+// 写者跑完后关闭 stop，读者看到 stop 才退出，最后统一 wg.Wait。
+// 不能反过来 close(stop) 先于写者结束——那样读者立即退出，测试等于没跑。
+func TestSyncSharesConcurrentReadsSeeConsistentState(t *testing.T) {
+	s := newMemStore(t)
+	s.EnsureDefaultShares([]string{"a", "b", "c"})
+
+	stop := make(chan struct{})
+	var readerWG sync.WaitGroup
+	var writerWG sync.WaitGroup
+
+	// 读者：两个 goroutine 不断检查不变式，直到 stop 关闭。
+	for r := 0; r < 2; r++ {
+		readerWG.Add(1)
+		go func() {
+			defer readerWG.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				// 一次性快照里同一组不能出现两条默认分享。
+				counts := map[string]int{}
+				for _, sh := range s.List() {
+					if !sh.Default {
+						continue
+					}
+					counts[sh.GroupName]++
+					if counts[sh.GroupName] > 1 {
+						t.Errorf("瞬时状态出现重复默认分享：组 %s 有 %d 条",
+							sh.GroupName, counts[sh.GroupName])
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	// 写者：反复改名/删组/补齐，制造中间状态。
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		for i := 0; i < 200; i++ {
+			s.SyncSharesWithGroups([]string{"a", "b", "c"}, nil)
+			s.SyncSharesWithGroups([]string{"b", "c"}, nil)
+			s.EnsureDefaultShares([]string{"a", "b", "c"})
+		}
+	}()
+
+	writerWG.Wait() // 先等写者彻底结束
+	close(stop)     // 再让读者退出
+	readerWG.Wait() // 最后确保读者已退出，TempDir 才能安全清理
 }

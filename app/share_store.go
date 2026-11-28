@@ -312,8 +312,22 @@ type GroupRename struct {
 // 执行顺序是必须的：先按显式清单迁移改名，再剔除已删组的默认分享，
 // 最后为（新增的）组补齐默认分享。顺序颠倒会把一次改名拆成
 // 「删掉旧组默认分享 + 新建一条默认分享」——链接码换了，老链接死掉。
+//
+// 每条改名都必须先过真伪校验，原因见 validRename：
+// 伪造的 renames 能把一个仍在使用的组的默认分享劫持到别的组，
+// 表现为老链接开始返回另一个组的内容（跨组数据泄漏）。
 func (s *ShareStore) SyncSharesWithGroups(groups []string, renames []GroupRename) {
+	live := make(map[string]bool, len(groups))
+	for _, g := range groups {
+		if g = strings.TrimSpace(g); g != "" {
+			live[g] = true
+		}
+	}
 	for _, r := range renames {
+		if why := validRename(r, live); why != "" {
+			slog.Warn("拒绝执行的组改名", "旧组", r.Old, "新组", r.New, "原因", why)
+			continue
+		}
 		s.MigrateGroupName(r.Old, r.New)
 	}
 	if n := s.PruneDefaults(groups); n > 0 {
@@ -322,6 +336,31 @@ func (s *ShareStore) SyncSharesWithGroups(groups []string, renames []GroupRename
 	if n := s.EnsureDefaultShares(groups); n > 0 {
 		slog.Info("已补齐默认分享", "count", n)
 	}
+}
+
+// validRename 校验一条改名是否可信，返回空串表示可信，否则返回拒绝原因。
+//
+// 两条判据都来自「改名」的定义：
+//   1. 旧组必须已经从配置里消失。若旧组仍然存在，那它就不是改名——
+//      要么是前端算错了，要么是有人构造了伪造清单想把它的默认分享劫走。
+//      放行的后果：老链接开始返回另一个组的内容，跨组数据泄漏。
+//   2. 新组必须真的在配置里。改名到一个不存在的组，只会把分享挂成孤儿。
+func validRename(r GroupRename, live map[string]bool) string {
+	oldN := strings.TrimSpace(r.Old)
+	newN := strings.TrimSpace(r.New)
+	if oldN == "" || newN == "" {
+		return "旧组名或新组名为空"
+	}
+	if oldN == newN {
+		return "新旧组名相同"
+	}
+	if live[oldN] {
+		return "旧组仍在配置中，不是改名（拒绝劫持）"
+	}
+	if !live[newN] {
+		return "新组不在配置中"
+	}
+	return ""
 }
 
 // Delete 删除分享项（统计数据保留在 stats 中并标记 deleted 由调用方处理）。
