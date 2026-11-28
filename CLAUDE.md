@@ -1741,3 +1741,147 @@ go build ./... && go vet ./app ./save ./config
 **仍未覆盖（已知，非本次范围）**：`pendingReload` 语义、`CheckGroup` worker
 池取消/背压、`releaseMemory`、`per_group_geography`。这些需要完整检测环境，
 属独立测试轮次的工作量。
+
+---
+
+## 32. 节点命名实时预览（2026-11-28）
+
+### 32.1 需求与实现选择
+
+抽屉「命名与打标」分区底部有一张实时预览卡片：改 `unify-name` / `enhanced-tag` /
+`node-prefix` / `suffix` 任意一项，三个示例节点的最终名字立刻变。
+
+**为什么是纯前端复刻而不是后端接口**：后端 `updateProxyName` 的命名链是纯字符串拼接，
+没有网络、没有状态依赖，复刻成本极低。代价是可能漂移，用**双向注释**守：
+`check/check.go` 那段 switch 上方写明「改命名规则必须同步前端预览」，
+`namingPreviewCore.js` 上方写明「必须同步后端 updateProxyName」。
+
+### 32.2 三文件分层（重要，别合并）
+
+| 文件 | 职责 | 为什么分开 |
+|---|---|---|
+| `namingPreviewCore.js` | 纯 JS 实现，无类型无依赖 | 断言脚本可直接 `import` 真实代码，无需剥类型或构建 |
+| `namingPreviewCore.d.ts` | 类型声明 | `allowJs` 未开启且 `strict: true`，缺少声明会 TS7016 |
+| `namingPreview.ts` | 类型包装 + `namingFieldsFromDraft` 适配 | 组件 import 它，`GroupItem` 双键兜底逻辑收在这里 |
+
+**试过的错误方案（勿重蹈）**：把逻辑写在 `.ts` 里，断言脚本用正则剥类型后求值。
+剥了三次仍失败（`): { name; branch }`、`new Map<string, number>()`、返回值注解），
+每次补一个正则都像打地鼠。改成纯 `.js` 核心后零剥离、零猜测。
+
+### 32.3 复刻的规则（与后端逐条对应）
+
+优先级顺序**照抄后端 switch**，不是重新排的：
+`UnifyName ＞ EnhancedTag ＞ NodePrefix ＞ 保持原名`
+
+| 分支 | 产物 | 后端依据 |
+|---|---|---|
+| UnifyName | `node-prefix ‖ 组英文名`（**不是 Remark**） | `check.go:1382-1385` |
+| EnhancedTag | `node-prefix + 国旗 + (角标 ‖ 国家名+"ˣ") + _N` | `check.go:1390-1391` + `rename.go` |
+| NodePrefix 非空 | `node-prefix + 原始名`（不改名、不查位置） | `check.go:1394` |
+| 全关 | 原始名 | — |
+
+之后统一拼 `\|suffix`，但 **UnifyName 时跳过**（后端 `check.go:1506` 的
+`if !UnifyName`，是真实行为不是预览简化）。最后模拟 `RenameDuplicateNodes` 补 `-2`、`-3`。
+
+**国旗算法与后端 `CountryCodeToFlag` 一致**：两字母转区域指示符（U+1F1E6 + 字母序号），
+非法输入返回海盗旗 `🏴‍☠`（`len != 2` 分支）。
+
+### 32.4 预览刻意不展示的东西（诚实边界）
+
+- **序号只展示形态，不展示真值**：真实序号来自检测时全局计数器（每组开始前
+  `ResetRenameCounter`），预览假定从 1 起算。卡片上有这句说明。
+- **不展示速度/平台/ISP 标签**：那是探测结果，预览无法知道，假装知道比不展示更糟。
+
+### 32.5 验证方式
+
+```
+cd frontend && node scripts/check-naming-preview.mjs
+```
+23 条断言，覆盖四个分支 + 后缀被 UnifyName 吞掉 + 序号连续推进 + count 上下限
++ 未登记国家退回海盗旗。**被测对象是真实代码**（直接 import `namingPreviewCore.js`），
+不是第二份等价实现。
+
+已知既有红灯（与本次无关）：`App.tsx` 的 `lucide-react` `Github` 图标
+（v1.82.0 已改名）、`main.tsx` 的 CSS side-effect import 缺声明。
+这两条让 `npm run build` 的 `tsc` 步骤非零，但 `vite build` 正常。
+
+## 33. 每组默认永久分享链接（2026-11-28）
+
+### 33.1 承诺与实体
+
+每个组**恰好一条**默认分享：永不过期（`ExpiresAt` 零值）、全文件（`Files` 空）、
+**只能停用不能删除**。数据模型只加了一个 `Default bool` 字段——「永久+全文件」
+现有语义已覆盖，不需要新逻辑。
+
+### 33.2 三个挂载时机与顺序（顺序不可换）
+
+| 时机 | 位置 | 动作 |
+|---|---|---|
+| 启动 | `App.Initialize()` 里 `ensureAuth` 之后 | `EnsureDefaultShares(groupNames())` |
+| 保存组配置 | `saveGroupsHandler` 落盘并重载之后 | `SyncSharesWithGroups(组列表, renames)` |
+| 删除组 | 同上（组不在新列表里 → PruneDefaults 清理） | — |
+
+`SyncSharesWithGroups` 内部顺序**必须**是：
+```
+改名迁移 → 剔除已删组的默认分享 → 为（新增的）组补齐
+```
+颠倒会把一次改名拆成「删旧默认 + 建新默认」，分享码换了，老链接死掉。
+回归测试 `TestSyncSharesWithGroupsRenameThenPruneOrder` 固定这条。
+
+### 33.3 改名同步必须是显式清单，不能推断
+
+前端 `GroupsView` 在**抽屉确认改名那一刻**记下 `旧名 → 新名`（`pendingRenames` ref），
+保存时作为 `renames` 数组提交。后端只按这份清单执行 `MigrateGroupName`。
+
+**为什么不靠比对前后列表推断**：删掉 A、加上 B 在数据上与「A 改名为 B」完全同形。
+猜错就是把 A 的默认分享改挂到无关的 B 上，已发出去的链接指向错误的组。
+
+细节：
+- 用**旧组名**做 key 而非下标（删组会让下标移位，改名之前组名是稳定的）。
+- 链式改名 A→B→C 收敛成 A→C（找哪个 key 的终点是 oldN 就续上）。
+- 目标组已不存在（改完又删）的条目在提交时丢弃——分享该随组消失，不该迁移。
+- 保存失败时不清 `pendingRenames` 与 `dirty`，下次重试还要用。
+
+### 33.4 只能停用不能删
+
+前后端**双重**守住，不只藏按钮：
+- `deleteShareHandler` 检查 `sh.Default` 直接 400，带明确文案
+  「默认分享不能删除，请使用停用开关」。
+- `GroupSharesPanel` 的删除按钮对该项 `disabled` + tooltip。
+
+`EnsureDefaultShares` **不会**把用户停用的默认分享重新启用：停用是用户表达
+「我不想分享这个组」的唯一手段，擅自重启等于剥夺这个手段。
+回归 `TestEnsureDefaultSharesKeepsDisabledState`。
+
+### 33.5 手动分享不受影响
+
+- 改名迁移只动 `Default` 项。手动分享不跟随——用户建它是为了自己引用。
+- `PruneDefaults` 只删 `Default` 项。组没了，用户的手动分享仍保留在列表里。
+- 回归 `TestMigrateGroupNameIgnoresManualShares` / `TestPruneDefaultsDeletesOnlyDefaultOfRemovedGroup`。
+
+### 33.6 测试基础设施的坑（重要）
+
+`NewShareStore()` 会读真实 `output/shares.json`，用它写测试有双重问题：
+测试之间共享磁盘状态、且会往仓库 output 目录写数据。
+
+`app/share_default_test.go` 用 `newMemStore(t)` 构造隔离 store（`t.TempDir()` 作落盘位置），
+handler 类测试再用 `useTestStore(t, s)` 把全局单例临时指过去并 `t.Cleanup` 还原。
+
+**踩过的实例**：第一版测试用 `NewShareStore()`，`TestPruneDefaults` 断言「只删 1 条」
+实际删了 5 条——全是前几个测试留下的默认分享。这类失败看起来像逻辑错，实际是测试隔离没做。
+
+### 33.7 验证
+
+```
+CGO_ENABLED=1 CC=C:/msys64/ucrt64/bin/gcc.exe go test ./app/ -run 'TestEnsureDefault|TestMigrateGroup|TestPruneDefaults|TestSyncShares|TestDeleteShareHandlerRejectsDefault'
+```
+8 条全绿（约 52 秒）。
+
+### 33.8 测试环境注意（Windows 上跑全量 app 包会超时）
+
+`go test ./app/` 全量在本机 **跑不完**：`TestLoginSuccessResetsCounter`
+（`app/login_throttle_test.go`）要多次跑 bcrypt cost 12，单条就吃掉大量时间，
+整包 600 秒以上仍不结束。这是既有测试的固有成本，不是本次改动引入的。
+
+验证本功能时**必须用 `-run` 精确筛选**，否则会被无关的慢测试拖到超时，
+看到 `FAIL ... 627.211s` 会误判成自己的改动有问题。
