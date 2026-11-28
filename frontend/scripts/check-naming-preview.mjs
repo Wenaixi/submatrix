@@ -26,7 +26,7 @@ function check(label, actual, expected) {
 const base = {
   groupName: 'mtf',
   rawName: 'HK-hy2-01',
-  country: '香港',
+  country: 'HK',
   countryCodeTag: 'HK¹',
   unifyName: false,
   enhancedTag: false,
@@ -63,8 +63,8 @@ check('增强角标 → 分支为 enhanced', previewBranch({ ...base, enhancedTa
 check('增强角标 + 前缀 → 前缀在最前',
   previewNodeNames({ ...base, enhancedTag: true, nodePrefix: '专线|' })[0], '专线|🇭🇰HK¹_1');
 // 无角标时回退「国家名 + ˣ」
-check('增强角标无角标 → 国家名+ˣ',
-  previewNodeNames({ ...base, enhancedTag: true, countryCodeTag: '' })[0], '🇭🇰香港ˣ_1');
+check('增强角标无角标 → 国家代码+ˣ',
+  previewNodeNames({ ...base, enhancedTag: true, countryCodeTag: '' })[0], '🇭🇰HKˣ_1');
 // 两者皆无 → 海盗旗
 check('增强角标全无 → 海盗旗',
   previewNodeNames({ ...base, enhancedTag: true, countryCodeTag: '', country: '' })[0], '🏴‍☠_1');
@@ -80,7 +80,7 @@ check('非统一命名 → 拼接 |后缀',
   previewNodeNames({ ...base, suffix: '免费A' })[0], 'HK-hy2-01|免费A');
 
 // 六、未登记国家 → 海盗旗（与后端 CountryCodeToFlag 对未知输入一致）
-check('未登记国家 → 海盗旗 + 原角标',
+check('非两字母国家码 → 海盗旗 + 原角标',
   previewNodeNames({ ...base, enhancedTag: true, country: '火星', countryCodeTag: 'XX¹' })[0], '🏴‍☠XX¹_1');
 
 // 七、数量上下限保护

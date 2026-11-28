@@ -20,7 +20,7 @@ export interface PreviewInput {
   groupName: string;
   /** 示例原始节点名（相当于 raw_name） */
   rawName: string;
-  /** 示例国家名（如「香港」），EnhancedTag 分支用它生成国旗 */
+  /** 两字母国家代码（如「HK」）。后端 res.Country 就是这个形态，不是中文名。 */
   country: string;
   /** 示例地区码标签（如「HK¹」），EnhancedTag 分支优先用它做角标 */
   countryCodeTag: string;

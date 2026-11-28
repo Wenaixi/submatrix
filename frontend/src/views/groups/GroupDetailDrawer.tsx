@@ -204,10 +204,11 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 用真实的组名字段与四个命名字段代入，用户改开关就能立刻看到名字变化。
   // 示例节点固定为香港的一个「原始名」，因为预览的目的只是展示命名规则，
   // 不是预测某个特定订阅源的某个节点。
+  // country 传两字母代码 "HK"：后端 res.Country 就是这个形态，见 namingPreviewCore.js。
   const previewNodes: string[] = previewNodeNames({
     ...namingFieldsFromDraft(draft),
     rawName: 'HK-hy2-01',
-    country: '香港',
+    country: 'HK',
     countryCodeTag: 'HK¹',
     count: 3,
   });

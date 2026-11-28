@@ -7,7 +7,9 @@
 export interface PreviewInputShape {
   groupName: string;
   rawName: string;
+  /** 两字母国家代码（如 "HK"），不是中文国家名——见实现文件的说明。 */
   country: string;
+  /** 地区码角标（如 "HK¹"），后端位置 API 给出的原样值。 */
   countryCodeTag: string;
   unifyName: boolean;
   enhancedTag: boolean;
@@ -19,11 +21,8 @@ export interface PreviewInputShape {
 /** 命名分支标识。 */
 export type PreviewBranch = 'unify' | 'enhanced' | 'prefix' | 'raw';
 
-/** 国家代码 → 国旗 emoji（非法输入返回海盗旗）。 */
+/** 国家代码 → 国旗 emoji（非两字母输入返回海盗旗）。 */
 export function countryCodeToFlag(code: string): string;
-
-/** 国家名 → 国旗 emoji（未登记国家返回海盗旗）。 */
-export function flagFor(country: string): string;
 
 /** 生成第 n 个节点的基础名。 */
 export function baseName(input: PreviewInputShape, n: number): string;

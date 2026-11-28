@@ -12,34 +12,28 @@
 //
 // 优先级：UnifyName ＞ EnhancedTag ＞ NodePrefix ＞ 保持原名（后端 switch 的真实顺序）。
 
-// 国家名 → 两字母国家代码，给国旗用。
-// 只覆盖常见地区：预览取不到就退回海盗旗，与后端 CountryCodeToFlag 一致。
-const COUNTRY_TO_CODE = {
-  香港: 'HK', 台湾: 'TW', 新加坡: 'SG', 日本: 'JP', 韩国: 'KR',
-  美国: 'US', 英国: 'GB', 德国: 'DE', 法国: 'FR', 荷兰: 'NL',
-  加拿大: 'CA', 澳大利亚: 'AU', 俄罗斯: 'RU', 印度: 'IN',
-  泰国: 'TH', 越南: 'VN', 马来西亚: 'MY', 菲律宾: 'PH',
-  印度尼西亚: 'ID', 土耳其: 'TR', 巴西: 'BR', 阿根廷: 'AR',
-  南非: 'ZA', 意大利: 'IT', 西班牙: 'ES', 瑞士: 'CH',
-  瑞典: 'SE', 挪威: 'NO', 芬兰: 'FI', 丹麦: 'DK', 波兰: 'PL',
-  乌克兰: 'UA', 阿联酋: 'AE', 以色列: 'IL', 埃及: 'EG',
-  澳门: 'MO', 中国: 'CN',
-};
+// 国家代码 → 国旗 emoji。与后端 proxy/rename.go 的 CountryCodeToFlag 对齐。
+//
+// 【输入必须是两个 ASCII 字母，不是中文国家名】
+// 后端 res.Country 来自位置查询 API，是 "HK"/"JP"/"SG" 这种代码
+// （真实产物里是 🇮🇹IT²_1、🇹🇭TH²_1）。预览沿用同一契约，不额外做
+// 「中文名 → 代码」的映射——那层映射后端没有，加了反而会在某天骗人。
+//
+// 【为什么判据是正则而不是 code.length !== 2】
+// 后端 Go 的 CountryCodeToFlag 用 `len(code) != 2` 判非法，而 Go 的 len
+// 对字符串是**字节数**：'火星' 的 len 是 6，落进海盗旗分支。
+// JS 的 '火星'.length 却是 2（按 UTF-16 码元算），直接照抄后端写法会把
+// 中文名误判成合法代码并算出乱码（实测产出 𦈐𥟄）。
+// 因此这里用「必须两个 ASCII 字母」表达后端真正想要的语义。
+const TWO_LETTERS = /^[A-Za-z]{2}$/;
 
-// 国家代码 → 国旗 emoji。与后端 CountryCodeToFlag 同一算法：
-// 两字母转区域指示符（U+1F1E6 + 字母序号）。非法输入返回海盗旗。
 export function countryCodeToFlag(code) {
-  if (code.length !== 2) return '🏴‍☠';
+  if (!TWO_LETTERS.test(code)) return '🏴‍☠';
   const up = code.toUpperCase();
   const base = 0x1f1e6;
   const r1 = base + (up.charCodeAt(0) - 'A'.charCodeAt(0));
   const r2 = base + (up.charCodeAt(1) - 'A'.charCodeAt(0));
   return String.fromCodePoint(r1, r2);
-}
-
-export function flagFor(country) {
-  const code = COUNTRY_TO_CODE[country.trim()];
-  return countryCodeToFlag(code ?? '');
 }
 
 // 生成第 n 个节点的基础名（不含后缀标签与去重序号）。
@@ -53,15 +47,18 @@ export function baseName(input, n) {
     return prefix || groupName;
   }
 
-  // 分支二：增强位置角标。node-prefix + 国旗 + (角标 ‖ 国家名+"ˣ") + _序号
+  // 分支二：增强位置角标。node-prefix + 国旗 + (角标 ‖ 国家代码+"ˣ") + _序号
   // 两者都没有时后端走 Rename("","",true) → 海盗旗_N。
+  //
+  // 注意「国家代码 + ˣ」这一支：后端用的是 name（即 res.Country，两字母代码），
+  // 所以回退产物是 🇭🇰HKˣ_1 而不是「🇭🇰香港ˣ_1」。
   if (input.enhancedTag) {
     const tag = input.countryCodeTag.trim();
     if (tag) {
-      return prefix + flagFor(input.country) + tag + '_' + n;
+      return prefix + countryCodeToFlag(input.country) + tag + '_' + n;
     }
     if (input.country.trim()) {
-      return prefix + flagFor(input.country) + input.country.trim() + 'ˣ_' + n;
+      return prefix + countryCodeToFlag(input.country) + input.country.trim() + 'ˣ_' + n;
     }
     return prefix + '🏴‍☠' + '_' + n;
   }
