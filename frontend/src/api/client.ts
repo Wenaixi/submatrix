@@ -138,9 +138,19 @@ export interface GroupsResponse {
 }
 
 export const getGroups = () => apiRequest<GroupsResponse>("/api/groups");
-export const saveGroups = (groups: GroupItem[]) => apiRequest("/api/groups", {
+/**
+ * 组名变更清单：显式告诉后端「哪个组改成了哪个组」。
+ * 后端不自行推断——删 A 加 B 与把 A 改名为 B 在数据上同形，
+ * 猜错会把 A 的默认分享改挂到无关的 B 上。
+ */
+export interface GroupRename {
+  old: string;
+  new: string;
+}
+
+export const saveGroups = (groups: GroupItem[], renames?: GroupRename[]) => apiRequest("/api/groups", {
   method: "POST",
-  body: JSON.stringify({ groups })
+  body: JSON.stringify(renames && renames.length > 0 ? { groups, renames } : { groups })
 });
 export const toggleGroup = (name: string, enabled: boolean) => apiRequest("/api/groups/toggle", {
   method: "POST",
@@ -264,6 +274,8 @@ export interface ShareItem {
   last_hit: string;
   per_file: Record<string, number>;
   link: string;
+  /** 默认分享：每组一条永久链接，只能停用、不能删除，改组名时跟随迁移。 */
+  default?: boolean;
 }
 
 export interface SharesResponse {

@@ -199,7 +199,7 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
             分享链接 · <span style={{ fontFamily: 'var(--font-mono)' }}>{groupName}</span>
           </h2>
           <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-            按分享码分发，可独立开关与删除，记录拉取 IP 与次数。
+            每组自动拥有一条「永久 · 默认」链接，随组改名迁移、随组删除清理；默认项只能停用不能删除。
           </div>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
@@ -281,6 +281,8 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
                   <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, fontSize: '13px' }}>{s.id}</span>
                   <span className="badge">{s.enabled ? '已启用' : '已停用'}</span>
+                  {/* 默认分享：每组一条永久链接，随组改名迁移、随组删除清理，只能停用不能删除 */}
+                  {s.default && <span className="badge" style={{ borderColor: 'var(--accent, #2563eb)', color: 'var(--accent, #2563eb)' }}>永久 · 默认</span>}
                   {s.note && <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>备注: {s.note}</span>}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
@@ -294,7 +296,17 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
                   <button type="button" className="btn-ghost" onClick={() => handleToggle(s)} aria-label={`${s.enabled ? '停用' : '启用'}分组 ${groupName} 的分享 ${s.id}`}>
                     <Power size={13} aria-hidden="true" /> {s.enabled ? '停用' : '启用'}
                   </button>
-                  <button type="button" className="btn-ghost" style={{ color: 'var(--danger, #dc2626)' }} onClick={() => handleDelete(s)} aria-label={`删除分组 ${groupName} 的分享 ${s.id}`}>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    style={{ color: s.default ? 'var(--text-secondary)' : 'var(--danger, #dc2626)' }}
+                    onClick={() => handleDelete(s)}
+                    disabled={s.default}
+                    title={s.default ? '默认分享只能停用，不能删除' : undefined}
+                    aria-label={s.default
+                      ? `默认分享 ${s.id} 不可删除，请使用停用开关`
+                      : `删除分组 ${groupName} 的分享 ${s.id}`}
+                  >
                     <Trash2 size={13} aria-hidden="true" />
                   </button>
                 </div>

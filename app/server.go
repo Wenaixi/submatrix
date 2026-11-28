@@ -1234,6 +1234,10 @@ func validateGroupName(name string) string {
 func (app *App) saveGroupsHandler(c *gin.Context) {
 	var req struct {
 		Groups []config.GroupConfig `json:"groups"`
+		// Renames 是前端显式声明的组名变更清单。
+		// 后端不自行推断「谁改成了谁」：删 A 加 B 与 A 改名为 B 在数据上同形，
+		// 猜错会把 A 的默认分享链接改挂到无关的 B 上。
+		Renames []GroupRename `json:"renames"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
@@ -1313,6 +1317,11 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 	}
 
 	_ = app.loadConfig()
+
+	// 分享联动：改名迁移 → 剔除已删组的默认分享 → 为新组补齐默认分享。
+	// 三步顺序不可换（注释见 ShareStore.SyncSharesWithGroups）。
+	// 放在配置已落盘并重载之后，确保 groups 列表是最终生效的那一份。
+	GetShareStore().SyncSharesWithGroups(groupNames(), req.Renames)
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "分组矩阵已成功保存并即时生效",

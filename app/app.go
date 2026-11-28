@@ -149,7 +149,10 @@ func (app *App) Initialize() error {
 	}
 
 	// 初始化分享存储（全新按组分发子系统，不做旧版兼容）
-	GetShareStore()
+	store := GetShareStore()
+	// 启动即补齐默认分享：每个组恰好一条永久链接，首次启动会为现有组各建一条。
+	// 幂等调用，不会覆盖用户对默认分享的启用/停用选择。
+	store.EnsureDefaultShares(groupNames())
 	// 初始化可信代理白名单（分享限速/统计的 XFF 信任依据）
 	configureTrustedProxies(config.GlobalConfig.TrustedProxyIPs)
 

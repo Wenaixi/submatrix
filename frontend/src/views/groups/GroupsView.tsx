@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Plus, Save } from 'lucide-react';
 import { GroupItem, saveGroups, toggleGroup } from '../../api/client';
 import { useToast } from '../../components/Toast';
@@ -31,6 +31,42 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   const [exportGroup, setExportGroup] = useState<string | null>(null);
 
   const markDirty = () => setDirty((n) => n + 1);
+
+  // 改名清单：旧组名 → 新组名。
+  //
+  // 只在「抽屉里确认改名」这一刻捕获，而不是保存时靠比对前后列表来推断。
+  // 后一种做法分不清「删掉 A、加了 B」与「A 改名为 B」，猜错会把 A 的
+  // 默认分享链接改挂到无关的 B 上，已发出去的链接就指向了错误的组。
+  //
+  // 用旧组名做 key 而非下标：删组会让下标移位，组名在改名之前是稳定的。
+  // 链式改名 A→B→C 时把 A 的值更新成 C，保持「起点 → 终点」一对。
+  const pendingRenames = useRef<Map<string, string>>(new Map());
+
+  // 记录一次改名（含链式收敛与「改一圈回原点即整条撤销」）。
+  const recordRename = (oldName: string, newName: string) => {
+    const oldN = oldName.trim();
+    const newN = newName.trim();
+    if (!oldN || !newN) return;
+    if (oldN === newN) {
+      // 原地改名（名字没变）：撤销从这个名字出发的任何记录。
+      pendingRenames.current.delete(oldN);
+      return;
+    }
+    // 链式改名 A→B→C：找到终点是 oldN 的那条，把它续成 newN。
+    // 若续上之后起点恰好等于 newN（A→B→A，绕了一圈回到原点），
+    // 整条链路等于没改，必须删除而不是留下 A→A 这种无效记录。
+    for (const [start, end] of pendingRenames.current) {
+      if (end === oldN) {
+        if (start === newN) {
+          pendingRenames.current.delete(start);
+        } else {
+          pendingRenames.current.set(start, newN);
+        }
+        return;
+      }
+    }
+    pendingRenames.current.set(oldN, newN);
+  };
 
   const handleToggleEnabled = async (idx: number, checked: boolean) => {
     const g = groups[idx];
@@ -106,6 +142,9 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
 
   const handleApplyDetail = (next: GroupItem) => {
     if (detailIdx === null) return;
+    const prevName = getGroupName(groups[detailIdx]);
+    const nextName = getGroupName(next);
+    if (prevName !== nextName) recordRename(prevName, nextName);
     setGroups((prev) => {
       const copy = [...prev];
       copy[detailIdx] = next;
@@ -113,7 +152,9 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     });
     setDetailIdx(null);
     markDirty();
-    showToast('已更新该组，点击「保存配置」生效');
+    showToast(prevName !== nextName
+      ? `已更新该组，默认分享链接将随改名迁移到 ${nextName}（链接码不变），点击「保存配置」生效`
+      : '已更新该组，点击「保存配置」生效');
   };
 
   const handleSave = async () => {
@@ -126,14 +167,21 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         return;
       }
     }
+    // 收集本次改名清单。目标组已不存在（改完又删）的条目丢弃，
+    // 那种情况下分享该随组一起消失，不该迁移到任何地方。
+    const liveNames = new Set(groups.map((g) => getGroupName(g).trim()));
+    const renames = Array.from(pendingRenames.current.entries())
+      .filter(([, to]) => liveNames.has(to))
+      .map(([old, next]) => ({ old, new: next }));
     setSaving(true);
     try {
-      await saveGroups(groups);
+      await saveGroups(groups, renames);
+      pendingRenames.current.clear();
       setDirty(0);
       showToast('配置已保存并立即生效');
       onRefresh();
     } catch (err) {
-      // 保存失败时保留未保存状态，不清 dirty。
+      // 保存失败时保留未保存状态，不清 dirty，也不清 renames（下次重试还要用）。
       showToast(`保存失败: ${err instanceof Error ? err.message : String(err)}`, true);
     } finally {
       setSaving(false);

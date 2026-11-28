@@ -131,7 +131,17 @@ func (app *App) deleteShareHandler(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
 		return
 	}
-	if !GetShareStore().Delete(req.ID) {
+	// 默认分享不可删：它是「每组都有永久链接」这一承诺的实体。
+	// 允许删除就意味着一删即违背承诺，且下次保存配置时又会被重建出一条新码，
+	// 老链接照样死掉——停用开关才是正确的「我不想分享」表达。
+	store := GetShareStore()
+	if sh, ok := store.Get(req.ID); ok && sh.Default {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "默认分享不能删除，请使用停用开关；如需替换可先停用再新建一条手动分享",
+		})
+		return
+	}
+	if !store.Delete(req.ID) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "分享不存在: " + req.ID})
 		return
 	}

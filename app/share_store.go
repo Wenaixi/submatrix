@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/save/method"
 )
 
@@ -26,6 +28,10 @@ type Share struct {
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"` // 零值 = 永不过期
 	Files     []string  `json:"files"`      // 空 = 全部文件
+	// Default 标记该分享为所属组的默认链接：每个组由 EnsureDefaultShares 保证恰好一条，
+	// 永不过期、全文件、只能停用不能删除（删除会让「每组都有默认链接」的承诺失效）。
+	// 组改名时由 MigrateGroupName 跟随迁移，分享码保持不变，因此已发出去的链接不会失效。
+	Default bool `json:"default"`
 }
 
 // IPHit 单次拉取记录（IP 脱敏后展示）。
@@ -128,7 +134,9 @@ func (s *ShareStore) Create(group, note string, expiresAt time.Time, files []str
 	if group == "" {
 		return nil, fmt.Errorf("分享必须指定组")
 	}
-	code, err := s.genShareCode()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	code, err := s.genShareCodeLocked()
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +150,6 @@ func (s *ShareStore) Create(group, note string, expiresAt time.Time, files []str
 		ExpiresAt: expiresAt,
 		Files:     files,
 	}
-	s.mu.Lock()
 	s.shares[code] = sh
 	s.stats[code] = &ShareStats{
 		ShareID: code,
@@ -151,9 +158,170 @@ func (s *ShareStore) Create(group, note string, expiresAt time.Time, files []str
 	}
 	s.dirty = true
 	s.save() // 持锁态调用（save 已改为无锁内部版）
-	s.mu.Unlock()
 	slog.Info("分享已创建", "id", code, "组", group)
 	return sh, nil
+}
+
+// ---------- 默认分享（每组一条永久链接） ----------
+
+// DefaultShareNote 是默认分享的备注，用户可在面板上看到这条标记。
+const DefaultShareNote = "默认分享（永久）"
+
+// hasDefaultFor 判断某组是否已有默认分享。调用方必须已持有写锁。
+func (s *ShareStore) hasDefaultFor(group string) bool {
+	for _, sh := range s.shares {
+		if sh.Default && sh.GroupName == group {
+			return true
+		}
+	}
+	return false
+}
+
+// EnsureDefaultShares 保证每个给定组恰好有一条默认分享（永久、全文件）。
+//
+// 幂等：已有默认分享的组不会被重复创建，返回本次新建的条数。
+// 已被用户停用的默认分享保持停用——停用是显式选择，不擅自重新启用，
+// 否则「只能停用不能删除」这个开关就成了摆设。
+//
+// 挂载时机：进程启动、以及每次保存组配置之后（新增的组当场补齐）。
+func (s *ShareStore) EnsureDefaultShares(groups []string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	created := 0
+	for _, g := range groups {
+		g = strings.TrimSpace(g)
+		if g == "" || s.hasDefaultFor(g) {
+			continue
+		}
+		code, err := s.genShareCodeLocked()
+		if err != nil {
+			slog.Error("为组创建默认分享失败", "组", g, "err", err)
+			continue
+		}
+		s.shares[code] = &Share{
+			ID:        code,
+			GroupName: g,
+			Enabled:   true,
+			Note:      DefaultShareNote,
+			CreatedAt: time.Now(),
+			// ExpiresAt 留零值 = 永不过期；Files 留空 = 全部分文件。
+			Default: true,
+		}
+		s.stats[code] = &ShareStats{
+			ShareID: code,
+			PerFile: make(map[string]int),
+			seenIPs: make(map[string]struct{}),
+		}
+		created++
+		slog.Info("默认分享已创建", "id", code, "组", g)
+	}
+	if created > 0 {
+		s.dirty = true
+		s.save()
+	}
+	return created
+}
+
+// MigrateGroupName 把某组的默认分享改挂到新组名，分享码保持不变。
+//
+// 只动 Default 项：用户手动创建的分享不跟随改名，因为它们可能被有意
+// 命名/引用，改名组与它们无关。分享码不变意味着已发出去的链接继续有效。
+func (s *ShareStore) MigrateGroupName(oldName, newName string) bool {
+	oldName = strings.TrimSpace(oldName)
+	newName = strings.TrimSpace(newName)
+	if oldName == "" || newName == "" || oldName == newName {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, sh := range s.shares {
+		if sh.Default && sh.GroupName == oldName {
+			sh.GroupName = newName
+			changed = true
+			slog.Info("默认分享跟随组改名", "id", sh.ID, "旧组", oldName, "新组", newName)
+		}
+	}
+	if changed {
+		s.dirty = true
+		s.save()
+	}
+	return changed
+}
+
+// PruneDefaults 删除所属组已不存在的默认分享，返回删除条数。
+//
+// 只删 Default 项。手动分享即使组没了也保留在列表里——那是用户自己建的东西，
+// 不替他做决定。必须在改名迁移之后调用，否则「改名」会被误看成「删旧组+加新组」。
+func (s *ShareStore) PruneDefaults(groups []string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keep := make(map[string]bool, len(groups))
+	for _, g := range groups {
+		if g = strings.TrimSpace(g); g != "" {
+			keep[g] = true
+		}
+	}
+	removed := 0
+	for id, sh := range s.shares {
+		if !sh.Default || keep[sh.GroupName] {
+			continue
+		}
+		delete(s.shares, id)
+		delete(s.stats, id) // 统计一并清除，避免孤儿数据累积
+		removed++
+		slog.Info("默认分享跟随组删除", "id", id, "组", sh.GroupName)
+	}
+	if removed > 0 {
+		s.dirty = true
+		s.save()
+		s.saveStats()
+	}
+	return removed
+}
+
+// ---------- 与组配置的联动 ----------
+
+// groupNames 返回当前配置里全部组的名称。
+// 用于默认分享的补齐、带外删除判定（组被删了，它的默认分享也该跟着走）。
+func groupNames() []string {
+	if config.GlobalConfig == nil {
+		return nil
+	}
+	out := make([]string, 0, len(config.GlobalConfig.Groups))
+	for _, g := range config.GlobalConfig.Groups {
+		if n := strings.TrimSpace(g.Name); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// GroupRename 是一次明确的「旧组名 → 新组名」变更。
+//
+// 为什么要显式清单而不是后端自己推断：删掉 A、加上 B 在数据上与「A 改名为 B」
+// 完全同形。猜错就是把 A 的分享链接改挂到 B 上，已发出去的链接指向了错误的组。
+// 因此只在用户确实在抽屉里改了组名时才携带这条信息。
+type GroupRename struct {
+	Old string `json:"old"`
+	New string `json:"new"`
+}
+
+// SyncSharesWithGroups 在组配置保存成功后做分享联动。
+//
+// 执行顺序是必须的：先按显式清单迁移改名，再剔除已删组的默认分享，
+// 最后为（新增的）组补齐默认分享。顺序颠倒会把一次改名拆成
+// 「删掉旧组默认分享 + 新建一条默认分享」——链接码换了，老链接死掉。
+func (s *ShareStore) SyncSharesWithGroups(groups []string, renames []GroupRename) {
+	for _, r := range renames {
+		s.MigrateGroupName(r.Old, r.New)
+	}
+	if n := s.PruneDefaults(groups); n > 0 {
+		slog.Info("已清理随组删除的默认分享", "count", n)
+	}
+	if n := s.EnsureDefaultShares(groups); n > 0 {
+		slog.Info("已补齐默认分享", "count", n)
+	}
 }
 
 // Delete 删除分享项（统计数据保留在 stats 中并标记 deleted 由调用方处理）。
@@ -342,12 +510,20 @@ func (s *ShareStore) load() {
 
 // ---------- 工具 ----------
 
-// genShareCode 生成 12 字符 base62 随机码（crypto/rand，不可枚举）。
+// genShareCode 生成一个保证不与现有分享冲突的码（自行加锁的便捷包装）。
+// 内部持锁的版本是 genShareCodeLocked，供已经持锁的调用方使用。
 func (s *ShareStore) genShareCode() (string, error) {
-	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-	buf := make([]byte, shareCodeLen)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.genShareCodeLocked()
+}
+
+// genShareCodeLocked 生成 12 字符 base62 随机码（crypto/rand，不可枚举）。
+// 调用方必须已持有 s.mu（读锁或写锁均可），本函数不再自行加锁，
+// 避免 Create / EnsureDefaultShares 在持写锁时重复加锁造成死锁。
+func (s *ShareStore) genShareCodeLocked() (string, error) {
+	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	buf := make([]byte, shareCodeLen)
 	for attempt := 0; attempt < shareFileMax; attempt++ {
 		raw := make([]byte, shareCodeLen)
 		if _, err := rand.Read(raw); err != nil {
