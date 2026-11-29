@@ -259,7 +259,17 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 		// TLS 处理
 		if tlsMap, ok := m["tls"].(map[string]any); ok {
 			conv["tls"] = true
+			// sni 与 servername 双写。
+			//
+			// mihomo 的字段 tag 按协议不同：vmess/vless 认 servername，
+			// 而 trojan/hysteria2/tuic/anytls 只认 sni（已核对 mihomo v1.19.33
+			// 的 adapter/outbound/trojan.go:52 与 hysteria2.go:53，均为
+			// `proxy:"sni,omitempty"`）。此前这里对所有协议只写 servername，
+			// 于是后四类节点的 SNI 被 structure 解码器静默丢弃，
+			// serverName 回落成 server IP，证书绑域名时握手直接失败。
+			// 双写不会有害：mihomo 对未知键是忽略而非报错。
 			conv["servername"] = tlsMap["server_name"]
+			conv["sni"] = tlsMap["server_name"]
 			conv["skip-cert-verify"] = tlsMap["insecure"]
 			if reality, ok := tlsMap["reality"].(map[string]any); ok && reality["enabled"] == true {
 				conv["reality-opts"] = map[string]any{

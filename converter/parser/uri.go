@@ -570,12 +570,18 @@ func applyQueryParams(fields map[string]any, query string) {
 			fields["reality-opts"] = ro
 		}
 	}
+	// sni 与 servername 双写。
+	//
+	// mihomo 的字段 tag 按协议不同：vless/vmess 认 servername，
+	// 而 trojan/hysteria2/tuic/anytls 只认 sni（已核对 mihomo v1.19.33 的
+	// adapter/outbound/trojan.go:52 与 hysteria2.go:53，均为 proxy:"sni"）。
+	// 此前这里两个分支写了一模一样的内容（if sec=="tls"||sec=="reality"
+	// 的两支都是 fields["servername"]），说明本意是按协议区分但没实现。
+	// 后四类节点的 SNI 被静默丢弃后，serverName 回落到 server IP，
+	// 证书绑域名时握手直接失败。双写对 mihomo 无害（未知键被忽略）。
 	if sni := first("sni", "peer", "servername"); sni != "" {
-		if sec == "tls" || sec == "reality" {
-			fields["servername"] = sni
-		} else {
-			fields["servername"] = sni
-		}
+		fields["servername"] = sni
+		fields["sni"] = sni
 	}
 	if fp := first("fp", "fingerprint"); fp != "" {
 		fields["client-fingerprint"] = fp
