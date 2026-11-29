@@ -2057,6 +2057,14 @@ L126-130 先用 `fmt.Sscanf(v, "%d", new(int))` 只验格式（结果立即丢�
 `net.LookupHost` 自己返回才退出。缓冲 1 防止了永久阻塞，却没有上限：
 配置慢 DNS 时几百个节点会堆出几百个滞留 goroutine。
 
+**G. [P2] `restoreRedactedSecrets` 对重复敏感键只取第一处的磁盘值**
+`app/server.go:605` 用 `re.FindStringSubmatch(onDisk)` 只取**第一个**匹配，
+L612 却把提交内容里**所有**占位符都替换成这一个值。
+若同一敏感键在配置里出现多次且值不同（最典型是多个组的 `share-password`，
+或两套 `s3-access-key`），后几处会被静默改成第一处的值，UI 仍显示保存成功。
+不是安全漏洞，是数据正确性缺陷。顶层单例键（api-key 等）不受影响，故 P2 非 P1。
+修法：按出现顺序成对还原，或对多值键显式拒绝并要求逐项保存。
+
 ### 35.6 已证伪的两条（避免后人重复怀疑）
 
 - `check/check.go:1135` 与 `:1359` 的 `&http.Client{}` 看似无超时，
