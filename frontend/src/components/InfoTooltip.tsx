@@ -66,6 +66,22 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
     setVisible(prev => !prev);
   };
 
+  // 键盘路径：聚焦即展开、离焦即收起。
+  // 只有 hover 的话键盘用户看不到说明，而 InfoTooltip 承载的是参数解释，
+  // 属于必须可达的信息，不能只对鼠标用户开放。
+  const focusShow = () => {
+    clearTimeout(timerRef.current);
+    updatePosition();
+    setVisible(true);
+  };
+  const blurHide = () => {
+    clearTimeout(timerRef.current);
+    setVisible(false);
+  };
+
+  // 浮层的 id 用于按钮的 aria-describedby，让读屏在聚焦时能把说明读出来。
+  const tooltipId = `tooltip-${title.replace(/\s+/g, '-')}-${Math.random().toString(36).slice(2, 8)}`;
+
   // 点击外部自动关闭
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -89,7 +105,10 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
         onClick={toggleClick}
         onMouseEnter={showTooltip}
         onMouseLeave={hideTooltip}
+        onFocus={focusShow}
+        onBlur={blurHide}
         aria-label={`说明: ${title}`}
+        aria-describedby={visible ? tooltipId : undefined}
         style={{
           background: 'transparent',
           border: 'none',
@@ -111,6 +130,8 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
 
       {visible && (
         <div
+          id={tooltipId}
+          role="tooltip"
           onMouseEnter={() => clearTimeout(timerRef.current)}
           onMouseLeave={hideTooltip}
           style={{

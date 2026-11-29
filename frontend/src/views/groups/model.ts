@@ -121,7 +121,10 @@ export function newGroupTemplate(name: string): GroupItem {
     DropOnFail: true, drop_on_fail: true, dropOnFail: true,
     MediaCheck: false, media_check: false, mediaCheck: false,
     MinSpeed: null, min_speed: null,
-    Timeout: 3000, timeout: 3000,
+    // 测活超时默认值必须与后端 config.GroupDefaultTimeout 一致（8000ms）。
+    // 此前写 3000 会随新组保存显式写进配置，覆盖掉后端的 8000，
+    // 使慢节点的握手更容易被误判失败——这是实际的功能影响，不是数字美观问题。
+    Timeout: 8000, timeout: 8000,
     OverwriteURL: '', overwrite_url: '', overwriteUrl: '',
     RulePreset: 'pro_full', rule_preset: 'pro_full', rulePreset: 'pro_full',
     FilterProtocols: ['http'], filter_protocols: ['http'], filterProtocols: ['http'],

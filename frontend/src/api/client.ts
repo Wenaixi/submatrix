@@ -27,14 +27,26 @@ export async function apiRequest<T = any>(endpoint: string, options: RequestInit
     throw new Error("UNAUTHORIZED");
   }
   if (!res.ok) {
+    // 必须先把响应体整体读一次再尝试按 JSON 解析。
+    //
+    // 此前是 `try { await res.json() } catch { await res.text() }`：res.json()
+    // 失败时 body stream 已经被消费掉，此后的 res.text() 通常只拿到空串，
+    // 于是用户看到的是「HTTP 502」这种无信息量的提示，反代返回的真实错误
+    // （往往是一段 HTML 或纯文本）被丢弃。极端情况下 res.text() 自身抛错
+    // 还会逃逸到调用方。
     let errText = "";
     try {
-      const errJson = await res.json();
-      errText = errJson.error || errJson.message || res.statusText;
+      const body = await res.text();
+      try {
+        const errJson = JSON.parse(body);
+        errText = errJson.error || errJson.message || "";
+      } catch {
+        errText = body;
+      }
     } catch {
-      errText = await res.text();
+      errText = "";
     }
-    throw new Error(errText || `HTTP ${res.status}`);
+    throw new Error(errText || res.statusText || `HTTP ${res.status}`);
   }
   return res.json();
 }
