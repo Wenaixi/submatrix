@@ -30,6 +30,8 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
   const [linkInfo, setLinkInfo] = useState<LinkInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  // 请求序号：切组时只接受最后一次响应，避免慢请求覆盖新组的数据。
+  const reqSeqRef = useRef(0);
   const titleId = React.useId();
 
   // 显隐一律走原生 dialog 的 showModal()/close()，组件始终挂载。
@@ -44,11 +46,29 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
 
   useEffect(() => {
     if (!open) return;
+    // 【修复 2026-11-30】先清空上一组的链接信息，再发请求。
+    //
+    // 此前这里只 setLoading(true)，不清 linkInfo。而下面的渲染分支是
+    // `{linkInfo && (...)}`，与 loading 分支互相独立，于是切组后新请求返回前，
+    // 面板标题已是新组、链接区显示的还是上一组的 base，点「复制链接」复制出去
+    // 的是**上一组**的订阅地址。buildURL 只用 linkInfo.base 拼装，不会自我纠正。
+    setLinkInfo(null);
     setLoading(true);
+    // 请求序号：只接受最后一次响应，避免慢请求覆盖新组的数据。
+    const seq = ++reqSeqRef.current;
     apiRequest<Record<string, LinkInfo>>('/api/export/links')
-      .then((data) => setLinkInfo(data[groupName] || null))
-      .catch(() => setLinkInfo(null))
-      .finally(() => setLoading(false));
+      .then((data) => {
+        if (seq !== reqSeqRef.current) return; // 已有更新的请求，丢弃本次结果
+        setLinkInfo(data[groupName] || null);
+      })
+      .catch(() => {
+        if (seq !== reqSeqRef.current) return;
+        setLinkInfo(null);
+      })
+      .finally(() => {
+        if (seq !== reqSeqRef.current) return;
+        setLoading(false);
+      });
   }, [open, groupName]);
 
   // 链接由 base + 文件名 + token + #组名 拼成。
@@ -63,9 +83,34 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
   const handleCopy = () => {
     const url = buildURL();
     if (!url) { showToast('链接尚未就绪'); return; }
-    navigator.clipboard.writeText(url)
-      .then(() => showToast('订阅链接已复制'))
-      .catch(() => showToast('复制失败，请手动选中', true));
+    // 【修复 2026-11-30】必须判空 navigator.clipboard。
+    //
+    // 非安全上下文（http 且非 localhost）下 navigator.clipboard 为 undefined，
+    // 直接访问 .writeText 是**同步 Type​Error**，不在 Promise 里，后面的 .catch 捕不到。
+    // 本仓默认 :8199 明文 HTTP 部署，这条路径是常态而非边缘。
+    // 同仓 GroupSharesPanel.copy（:145-160）已有判空 + execCommand 兜底，这里对齐。
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(url)
+        .then(() => showToast('订阅链接已复制'))
+        .catch(() => showToast('复制失败，请手动选中', true));
+      return;
+    }
+    // 明文 HTTP 兜底：用隐藏 input + execCommand 复制
+    const inp = document.createElement('input');
+    inp.value = url;
+    document.body.appendChild(inp);
+    inp.select();
+    try {
+      if (document.execCommand('copy')) {
+        showToast('订阅链接已复制');
+      } else {
+        showToast('当前环境不支持自动复制，请手动选中', true);
+      }
+    } catch {
+      showToast('当前环境不支持自动复制，请手动选中', true);
+    } finally {
+      inp.remove();
+    }
   };
 
   const handleDownload = () => {

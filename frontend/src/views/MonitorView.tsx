@@ -100,7 +100,7 @@ export const MonitorView: React.FC = () => {
         <div style={{ display: 'flex', gap: '24px', flexWrap: 'wrap' }}>
           <div>
             <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>检测状态</div>
-            <div style={{ fontSize: '15px', fontWeight: 500, color: status?.checking ? '#000000' : 'var(--text-secondary)' }}>
+            <div style={{ fontSize: '15px', fontWeight: 500, color: status?.checking ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
               {status?.checking ? `检测中: ${status.stepName || '处理中'}` : '空闲待命'}
             </div>
           </div>

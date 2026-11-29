@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/goccy/go-yaml"
@@ -38,27 +39,60 @@ func main() {
 }
 
 // loadConfig 读取并解析配置文件为 *config.Config
+//
+// 【修复 2026-11-30】必须先拷一份默认值再 Unmarshal，与 app/config.go:48 同口径。
+//
+// 此前这里直接反序列化到零值 config.Config{}，而 saveConfig 又整份 yaml.Marshal
+// 覆盖原文件。后果：用户执行一次 `subctl set listen-port :9000`，
+// 文件里**没有显式写**的字段全部变成 Go 零值 —— concurrent: 0、timeout: 0、
+// download-timeout: 0、gc-threshold: 0 等等，行为静默改变。
+// 实测把 648 行 / 304 条注释的示例配置改成 253 行 / 0 条注释、40+ 个零值键。
 func loadConfig(path string) (*config.Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("读取配置文件失败: %w", err)
 	}
-	cfg := config.Config{}
+	// 与 app 的 loadConfig 保持一致：默认值打底
+	cfg := *config.OriginDefaultConfig
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("解析配置文件失败: %w", err)
 	}
 	return &cfg, nil
 }
 
-// saveConfig 把 *config.Config 写回配置文件（保留原文件其它结构）
+// saveConfig 把 *config.Config 写回配置文件。
+//
+// 【修复 2026-11-30】写前备份 + 原子替换，与 app/atomicfile.go 同口径。
+// 此前是裸 os.WriteFile：写一半时进程被杀或磁盘满会留下半截 YAML，
+// 而这个项目的「半截配置文件」意味着下次启动解析失败、服务起不来。
+//
+// 已知限制（未根治）：goccy 的 yaml.Marshal 不保留注释与键序，
+// 所以这个命令仍会把配置文件的注释抹掉。根治需要改成行级改键
+// （参照 app/config_migrate.go 的 renameKeyLine），属独立工作量。
+// 在做到那一步之前，至少保证「不会写坏文件」。
 func saveConfig(path string, cfg *config.Config) error {
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return fmt.Errorf("序列化配置失败: %w", err)
 	}
-	// 0o644 与 save/method/local.go 的 fileMode 保持一致
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return fmt.Errorf("写入配置文件失败: %w", err)
+
+	// 1. 备份：保留一份改前的原文，便于人工恢复
+	if raw, rerr := os.ReadFile(path); rerr == nil {
+		bakPath := fmt.Sprintf("%s.bak.%s", path, time.Now().Format("20060102-150405"))
+		if werr := os.WriteFile(bakPath, raw, 0o644); werr != nil {
+			return fmt.Errorf("写入备份失败: %w", werr)
+		}
+	}
+
+	// 2. 原子替换：临时文件 + rename，绝不留下半截目标文件
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("写入临时文件失败: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("替换配置文件失败: %w", err)
 	}
 	return nil
 }

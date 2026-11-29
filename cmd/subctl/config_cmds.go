@@ -286,30 +286,64 @@ func setPath(root reflect.Value, path string, raw string) (reflect.Value, error)
 		target.Set(reflect.ValueOf(items))
 		return target, nil
 	}
+
+	// 【修复 2026-11-30】指针字段解包后再按值类型分派。
+	//
+	// config.GroupConfig 的 Enabled / CheckAlive / CheckSpeed / MinSpeed /
+	// NodePrefix / Suffix ... 全是 *bool / *int / *string（三态语义：nil=继承全局）。
+	// 原实现没有 Ptr 分支，于是这些字段全部落到 default 的 yaml.Unmarshal 分支：
+	//   *bool  → `cannot unmarshal bool into Go value of type *bool`，直接报错
+	//   *string 且字段原本为空 → 静默写入 null 并打印「已写入 … = null」，**假成功**
+	// 结果 subctl 声称的「无头精确改配置」对组级开关全部不可用，
+    // 而组配置恰恰是这台工具最主要的用途。
+	if target.Kind() == reflect.Ptr {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || trimmed == "null" || trimmed == "~" {
+			target.Set(reflect.Zero(target.Type()))
+			return target, nil
+		}
+		elem := reflect.New(target.Type().Elem()).Elem()
+		if err := setScalar(elem, raw); err != nil {
+			return reflect.Value{}, err
+		}
+		target.Set(elem.Addr())
+		return target, nil
+	}
+
+	if err := setScalar(target, raw); err != nil {
+		return reflect.Value{}, err
+	}
+	return target, nil
+}
+
+// setScalar 按 target 的 Kind 把字符串 raw 解析并写入 target。
+// 从 setPath 抽出，供指针字段解包后复用同一套类型分派。
+func setScalar(target reflect.Value, raw string) error {
 	var v any
 	switch target.Kind() {
 	case reflect.Bool:
 		b, err := strconv.ParseBool(raw)
 		if err != nil {
-			return reflect.Value{}, fmt.Errorf("值 %q 不是 bool", raw)
+			return fmt.Errorf("值 %q 不是 bool", raw)
 		}
 		v = b
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		n, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
-			return reflect.Value{}, fmt.Errorf("值 %q 不是整数", raw)
+			return fmt.Errorf("值 %q 不是整数", raw)
 		}
 		v = n
 	case reflect.String:
 		v = raw
 	default:
+		// 复杂类型（结构体 / map / 切片等）交给 yaml 解析
 		if err := yaml.Unmarshal([]byte(raw), target.Addr().Interface()); err != nil {
-			return reflect.Value{}, fmt.Errorf("值 %q 无法解析为 %s: %w", raw, target.Kind(), err)
+			return fmt.Errorf("值 %q 无法解析为 %s: %w", raw, target.Kind(), err)
 		}
-		return target, nil
+		return nil
 	}
 	target.Set(reflect.ValueOf(v).Convert(target.Type()))
-	return target, nil
+	return nil
 }
 
 // maskKeyForCLI 把凭据打码后再输出。

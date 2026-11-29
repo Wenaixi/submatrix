@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
 import { Check, AlertCircle } from 'lucide-react';
 
 interface ToastContextType {
@@ -15,6 +15,12 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // 但 live region 需要把文本留在 DOM 里才能被读屏软件可靠播报。
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  // 【修复 2026-11-30】保存定时器 id，连发时清掉上一个。
+  //
+  // 原先每次 showToast 都新建 setTimeout 却不清旧值：连发两条提示时，
+  // 第一条的 2.2 秒定时器会到点把**第二条**提前清掉（实测第二条只显示约 0.2 秒）。
+  // 典型场景：拖拽重排的「顺序已调整」紧跟「配置已保存」，后者几乎看不见。
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((msg: string, isError = false) => {
     setToast({ msg, isError });
@@ -26,8 +32,12 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setStatusMsg('');
       requestAnimationFrame(() => setStatusMsg(msg));
     }
-    setTimeout(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+    }
+    timerRef.current = setTimeout(() => {
       setToast(null);
+      timerRef.current = null;
     }, 2200);
   }, []);
 

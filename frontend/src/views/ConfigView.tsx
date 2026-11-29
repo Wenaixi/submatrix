@@ -254,6 +254,18 @@ export const ConfigView: React.FC = () => {
     loadConfig();
   }, []);
 
+  // 【修复 2026-11-30】重载前先确认，避免误点静默丢掉未保存的输入。
+  //
+  // 原按钮直接绑 loadConfig：它无条件 setYamlContent(res.content) 并 setDirty(false)，
+  // 于是用户改了配置没保存、点一下「重载」想刷新看看 —— 所有改动无声消失、
+  // 「有未保存的改动」标记也归零，用户会以为已经保存成功。
+  const handleReload = () => {
+    if (dirty && !window.confirm('当前有未保存的改动，重载将丢弃它们。确定继续？')) {
+      return;
+    }
+    loadConfig();
+  };
+
   const handleSave = async () => {
     setSaving(true);
     try {
@@ -354,7 +366,7 @@ export const ConfigView: React.FC = () => {
 
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
           {dirty && <span style={{ fontSize: '12px', color: 'var(--warning, #d97706)' }}>有未保存的改动</span>}
-          <button onClick={loadConfig} className="btn-ghost" disabled={loading}>
+          <button onClick={handleReload} className="btn-ghost" disabled={loading}>
             <RefreshCw size={13} aria-hidden="true" className={loading ? "animate-spin" : ""} /> 重载
           </button>
           <button onClick={handleSave} className="btn-primary" disabled={saving || !dirty}>

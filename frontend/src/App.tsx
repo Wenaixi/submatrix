@@ -238,7 +238,7 @@ export const App: React.FC = () => {
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '20px', fontSize: '13px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '7px', height: '7px', background: telemetry?.checking ? '#000000' : '#10b981', display: 'inline-block' }} />
+              <span style={{ width: '7px', height: '7px', background: telemetry?.checking ? 'var(--danger)' : '#10b981', display: 'inline-block' }} />
               <span style={{ color: 'var(--text-secondary)' }}>状态:</span>
               <span style={{ fontWeight: 500 }}>{telemetry?.checking ? `检测中 (${telemetry.stepName || '处理中'})` : '空闲'}</span>
             </div>
