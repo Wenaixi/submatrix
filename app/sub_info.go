@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/goccy/go-yaml"
+	"github.com/robfig/cron/v3"
 	"github.com/Wenaixi/submatrix/check"
 	"github.com/Wenaixi/submatrix/config"
 )
@@ -171,6 +172,31 @@ func calcNextResetTime(now time.Time) time.Time {
 //
 // 搜索上限为 366 天，超限时返回 from 与 false。
 func nextCronTime(expr string, from time.Time) (time.Time, bool) {
+	// 【修复 2026-11-30】支持 robfig/cron 的描述符写法（@every / @hourly / @daily 等）。
+	//
+	// 调度器（app.go 的 setTimer）用的是带 cron.Descriptor 的解析器，
+	// 所以 `@every 2h` / `@daily` / `@hourly` 都能正常调度；
+	// 但本函数原先只按 strings.Fields 切 5/6 字段，描述符一律落到 default 返回 false。
+	// 后果：检测按时跑，但「下次检测时间」日志与 /sub-info 的 subscription-userinfo
+	// 里的 expire 都按 CheckInterval 算（默认 2880 分钟=两天后），客户端显示的
+	// 到期与重置时间全是错的。
+	//
+	// 直接复用同一个库求下一次触发时刻，避免手写匹配器与调度器口径漂移。
+	if strings.HasPrefix(strings.TrimSpace(expr), "@") {
+		parser := cron.NewParser(
+			cron.SecondOptional | cron.Minute | cron.Hour |
+				cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+		sched, err := parser.Parse(expr)
+		if err != nil {
+			return from, false
+		}
+		next := sched.Next(from)
+		if next.IsZero() {
+			return from, false
+		}
+		return next, true
+	}
+
 	parts := strings.Fields(expr)
 
 	var secF, minF, hourF, domF, monthF, dowF string

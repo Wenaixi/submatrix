@@ -1005,13 +1005,21 @@ func (app *App) handleAnalysis(c *gin.Context) {
 	c.HTML(http.StatusOK, "analysis.html", gin.H{})
 }
 
+// latestVersionString 原子读取 latestVersion，未设置时返回空串。
+func (app *App) latestVersionString() string {
+	if v, ok := app.latestVersion.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
 // getVersion 获取版本
 func (app *App) getVersion(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"version": app.version, "latest_version": app.latestVersion})
+	c.JSON(http.StatusOK, gin.H{"version": app.version, "latest_version": app.latestVersionString()})
 }
 
 func (app *App) getOriginVersion(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"version": app.originVersion, "latest_version": app.latestVersion})
+	c.JSON(http.StatusOK, gin.H{"version": app.originVersion, "latest_version": app.latestVersionString()})
 }
 
 func (app *App) getSingboxVersions(c *gin.Context) {

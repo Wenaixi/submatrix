@@ -14,9 +14,18 @@ COPY go.mod go.sum ./
 RUN go mod download -x 2>&1 | tail -20; GOTOOLCHAIN=auto go mod download
 COPY . .
 
+# 【修复 2026-11-30】CI 传了 GITHUB_SHA / VERSION 两个 build-arg，
+# 但这里原先**没有任何 ARG 声明**，build-arg 被静默丢弃；
+# ldflags 也只有 -s -w，没有注入 init.go 的 Version / CurrentCommit。
+# 后果：docker pull 下来的镜像永远报 `当前版本 dev-unknown`，
+# /api/version 的版本号恒为空，用户无法判断是否需要更新。
+# 默认值保持 dev/unknown，本地 docker build 不传参时行为不变。
+ARG VERSION=dev
+ARG GITHUB_SHA=unknown
+
 RUN CGO_CFLAGS="-Os -g0" CGO_ENABLED=1 \
     go build -trimpath \
-    -ldflags="-s -w" \
+    -ldflags="-s -w -X main.Version=${VERSION} -X main.CurrentCommit=${GITHUB_SHA}" \
     -o /app/submatrix .
 
 # 基础镜像使用带有 glibc 的 busybox

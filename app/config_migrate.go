@@ -254,8 +254,21 @@ func (app *App) migrateConfig() error {
 	}
 
 	// 写回文件
+	//
+	// 【修复 2026-11-30】写前做两层保护：
+	//  1. YAML 合法性校验 —— 迁移是纯文本行操作，很容易写出重复键
+	//     （rewriteRenameNode 曾经在 enhanced-tag 已存在时再写一条，
+	//     goccy 报 `mapping key already defined`，服务再也起不来）。
+	//     校验不通过就不写盘，宁可迁移不生效也不能把配置毁掉。
+	//  2. 原子写 —— 这是启动链路必经的一步，裸 os.WriteFile 在断电/磁盘满/
+	//     OOM kill 时会留下半截 config.yaml，同样导致服务起不来。
 	if needWrite {
-		if err := os.WriteFile(app.configPath, []byte(content), 0o644); err != nil {
+		var probe map[string]any
+		if perr := yaml.Unmarshal([]byte(content), &probe); perr != nil {
+			slog.Error("迁移后的配置无法解析，已放弃写回（原文件保持不变）", "error", perr)
+			return perr
+		}
+		if err := writeFileAtomic(app.configPath, []byte(content), 0o644); err != nil {
 			slog.Error("配置文件迁移失败", "error", err)
 			return err
 		}

@@ -417,7 +417,10 @@ func (app *App) reloadConfigAfterSave() error {
 // onConfigChange 是配置变更的统一出口：重载配置并重配受影响的定时任务。
 func (app *App) onConfigChange() {
 	oldCronExpr := config.GlobalConfig.CronExpression
+	// 【修复 2026-11-30】interval 有并发读写，读取也要在锁内。
+	app.timerMu.Lock()
 	oldInterval := app.interval
+	app.timerMu.Unlock()
 
 	oldUpdateSwitcher := config.GlobalConfig.EnableSelfUpdate
 	oldCronCheckUpdateExpr := config.GlobalConfig.CronCheckUpdate
@@ -448,7 +451,7 @@ func (app *App) onConfigChange() {
 
 	// 检查测活/测速调度（主测速流程调度）是否发生变化
 	if oldCronExpr != config.GlobalConfig.CronExpression || oldInterval != config.GlobalConfig.CheckInterval {
-		app.interval = func() int {
+		nextInterval := func() int {
 			if config.GlobalConfig.CheckInterval <= 0 {
 				return 2880
 			}
@@ -457,6 +460,9 @@ func (app *App) onConfigChange() {
 			}
 			return config.GlobalConfig.CheckInterval
 		}()
+		app.timerMu.Lock()
+		app.interval = nextInterval
+		app.timerMu.Unlock()
 		slog.Warn("检测任务调度设置发生变化，正在重新配置定时器")
 		app.setTimer()
 	}

@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,10 +38,17 @@ var (
 	originExePath string                                                    // exe路径,避免linux syscall路径错误
 	repo          = selfupdate.NewRepositorySlug(releaseRepoOwner, releaseRepoName) // 更新仓库
 	arch          = getArch()                                               // 架构映射
-	isSysProxy    bool                                                      // 系统代理是否可用
+	isSysProxy    atomic.Bool                                                // 系统代理是否可用
 )
 
+// lastNotify 记录「上次提示过哪个版本、什么时候」。
+//
+// 【修复 2026-11-30】加锁。启动期探测 goroutine（runStartupUpdateCheck）与
+// 定时任务 goroutine（SetupUpdateTasks 的 cron 回调）会并发读写它，
+// 两个字段可能撕裂（去重判断用到半新半旧的值）—— race detector 实锤。
+// isSysProxy 与 app.latestVersion 同理（后者在 /api/version handler 里无锁读）。
 var lastNotify struct {
+	mu      sync.Mutex
 	version string
 	time    time.Time
 }
@@ -96,8 +105,11 @@ func (app *App) InitUpdateInfo() {
 // detectSuccessNotify 发送新版本通知
 func detectSuccessNotify(currentVersion string, latest *selfupdate.Release) {
 	// 检查是否一周内已提醒过同版本
-	if lastNotify.version == latest.Version() &&
-		time.Since(lastNotify.time) < 7*24*time.Hour {
+	lastNotify.mu.Lock()
+	prevVersion, prevTime := lastNotify.version, lastNotify.time
+	lastNotify.mu.Unlock()
+	if prevVersion == latest.Version() &&
+		time.Since(prevTime) < 7*24*time.Hour {
 		return
 	}
 
@@ -145,8 +157,10 @@ func detectSuccessNotify(currentVersion string, latest *selfupdate.Release) {
 	}
 
 	// 更新提醒状态
+	lastNotify.mu.Lock()
 	lastNotify.version = latest.Version()
 	lastNotify.time = time.Now()
+	lastNotify.mu.Unlock()
 }
 
 // updateSuccess 更新成功处理
@@ -280,7 +294,7 @@ func (app *App) detectLatestRelease() (*selfupdate.Release, bool, error) {
 
 	// 清除系统代理
 	if hasValidToken {
-		isSysProxy = utils.GetSysProxy()
+		isSysProxy.Store(utils.GetSysProxy())
 	} else {
 		utils.UnsetAllProxyEnvVars()
 	}
@@ -335,7 +349,7 @@ func (app *App) detectLatestRelease() (*selfupdate.Release, bool, error) {
 		return nil, false, nil
 	}
 
-	app.latestVersion = latest.Version()
+	app.latestVersion.Store(latest.Version())
 	// 发送新版本通知
 	detectSuccessNotify(currentVersion, latest)
 
@@ -356,7 +370,7 @@ func (app *App) CheckUpdateAndRestart(silentUpdate bool) {
 	}
 
 	// 更新前检测系统代理环境
-	isSysProxy = utils.GetSysProxy()
+	isSysProxy.Store(utils.GetSysProxy())
 
 	// 开发版逻辑：不更新，只提示
 	if strings.HasPrefix(app.version, "dev") {
@@ -400,7 +414,7 @@ func (app *App) CheckUpdateAndRestart(silentUpdate bool) {
 		return ghProxy + valURL
 	}
 
-	if isSysProxy {
+	if isSysProxy.Load() {
 		// 策略 1：系统代理 - 直连官方地址 -> 安全，允许带 Token (useToken: true)
 		if err := tryUpdateOnce(ctx, latest, exe, latest.AssetURL, latest.ValidationAssetURL, false, "使用系统代理", true); err == nil {
 			app.updateSuccess(currentVersion, latest.Version(), silentUpdate)

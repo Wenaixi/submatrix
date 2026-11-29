@@ -69,3 +69,25 @@ speed_*.csv
 *.md
 
 !Subs-Check-PRO_OG.png
+
+# 【修复 2026-11-30】排除本地运行时凭据与日志，避免它们进入构建上下文。
+# 原规则里的 `config.yaml` 只匹配仓库根的同名文件，**不排除 config/config.yaml**
+# （.dockerignore 按上下文相对路径匹配，递归要写 `**/`）。
+# 构建上下文里实际存在：config/auth.json（含 password_hash + session_secret）、
+# config/config.yaml（含 api-key）、4 个 config.yaml.bak.*、9.4 MB 的 log。
+# 虽然最终镜像只 COPY 二进制，但 builder 层会留存这些文件，
+# 任何 --target builder / buildx 缓存导出 / 缓存共享都会泄漏凭据；
+# 而且日志每分钟增长，会让 `COPY . .` 这一层的缓存反复失效、构建时间被拖长。
+# 注意不能写 `config/` —— 那个目录里有 config.go / group.go 等**源代码**，
+# 整体排除会直接让 go build 失败。这里只排除运行期产物。
+config/auth.json
+config/config.yaml
+config/config.yaml.bak.*
+config/auth-initial-password.txt
+config/cache/
+**/*.log
+.claude/
+.omo/
+.omc/
+blackbox/
+screenshots/

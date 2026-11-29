@@ -58,6 +58,15 @@ type App struct {
 	checking        atomic.Bool   // 检测状态标志
 	ticker          *time.Ticker
 	done            chan struct{} // 用于结束ticker goroutine的信号
+	// 【修复 2026-11-30】保护 ticker / done / interval 三个字段。
+	//
+	// 这三个字段此前都是裸访问：setTimer 在配置热重载的 goroutine 里把
+	// app.ticker 置 nil，而 triggerCheck 在检测收尾时先 `if app.ticker != nil`
+	// 判空、随后第二次读同一字段调 .Reset() —— 两次读之间无同步，
+	// race detector 实测报 WARNING: DATA RACE，强制交错下还会有
+	// nil 指针 panic（Ticker.Reset 对未初始化接收者会 panic）。
+	// app.interval 同理（onConfigChange 写、triggerCheck 读）。
+	timerMu sync.Mutex
 	cron            *cron.Cron    // crontab调度器（代理检测定时任务）
 	// updateCron 版本更新定时任务调度器，独立存储以便 SetupUpdateTasks 重调时先停止旧实例，
 	// 避免每次配置变更触发重建时 goroutine 持续累积。
@@ -70,7 +79,11 @@ type App struct {
 
 	version       string
 	originVersion string
-	latestVersion string
+	// 【修复 2026-11-30】latestVersion 由更新探测 goroutine 写、
+	// /api/version 与 /admin/version handler 读，原先是无锁 string ——
+	// race detector 实锤，且 string 两字长、并发读写可能读到半新半旧的值
+	// （对外表现为版本号乱码）。改用 atomic.Value 存 string。
+	latestVersion atomic.Value
 	httpServer    *http.Server
 	stopCh        <-chan struct{}
 
@@ -303,14 +316,21 @@ func (app *App) nextRunTime(from time.Time) time.Time {
 		}
 		// 表达式无法解析时 setTimer 已退回间隔模式，这里继续往下算间隔。
 	}
-	if app.interval <= 0 {
+	// 【修复 2026-11-30】interval 由 onConfigChange 写、这里读，必须加锁。
+	app.timerMu.Lock()
+	interval := app.interval
+	app.timerMu.Unlock()
+	if interval <= 0 {
 		return time.Time{}
 	}
-	return from.Add(time.Duration(app.interval) * time.Minute)
+	return from.Add(time.Duration(interval) * time.Minute)
 }
 
 // setTimer 根据配置设置定时器
 func (app *App) setTimer() {
+	// 【修复 2026-11-30】ticker/done 的所有权转移必须在锁内完成，
+	// 否则与 triggerCheck 的「判空 + Reset」形成 TOCTOU。
+	app.timerMu.Lock()
 	// 停止现有定时器
 	if app.ticker != nil {
 		// 应该先发送停止信号，防止被=nil后panic
@@ -319,6 +339,7 @@ func (app *App) setTimer() {
 		app.ticker.Stop()
 		app.ticker = nil
 	}
+	app.timerMu.Unlock()
 
 	// 停止现有cron
 	if app.cron != nil {
@@ -355,11 +376,16 @@ func (app *App) setTimer() {
 // useIntervalTimer 使用间隔时间模式运行
 func (app *App) useIntervalTimer() {
 	// 初始化定时器
+	//
+	// 【修复 2026-11-30】赋值必须在锁内，与 setTimer 的清理段、
+	// triggerCheck 的 Reset 段互斥。
+	app.timerMu.Lock()
 	app.ticker = time.NewTicker(time.Duration(app.interval) * time.Minute)
 	// 捕获局部变量：setTimer 会在另一 goroutine 把 app.ticker 置 nil，
 	// 循环里直接读字段会撞上 nil 解引用 panic。
 	ticker := app.ticker
 	done := app.done
+	app.timerMu.Unlock()
 	// 启动一个goroutine监听定时器事件
 	go func() {
 		for {
@@ -398,10 +424,17 @@ func (app *App) triggerCheck() {
 	}
 
 	// 检测完成后显示下次检测时间
+	//
+	// 【修复 2026-11-30】ticker 与 interval 必须在同一把锁内取用。
+	// 原写法 `if app.ticker != nil { app.ticker.Reset(...) }` 是两次独立读字段，
+	// 中间 setTimer 可能（在其他 goroutine）把 ticker 置 nil 并停掉旧实例，
+	// 于是 Reset 作用在一个已停的 ticker 或 nil 上 —— race detector 实锤 + nil panic。
+	app.timerMu.Lock()
 	if app.ticker != nil {
 		// 使用间隔时间模式
 		app.ticker.Reset(time.Duration(app.interval) * time.Minute)
 	}
+	app.timerMu.Unlock()
 	if next := app.nextRunTime(time.Now()); !next.IsZero() {
 		slog.Info("下次检测时间", "time", app.formatNextRunTime(next, time.Local))
 	}
