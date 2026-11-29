@@ -220,16 +220,46 @@ func (app *App) ensureAPIKey() {
 	}
 }
 
-// silentLoggerMiddleware 通过软件自身发出的部分请求，不显示日志
+// silentLoggerMiddleware 让程序自身发出的内部请求不写访问日志。
+//
+// 【安全约束】静默标记必须同时满足「来源可信」才生效：
+// 此前只要请求带 ?from_subs_check_pro=true 或同名请求头，任何匿名请求者
+// 都能让自己的流量完全不进访问日志，审计与取证链被切断——
+// 攻击者可以借此隐藏扫描、爆破、配置写入等行为。
+// 现在要求来源必须是本机/可信代理（与 getClientIP 同一套判据），
+// 外部来源即使伪造标记也会正常记日志。
 func (app *App) silentLoggerMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if c.Request.URL.Query().Get(QueryFromCheck) == "true" ||
-			strings.EqualFold(c.GetHeader(HeaderFromCheck), "true") {
+		marked := c.Request.URL.Query().Get(QueryFromCheck) == "true" ||
+			strings.EqualFold(c.GetHeader(HeaderFromCheck), "true")
+		if marked && isInternalSource(c.Request.RemoteAddr) {
 			c.Next()
 		} else {
 			gin.Logger()(c)
 		}
 	}
+}
+
+// isInternalSource 判断连接的直接来源是否为本机/可信代理。
+//
+// 用 RemoteAddr 而不是 XFF：静默日志的判定不该依赖可被伪造的头，
+// 只看 TCP 真实来源即可——内部自拉一定是本机发起。
+func isInternalSource(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	if trustedProxiesEnabled && trustedProxies[host] {
+		return true
+	}
+	return false
 }
 
 // registerStaticRoutes 注册静态路由
@@ -1169,14 +1199,31 @@ func (app *App) clearLogsHandler(c *gin.Context) {
 
 // checkGhProxyHandler 检测 GitHub 代理是否可用，并返回最佳代理
 // POST /api/proxy/check-github
+//
+// 安全约束与 proxyCheckHandler 一致：不接受指向内网/回环的地址。
+// 该端点只凭 api-key 即可调用，而 api-key 明文写在订阅产物里，
+// 任何订阅使用者都持有它。此前这个端点没有做本地目标校验，
+// 于是它成了与 proxyCheckHandler 平行的一条内网探测原语——
+// 同一份文件里一处防了、一处漏了，等于防护形同虚设。
 func (app *App) checkGhProxyHandler(c *gin.Context) {
 	var req struct {
 		Proxy string `json:"proxy"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		// 不能吞掉解析错误：否则非法请求会带着空 Proxy 走到探测逻辑，
+		// 表现为「探测失败」而不是「请求体不合法」，排查时误导方向。
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体解析失败: " + err.Error()})
+		return
+	}
+
+	proxyAddr := strings.TrimSpace(req.Proxy)
+	if msg := rejectLocalTarget(proxyAddr); msg != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+		return
+	}
 
 	// 第二个参数传 true，代表这是来自前端 WebUI 的手动触发检测
-	result := utils.FindBestGhProxy(strings.TrimSpace(req.Proxy), true)
+	result := utils.FindBestGhProxy(proxyAddr, true)
 	c.JSON(http.StatusOK, result)
 }
 
