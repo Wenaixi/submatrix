@@ -183,6 +183,14 @@ func calcSpeedConcurrency(proxyCount, minSpeed int) int {
 	}
 	L := float64(config.GlobalConfig.TotalSpeedLimit) // 单位: MB/s
 	r := float64(minSpeed) / 1024                     // 目标每线程吞吐: MB/s
+	// 【修复 2026-11-30】minSpeed <= 0 时 r 为 0，L/r 得 +Inf，
+	// int(+Inf) 在 Go 里是 MinInt（-9223372036854775808），经 max(...,1) 得到 1。
+	// 于是「组级 min-speed: 0（不限制）+ 全局 total-speed-limit > 0」这个组合
+	// 会把测速并发压到 1 —— 全部节点串行测速，耗时线性放大十几倍。
+	// 而 min-speed: 0 本来含义是「不限制单节点速度」，应使用满可用并发而非退化成串行。
+	if r <= 0 {
+		return min(proxyCount, config.GlobalConfig.Concurrent)
+	}
 	c := max(int(L/r), 1)
 	c = min(c, config.GlobalConfig.Concurrent)
 	return c
@@ -820,6 +828,19 @@ func (pc *ProxyChecker) runAliveStage(ctx context.Context, db *maxminddb.Reader)
 
 	for range concurrency {
 		wg.Go(func() {
+			// 【修复 2026-11-30】worker 级 panic 恢复。
+			//
+			// 缺了这层 recover，单个节点的平台解析一旦 panic（第三方包里
+			// strings.Split 越界之类），这个 worker 直接崩溃退出、wg 计数不归零，
+			// 下面 wg.Wait() 永不返回，整轮检测（以及后续各组串行检测）永久挂死，
+			// 只能重启进程。distributeJobs 早就做了同样的恢复并写了大段注释说明必要性，
+			// 但真正跑外部解析的 alive/speed/media/platform 四个池反而都没有。
+			// 附带：panic 退出还会跳过闸门 Release，让 inflight 泄漏、永久收紧并发。
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("alive worker panic，已恢复", "panic", fmt.Sprint(r))
+				}
+			}()
 			for job := range pc.aliveChan {
 				if checkCtxDone(ctx) {
 					if job.aliveMarked.CompareAndSwap(false, true) {
@@ -936,6 +957,12 @@ func (pc *ProxyChecker) runSpeedStage(ctx context.Context, cancel context.Cancel
 
 	for range concurrency {
 		wg.Go(func() {
+			// 【修复 2026-11-30】同 alive 池：worker 级 panic 恢复，防止整轮检测挂死。
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("speed worker panic，已恢复", "panic", fmt.Sprint(r))
+				}
+			}()
 			for job := range pc.speedChan {
 				if checkCtxDone(ctx) {
 					if job.speedMarked.CompareAndSwap(false, true) {
@@ -1047,6 +1074,14 @@ func (pc *ProxyChecker) runMediaStageAndCollect(db *maxminddb.Reader, ctx contex
 	concurrency := pc.mediaConcurrent
 	for range concurrency {
 		wg.Go(func() {
+			// 【修复 2026-11-30】同 alive 池：worker 级 panic 恢复。
+			// 媒体阶段调用 platform.CheckIPRisk / proxyutils.GetProxyCountry 等
+			// 解析外部 HTTP 响应的代码，是 panic 风险最高的一层。
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("media worker panic，已恢复", "panic", fmt.Sprint(r))
+				}
+			}()
 			for job := range pc.mediaChan {
 				if !speedON {
 					// 只在没开启测速时接受媒体检测停止信号
@@ -1174,6 +1209,13 @@ func (pc *ProxyChecker) mediaCheck(job *ProxyJob, db *maxminddb.Reader, ctx cont
 	var wg sync.WaitGroup
 	for _, plat := range plats {
 		wg.Go(func() {
+			// 【修复 2026-11-30】平台检测是最外层的外部解析入口，必须自恢复，
+			// 否则单节点 panic 会让 wg.Wait() 永不返回。
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("platform worker panic，已恢复", "platform", plat, "panic", fmt.Sprint(r))
+				}
+			}()
 			// 媒体闸门：按「单平台任务」限制全局并发。这里刻意用 Background 而不是 ctx：
 			// 达到成功数量上限后 ctx 会被取消，但已进入媒体阶段的节点仍要完整检测完，不能被闸门跳过。
 			utils.NetGuard.Acquire(context.Background(), utils.GateMedia)
@@ -1588,6 +1630,30 @@ func CreateClient(mapping map[string]any, timeoutMS int) (client *ProxyClient) {
 	}()
 
 	pc := &ProxyClient{}
+
+	// 【安全修复 2026-11-30】节点 server 的私网拦截必须在这里做，不能只靠 baseTransport 的 DialContext。
+	//
+	// 原因：baseTransport.DialContext 收到的 addr 是 **HTTP 请求目标**
+	// （gstatic.com:443 / cp.cloudflare.com:443 这类固定公网地址），
+	// 而节点自己的 server 由 mihomo 内部（vless/shadowsocks/hysteria2 等协议实现）
+	// 拨它自己的 addr，与 pc.baseTransport 无关。
+	// 因此原先只在 DialContext 里检查 isForbiddenDialTarget 的做法，
+	// 检查的是 gstatic.com —— 恒通过，allow-private-targets 开关自加入以来从未生效。
+	//
+	// 恶意订阅源返回 {server: 127.0.0.1, port: 6379} 时，mihomo 会直拨 127.0.0.1:6379，
+	// TCP 握手成功即证明端口可达，检测结果里的「存活/超时」本身就是内网扫描输出。
+	//
+	// 在 adapter.ParseProxy 之前拦截，一处覆盖全部协议与两种拨号模式（直连 / 组代理）。
+	if config.GlobalConfig == nil || !config.GlobalConfig.AllowPrivateTargets {
+		if srv, ok := mapping["server"].(string); ok && strings.TrimSpace(srv) != "" {
+			if isForbiddenDialTarget(srv) {
+				_, name := mapping["name"].(string)
+				slog.Warn("拒绝检测指向本机/内网的节点（如属自建内网节点请开启 allow-private-targets）",
+					"server", srv, "name", name)
+				return nil
+			}
+		}
+	}
 
 	var err error
 

@@ -93,6 +93,17 @@ func CollectGroupAliveNodes(results []Result, groupName string) {
 		if r.Proxy == nil {
 			continue
 		}
+		// 【修复 2026-11-30】slow 节点不算「可用」。
+		//
+		// 测速不达标的节点会被标 _state=slow 后仍然进入 pc.results，
+		// save 层已正确把它排除在 all.yaml 之外（save.go:454），
+		// 但本函数与 GenerateAnalysisReport 遍历的是同一份 pc.results，
+		// 于是报告里的 alive_count、地区分布、全局地图都多算了 slow 节点。
+		// 用户按报告对账时无法解释「报告 10 个可用、产物里只有 7 个」的差额。
+		// 判据与 save 层同口径：_state 存在且不等于 alive 就不是可用节点。
+		if st, ok := r.Proxy["_state"].(string); ok && st != "" && st != "alive" {
+			continue
+		}
 		key := utils.GenerateProxyKey(r.Proxy)
 		if key == "" {
 			continue
@@ -500,44 +511,19 @@ func WriteGlobalAnalysisReport(totalPulled int) {
 		}
 	}
 	// 不变式兜底：地区分布之和必须等于节点总数。
-	// 历史成因（复合角标 US¹-US⁰ 被多条正则重复计数）已在 classifyByTag 里修掉，
-	// 这里保留最后一道防线：万一将来出现新的漏计/重计模式，
-	// 把差额计入 Unknown 让前端「地区之和」始终对得上，同时打 Error 保留线索。
-	{
-		sum := 0
-		for _, v := range globalAnalysis.Countries {
-			sum += v
-		}
-		if diff := sum - globalAnalysis.Total; diff != 0 {
-			slog.Error("地区统计不一致，差额计入 Unknown", "total", globalAnalysis.Total, "countries_sum", sum, "diff", diff)
-			// 双向修正：多计时从 Unknown 扣（不足则从最大地区扣），少计时补进 Unknown。
-			// 只在上限方向补、超计方向删键的做法会让 sum 依然对不上，
-			// 前端看到的仍是错数字，只是把 bug 藏进了日志。
-			if diff > 0 {
-				// sum 偏大：优先从 Unknown 扣，不够再从当前最大分项扣
-				remain := diff
-				if cur := globalAnalysis.Countries["Unknown"]; cur > 0 {
-					cut := min(cur, remain)
-					globalAnalysis.Countries["Unknown"] = cur - cut
-					remain -= cut
-				}
-				if remain > 0 {
-					topKey, topVal := "", 0
-					for k, v := range globalAnalysis.Countries {
-						if k != "Unknown" && v > topVal {
-							topKey, topVal = k, v
-						}
-					}
-					if topKey != "" {
-						globalAnalysis.Countries[topKey] -= min(topVal, remain)
-					}
-				}
-			} else {
-				globalAnalysis.Countries["Unknown"] += -diff
-			}
-			if globalAnalysis.Countries["Unknown"] <= 0 {
-				delete(globalAnalysis.Countries, "Unknown")
-			}
+	// 具体修正逻辑见 reconcileCountries（全局与 per_group 共用同一口径）。
+	reconcileCountries(globalAnalysis)
+
+	// 【修复 2026-11-30】per_group 视图也要过同一套不变式兜底。
+	//
+	// 原先这套双向修正只作用于 globalAnalysis，perGroup 完全没有。
+	// 后果：节点名含两个国旗（如机场常用的 🇭🇰🇸🇬 HK-SG 中转_1）时，
+	// applyNodeToStats 会逐个累加两个地区而 Total 只加一次 →
+	// perGroup 的 sum=2 / total=1。全局视图有兜底显示正常、按组视图没有，
+	// 两个视图对同一组给出不同数字。
+	for _, st := range perGroup {
+		if st != nil {
+			reconcileCountries(st)
 		}
 	}
 
@@ -1237,5 +1223,58 @@ func (pc *ProxyChecker) CleanupMetadata() {
 			// 而 history.yaml 依然保留着最初拥有 sub_url 和 history_score 的完整 Map
 			pc.results[i].Proxy = cleanProxy
 		}
+	}
+}
+
+// reconcileCountries 把 Countries 之和双向修正到与 Total 相等。
+//
+// 不变式：sum(geography_distribution) == alive_count。
+// 历史成因（复合角标 US¹-US⁰ 被多条正则重复计数）已在 classifyByTag 里修掉，
+// 但「节点名含两个国旗」这类新形态仍会让 sum 偏大（🇭🇰🇸🇬 HK-SG 中转_1 给
+// Countries 加两次而 Total 只加一次）。本函数是最后一道防线：
+// 把差额双向修正让前端「地区之和」始终对得上，同时打 Error 保留线索。
+//
+// 为什么全局与 per_group 都要调用：全局视图早就有这段兜底，per_group 没有，
+// 于是同一组在两个视图里显示不同数字。抽成函数后两处共用同一口径，不会再分叉。
+func reconcileCountries(st *AnalysisStats) {
+	if st == nil {
+		return
+	}
+	sum := 0
+	for _, v := range st.Countries {
+		sum += v
+	}
+	diff := sum - st.Total
+	if diff == 0 {
+		return
+	}
+	slog.Error("地区统计不一致，差额计入 Unknown", "total", st.Total, "countries_sum", sum, "diff", diff)
+	// 双向修正：多计时从 Unknown 扣（不足则从最大地区扣），少计时补进 Unknown。
+	// 只在上限方向补、超计方向删键的做法会让 sum 依然对不上，
+	// 前端看到的仍是错数字，只是把 bug 藏进了日志。
+	if diff > 0 {
+		// sum 偏大：优先从 Unknown 扣，不够再从当前最大分项扣
+		remain := diff
+		if cur := st.Countries["Unknown"]; cur > 0 {
+			cut := min(cur, remain)
+			st.Countries["Unknown"] = cur - cut
+			remain -= cut
+		}
+		if remain > 0 {
+			topKey, topVal := "", 0
+			for k, v := range st.Countries {
+				if k != "Unknown" && v > topVal {
+					topKey, topVal = k, v
+				}
+			}
+			if topKey != "" {
+				st.Countries[topKey] -= min(topVal, remain)
+			}
+		}
+	} else {
+		st.Countries["Unknown"] += -diff
+	}
+	if st.Countries["Unknown"] <= 0 {
+		delete(st.Countries, "Unknown")
 	}
 }
