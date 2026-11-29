@@ -2179,3 +2179,76 @@ const sharesName = sharesIdx !== null ? getGroupName(groups[sharesIdx]) : '';
 其余 P2/P3（保存无重入保护、切换失败后 dirty 未回滚、
 ExportDialog 缺 dialog 语义、NumericSpinner 可访问名泛化、
 表格行用下标作 key）均为真实但影响面小的问题，已记录在案待后续处理。
+
+---
+
+## 36. 2026-11-30 三轮深度审查与 30 项修复
+
+> 三联验证：9 分区并行审（每区双通道）× 对抗验证（专去证伪）× 我逐条复核。
+> 完整证据链在 `.omo/review/`（`ORCHESTRATOR-FINDINGS.md` / `FIX-LEDGER.md` /
+> `round2-*.md`）。本节只记「改了什么、为什么、以后别再犯什么」。
+
+### 36.1 四个 P0（全部已修）
+
+| 编号 | 缺陷 | 根因 |
+|---|---|---|
+| **C-32** | 管理凭据明文发给任意第三方订阅源 | `isLocalRequest` 把 `u.Hostname()`（**裸主机名**）传给 `utils.IsLocalURL`。`url.Parse("evil.example.com")` 的 `Host=""`、主机名在 `Path` 里，`Hostname()` 返回**空串** → 命中 `IsLocalURL` 的 `host==""` 分支 → 恒 true |
+| **C-33** | YAML 别名绕过 → 1KB 订阅撑爆 11GB | 别名防护只覆盖整体 Unmarshal；行级解析器 `ParseYamlFlowList` / `ExtractAndParseProxies` 无检测。goccy 展开别名是**共享引用**（Unmarshal 不涨），但落盘 `yaml.Marshal` 无法共享、必须逐份写出 |
+| **C-30** | 迁移写出重复键 + 跨块误删后续组 | `rewriteRenameNode` 只向后扫、无块边界。一个函数两个 bug：前面有 `enhanced-tag` 就写重复键（服务起不来）；扫到文件末尾就删掉后续所有组的 `enhanced-tag` |
+| **C-28** | 私网拦截拦的是「请求目标」而非「节点 server」 | `DialContext` 收到的 `addr` 恒为 `gstatic.com:443`（`CheckAliveWithFallback` 的固定目标），节点 server 由 mihomo 内部拨。`allow-private-targets` 自加入以来**从未生效** |
+
+### 36.2 十条 P1 的关键认知
+
+- **C-26** `/group/:name/*filepath` **无文件白名单**，订阅 token 可拉 `history.yaml`，
+  内含上游机场的完整订阅 URL。与 `shareAllowedFiles` 同一原则必须在**每个对外出口**都守。
+- **C-27** `/api/auth/logout` 在**匿名组**且内部不校验会话就轮换 `session_secret` →
+  任何人循环调用可永久踢掉管理员。注释把 logout 和 login 归为「都需要匿名」是错的：
+  登出时浏览器手里本来就有 Cookie，校验它零成本。
+- **C-34** `system-proxy` 在按组架构下**永不生效**：唯一设置 `IsSysProxyAvailable` 的
+  `initEnvironment` 只被零调用的 `GetProxies` 调用。
+- **C-15** 行式格式（surge/loon/qx/egern）的名称含换行会**凭空注入整条伪造代理行**；
+  含 `=` 会让自家 parser 在第一个 `=` 处切断（机场真实命名 `HK05=Premium` 触发）。
+
+### 36.3 三个「我自己的修复也是错的」——必须记住
+
+1. **用 `IsLocalURL(u.String())` 修 C-32 是错的**。该函数在 DNS 解析失败时
+   **保守返回 true**（`utils/proxy.go:93`），无 DNS 环境下所有公网 URL 都被判成本机，
+   组间引用的 5 个测试子用例全部失败。正解：**纯文本**判定本机字面量
+   （`localhost`/`127.0.0.1`/`::1`/`0.0.0.0`）+ 端口必须等于监听端口。
+   → **教训：修安全缺陷时不要复用带「保守失败」语义的既有函数，它的失败方向可能正好相反。**
+
+2. **用 `curIndent <= indent` 作 YAML 块边界是错的**。同缩进的兄弟键属于**同一个块**
+   （`hasKeyAtIndent:792` 用的是 `< indent`）。用 `<=` 会让块内只剩目标键自己，
+   去重永远不命中。
+
+3. **变量名 `url` 会遮蔽 `net/url` 包名**。`url.QueryEscape` 报
+   `undefined (type string has no field or method)`。
+
+### 36.4 25% 的误报率（15/60）
+
+误报集中在四类，识别方法写在记忆库 `adversarial-review-false-positive-rate`：
+
+| 类型 | 本轮实例 |
+|---|---|
+| 设计选择当缺陷 | `enable-web-ui:false` 仍开 `/api`（文档明写「仅启动订阅服务相关接口」） |
+| 正确实现当缺陷 | `WithNewCredentials` 值拷贝 + 整体替换（§34 已记录的正确模式） |
+| 风格偏好当缺陷 | `key={idx}`（改用组名在编辑期间临时重名时反而产生重复 key） |
+| 夸大影响面 | `fetching` 泄漏但前端**全程不读**；`check_success_limit` 前端**不渲染** |
+
+**总控自己的结论同样要复核**。本轮我采信了子代理的错误前提
+（「`PathEscape` 不转义逗号」），实测 `url.PathEscape(",") == "%2C"` —— 确实转义。
+
+### 36.5 新增的回归测试（防止修复被回退）
+
+```
+app/fixes_20261130_test.go             迁移不破坏组配置（3 个场景）
+proxy/local_request_test.go            第三方域名不外发凭据 + 本机端点仍放行
+converter/producer/line_escape_test.go 行式格式注入防护 + 正常值不误伤
+```
+
+### 36.6 刻意不修（避免后人重复「发现」）
+
+`save-method` 零消费死代码（§18）、`unique_ips` 重启后退化、
+`updateConfig` 无锁读改写、`converter/parser|processor|script` 三包的潜伏缺陷
+（**零生产引用**）、sing-box 忽略 `IncludeUnsupportedProxy`。
+理由与复核证据见 `.omo/review/FIX-LEDGER.md`。
