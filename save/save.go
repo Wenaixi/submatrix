@@ -418,6 +418,14 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	// 混入未知字段会污染客户端的节点定义。落盘前统一剥离。
 	proxiesList := make([]map[string]any, 0, len(results)) // 仅 alive，供客户端直用
 	rawList := make([]map[string]any, 0, len(results))     // 全量视图（alive+skipped+slow，含内部标记）
+	// 速度与 rawList 一一对应的下标表。
+	//
+	// 为什么不直接写进节点 map：stripInternalState 只剥 _state/_state_reason，
+	// 塞进去的 speed 会跟着进 all-raw.yaml，污染客户端看到的节点定义。
+	// 而 buildNodeViewPayload 的输入正是 rawList，它此前读 n["speed"]——
+	// 但全仓从来没有任何地方写过这个键，所以节点明细页的速度列恒显示「—」。
+	// 这里用独立切片把 Result.Speed 带过去，产物与视图各取所需。
+	rawSpeeds := make([]int, 0, len(results))
 	for _, r := range results {
 		if r.Proxy == nil {
 			continue
@@ -441,6 +449,7 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 			}
 		}
 		rawList = append(rawList, clean)
+		rawSpeeds = append(rawSpeeds, r.Speed)
 		// 只有 alive 进 all.yaml；skipped/slow 是软禁用，只出现在视图里
 		if state == "alive" {
 			proxiesList = append(proxiesList, stripInternalState(clean))
@@ -482,7 +491,7 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 
 		// 4b. 同时落一份 JSON 给前端「节点明细」页：浏览器侧解析 YAML 不便，
 		// JSON 直接 JSON.parse 即可。只保留展示需要的字段，减小体积。
-		if data, err := json.Marshal(buildNodeViewPayload(grp.Name, rawList)); err != nil {
+		if data, err := json.Marshal(buildNodeViewPayload(grp.Name, rawList, rawSpeeds)); err != nil {
 			slog.Error("序列化节点视图失败", "组", grp.Name, "err", err)
 		} else {
 			writeGroupFile(filepath.Join(groupDir, "nodes-view.json"), data)
@@ -562,13 +571,17 @@ type nodeViewPayload struct {
 
 // buildNodeViewPayload 从全量节点 map 提炼出前端展示用的小结构。
 // 绝不含 password/uuid/private-key 等凭据字段。
-func buildNodeViewPayload(groupName string, nodes []map[string]any) nodeViewPayload {
+//
+// speeds 与 nodes 按下标一一对应，承载 check 层测出的速度（KB/s）。
+// 速度不能写进节点 map：stripInternalState 只剥 _state，写进 map 的 speed
+// 会跟着进 all-raw.yaml，污染客户端看到的节点定义。
+func buildNodeViewPayload(groupName string, nodes []map[string]any, speeds []int) nodeViewPayload {
 	payload := nodeViewPayload{
 		Group: groupName,
 		Total: len(nodes),
 		Nodes: make([]nodeViewItem, 0, len(nodes)),
 	}
-	for _, n := range nodes {
+	for i, n := range nodes {
 		state, _ := n["_state"].(string)
 		if state == "" {
 			state = "alive"
@@ -591,11 +604,11 @@ func buildNodeViewPayload(groupName string, nodes []map[string]any) nodeViewPayl
 			Network:  toStringField(n["network"]),
 		}
 		item.Port = n["port"]
-		// 速度：优先 _speed（若 check 层写过），否则从 speed 字段读
-		if v, ok := n["speed"].(int); ok {
-			item.Speed = v
-		} else if v, ok := n["speed"].(float64); ok {
-			item.Speed = int(v)
+		// 速度来自 check 层的 Result.Speed，经独立切片传入。
+		// 此前这里读 n["speed"]，但全仓从未有代码写过该键，
+		// 于是节点明细页的速度列恒显示「—」。
+		if i < len(speeds) {
+			item.Speed = speeds[i]
 		}
 		payload.Nodes = append(payload.Nodes, item)
 	}

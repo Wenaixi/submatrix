@@ -174,7 +174,7 @@ func TestNodesViewNeverLeaksCredentials(t *testing.T) {
 		},
 	}
 
-	payload := buildNodeViewPayload("test-group", nodes)
+	payload := buildNodeViewPayload("test-group", nodes, []int{1234, 0})
 
 	// 序列化成 JSON 后逐项检查——结构体字段白名单若有遗漏，
 	// 这里会立刻暴露（而不是等到线上接口返回了才被发现）。
