@@ -1965,3 +1965,67 @@ CGO_ENABLED=1 CC=C:/msys64/ucrt64/bin/gcc.exe go test ./app/ -run 'TestEnsureDef
 | 幂等 | 连跑 3 次 Ensure 码不变 | 通过 |
 | UI | 预览卡片渲染 / 开关即时联动 | 浏览器实测通过 |
 | UI | 默认分享徽章 / 删除按钮禁用 | 浏览器实测通过 |
+
+---
+
+## 35. 全仓深度审查（2026-11-29，三轮委派协议）
+
+### 35.1 环境限制：只能走 antigravity 通道
+
+本次审查在 T3 Code 环境下派子代理，**`claudeAgent` 的三个高端模型全部不可用**：
+
+| provider | 模型 | 结果 |
+|:---|:---|:---|
+| `claudeAgent` | `claude-opus-5-5` | 400「requires adaptive thinking」，传不传 `effort` 都一样 |
+| `claudeAgent` | `claude-sonnet-5-5` | 503「No available channel」 |
+| `claudeAgent` | `claude-fable-5-2` | 503「No available channel」 |
+| **`antigravity`** | **`claude-sonnet-4-6`** | **可用，支持多路并行** |
+
+派工必须用 `providerInstanceId: "antigravity"`、`model: "claude-sonnet-4-6"`、
+`options: {"thought_level": "high"}`。**不要一次派超过 6 路**，打空网关配额会变 503。
+
+**识别特征**：整批代理几乎同时 `failed`，且每条末句完全相同 ——
+这是通道问题，不是任务书写错，**不要为此改写任务内容重试**。
+
+### 35.2 基线（先跑，用于归因）
+
+```
+CGO_ENABLED=1 CC=C:/msys64/ucrt64/bin/gcc.exe go build ./...   → 退出码 0
+go vet ./app ./check ./proxy ./save ./utils ./config ./converter/... → 退出码 0
+```
+
+编译与静态检查全绿，因此本轮所有发现都不是「本来就编译不过」的噪音。
+
+### 35.3 第一轮已核实的三条结论
+
+**A. [P2] 改密日志用了 `c.ClientIP()` 而非 `getClientIP()`**
+`app/auth_api.go:283` 与 `:302`。同文件 L45-50 的注释白纸黑字写着
+「来源必须用 `getClientIP()` 而不是 gin 的 `c.ClientIP()`」——限流认一个 IP、
+日志记另一个，事后取证对不上。后果是日志污染，**不是鉴权绕过**，故降为 P2。
+
+**B. [P2] `updateConfig` 是无锁的读-改-写，叠加 `writeFileAtomic` 固定 `.tmp` 名**
+`app/server.go:636-695` 从读盘(L667)到原子写(L691)全程无任何 mutex
+（`app/server.go` 内 `sync.Mutex` / `.Lock()` 零命中），
+`app/atomicfile.go:24` 的临时文件名固定为 `base+".tmp"`。
+两条并发 `POST /api/config` 会在同一临时文件上互覆。
+**根因不是 `.tmp`，而是缺 CAS**：即便文件名唯一，后写者仍会静默覆盖先写者。
+实际触发需要两个管理员同时保存，单管理员模型下概率低，故 P2 而非 P1。
+修法优先级：先加写配置的互斥锁（覆盖面最大），再谈唯一临时名。
+
+**C. [误报] `loginThrottle.allow()` 窗口到期清零计数导致限流失效**
+`app/login_throttle.go:74-78`。报告称「每 10 分钟可重置计数无限续杯」。
+**实测读代码：不成立。** `allow()` L66 先判 `now.Before(st.blockedUntil)` 直接拒，
+封禁是独立于计数的第二道闸，不随 `firstFailure` 过期而解除。
+`fail()` L100-107 在 `failures >= 5` 时设 `blockedUntil = now+5min`，
+攻击者按「每次送 4 次、等 10 分钟」的节奏永远触发不了封禁。
+把「窗口滑动」误读成「封禁被清除」是这类误报的典型形态。
+
+### 35.4 一条我自己的误读（记下来防再犯）
+
+我曾怀疑 `config.go:56` 的 `return app.loadConfig()` 会无限递归到栈溢出。
+**读 `tryRecoverFromBackup` 后证伪**：L92-97 会先验证备份自身能否解析，
+不能解析就 `return false, ""`，坏备份不会触发恢复，递归最多 2 层。
+
+教训：**递归怀疑必须先看终止条件的实现，不能只看调用点**。
+这也说明第三轮独立复核判断本身是必要的——不只是复核代理的结论，
+也要复核总控自己的结论。
