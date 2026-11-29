@@ -5,6 +5,8 @@ import (
 	"net"
 	"strings"
 	"time"
+
+	"github.com/Wenaixi/submatrix/utils"
 )
 
 // isForbiddenDialTarget 判断测活拨号目标是否属于「本机/内网/链路本地」。
@@ -55,12 +57,9 @@ func isForbiddenDialTarget(host string) bool {
 }
 
 // isDangerousIP 判断单个 IP 是否属于不应被拨号的目标范围。
+//
+// 用 utils.IsInternalIP 作为唯一口径：此前这里各自写了一遍 IsPrivate 判断，
+// 而 Go 的 IsPrivate 不含 100.64.0.0/10（CGNAT），导致该段可被拨号。
 func isDangerousIP(ip net.IP) bool {
-	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
-		return true
-	}
-	// 云元数据地址 169.254.169.254 已落在 LinkLocal 段内，上面的判断覆盖到了。
-	return false
+	return utils.IsInternalIP(ip)
 }

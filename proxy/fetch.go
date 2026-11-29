@@ -604,8 +604,10 @@ func guardDialer(d *net.Dialer, allowed map[string]bool) *net.Dialer {
 		if ip == nil {
 			return fmt.Errorf("无法解析目标地址: %s", address)
 		}
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
-			ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		// 用 utils.IsInternalIP 作为唯一口径：它显式包含 100.64.0.0/10（CGNAT），
+		// 而 Go 的 IsPrivate() 不含该段——此前这里只调 IsPrivate，
+		// 于是恶意订阅源的节点 server 写成 100.64.x.x 就能真正拨号成功。
+		if utils.IsInternalIP(ip) {
 			return fmt.Errorf("拒绝连接到本地/内网地址: %s（端口 %s）", host, port)
 		}
 		return nil

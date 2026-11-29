@@ -90,21 +90,39 @@ func IsLocalURL(urlStr string) bool {
 			return true
 		}
 		for _, a := range addrs {
-			if a.IP.IsLoopback() || a.IP.IsPrivate() || a.IP.IsLinkLocalUnicast() || a.IP.IsLinkLocalMulticast() {
+			if IsInternalIP(a.IP) {
 				return true
 			}
 		}
 		return false
 	}
 
-	return ip.IsLoopback() ||
-		ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast()
+	return IsInternalIP(ip)
 }
 
-// IsValidGitHubToken 校验 GitHub Token 格式是否合法
-// 覆盖 Classic Token (ghp_) 和 Fine-grained Token (github_pat_) 等
+// IsInternalIP 判断 IP 是否属于「不应对其发起出站请求」的内网/特殊段。
+//
+// 这是全仓唯一的判定入口。此前 utils.IsLocalURL、check/dialguard.go 的
+// isDangerousIP、proxy/fetch.go 的 guardDialer 三处各自调用 ip.IsPrivate()，
+// 而 Go 的 IsPrivate() 只覆盖 RFC1918 三段（10/8、172.16/12、192.168/16）
+// 与 RFC4193 的 fc00::/7，**不含 100.64.0.0/10（运营商级 NAT，CGNAT）**。
+// 部分云内网与 Docker 自定义网段也用该段，于是「内网端口扫描」的防线在那里是缺口。
+// 统一到这里后，任何调整只需改一处，不会再制造口径分叉。
+func IsInternalIP(ip net.IP) bool {
+	if ip == nil {
+		return true // 解析失败按不可信处理
+	}
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
+		return true
+	}
+	// 100.64.0.0/10（RFC 6598，运营商级 NAT）。Go 的 IsPrivate 不含该段。
+	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+		return true
+	}
+	return false
+}
 func IsValidGitHubToken(token string) bool {
 	token = strings.TrimSpace(token)
 	// GitHub Token 的最低长度通常为 40 位（Classic Token）
