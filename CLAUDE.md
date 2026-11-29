@@ -1979,10 +1979,13 @@ CGO_ENABLED=1 CC=C:/msys64/ucrt64/bin/gcc.exe go test ./app/ -run 'TestEnsureDef
 | `claudeAgent` | `claude-opus-5-5` | 400「requires adaptive thinking」，传不传 `effort` 都一样 |
 | `claudeAgent` | `claude-sonnet-5-5` | 503「No available channel」 |
 | `claudeAgent` | `claude-fable-5-2` | 503「No available channel」 |
-| **`antigravity`** | **`claude-sonnet-4-6`** | **可用，支持多路并行** |
+| **`antigravity`** | **`claude-sonnet-4-6`** | **可用，但个人配额极易耗尽**（6 路跑一半即报 quota reached，重置需 5 小时） |
+| **`codex`** | **`gpt-5.6-sol`（自动选定）** | **可用，独立配额池，首选** |
 
-派工必须用 `providerInstanceId: "antigravity"`、`model: "claude-sonnet-4-6"`、
-`options: {"thought_level": "high"}`。**不要一次派超过 6 路**，打空网关配额会变 503。
+派工首选 **`providerInstanceId: "codex"`**，不指定 model（让它自动选）。
+antigravity 只适合零星补充，**不要批量派**——它的个人配额按轮次消耗，
+一次派 6 路就可能把 5 小时额度吃光。codex 不需要任何 options；
+antigravity 若要指定推理强度用 `options: {"thought_level": "high"}`。
 
 **识别特征**：整批代理几乎同时 `failed`，且每条末句完全相同 ——
 这是通道问题，不是任务书写错，**不要为此改写任务内容重试**。
@@ -2029,3 +2032,36 @@ go vet ./app ./check ./proxy ./save ./utils ./config ./converter/... → 退出�
 教训：**递归怀疑必须先看终止条件的实现，不能只看调用点**。
 这也说明第三轮独立复核判断本身是必要的——不只是复核代理的结论，
 也要复核总控自己的结论。
+
+### 35.5 总控自行顺序审查的发现（代理通道不可用后的替代方案）
+
+由于本环境所有非 antigravity 通道都打到同一个空渠道池，
+总控改为自行顺序审查。已完成三条：
+
+**D. [P2] `callback.go` 的回调脚本白名单存在 TOCTOU 窗口**
+`utils/callback.go:42` 用 `EvalSymlinks` 解析出 `realScript` 做白名单检查，
+但 L98/L108/L111/L118 执行时用的却是词法路径 `absPath` 或原始 `callbackScript`。
+检查与执行用的不是同一个路径：在 L52 检查通过后、L98 执行前，
+把 `output/x.bat` 换成指向任意程序的软链即可绕过。
+该段注释自称「修掉 RCE 链（CRITICAL）」，说明作者认为这是高价值防线，
+因此这个残留漏洞值得修。修法：`exec.Command(realScript)`，检查与执行同路径。
+
+**E. [P3] `converter/processor/resolve.go` 的 `argInt` 字符串分支实现冗余且不可靠**
+L126-130 先用 `fmt.Sscanf(v, "%d", new(int))` 只验格式（结果立即丢弃），
+再第二次 `Sscanf` 扫进 `out` 且不检查 err。第二次失败时 `out` 保持零值返回 0。
+当前调用方 `concurrent` 有 `<=0 则取 8` 的兜底掩盖了它，
+但这是靠调用方防御而非工具函数本身正确。正确写法是单次扫描并检查 err。
+
+**F. [P3] `resolveWithTimeout` 的超时管不住解析 goroutine**
+`resolve.go:100-109` 用 `time.After(5s)` 返回，但内部 goroutine 要等
+`net.LookupHost` 自己返回才退出。缓冲 1 防止了永久阻塞，却没有上限：
+配置慢 DNS 时几百个节点会堆出几百个滞留 goroutine。
+
+### 35.6 已证伪的两条（避免后人重复怀疑）
+
+- `check/check.go:1135` 与 `:1359` 的 `&http.Client{}` 看似无超时，
+  实际是多行写法，`Timeout` 在后续行，**有超时**。单行 grep 会误判。
+- `converter/script` 的 goja 沙箱**未接入生产链路**
+  （`engine.go:3-7` 明示，全仓 grep 确认只被自身测试引用）。
+  其「`while(true)` 无法中断」「`$http.get` 无 SSRF 防护」两条当前不可达，
+  但注释已列明接入生产前必须补的两件事，属正确的风险隔离，不是缺陷。
