@@ -435,6 +435,14 @@ func (app *App) onConfigChange() {
 	// 进一步分裂成「不同密钥值」，脚本会一半 401 一半 200，极难排查。
 	app.ensureAPIKey()
 
+	// 【修复 2026-11-30】热重载时刷新可信代理白名单。
+	//
+	// configureTrustedProxies 原先只在 app.Initialize()（启动）时调用一次，
+	// 于是运维在 WebUI 里改 trusted-proxy-ips、保存（热重载成功、日志显示已保存），
+	// 分享限速与日志来源判定仍沿用启动时的旧表 —— 必须重启才生效。
+	// 表象是「改完没反应」，极难排查。
+	configureTrustedProxies(config.GlobalConfig.TrustedProxyIPs)
+
 	// Sub-Store 已于 2026-11-25 移除：端口冲突校验、服务启停、路径管理
 	// 全部不再需要。格式转换改由 save 包在本地完成。
 

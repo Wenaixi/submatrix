@@ -2,6 +2,7 @@ package app
 
 import (
 	"html/template"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -45,27 +46,45 @@ var (
 )
 
 // allowRequest 检查请求是否在速率限制内；超限返回 false。
+//
+// 【修复 2026-11-30】容量上限检查提到函数开头并对所有分支生效。
+//
+// 原先 `if len(rateMap) > 10000` 的清理块嵌在「新建条目」分支内，
+// 且只删除窗口超过 10 分钟的条目。攻击者在 10 分钟内用大量源 IP、对大量
+// 不同的分享码发请求时，每次都是「新建 + 窗口新鲜」，清理条件一条都不成立，
+// map 可无界增长（实测预置 10001 条后灌 5000 个新 IP → size=15002）。
 func allowRequest(ip, code string) bool {
 	now := time.Now()
 	key := rateKey{ip: ip, code: code}
 	rateMu.Lock()
 	defer rateMu.Unlock()
+
+	// 容量保护：无论新建还是已有条目，只要表超限就清理一遍过期项。
+	if len(rateMap) > rateMapMaxEntries {
+		for k, v := range rateMap {
+			if now.Sub(v.windowStart) > 10*time.Minute {
+				delete(rateMap, k)
+			}
+		}
+		// 清理后仍然超限：拒绝新 key，避免无界增长（与 login_throttle 的失败关闭同策略）
+		if len(rateMap) > rateMapMaxEntries {
+			if _, exists := rateMap[key]; !exists {
+				return false
+			}
+		}
+	}
+
 	e, ok := rateMap[key]
 	if !ok || now.Sub(e.windowStart) >= time.Minute {
 		rateMap[key] = &rateEntry{windowStart: now, count: 1}
-		// 简单清理：窗口超过 10 分钟的旧条目
-		if len(rateMap) > 10000 {
-			for k, v := range rateMap {
-				if now.Sub(v.windowStart) > 10*time.Minute {
-					delete(rateMap, k)
-				}
-			}
-		}
 		return true
 	}
 	e.count++
 	return e.count <= rateLimitPerMin
 }
+
+// rateMapMaxEntries 是速率限制表的条目上限（防内存膨胀）。
+const rateMapMaxEntries = 10000
 
 // ---------- IP 获取（防伪造） ----------
 
@@ -81,7 +100,7 @@ func getClientIP(c *gin.Context) string {
 		remoteHost = c.Request.RemoteAddr
 	}
 
-	if trustedProxiesEnabled && trustedProxies[remoteHost] {
+	if isTrustedProxy(remoteHost) {
 		xff := c.GetHeader("X-Forwarded-For")
 		if xff != "" {
 			parts := strings.Split(xff, ",")
@@ -100,19 +119,58 @@ func getClientIP(c *gin.Context) string {
 // 空 = 默认宽松模式（信 XFF 最右）；非空 = 严格模式（仅白名单来源信 XFF）。
 var (
 	trustedProxies        = map[string]bool{}
+	trustedNets           []*net.IPNet
 	trustedProxiesEnabled bool
 )
 
 // configureTrustedProxies 从配置填充可信代理白名单。
+//
+// 【修复 2026-11-30】支持 CIDR 段（如 Cloudflare 边缘 173.245.48.0/20）。
+//
+// 此前只做 map[string]bool 的精确字符串匹配，而 config/config.go 对该字段的
+// 注释就写着「如 Cloudflare 边缘 IP 段」—— 文档承诺支持网段，实现不支持。
+// 用户按文档填 CIDR 后所有条目永不命中，trustedProxiesEnabled 虽为 true
+// 但远端 IP（如 173.245.48.5）不匹配字符串 "173.245.48.0/20"，
+// 于是 XFF 被整体忽略、所有请求都被算成同一个 CF 边缘 IP：
+// 一个访客连输 5 次错密码，全体管理员一起被 429 封 5 分钟。
 func configureTrustedProxies(ips []string) {
 	trustedProxies = make(map[string]bool, len(ips))
-	for _, ip := range ips {
-		ip = strings.TrimSpace(ip)
-		if ip != "" {
-			trustedProxies[ip] = true
+	trustedNets = nil
+	for _, raw := range ips {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		// 含 / 视为 CIDR 段；否则按精确 IP/主机名处理
+		if strings.Contains(raw, "/") {
+			if _, cidr, err := net.ParseCIDR(raw); err == nil {
+				trustedNets = append(trustedNets, cidr)
+				continue
+			}
+			// CIDR 解析失败：退回精确匹配（至少不会静默丢弃这一条）
+			slog.Warn("trusted-proxy-ips 中的 CIDR 无法解析，按字面量处理", "entry", raw)
+		}
+		trustedProxies[raw] = true
+	}
+	trustedProxiesEnabled = len(trustedProxies) > 0 || len(trustedNets) > 0
+}
+
+// isTrustedProxy 判断来源 IP 是否命中可信代理白名单（精确 IP 或 CIDR 段）。
+func isTrustedProxy(host string) bool {
+	if !trustedProxiesEnabled {
+		return false
+	}
+	if trustedProxies[host] {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		for _, cidr := range trustedNets {
+			if cidr.Contains(ip) {
+				return true
+			}
 		}
 	}
-	trustedProxiesEnabled = len(trustedProxies) > 0
+	return false
 }
 
 // isPrivateIP 判断 IP 是否为私有/回环/链路本地（不可信 XFF 来源）。

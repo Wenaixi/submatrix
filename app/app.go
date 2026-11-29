@@ -411,8 +411,24 @@ func (app *App) triggerCheck() {
 	// 注意：不要在这里提前 checking.Store(false)。releaseMemory 内部最长要等 30 秒
 	// 让残留 goroutine 退出，该窗口内若放行下一次检测，两次检测会并发操作
 	// resolver.DefaultResolver（cleanupMihomo 会把它置 nil），产生数据竞争。
-	// 由函数开头的 defer app.checking.Store(false) 统一负责解锁。
 	releaseMemory()
+
+	// 【修复 2026-11-30】先把 checking 清零，再应用配置变更。
+	//
+	// 原顺序是 releaseMemory() → applyPendingReload()，而 checking 的归零
+	// 只由函数开头的 defer 在**返回时**完成 —— 也就是说 applyPendingReload 跑的那一刻
+	// checking 必然是 true。于是 onConfigChange 里的
+	//   `if app.checking.Load() && !app.waitForIdle(10*time.Second) { pendingReload=true; return false }`
+	// 永远走这一支：每轮固定空等 10 秒，pendingReload 被置回 true 且再也不会被清
+	// （只有 applyPendingReload 成功时才清，而它在 checking=true 时永不成功）。
+	// 结果：延后应用机制整条失效（靠 3 秒轮询兜底才生效），且日志会说
+	// 「检测仍在进行」——那一刻检测其实已经结束了，日志与事实相反。
+	//
+	// 这里在 releaseMemory 之后、applyPendingReload 之前显式清零：
+	// 既满足原注释「不要提前放行下一次检测」（releaseMemory 已完成，不存在
+	// resolver 并发窗口），也让 applyPendingReload 看到正确的空闲状态。
+	// 开头那个 defer 保留不动，它变成幂等的二次保险。
+	app.checking.Store(false)
 
 	// 本轮检测已彻底结束（内存也回收完），此时才应用检测期间累计的配置变更，
 	// 保证下一轮检测跑在完整的新配置上。
@@ -421,6 +437,15 @@ func (app *App) triggerCheck() {
 
 // checkProxies 执行代理检测
 func (app *App) checkProxies() error {
+	// 【修复 2026-11-30】在这里初始化代理环境，否则 system-proxy 永不生效。
+	//
+	// proxy.InitEnvironment 会设置 utils.IsSysProxyAvailable / IsGhProxyAvailable，
+	// 而拉取策略（proxy/fetch.go:414）以 IsSysProxyAvailable 为前置门槛。
+	// 这两个标志此前只由 GetProxies 设置，而 GetProxies 在按组架构下已无调用者，
+	// 于是用户配了 system-proxy 也静默无效、境外订阅源全部直连超时。
+	// 放在 checkProxies 入口（每轮检测开始时）执行一次，与 InitMemory 同一时机。
+	proxyutils.InitEnvironment()
+
 	if config.GlobalConfig.PrintProgress {
 		slog.Info("启动检测任务", "终端进度条", "显示")
 	} else {

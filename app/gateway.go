@@ -11,6 +11,35 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// groupFileAllowed 判断某个组内的文件名是否允许经由 /group 订阅端点对外分发。
+//
+// 允许的是客户端真正需要的产物：纯净节点列表（all.yaml / all-raw.yaml）
+// 与六个客户端格式（surge.conf / loon.conf / qx.conf / singbox.json /
+// stash.yaml / egern.yaml）。
+//
+// 明确拒绝：
+//   - history.yaml   保留节点的 sub_url，即上游机场的完整订阅地址（含 token）
+//   - mihomo.yaml    内嵌本机 token（groupProviderURL 写入 token=）
+//   - nodes-view.json 前端内部视图载荷，含 _state 等内部标记
+//
+// 判据与 app/share_handler.go 的 shareAllowedFiles 同一原则：
+// 「订阅凭据是低权限」这条承诺，必须由每一个对外出口共同守住。
+func groupFileAllowed(name string) bool {
+	// 只接受纯文件名，拒绝任何子路径（与 share_handler 的
+	// filepath.Base(filepath.Clean(relPath)) != relPath 同口径）
+	if name != filepath.Base(filepath.Clean(name)) || strings.Contains(name, "..") {
+		return false
+	}
+	switch name {
+	case "all.yaml", "all-raw.yaml",
+		"surge.conf", "loon.conf", "qx.conf",
+		"singbox.json", "stash.yaml", "egern.yaml":
+		return true
+	default:
+		return false
+	}
+}
+
 // UnifiedAuthMiddleware 提供全站统一鉴权中间件
 // 优先级支持：
 // 1. URL Query 参数: ?token=xxx 或 ?api_key=xxx
@@ -100,6 +129,23 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 		relPath := strings.TrimPrefix(c.Param("filepath"), "/")
 		if relPath == "" {
 			relPath = "all.yaml"
+		}
+		// 【安全修复 2026-11-30】订阅 token 可拉取的文件白名单。
+		//
+		// 此前这条路由只做组名正则 + 路径穿越校验，对文件名**没有任何限制**，
+		// 于是持有订阅 token 的任意客户端（token 按设计分发给了每个订阅使用者）
+		// 都能 GET /group/<组名>/history.yaml 拿到历史池，
+		// 而 history.yaml 的设计要求保留节点的 sub_url —— 那是**上游机场的完整订阅地址**
+		// （实测 output/groups/mtf/history.yaml 含 9 条，形如
+		//  https://api.xn--9kqv4zdq7a.com/s/20e3660d74e34e193e268ed17cf760fc）。
+		// 这使「低权限订阅凭据」能反查出价值更高的上游付费凭据，与凭据分层直接矛盾。
+		//
+		// 与 app/share_handler.go 的 shareAllowedFiles 同一原则：
+		// mihomo.yaml 内嵌 token、history.yaml 含 sub_url、nodes-view.json 是内部视图载荷，
+		// 这三类都不该经由订阅入口外发。
+		if !groupFileAllowed(relPath) {
+			c.String(http.StatusForbidden, "该文件不允许通过订阅端点访问")
+			return
 		}
 		// 防路径穿越：gin 的 *filepath 参数已做过 URL 解码，%2e%2e%2f 会变成 ../，
 		// filepath.Join 会把它折叠到上级目录，从而读到 output 之外的文件。

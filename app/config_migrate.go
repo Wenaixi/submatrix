@@ -682,20 +682,60 @@ func rewriteRenameNode(content string, oldValue bool) string {
 		indent := len(line) - len(strings.TrimLeft(line, " \t"))
 		keyIndent := strings.Repeat(" ", indent)
 
-		// 收集替换后的行：跳过同缩进的已存在 enhanced-tag（防重复键）
+		// 【修复 2026-11-30】此前这里有两个叠加缺陷：
+		//
+		// ① 只在 rename-node **之后**找同缩进的 enhanced-tag，看不到**之前**的。
+		//    配置写 `enhanced-tag: false` 在 `rename-node: true` 之上时，
+		//    迁移会写出两个同缩进 enhanced-tag，goccy 报
+		//    `mapping key "enhanced-tag" already defined`，服务再也起不来。
+		//
+		// ② 扫描循环一直跑到文件末尾、没有块边界判断，
+		//    会删掉**后续所有组**同缩进的 enhanced-tag，
+		//    导致第二组及之后的组静默回退到全局默认值。
+		//
+		// 现在：只在「同一个 YAML 块」内去重，且前后都看。
+		// 块边界的判据与 hasKeyAtIndent 完全一致（lineIndent < indent 才算出块），
+		// 因此同缩进的兄弟键（enabled / enhanced-tag / ...）都算在同一个块内。
+		blockStart := 0
+		for j := start - 1; j >= 0; j-- {
+			lineIndent := len(lines[j]) - len(strings.TrimLeft(lines[j], " \t"))
+			if lineIndent < indent && strings.TrimSpace(lines[j]) != "" {
+				blockStart = j + 1
+				break
+			}
+		}
+		blockEnd := len(lines)
+		for j := i + 1; j < len(lines); j++ {
+			lineIndent := len(lines[j]) - len(strings.TrimLeft(lines[j], " \t"))
+			if strings.TrimSpace(lines[j]) != "" && lineIndent < indent {
+				blockEnd = j
+				break
+			}
+		}
+
+		// 在本块内寻找已存在的同缩进 enhanced-tag（前或后）
+		hasEnhancedTag := false
+		for j := blockStart; j < blockEnd; j++ {
+			if j == i {
+				continue
+			}
+			lineIndent := len(lines[j]) - len(strings.TrimLeft(lines[j], " \t"))
+			if lineIndent == indent && strings.HasPrefix(strings.TrimSpace(lines[j]), "enhanced-tag:") {
+				hasEnhancedTag = true
+				break
+			}
+		}
+
+		// 已存在同块 enhanced-tag 时：只删除 rename-node 行本身，不写出新键。
+		// 这保留了用户已经写好的 enhanced-tag 值（可能是 false），
+		// 而不是用迁移默认的 true 覆盖它。
 		var out []string
 		out = append(out, lines[:start]...)
-		if oldValue {
+		if oldValue && !hasEnhancedTag {
 			out = append(out, keyIndent+"enhanced-tag: true")
 		}
-		for j := i + 1; j < len(lines); j++ {
-			t := strings.TrimSpace(lines[j])
-			if strings.HasPrefix(t, "enhanced-tag:") &&
-				len(lines[j])-len(strings.TrimLeft(lines[j], " \t")) == indent {
-				continue // 跳过重复键
-			}
-			out = append(out, lines[j])
-		}
+		// 跳过 rename-node 行本身（它在 [i, i+1) 区间内）
+		out = append(out, lines[i+1:]...)
 
 		return strings.Join(out, "\n")
 	}

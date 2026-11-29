@@ -182,6 +182,18 @@ func (app *App) handleSubVerify(c *gin.Context) {
 	}
 	code = strings.TrimSpace(code)
 
+	// 【安全修复 2026-11-30】全局分享密码的校验必须限流。
+	//
+	// share-password 是**一个全局密码**，保护 /sub 下全部加密分享内容。
+	// 校验是纯内存 equalConstantTime，不涉 bcrypt、无计算成本，
+	// 单机每秒可尝试数十万次 —— 弱口令几秒内即被击穿。
+	// 而本仓为登录接口专门建了 5 次失败/10 分钟窗口/5 分钟冷却的退避（§31.2），
+	// 这里却完全空白。用 allowRequest 按 IP 复用同一套固定窗口限速。
+	if !allowRequest(getClientIP(c), "sub-verify") {
+		c.String(http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+		return
+	}
+
 	if code == "" || !equalConstantTime(code, serverPassword) {
 		// 失败也重定向回分享页，由页面重新显示输入框——
 		// 不在此处回显错误码，避免分享码经 URL 回流。
@@ -228,6 +240,14 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 		//    此时 code 参数实际是文件名，由 Cookie 完成鉴权。
 		verified := false
 		hasCookie := hasValidSubShareCookie(c, serverPassword)
+		// 【安全修复 2026-11-30】直接以 URL 码试密码的入口同样必须限流
+		// （与 handleSubVerify 共用同一个计数键，两个入口一起算，防止换端点绕过）。
+		if inputCode != "" && !hasCookie {
+			if !allowRequest(getClientIP(c), "sub-verify") {
+				c.String(http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+				return
+			}
+		}
 		if inputCode != "" && equalConstantTime(inputCode, serverPassword) {
 			setSubShareCookie(c, serverPassword)
 			verified = true

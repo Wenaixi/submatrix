@@ -170,6 +170,20 @@ func (app *App) initHTTPServer() error {
 	srv := &http.Server{
 		Addr:    listenAddr,
 		Handler: router,
+		// 【安全修复 2026-11-30】补上基础超时，防慢速攻击。
+		//
+		// 此前这里只有 Addr 与 Handler，Go 的零值语义是「不限时」：
+		// 公网暴露（CF 隧道或直连）下，攻击者可用 Slowloris 并发建立大量连接、
+		// 每次只发极慢的请求头字节，连接长期驻留，goroutine 与 fd 被占满，
+		// 正常订阅拉取与管理操作全部不可用。
+		//
+		// 刻意**不设 WriteTimeout**：订阅产物/配置下载是长响应，
+		// WriteTimeout 会在传输中途掐断大文件。ReadTimeout 同理放宽到 60 秒，
+		// 只把最容易被滥用的「请求头阶段」钉死在 10 秒。
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    1 << 20, // 1 MB，与 Go 默认一致但显式写明
 	}
 	app.httpServer = srv
 
@@ -256,7 +270,7 @@ func isInternalSource(remoteAddr string) bool {
 	if ip.IsLoopback() {
 		return true
 	}
-	if trustedProxiesEnabled && trustedProxies[host] {
+	if isTrustedProxy(host) {
 		return true
 	}
 	return false
@@ -606,6 +620,12 @@ var sensitiveConfigKeys = []string{
 	"webdav-username", "share-password", "s3-secret-key", "s3-access-id",
 	"apprise-api-server", "callback-script", "mihomo-overwrite-url",
 	"worker-token", "mihomo-api-secret",
+	// 【修复 2026-11-30】补上 4 个 ISP 检测服务的第三方 API key。
+	// config.yaml.example:378-390 明确要求填这些值，它们是真实付费凭据，
+	// 但此前没登记在本清单 → getConfig 时原样明文下发给前端。
+	// 这与 §30 修掉 s3-access-id 的动机完全同型，是同一条漏洞的未覆盖残留。
+	"isp-check-api-key-ipapi", "isp-check-api-key-proxycheck",
+	"isp-check-api-key-iplocate", "isp-check-api-key-ipdata",
 }
 
 // redactedPlaceholder 是脱敏时写入的占位符。
@@ -1366,7 +1386,18 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化配置失败: " + err.Error()})
 		return
 	}
-	if err := os.WriteFile(app.configPath, out, 0o644); err != nil {
+	// 【修复 2026-11-30】改用「写前备份 + 原子替换」，与 updateConfig 同口径。
+	//
+	// 此前是裸 os.WriteFile：磁盘写满或进程被杀会留下半截 config.yaml，
+	// 而本项目的「半截配置文件」等于下次启动解析失败、服务起不来。
+	// 更关键的是这两个 handler **从不产生 .bak**，于是 loadConfig 的
+	// tryRecoverFromBackup 自愈路径在这里恰好不可用 —— 正是 §30.2 想消灭的那条瘫痪路径。
+	if bakPath, berr := backupConfigFile(app.configPath); berr != nil {
+		slog.Warn("分组保存前备份失败，继续写入", "err", berr)
+	} else if bakPath != "" {
+		slog.Info("配置已备份", "path", bakPath)
+	}
+	if err := writeFileAtomic(app.configPath, out, 0o644); err != nil {
 		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
 		slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", "write", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "写回配置文件失败: " + err.Error()})
@@ -1437,7 +1468,13 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化配置失败: " + err.Error()})
 		return
 	}
-	if err := os.WriteFile(app.configPath, out, 0o644); err != nil {
+	// 同上：写前备份 + 原子替换，避免写坏配置后无自愈路径。
+	if bakPath, berr := backupConfigFile(app.configPath); berr != nil {
+		slog.Warn("分组启停前备份失败，继续写入", "err", berr)
+	} else if bakPath != "" {
+		slog.Info("配置已备份", "path", bakPath)
+	}
+	if err := writeFileAtomic(app.configPath, out, 0o644); err != nil {
 		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
 		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", "write", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "写回配置文件失败: " + err.Error()})

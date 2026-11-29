@@ -95,22 +95,50 @@ func (app *App) handleLogin(c *gin.Context) {
 // 被窃取的那枚 Cookie 在 MaxAge（7 天）内依然完全可用——「登出」给出的
 // 是虚假的安全感。轮换后这台服务器签发的全部历史会话立刻失效，
 // 对单管理员模型来说正是期望的语义。
+//
+// 【安全修复 2026-11-30】必须先校验会话，否则这是一个零成本的踢人接口。
+//
+// 此前的实现被注册在**匿名组**（`app/server.go` 的 anon.POST("/logout", ...)），
+// 且函数体内部也不校验任何凭据，直接轮换 session_secret。后果：
+// 任何能访问本服务的人（公网隧道部署下即任何人）只要循环
+// `POST /api/auth/logout`，每次都会让管理员刚登录的会话立刻失效，
+// 管理员永远无法保持登录。该攻击不需要任何前置凭据、不消耗 bcrypt、也不受限流。
+//
+// 校验是零成本的：登出时浏览器手里本来就有 scp_session Cookie。
+// 无会话时直接返回 401，不再碰 session_secret。
 func (app *App) handleLogout(c *gin.Context) {
-	if a := app.currentAuth(); a != nil {
-		next, err := a.RotateSessionSecret()
-		if err != nil {
-			slog.Error("登出时轮换会话密钥失败", "err", err)
+	a := app.currentAuth()
+	if a == nil {
+		app.clearSessionCookie(c)
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "凭据未加载"})
+		return
+	}
+	// 会话校验：没有有效会话就没有「登出」这件事可做。
+	cookie, cerr := c.Cookie(SessionCookieName)
+	if cerr != nil {
+		app.clearSessionCookie(c)
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "未登录"})
+		return
+	}
+	if _, ok := a.VerifySession(cookie); !ok {
+		app.clearSessionCookie(c)
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "会话无效或已过期"})
+		return
+	}
+	// 到此确认是持有效会话的管理员本人在登出，才执行密钥轮换。
+	next, err := a.RotateSessionSecret()
+	if err != nil {
+		slog.Error("登出时轮换会话密钥失败", "err", err)
+	} else {
+		dir := filepath.Dir(app.configPath)
+		// 先持久化再替换内存：落盘失败时保持原密钥，避免重启后
+		// 内存里的新密钥与磁盘上的旧密钥不一致。
+		if err := next.Save(dir); err != nil {
+			slog.Error("登出时保存凭据失败", "err", err)
 		} else {
-			dir := filepath.Dir(app.configPath)
-			// 先持久化再替换内存：落盘失败时保持原密钥，避免重启后
-			// 内存里的新密钥与磁盘上的旧密钥不一致。
-			if err := next.Save(dir); err != nil {
-				slog.Error("登出时保存凭据失败", "err", err)
-			} else {
-				app.authMu.Lock()
-				app.auth = next
-				app.authMu.Unlock()
-			}
+			app.authMu.Lock()
+			app.auth = next
+			app.authMu.Unlock()
 		}
 	}
 	app.clearSessionCookie(c)
@@ -280,7 +308,12 @@ func (app *App) handleChangePassword(c *gin.Context) {
 
 	if !a.VerifyPassword(req.OldPassword) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "当前密码不正确"})
-		slog.Warn("修改密码失败：当前密码校验不通过", "ip", c.ClientIP())
+		// 【修复 2026-11-30】来源必须用 getClientIP 而不是 gin 的 c.ClientIP()。
+		// gin v1.12 的 New() 默认 trustedProxies 为 0.0.0.0/0，本仓从未调用
+		// SetTrustedProxies，因此 c.ClientIP() 会无条件采信攻击者提交的
+		// X-Forwarded-For —— 日志里的 IP 可以被随意伪造，事后取证完全失真。
+		// 同文件 handleLogin（:50）已正确使用 getClientIP，两处必须同口径。
+		slog.Warn("修改密码失败：当前密码校验不通过", "ip", getClientIP(c))
 		return
 	}
 
@@ -299,7 +332,8 @@ func (app *App) handleChangePassword(c *gin.Context) {
 	app.auth = next
 	app.authMu.Unlock()
 
-	slog.Info("密码已修改，历史会话全部失效", "ip", c.ClientIP())
+	// 同上：日志来源用 getClientIP，避免 XFF 伪造污染取证记录。
+	slog.Info("密码已修改，历史会话全部失效", "ip", getClientIP(c))
 	app.clearSessionCookie(c)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "密码已修改，请用新密码重新登录"})
 }
