@@ -11,10 +11,15 @@ import (
 // Egern 与 Surge 同源（都是行式格式），字段约定也接近，因此复用 Surge 的
 // 行生成逻辑，只把协议白名单换成 Egern 支持的集合。
 func produceEgern(ps []model.Proxy, opts Options) ([]byte, error) {
+	// supported 必须严格等于「surgeLine 实际实现的协议」，因为本函数复用 surgeLine。
+	//
+	// 此前这里列了 ssr/snell/wireguard/tuic/anytls/ssh，但 surgeLine 的 switch
+	// 没有这些 case（它只实现 ss/vmess/trojan/vless/hysteria2/http/socks5），
+	// 于是这些协议走到 default 被静默丢弃。Egern 若确实需要多协议支持，
+	// 应该单独实现 egernLine，而不是把协议名加进这份白名单。
 	supported := map[string]bool{
-		"ss": true, "ssr": true, "vmess": true, "vless": true, "trojan": true,
-		"http": true, "socks5": true, "snell": true, "wireguard": true,
-		"hysteria2": true, "tuic": true, "anytls": true, "ssh": true,
+		"ss": true, "vmess": true, "trojan": true,
+		"vless": true, "http": true, "socks5": true, "hysteria2": true,
 	}
 
 	var b strings.Builder

@@ -16,10 +16,15 @@ import (
 //
 // 与 Clash 体系的差别主要在字段名映射（cipher -> encrypt-method 等）。
 func produceSurge(ps []model.Proxy, opts Options) ([]byte, error) {
+	// supported 必须严格等于 surgeLine 里真正实现的分支集合。
+	//
+	// 此前这里列了 11 种（含 snell/tuic/wireguard/anytls），但 surgeLine 的 switch
+	// 没有对应 case，那些协议会走到 default 返回 false，被下面 continue 静默丢弃，
+	// 且不产生任何日志。白名单比实现宽 = 调用方以为支持、实际丢节点、无从排查。
+	// 要新增协议时，先写 surgeLine 的 case，再往这里加名字，两侧必须同步。
 	supported := map[string]bool{
 		"ss": true, "vmess": true, "trojan": true, "http": true,
-		"socks5": true, "snell": true, "vless": true, "hysteria2": true,
-		"tuic": true, "wireguard": true, "anytls": true,
+		"socks5": true, "vless": true, "hysteria2": true,
 	}
 
 	var b strings.Builder
@@ -155,9 +160,12 @@ func sniOf(p model.Proxy) string {
 	return p.GetString("servername")
 }
 
+// itoa 把端口转成字符串。
+//
+// 不能对 0 返回空串：行式格式里端口是位置参数（类型, 主机, 端口, ...），
+// 空串会产出 `ss, host, , encrypt-method=...` 这种「两个逗号夹空值」的行，
+// 客户端解析直接失败，且错误信息指向整行而不是端口。返回 "0" 至少让语法完整，
+// 客户端能报出「端口不合法」这种可定位的错误。
 func itoa(n int) string {
-	if n == 0 {
-		return ""
-	}
 	return fmt.Sprint(n)
 }

@@ -14,10 +14,12 @@ import (
 //
 // 因此这里不复用 Surge 的映射，而是按 Loon 的写法单独输出。
 func produceLoon(ps []model.Proxy, opts Options) ([]byte, error) {
+	// supported 必须严格等于 loonLine 里真正实现的分支集合。
+	// 此前列了 snell/wireguard/tailscale，但 loonLine 的 switch 无对应 case，
+	// 会走到 default 被静默丢弃。要新增协议时先写 case 再加名字。
 	supported := map[string]bool{
-		"ss": true, "ssr": true, "snell": true, "trojan": true, "vmess": true,
-		"vless": true, "http": true, "socks5": true, "wireguard": true,
-		"tailscale": true, "hysteria2": true,
+		"ss": true, "ssr": true, "trojan": true, "vmess": true,
+		"vless": true, "http": true, "socks5": true, "hysteria2": true,
 	}
 
 	var b strings.Builder
@@ -114,11 +116,14 @@ func loonLine(p model.Proxy) (string, bool) {
 			typ = "Socks5"
 		}
 		parts := []string{typ, p.Server(), itoa(p.Port())}
-		if user := p.GetString("username"); user != "" {
-			parts = append(parts, user)
-		}
-		if pass := p.GetString("password"); pass != "" {
-			parts = append(parts, pass)
+		// Loon 的 http/socks5 是位置参数：类型, 主机, 端口, 用户名, 密码。
+		// 用户名与密码必须成对占位——只有密码没有用户名时，若把它们按
+		// 「非空才追加」的方式排列，密码会落到用户名位置，配置直接非法。
+		user := p.GetString("username")
+		pass := p.GetString("password")
+		if user != "" || pass != "" {
+			// 用户名可为空，但位置不能省，否则密码错位
+			parts = append(parts, user, pass)
 		}
 		return name + " = " + strings.Join(parts, ","), true
 
