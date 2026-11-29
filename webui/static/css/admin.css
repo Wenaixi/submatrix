@@ -208,11 +208,18 @@
   margin: 0;
   padding: 0;
   -webkit-tap-highlight-color: transparent;
-  outline: none !important;
 }
 
+/* 焦点可见性是无障碍硬约束：不得 outline:none 而无替代。
+   这里只对鼠标路径隐藏默认轮廓，键盘导航（:focus-visible）必须给可见指示。
+   分享页是面向外部访客的出口，键盘用户靠它定位输入框与两个按钮。 */
 *:focus {
-  outline: none !important;
+  outline: none;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--accent, #4f8cff);
+  outline-offset: 2px;
 }
 
 button,
