@@ -150,6 +150,50 @@ func hasValidSubShareCookie(c *gin.Context, password string) bool {
 	return equalConstantTime(got, subShareCookieValue(password))
 }
 
+// handleSubVerify 是分享码的 POST 验证端点。
+//
+// 为什么需要它：分享页此前用 window.location.href = "/sub/<码>/" 跳转，
+// 分享码会明文进入浏览器历史、地址栏、截图与上游代理日志。
+// 而 setSubShareCookie 的注释明确写着这次加固的目的就是「不要把全局密码塞进 URL」，
+// 前端这条旧跳转正好绕过了它。
+//
+// 现在改为：页面把码放在 POST 请求体里提交到这里，服务端校验通过后
+// 种下 HttpOnly Cookie 并 302 到不带码的 /sub/。
+// 分享码只存在于请求体，不进入任何可留存的载体。
+//
+// 安全性：SameSite=Lax 下跨站 POST 不会携带本站 Cookie，且本端点
+// 只做「校验并种 Cookie」，不执行任何破坏性操作，因此不需要额外 CSRF 令牌。
+func (app *App) handleSubVerify(c *gin.Context) {
+	serverPassword := config.GlobalConfig.SharePassword
+	if serverPassword == "" {
+		c.String(http.StatusForbidden, "加密分享功能未开启")
+		return
+	}
+
+	// 同时接受表单与 JSON 两种提交方式，方便前端与 curl 调试。
+	code := c.PostForm("code")
+	if code == "" {
+		var body struct {
+			Code string `json:"code"`
+		}
+		if err := c.ShouldBindJSON(&body); err == nil {
+			code = body.Code
+		}
+	}
+	code = strings.TrimSpace(code)
+
+	if code == "" || !equalConstantTime(code, serverPassword) {
+		// 失败也重定向回分享页，由页面重新显示输入框——
+		// 不在此处回显错误码，避免分享码经 URL 回流。
+		c.Redirect(http.StatusFound, SubPath+"/?err=1")
+		return
+	}
+
+	setSubShareCookie(c, serverPassword)
+	// 302 到不带码的页面：此后访问全靠 Cookie，URL 里不再有密码。
+	c.Redirect(http.StatusFound, SubPath+"/")
+}
+
 // handleEncryptedShare 处理加密分享目录 /sub/:code/*filepath
 //
 // 访问流程：

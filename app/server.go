@@ -253,6 +253,9 @@ func (app *App) registerShareRoutes(router *gin.Engine, outputPath string) error
 	encryptedShareDir := filepath.Join(outputPath, "sub") // 加密分享
 
 	// 1. 加密分享路由 (/sub/...)
+	// 分享码可通过 POST 提交到 /sub/verify，校验后种 Cookie 并 302 到不带码的页面，
+	// 避免分享码出现在 URL 路径里（浏览器历史、截图、上游代理日志都会留存）。
+	router.POST(SubPath+"/verify", app.handleSubVerify)
 	// 匹配 /sub/分享码/文件名
 	router.GET(SubPath+"/:code/*filepath", app.handleEncryptedShare(encryptedShareDir))
 	// 匹配 /sub 和 /sub/（处理未输入分享码的情况）

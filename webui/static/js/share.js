@@ -81,10 +81,26 @@
   }
 
   // ── 访问码验证跳转 ────────────────────────────────────────
+  // 分享码走 POST 请求体提交到 /sub/verify，服务端校验后种 HttpOnly Cookie
+  // 并 302 到不带码的 /sub/。这样分享码不会出现在 URL 路径、
+  // 浏览器历史、截图或上游代理日志里——此前用 location.href 拼接
+  // "/sub/<码>/" 会把这些全部泄漏，绕过了 2026-11-26 的凭据分离加固。
   function go() {
     const el = document.getElementById("shareCode");
     const v = el && el.value ? el.value.trim() : "";
-    if (v) window.location.href = "/sub/" + encodeURIComponent(v) + "/";
+    if (!v) return;
+    // 用隐藏表单 POST：整个流程是普通导航，Cookie 由服务端 302 响应种下，
+    // 不需要 fetch，也不会把码写进地址栏。
+    const form = document.createElement("form");
+    form.method = "POST";
+    form.action = "/sub/verify";
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = "code";
+    input.value = v;
+    form.appendChild(input);
+    document.body.appendChild(form);
+    form.submit();
   }
 
   const codeInput = document.getElementById("shareCode");
