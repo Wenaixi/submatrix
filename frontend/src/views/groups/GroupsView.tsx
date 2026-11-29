@@ -42,6 +42,10 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   // 链式改名 A→B→C 时把 A 的值更新成 C，保持「起点 → 终点」一对。
   const pendingRenames = useRef<Map<string, string>>(new Map());
 
+  // 保存重入锁。saving 是异步 state，第一次点击后到重新渲染前按钮仍可点，
+  // 光靠 disabled 拦不住连点导致的并发保存。ref 是同步的，判定立即生效。
+  const savingRef = useRef(false);
+
   // 记录一次改名（含链式收敛与「改一圈回原点即整条撤销」）。
   const recordRename = (oldName: string, newName: string) => {
     const oldN = oldName.trim();
@@ -77,6 +81,10 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       await toggleGroup(name, checked);
     } catch (err) {
       setGroups((prev) => patchGroup(prev, idx, { enabled: !checked }));
+      // 回滚字段的同时也要撤销这次改动记下的 dirty，否则磁盘状态没变
+      // 界面却一直显示「有未保存改动」，用户会反复点保存却什么也不会发生。
+      // 用函数式更新并夹到 0，避免与其它并发改动叠加后减成负数。
+      setDirty((n) => (n > 0 ? n - 1 : 0));
       showToast(`切换失败: ${err instanceof Error ? err.message : String(err)}`, true);
     }
   };
@@ -136,6 +144,23 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     if (!confirm(`确定删除分组 [${name}] 吗？`)) return;
     setGroups((prev) => prev.filter((_, i) => i !== idx));
     setDetailIdx(null);
+
+    // 删除会让下标整体前移，所有以「数组下标」定位的面板都必须重新对齐。
+    //
+    // 此前只清了 detailIdx，nodesIdx / sharesIdx 保持原值，于是：
+    // 删掉的若是靠前的组，这两个下标会越过新数组长度，groups[nodesIdx] 得到
+    // undefined，getGroupName 读 .Name 抛 TypeError，整页白屏（L192-194）。
+    // 即便没越界，面板也会静默指向相邻的另一组，显示错误的组名与节点。
+    // 统一规则：指向被删组的下标清空；指向删除位置之后的下标前移一位。
+    const realign = (cur: number | null): number | null => {
+      if (cur === null) return null;
+      if (cur === idx) return null;
+      if (cur > idx) return cur - 1;
+      return cur;
+    };
+    setNodesIdx(realign);
+    setSharesIdx(realign);
+
     markDirty();
     showToast('分组已移除，点击「保存配置」写入配置');
   };
@@ -158,6 +183,11 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   };
 
   const handleSave = async () => {
+    // 重入保护：保存期间忽略再次点击。
+    // 只靠按钮 disabled 不够——saving 是异步 state，第一次点击后到重新渲染之前
+    // 按钮仍可点，连点会并发发出两次保存，重复写盘并重复触发刷新。
+    if (savingRef.current) return;
+
     // 提交前本地校验，避免必然的 400。
     for (let i = 0; i < groups.length; i++) {
       const nameErr = validateGroupName(getGroupName(groups[i]), groups, i);
@@ -167,12 +197,16 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         return;
       }
     }
-    // 收集本次改名清单。目标组已不存在（改完又删）的条目丢弃，
-    // 那种情况下分享该随组一起消失，不该迁移到任何地方。
+    // 收集本次改名清单，判据与后端 validRename（app/share_store.go）严格对齐：
+    //   ① 新组必须存在      —— 改完又删的条目丢弃，分享该随组消失，不该迁移到任何地方
+    //   ② 旧组必须已消失    —— 旧组仍在配置里说明这不是改名；放行会让后端把
+    //      A 还在用的默认分享改挂到 B，造成跨组内容泄漏（后端已拒绝，前端少这层属
+    //      纵深防御缺口，这里补齐，两侧口径一致）
     const liveNames = new Set(groups.map((g) => getGroupName(g).trim()));
     const renames = Array.from(pendingRenames.current.entries())
-      .filter(([, to]) => liveNames.has(to))
+      .filter(([old, to]) => liveNames.has(to) && !liveNames.has(old.trim()))
       .map(([old, next]) => ({ old, new: next }));
+    savingRef.current = true;
     setSaving(true);
     try {
       await saveGroups(groups, renames);
@@ -184,6 +218,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       // 保存失败时保留未保存状态，不清 dirty，也不清 renames（下次重试还要用）。
       showToast(`保存失败: ${err instanceof Error ? err.message : String(err)}`, true);
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -256,9 +291,13 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         onDelete={() => detailIdx !== null && handleDelete(detailIdx)}
       />
 
-      {exportGroup && (
-        <ExportDialog open groupName={exportGroup} onClose={() => setExportGroup(null)} />
-      )}
+      {/* 导出面板同样始终挂载：卸载节点会让 dialog 的 close() 无处调用，
+          模态遮罩永久残留。关闭时把组名传空串，避免显示上一组的陈旧名字。 */}
+      <ExportDialog
+        open={exportGroup !== null}
+        groupName={exportGroup ?? ''}
+        onClose={() => setExportGroup(null)}
+      />
 
       {/* 分享面板：始终挂载，避免 dialog 卸载后遮罩残留 */}
       <GroupSharesPanel

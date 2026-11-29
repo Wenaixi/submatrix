@@ -116,19 +116,34 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const warnRef = useRef<HTMLDivElement | null>(null);
   // dirty 的最新值供事件监听闭包读取；effect 不希望因 dirty 变化重挂监听。
   const dirtyRef = useRef(false);
+  // 记录「本次打开已为哪个下标初始化过草稿」。
+  //
+  // 不能靠依赖数组来控制初始化时机：父组件 GroupsView 每次改动组（切启用开关、
+  // 改优先级、拖拽排序、批量启停）都会 setGroups 产生新引用，若 effect 依赖 groups，
+  // 抽屉打开期间这些操作会让 effect 重跑，把正在编辑的草稿覆盖成磁盘值，
+  // 同时 baseline 被重置使 dirty 归零——未保存内容丢失且「未保存」提示失效。
+  // 这里用 ref 显式判定「只在打开或切换到另一组时初始化一次」，与数组引用无关。
+  const initKeyRef = useRef<number | null>(null);
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
 
   useEffect(() => {
-    if (open) {
-      const init = JSON.parse(JSON.stringify(groups[selfIdx] ?? { Name: '', name: '' }));
-      setDraft(init);
-      setBaseline(JSON.stringify(init));
-      setErr(null);
-      setWarn(false);
-      setActive('basic');
-      // 打开时把滚动位置复位，避免上一组的滚动位置残留。
-      if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    if (!open) {
+      // 关闭即清除初始化标记，下次打开重新取初始值。
+      initKeyRef.current = null;
+      return;
     }
-  }, [open, selfIdx, groups]);
+    if (initKeyRef.current === selfIdx) return;
+    initKeyRef.current = selfIdx;
+    const init = JSON.parse(JSON.stringify(groupsRef.current[selfIdx] ?? { Name: '', name: '' }));
+    setDraft(init);
+    setBaseline(JSON.stringify(init));
+    setErr(null);
+    setWarn(false);
+    setActive('basic');
+    // 打开时把滚动位置复位，避免上一组的滚动位置残留。
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [open, selfIdx]);
 
   // 原生 dialog 打开：showModal() 自带顶层渲染、背景 inert、焦点限制与 Esc 关闭，
   // 无需手写遮罩、焦点陷阱或 z-index 竞争。

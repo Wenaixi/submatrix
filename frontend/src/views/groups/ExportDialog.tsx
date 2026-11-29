@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { useToast } from '../../components/Toast';
@@ -29,6 +29,18 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
   const [selected, setSelected] = useState(FORMATS[0].key);
   const [linkInfo, setLinkInfo] = useState<LinkInfo | null>(null);
   const [loading, setLoading] = useState(false);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleId = React.useId();
+
+  // 显隐一律走原生 dialog 的 showModal()/close()，组件始终挂载。
+  // 不能写成 if (!open) return null：那样 dialogRef.current 会变 null，
+  // effect 里的 close() 无处调用，模态遮罩永久残留（本仓踩过的真实事故）。
+  useEffect(() => {
+    const d = dialogRef.current;
+    if (!d) return;
+    if (open && !d.open) d.showModal();
+    if (!open && d.open) d.close();
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -38,8 +50,6 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
       .catch(() => setLinkInfo(null))
       .finally(() => setLoading(false));
   }, [open, groupName]);
-
-  if (!open) return null;
 
   // 链接由 base + 文件名 + token + #组名 拼成。
   // # 后为碎片段，不会发给服务器，仅用于客户端显示订阅名称。
@@ -71,21 +81,25 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
   };
 
   return (
-    <div style={{
-      position: 'fixed', inset: 0, background: 'rgba(0,0,0,.5)',
-      display: 'flex', alignItems: 'flex-end', justifyContent: 'center', zIndex: 60,
-    }} onClick={onClose}>
-      <div style={{
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      // 原生 dialog 的 cancel 事件先于关闭触发，用它把 onClose 交回父组件，
+      // 从而让 Esc 与点击遮罩这两条关闭路径都能生效（此前是手写遮罩 + 无 Esc）。
+      onCancel={(e) => { e.preventDefault(); onClose(); }}
+      style={{
         width: '100%', maxWidth: '560px', background: 'var(--card, #151b26)',
-        borderTopLeftRadius: '14px', borderTopRightRadius: '14px',
         padding: '18px 20px 24px', border: '1px solid var(--border, #232b38)',
-      }} onClick={(e) => e.stopPropagation()}>
-
+        // 底部 sheet 形态：贴底显示，圆角只在上面两角
+        margin: 'auto 0 0 0', borderTopLeftRadius: '14px', borderTopRightRadius: '14px',
+        borderBottomLeftRadius: 0, borderBottomRightRadius: 0,
+      }}
+    >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)' }}>
+          <div id={titleId} style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)' }}>
             导出订阅 · {groupName}
           </div>
-          <button onClick={onClose} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}>
+          <button onClick={onClose} aria-label="关闭导出面板" style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}>
             <X size={16} />
           </button>
         </div>
@@ -138,7 +152,6 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
             </div>
           </>
         )}
-      </div>
-    </div>
+    </dialog>
   );
 };
