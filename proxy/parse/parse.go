@@ -57,8 +57,16 @@ func ParseSubscriptionData(data []byte, subURL string) ([]map[string]any, error)
 	}
 
 	// 尝试 YAML/JSON 结构化解析
+	//
+	// 含 YAML 别名时禁止整体解析：goccy 会完整展开别名，而别名是横向指数膨胀
+	// （385 字节的别名词典可展开出上百万个对象），maxDecodeDepth 只限嵌套深度、
+	// 挡不住它。stream.go 的流式主路径已有这道判断，但本函数是非流式兜底路径，
+	// 此前没有——含别名的订阅恰恰会落到这里，等于把「内存可控」换回「内存不可控」。
+	// 与 stream.go:82-87 保持同一口径：命中别名即放弃整体解析，返回 nil 交给上层行级兜底。
 	var generic any
-	if err := yaml.Unmarshal(data, &generic); err == nil {
+	if hasYamlAlias(data) {
+		slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", subURL)
+	} else if err := yaml.Unmarshal(data, &generic); err == nil {
 		switch val := generic.(type) {
 		case map[string]any:
 			// Clash 格式
