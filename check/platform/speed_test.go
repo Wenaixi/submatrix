@@ -156,8 +156,14 @@ func TestCheckSpeedConcurrently(t *testing.T) {
 		}
 	}
 
-	// Write CSV sorted by speed desc (带时间后缀，写入仓库根目录的 test_output)
-	outDir := "test_output"
+	// 写 CSV 需要显式门控：默认走 t.TempDir()，只有人工需要审阅结果时才写仓库。
+	// 此前无条件写 test_output，每跑一次 go test 就在工作目录留下一份未跟踪文件。
+	outDir := ""
+	if os.Getenv("SPEED_TEST_WRITE_CSV") == "1" {
+		outDir = "test_output"
+	} else {
+		outDir = t.TempDir()
+	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		t.Logf("failed to create test_output dir: %v", err)
 	}

@@ -11,6 +11,15 @@ import (
 
 var ctrlCOccurred atomic.Bool
 
+// ResetCtrlCOnce 复位「本次检测已按过一次 Ctrl+C」的标记。
+//
+// 必须在每轮检测开始前调用。该标记是进程级布尔，若不复位，
+// 第一次检测按过 Ctrl+C 之后它恒为 true，第二轮再按就会跳过
+// 优雅停止分支直接 os.Exit —— 当轮尚未落盘的结果全部丢失。
+func ResetCtrlCOnce() {
+	ctrlCOccurred.Store(false)
+}
+
 // BeforeExitHook 在 os.Exit 前调用的清理函数
 var (
 	BeforeExitHook func()

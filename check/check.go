@@ -283,6 +283,12 @@ func NewProxyChecker(proxyCount int, grp config.ResolvedGroupConfig) *ProxyCheck
 func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, error) {
 	proxyutils.ResetRenameCounter()
 	ForceClose.Store(false)
+	// 中断标记也要按「本轮检测」复位。
+	// ctrlCOccurred 是进程级布尔，若不复位，第一次检测按过 Ctrl+C 之后
+	// 它恒为 true，于是第二轮检测再按 Ctrl+C 会跳过优雅停止分支、
+	// 直接走 ShutdownHook → os.Exit，当轮 SaveGroup 尚未执行的组结果全部丢失，
+	// 且 os.Exit 绕过所有 defer（分享统计不 Flush、配置监听不关闭）。
+	utils.ResetCtrlCOnce()
 	Successlimited.Store(false)
 	ProcessResults.Store(false)
 
