@@ -77,6 +77,22 @@ func ParseSingBoxWithMetadata(data []byte) []map[string]any {
 	return nil
 }
 
+// strVal 把 map 里的值安全转成字符串，nil 返回空串。
+//
+// 不能用 fmt.Sprint(v)：它对 nil 返回 "<nil>"，而 "<nil>" 是**非空字符串**，
+// 于是 lo.CoalesceOrEmpty(a, b) 永远取第一个参数，所有兜底分支全部失效。
+// normalize.go 里专门有 `server == "<nil>"` 的拦截，反证这个值真的出现过——
+// 但那是在终点丢弃节点，源头仍生成了无效值。这里从源头修正。
+func strVal(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
+}
+
 // ConvertSingBoxOutbounds 将 Sing-Box 的 outbounds 转换为 Clash 代理节点
 func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 	res := make([]map[string]any, 0, len(outbounds))
@@ -95,9 +111,9 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 		}
 
 		conv := map[string]any{
-			"server": lo.CoalesceOrEmpty(fmt.Sprint(m["server"]), fmt.Sprint(m["server_address"])),
+			"server": lo.CoalesceOrEmpty(strVal(m["server"]), strVal(m["server_address"])),
 			"port":   ToIntPort(m["server_port"]),
-			"name":   fmt.Sprint(m["tag"]),
+			"name":   strVal(m["tag"]),
 		}
 
 		switch typ {
@@ -143,7 +159,7 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 
 		case "ssh":
 			conv["type"] = "ssh"
-			conv["username"] = lo.CoalesceOrEmpty(fmt.Sprint(m["user"]), "root")
+			conv["username"] = lo.CoalesceOrEmpty(strVal(m["user"]), "root")
 			conv["password"] = m["password"]
 			if pk, ok := m["private_key"].(string); ok && pk != "" {
 				conv["private-key"] = pk
@@ -225,8 +241,8 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 				conv["network"] = "grpc"
 				conv["grpc-opts"] = map[string]any{
 					"grpc-service-name": lo.CoalesceOrEmpty(
-						fmt.Sprint(tr["service_name"]),
-						fmt.Sprint(tr["serviceName"]),
+						strVal(tr["service_name"]),
+						strVal(tr["serviceName"]),
 					),
 				}
 			case "http":
@@ -922,7 +938,7 @@ func ParseV2RayJSONLines(data []byte) []map[string]any {
 
 		// 构建基础节点
 		// 优先使用 tag 作为名称，如果没有则使用 address
-		name := lo.CoalesceOrEmpty(fmt.Sprint(out["tag"]), fmt.Sprint(out["ps"]), "v2ray-json")
+		name := lo.CoalesceOrEmpty(strVal(out["tag"]), strVal(out["ps"]), "v2ray-json")
 
 		node := map[string]any{
 			"name":   name,
