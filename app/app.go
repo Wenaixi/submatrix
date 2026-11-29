@@ -455,6 +455,16 @@ func (app *App) checkProxies() error {
 		activeGroups int
 	)
 
+	// 每轮检测开始前必须清零强制关闭标志。
+	//
+	// 唯一的重置点原本在 CheckGroup 内部（check/check.go），而本循环是
+	// 「每组开始前先判 ForceClose，为真就 break」——标志为 true 时
+	// 永远进不到 CheckGroup，于是永远不被清零。用户在 WebUI 点一次
+	// 「强制关闭」之后，后续每一次定时或手动检测都在第 1 组之前就 break，
+	// activeGroups=0、disks 上保留上一轮旧报告，表现为「检测完成但 0 节点」，
+	// 且只有重启进程才能恢复，无任何自愈路径。
+	check.ForceClose.Store(false)
+
 	for _, grp := range groups {
 		if !grp.Enabled {
 			slog.Info("跳过禁用组", "组", grp.Name)
