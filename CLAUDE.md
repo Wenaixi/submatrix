@@ -2142,3 +2142,40 @@ L75-80 的注释记录了这段历史：此前分块解析遇别名会「退回�
 **另一条重要发现（`isFunctionForm` 的实际后果比报告轻）**：
 误判走错分支时，`runQuickForm`（L92-96）与 `runFunctionForm`（L135-139）
 遇异常**都返回原节点**，因此不会丢数据，最差是「该生效的改写没生效」。
+
+### 35.10 第二轮：opencode 通道完成的 L19（前端分组视图族）
+
+报告 2 条 P1、5 条 P2、5 条 P3。总控亲验两条 P1，**均确认可复现**。
+
+**H. [P1 确认] 抽屉草稿被父级 `groups` 变更静默重置**
+`GroupDetailDrawer.tsx:131` 的 effect 依赖数组含 `groups`：
+```
+}, [open, selfIdx, groups]);
+```
+`GroupsView` 每改一次组（切启用开关、拖拽排序、批量启停）都会 `setGroups(...)`
+产生新引用，于是抽屉打开期间该 effect 重跑，执行
+`setDraft(init)` + `setBaseline(JSON.stringify(init))`（L123-124）。
+后果：用户正在输入的未保存内容全部丢失，且 `baseline` 同步重置使
+`dirty`（L219）归零——**「未保存」标记与 Esc 拦截一并失效**。
+修法：依赖改为 `[open]`，用 ref 缓存打开瞬间的初始组；
+或加 `if (!open) return` 并在 `open` 由 false→true 时才初始化。
+
+**I. [P1 确认] 删除分组后面板下标悬空，渲染抛 TypeError 白屏**
+`GroupsView.tsx:134-141` 的 `handleDelete` 只执行 `setDetailIdx(null)`，
+未清理 `nodesIdx` / `sharesIdx`。而 L192-194 直接索引：
+```
+const nodesName = nodesIdx !== null ? getGroupName(groups[nodesIdx]) : '';
+const sharesName = sharesIdx !== null ? getGroupName(groups[sharesIdx]) : '';
+```
+删除后 `groups` 变短，下标越界得到 `undefined`，`getGroupName` 读 `.Name`
+抛 TypeError。修法：`handleDelete` 同步 `setNodesIdx(null)`、`setSharesIdx(null)`。
+
+**J. [P2] 前端改名清单只校验「目标存在」，未对齐后端 `validRename`**
+`GroupsView.tsx:174` 只 `.filter(([, to]) => liveNames.has(to))`，
+而后端（§34.1）要求「旧组必须已消失 + 新组必须存在」两条。
+缺前者属纵深防御少一层；后端会拒绝并告警，故实际风险低。
+修法：补 `.filter(([old]) => !liveNames.has(old.trim()))`。
+
+其余 P2/P3（保存无重入保护、切换失败后 dirty 未回滚、
+ExportDialog 缺 dialog 语义、NumericSpinner 可访问名泛化、
+表格行用下标作 key）均为真实但影响面小的问题，已记录在案待后续处理。
