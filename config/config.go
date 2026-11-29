@@ -262,8 +262,14 @@ var OriginDefaultConfig = &Config{
 		"gemini",
 		"youtube",
 	},
-	DownloadMB:       20,
-	EnableSelfUpdate: true,
+	DownloadMB: 20,
+	// 自更新默认关闭。
+	//
+	// 原因：自更新依赖 GitHub Release 资产（<prefix>_<version>_checksums.txt 与
+	// 对应平台压缩包）。本仓目前尚未发布任何 Release，开着它只会让
+	// 「检测更新」永远拿不到结果，用户容易误以为是网络问题。
+	// 等真正发布了带 checksum 的 Release 之后，再由用户显式开启。
+	EnableSelfUpdate: false,
 	CronCheckUpdate:  "0 0,9,21 * * *",
 
 	Threshold:   0.75,
