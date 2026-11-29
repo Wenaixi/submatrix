@@ -100,11 +100,16 @@ export function previewNodeNames(input) {
     const suffix = input.suffix.trim();
     const withSuffix = !input.unifyName && suffix ? base + '|' + suffix : base;
 
-    // 去重序号：模拟 utils.RenameDuplicateNodes 的同名加 -N（从 -2 起）。
+    // 去重序号：模拟 utils.RenameDuplicateNodes 的同名加 -N。
+    //
+    // 起点必须与后端一致：dedup.go 里首次出现记 nameCount[name] = 1，
+    // 第二次重名时 `for i := count` 从 1 开始，因此产出的是 `name-1`、`name-2`。
+    // 此前这里写 seen + 1（从 -2 起），导致预览显示 mtf-2 而实际落盘是 mtf-1，
+    // 用户按预览去引用节点会找不到。后端产物约定见 CLAUDE.md 第 19 节的「组-1、组-2」。
     let finalName = withSuffix;
     const seen = used.get(withSuffix) ?? 0;
     if (seen > 0) {
-      let k = seen + 1;
+      let k = seen;
       while (used.has(`${withSuffix}-${k}`)) k++;
       finalName = `${withSuffix}-${k}`;
       used.set(finalName, 1);

@@ -38,16 +38,18 @@ const base = {
 console.log('命名预览规则检查（直接执行 namingPreviewCore.js）');
 
 // 一、全关：保持原始名，重名补 -N（模拟 RenameDuplicateNodes）
+// 注意起点与后端一致：dedup.go 首次出现记 count=1，第二次重名从 i=1 起，
+// 因此是 -1、-2，不是 -2、-3。改这里前先读 utils/dedup.go。
 const allOff = previewNodeNames(base);
 check('全关 → 首个节点为原始名', allOff[0], 'HK-hy2-01');
-check('全关 → 第二个节点补 -2', allOff[1], 'HK-hy2-01-2');
-check('全关 → 第三个节点补 -3', allOff[2], 'HK-hy2-01-3');
+check('全关 → 第二个节点补 -1', allOff[1], 'HK-hy2-01-1');
+check('全关 → 第三个节点补 -2', allOff[2], 'HK-hy2-01-2');
 check('全关 → 分支为 raw', previewBranch(base), 'raw');
 
 // 二、统一命名：基础名 = 组名，序号由 -N 补（本身不加 _N）
 const unify = previewNodeNames({ ...base, unifyName: true });
 check('统一命名 → 首个为组名', unify[0], 'mtf');
-check('统一命名 → 第二个为 mtf-2', unify[1], 'mtf-2');
+check('统一命名 → 第二个为 mtf-1', unify[1], 'mtf-1');
 check('统一命名 → 分支为 unify', previewBranch({ ...base, unifyName: true }), 'unify');
 check('统一命名 + 前缀 → 前缀优先',
   previewNodeNames({ ...base, unifyName: true, nodePrefix: 'Pro|' })[0], 'Pro|');
@@ -72,7 +74,7 @@ check('增强角标全无 → 海盗旗',
 // 四、纯前缀：不改名、只加前缀
 const prefixOnly = previewNodeNames({ ...base, nodePrefix: '专线|' });
 check('纯前缀 → 前缀加在原始名前', prefixOnly[0], '专线|HK-hy2-01');
-check('纯前缀 → 重复节点补 -2', prefixOnly[1], '专线|HK-hy2-01-2');
+check('纯前缀 → 重复节点补 -1', prefixOnly[1], '专线|HK-hy2-01-1');
 check('纯前缀 → 分支为 prefix', previewBranch({ ...base, nodePrefix: 'X|' }), 'prefix');
 
 // 五、后缀独立叠加：非统一命名时拼 |后缀
@@ -89,7 +91,7 @@ check('count 下限 1', previewNodeNames({ ...base, count: 0 }).length, 1);
 
 // 八、同一节点名重复三次时序号连续（验证 k 的推进逻辑）
 check('三个重名 → 序号连续',
-  previewNodeNames({ ...base, count: 3 }), ['HK-hy2-01', 'HK-hy2-01-2', 'HK-hy2-01-3']);
+  previewNodeNames({ ...base, count: 3 }), ['HK-hy2-01', 'HK-hy2-01-1', 'HK-hy2-01-2']);
 
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
 if (failed > 0) process.exit(1);
