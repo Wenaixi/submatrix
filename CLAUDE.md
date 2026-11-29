@@ -2100,3 +2100,41 @@ L75-80 的注释记录了这段历史：此前分块解析遇别名会「退回�
 **5/11 ≈ 45% 的条目在复核后被推翻。**
 这个数字是本节最重要的产出：它证明「代理报的必须复核」不是谨慎，是必需；
 也证明「看起来可疑」与「真是缺陷」之间，差着一次完整的代码阅读。
+
+### 35.9 第二轮：opencode 通道完成的 L17（converter 脚本引擎）
+
+通道探索的意外收获：`opencode`（`opencode/beam-free`）可用，完成了 L17。
+该报告 9 条发现，总控逐条复核后 **0 条误报**，但 2 条严重度判断不准。
+
+**关键认知修正**（比我原先的判断更准确）：
+原判「goja 沙箱未接入生产所以不可达」。复核后补充：
+`converter/script` 的 `init()` 会注册 `processor.ScriptHandler` / `InputHandler`，
+**任何未来 import 都会启用脚本执行**。因此它不是死代码，是**上膛的枪**——
+两条 P1（无超时、无 SSRF 防护）必须按 P1 处理，只是触发时机取决于何时接入。
+
+| 条目 | 报告原判 | 复核结论 |
+|:---|:---|:---|
+| `RunString` 无 Interrupt/超时 | P1 | **P1 保留** |
+| `ProxyUtils.download` 无 SSRF 防护（绕过 guardDialer） | P1 | **P1 保留** |
+| 无内存上限（`new Array(1e9)` 可 OOM） | P2 | P2 保留 |
+| `console` 无节流，可刷爆日志 | P2 | P2 保留 |
+| `artifactProvider` 包级变量无同步 | P2 | P2 保留 |
+| `isIPv4`/`isIPv6` 只按字符计数 | P3 | **升 P2** |
+| `$substore` 注释称「已实现（部分）」但未注入 | P3 | P3 确认 |
+| `isFunctionForm` 纯子串匹配 | P3 | P3 确认，后果轻于报告 |
+| `runFunctionForm` 静默跳过非 map 项 | P3 | P3 确认，修法缩小为加日志 |
+
+**升级理由（`isIPv4`/`isIPv6`）**：`proxyutils.go:47-51` 用
+`strings.Count(s, ".") == 3` 与 `strings.Contains(s, ":")` 判定 IP。
+`"host:port"`、`"http://x"` 都会被判成 IPv6，`"..."` 会被判成 IPv4。
+官方语义是「判断这是不是 IP」，脚本据此决定要不要做域名解析，
+判错会直接改变脚本行为，属契约不一致而非单纯判断不准。修法：统一换 `net.ParseIP`。
+
+**降级理由（`runFunctionForm`）**：L122-150 有四重兜底，
+脚本出错 / 导出失败 / 返回值非数组，全部 `return ps` 原样保留，
+只有拿到合法数组才继续。整体方向正确，仅「数组内非 map 项被跳过且无日志」
+这一点需要补一条 Warn。
+
+**另一条重要发现（`isFunctionForm` 的实际后果比报告轻）**：
+误判走错分支时，`runQuickForm`（L92-96）与 `runFunctionForm`（L135-139）
+遇异常**都返回原节点**，因此不会丢数据，最差是「该生效的改写没生效」。
