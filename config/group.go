@@ -254,7 +254,13 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 		res.SuccessLimit = *g.SuccessLimit
 	}
 	res.DownloadMB = global.DownloadMB
-	if g.DownloadMB != nil && *g.DownloadMB > 0 {
+	// 【修复 2026-11-30】与同函数其它三态字段口径统一：非 nil 即采纳，显式 0 生效。
+	//
+	// 此前写的是 `if g.DownloadMB != nil && *g.DownloadMB > 0`，
+	// 于是组级 `download-mb: 0`（意图「本组不限制下载量」）被静默丢弃、回落全局值，
+	// 而同一函数里的 min-speed / success-limit / check-speed 等全部用 `!= nil` 三态
+	// （显式 0 生效）。同一份配置里两种语义并存，用户无法通过组级关闭下载限制。
+	if g.DownloadMB != nil {
 		res.DownloadMB = *g.DownloadMB
 	}
 

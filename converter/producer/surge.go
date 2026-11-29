@@ -2,7 +2,6 @@ package producer
 
 import (
 	"fmt"
-	"net/url"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/converter/model"
@@ -49,19 +48,22 @@ func surgeLine(p model.Proxy) (string, bool) {
 	if name == "" {
 		name = fmt.Sprintf("%s:%d", p.Server(), p.Port())
 	}
+	// 【安全修复 2026-11-30】节点名参与行式格式，必须清理。
+	// 名称含换行会凭空注入整条伪造代理行；含 = 会让自家 parser 在第一个 = 处切断。
+	name = sanitizeLineName(name)
 
 	switch strings.ToLower(p.Type()) {
 	case "ss":
 		parts := []string{
 			"ss", p.Server(), itoa(p.Port()),
 			"encrypt-method=" + cipherOf(p),
-			"password=" + p.GetString("password"),
+			"password=" + sanitizeLineValue(p.GetString("password")),
 		}
 		parts = appendCommonSurge(parts, p)
 		return name + " = " + strings.Join(parts, ", "), true
 
 	case "trojan":
-		parts := []string{"trojan", p.Server(), itoa(p.Port()), "password=" + p.GetString("password")}
+		parts := []string{"trojan", p.Server(), itoa(p.Port()), "password=" + sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "sni="+sni)
 		}
@@ -73,7 +75,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 	case "vmess":
 		parts := []string{
 			"vmess", p.Server(), itoa(p.Port()),
-			"username=" + p.GetString("uuid"),
+			"username=" + sanitizeLineValue(p.GetString("uuid")),
 		}
 		if p.Get("tls") == true {
 			parts = append(parts, "tls=true")
@@ -93,7 +95,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 		return name + " = " + strings.Join(parts, ", "), true
 
 	case "vless":
-		parts := []string{"vless", p.Server(), itoa(p.Port()), "username=" + p.GetString("uuid")}
+		parts := []string{"vless", p.Server(), itoa(p.Port()), "username=" + sanitizeLineValue(p.GetString("uuid"))}
 		if p.Get("tls") == true {
 			parts = append(parts, "tls=true")
 			if sni := sniOf(p); sni != "" {
@@ -106,7 +108,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 		return name + " = " + strings.Join(parts, ", "), true
 
 	case "hysteria2":
-		parts := []string{"hysteria2", p.Server(), itoa(p.Port()), "password=" + p.GetString("password")}
+		parts := []string{"hysteria2", p.Server(), itoa(p.Port()), "password=" + sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "sni="+sni)
 		}
@@ -116,10 +118,10 @@ func surgeLine(p model.Proxy) (string, bool) {
 		typ := p.Type()
 		parts := []string{typ, p.Server(), itoa(p.Port())}
 		if user := p.GetString("username"); user != "" {
-			parts = append(parts, "username="+url.PathEscape(user))
+			parts = append(parts, "username="+sanitizeLineValue(user))
 		}
 		if pass := p.GetString("password"); pass != "" {
-			parts = append(parts, "password="+url.PathEscape(pass))
+			parts = append(parts, "password="+sanitizeLineValue(pass))
 		}
 		return name + " = " + strings.Join(parts, ", "), true
 

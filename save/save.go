@@ -59,11 +59,22 @@ func fetchMihomoTemplate() ([]byte, error) {
 	// 修掉「mihomo-overwrite-url 写绝对路径 → os.ReadFile 任意文件读取」链（HIGH）。
 	if !strings.Contains(source, "://") {
 		// 仅允许相对路径（如 output/template.yaml），不允许绝对路径/盘符/上级目录。
-		// 统一在 output 根下解析，杜绝读任意文件。
+		// 统一在产物根下解析，杜绝读任意文件。
 		if filepath.IsAbs(source) || strings.Contains(source, "..") || strings.Contains(source, ":") {
-			return nil, fmt.Errorf("本地模板路径不合法（仅允许 output/ 内相对路径）: %s", source)
+			return nil, fmt.Errorf("本地模板路径不合法（仅允许产物目录内相对路径）: %s", source)
 		}
-		localPath := filepath.Join("output", source)
+		// 【修复 2026-11-30】用 saver.OutputPath，不用写死的字面量 "output"。
+		//
+		// 原先这里 filepath.Join("output", source)：用户把 output-dir 配成
+		// 非默认值（如 /data/out）并写相对路径模板时，程序会去读
+		// ./output/xxx（多半不存在）→ 模板加载失败 → 命中降级分支写成纯节点列表
+		// → 29 个策略组与全部分流规则静默消失，只留一条 Warn。
+		// 同文件的 readLocalMihomoTemplate 用的就是 saver.OutputPath，两条路径口径本应一致。
+		saver, err := method.NewLocalSaver()
+		if err != nil {
+			return nil, fmt.Errorf("获取产物目录失败: %w", err)
+		}
+		localPath := filepath.Join(saver.OutputPath, source)
 		return os.ReadFile(localPath)
 	}
 
@@ -345,14 +356,22 @@ func groupProviderURL(grp config.ResolvedGroupConfig) string {
 		// 未配置 public-url 时退回本机（仅用于本地导入场景）
 		base = config.LocalBaseURL()
 	}
-	url := base + "/group/" + grp.Name + "/all.yaml"
+	providerURL := base + "/group/" + grp.Name + "/all.yaml"
 	// 走 config.SubscriptionToken() 而非直接读 APIKey：
 	// 该函数会在配置了 subscription-key 时优先用它，
 	// 避免把管理凭据写进每一份发出去的订阅产物。
+	//
+	// 【修复 2026-11-30】token 必须 URL 编码后再拼接。
+	// 这个字符串最终会落进 assets/Mihomo-Rules-126.yaml 的
+	// `url: "{{ProviderURL}}"`（双引号内）。若 token 含 `"`，
+	// 落盘后的 YAML 直接解析失败 → mergeMihomoTemplate 报错 →
+	// 命中降级分支写成纯节点列表，**29 个策略组与全部分流规则静默消失**，
+	// 而日志只有一条 Warn、前端仍显示「检测成功」。
+	// api-key / subscription-key 由用户手填，没有字符集约束，必须在这里兜住。
 	if token := config.SubscriptionToken(); token != "" {
-		url += "?token=" + token
+		providerURL += "?token=" + url.QueryEscape(token)
 	}
-	return url
+	return providerURL
 }
 
 // validGroupName 是组名白名单的最后一道防线。
@@ -394,6 +413,25 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	}
 	if !validGroupName(grp.Name) {
 		slog.Error("组名非法（含非法字符或是 Windows 保留名），拒绝落盘", "组名", grp.Name)
+		return
+	}
+
+	// 【修复 2026-11-30】零可用节点时不清空磁盘上已有的产物。
+	//
+	// 此前这里没有任何守卫：当本轮所有节点测活失败（订阅源拉取成功但全体握手失败、
+	// 机场临时故障、网络抖动都会造成这种局面）时，CheckGroup 返回空 results 且 err==nil，
+	// 于是本函数照常往下走，writeGroupYAML 把 `{proxies: []}` **原子覆盖**掉上一份可用的
+	// all.yaml。而与此同时：
+	//   - all-raw.yaml / nodes-view.json 因 `len(rawList) > 0` 不成立而**跳过写入**，保留旧内容
+	//   - 六个多格式文件同样因 `len(proxiesList) > 0` 不成立而跳过
+	// 结果是同一组目录里 all.yaml 是空的、其余产物还是旧的完整列表，两套互相矛盾；
+	// 而上一份可用订阅已被覆盖，无法恢复（use-last-result 回灌能力已随按组重构删除）。
+	//
+	// 现在：本轮零节点且历史池也空时，只记一条警告并保留磁盘现状。
+	// 注意不算「失败」——它只是「这轮没什么可写的」，不该让日志看起来像出错了。
+	if len(results) == 0 && len(historyPool) == 0 {
+		slog.Warn("本轮无任何可用节点，保留磁盘上已有的组产物不覆盖",
+			"组", grp.Name)
 		return
 	}
 
@@ -537,7 +575,15 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 func stripInternalState(n map[string]any) map[string]any {
 	out := make(map[string]any, len(n))
 	for k, v := range n {
-		if k == "_state" || k == "_state_reason" {
+		// 【修复 2026-11-30】skipped 与 _state/_state_reason 同属内部标记，必须一起剥离。
+		//
+		// proxy/group_fetch.go 给被 filter-protocols 命中的节点打 `skipped: true`，
+		// 本文件下方据此推导出 `_state="skipped"`。但原先只删 _state / _state_reason，
+		// `skipped` 被原样写进 all-raw.yaml —— 而 all-raw.yaml 按设计是
+		// 「取消过滤即可恢复」的**客户端可加载配置**，由 gateway 直接对外分发。
+		// 本函数上方的注释已写明「内部标记不能写进 all.yaml / all-raw.yaml」，
+		// skipped 正是同一类标记，只是漏了。
+		if k == "_state" || k == "_state_reason" || k == "skipped" {
 			continue
 		}
 		out[k] = v

@@ -44,15 +44,17 @@ func loonLine(p model.Proxy) (string, bool) {
 	if name == "" {
 		name = p.Server()
 	}
+	// 【安全修复 2026-11-30】名称参与行式格式，清理换行与 =（详见 producer.go 说明）。
+	name = sanitizeLineName(name)
 
 	switch strings.ToLower(p.Type()) {
 	case "ss":
-		parts := []string{"Shadowsocks", p.Server(), itoa(p.Port()), cipherOf(p), p.GetString("password")}
+		parts := []string{"Shadowsocks", p.Server(), itoa(p.Port()), cipherOf(p), sanitizeLineValue(p.GetString("password"))}
 		parts = appendLoonCommon(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "ssr":
-		parts := []string{"ShadowsocksR", p.Server(), itoa(p.Port()), cipherOf(p), p.GetString("password")}
+		parts := []string{"ShadowsocksR", p.Server(), itoa(p.Port()), cipherOf(p), sanitizeLineValue(p.GetString("password"))}
 		if proto := p.GetString("protocol"); proto != "" {
 			parts = append(parts, "protocol="+proto)
 		}
@@ -62,7 +64,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "trojan":
-		parts := []string{"Trojan", p.Server(), itoa(p.Port()), p.GetString("password")}
+		parts := []string{"Trojan", p.Server(), itoa(p.Port()), sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "sni="+sni)
 		}
@@ -72,7 +74,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "vmess":
-		parts := []string{"vmess", p.Server(), itoa(p.Port()), cipherOf(p), p.GetString("uuid")}
+		parts := []string{"vmess", p.Server(), itoa(p.Port()), cipherOf(p), sanitizeLineValue(p.GetString("uuid"))}
 		if p.Get("tls") == true {
 			parts = append(parts, "over-tls=true")
 			if sni := sniOf(p); sni != "" {
@@ -91,7 +93,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "vless":
-		parts := []string{"VLESS", p.Server(), itoa(p.Port()), p.GetString("uuid")}
+		parts := []string{"VLESS", p.Server(), itoa(p.Port()), sanitizeLineValue(p.GetString("uuid"))}
 		if p.Get("tls") == true {
 			parts = append(parts, "over-tls=true")
 			if sni := sniOf(p); sni != "" {
@@ -104,7 +106,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "hysteria2":
-		parts := []string{"Hysteria2", p.Server(), itoa(p.Port()), p.GetString("password")}
+		parts := []string{"Hysteria2", p.Server(), itoa(p.Port()), sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "tls-name="+sni)
 		}
@@ -120,7 +122,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		// 用户名与密码必须成对占位——只有密码没有用户名时，若把它们按
 		// 「非空才追加」的方式排列，密码会落到用户名位置，配置直接非法。
 		user := p.GetString("username")
-		pass := p.GetString("password")
+		pass := sanitizeLineValue(p.GetString("password"))
 		if user != "" || pass != "" {
 			// 用户名可为空，但位置不能省，否则密码错位
 			parts = append(parts, user, pass)

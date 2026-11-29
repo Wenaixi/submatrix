@@ -12,8 +12,7 @@ import (
 )
 
 // Options 控制输出细节，对应官方 produceOpts。
-type Options struct {
-	// DeleteUnderscoreFields 输出时删除所有 _ 前缀的内部字段。
+type Options struct {	// DeleteUnderscoreFields 输出时删除所有 _ 前缀的内部字段。
 	DeleteUnderscoreFields bool
 	// IncludeUnsupportedProxy 是否包含目标平台不支持的协议。
 	IncludeUnsupportedProxy bool
@@ -109,4 +108,57 @@ func Targets() []string {
 		names = append(names, k)
 	}
 	return names
+}
+
+// sanitizeLineName 清理行式格式里「作为字段名出现」的节点名。
+//
+// 为什么需要：surge / qx / loon / egern 四种格式都是行式的，语法是
+// `名称 = 类型, 服务器, 端口, 参数...`（QX 是 `类型=服务器:端口, 参数..., tag=名称`）。
+// 节点名直接参与这一行，且来自上游订阅源（外部可控）。
+//
+// 实测过的两个真实后果：
+//  1. 名称含换行 → surge/loon/egern 会凭空多出一整条伪造代理行
+//     （"good\nss://pwned@evil:1#x" 的第二行被当成独立节点）。
+//  2. 名称含 `=` → 自家 parser 在第一个 `=` 处切断，名称失真、类型被丢弃
+//     （机场真实命名 "HK05=Premium" 就会触发）。
+//
+// 这个函数只处理「名称」这一侧：去掉换行（含 \r），把 = 换成全角等号保留可读性。
+func sanitizeLineName(name string) string {
+	if name == "" {
+		return name
+	}
+	// 换行必须彻底去掉：它在行式格式里是「新起一条记录」的分隔符
+	replacer := strings.NewReplacer(
+		"\r\n", " ",
+		"\n", " ",
+		"\r", " ",
+		"=", "＝", // 全角等号：语义等价、不破坏 `名称 = 值` 的切分
+	)
+	return replacer.Replace(name)
+}
+
+// sanitizeLineValue 清理行式格式里「作为参数值出现」的字段（密码 / UUID / 路径等）。
+//
+// 只处理**行式格式真正危险的字符**，不做全量 URL 编码。
+//
+// 为什么不直接 url.PathEscape：那会把 / ? : 等也编码成 %2F %3F %3A，
+// 对 UUID、路径类值（ws path、SNI）是可读性与兼容性的双重损失，
+// 而其中大部分字符在行式格式里本来无害。真正会破坏结构的只有两种：
+//   - 逗号：surge/loon/qx/egern 都用逗号分隔参数
+//   - 换行：行式格式里换行就是「新起一条记录」
+//
+// 处理方式：逗号 → %2C、换行 → 空格、CR → 去掉。
+// 选 %2C 而不是别的转义，是因为它恰好也是 url.PathEscape 对逗号的输出，
+// 与既有 socks5 分支的写法一致；客户端按标准 URL 解码即可还原。
+func sanitizeLineValue(v string) string {
+	if v == "" {
+		return v
+	}
+	replacer := strings.NewReplacer(
+		"\r\n", " ",
+		"\n", " ",
+		"\r", "",
+		",", "%2C",
+	)
+	return replacer.Replace(v)
 }

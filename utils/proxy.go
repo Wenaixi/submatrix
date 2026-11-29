@@ -155,9 +155,22 @@ func InjectGitHubToken(req *http.Request, token string) {
 		return
 	}
 
-	host := strings.ToLower(req.URL.Host)
+	// 用 Hostname() 而不是 Host：后者含端口（github.com:443），
+	// 会让 host == "github.com" 这类精确比较永远不成立。
+	host := strings.ToLower(req.URL.Hostname())
 	// 仅对 GitHub 官方域名及其子域注入，严防 Token 泄露给第三方（如 ghproxy 等）
-	if host == "github.com" || host == "api.github.com" || strings.HasSuffix(host, ".github.com") || strings.HasSuffix(host, "githubusercontent.com") {
+	//
+	// 【安全修复 2026-11-30】`githubusercontent.com` 分支原先**没有点边界**：
+	// `strings.HasSuffix(host, "githubusercontent.com")` 会命中
+	// notgithubusercontent.com / evil-githubusercontent.com / mygithubusercontent.com
+	// 这些任何人可注册的普通域名，把 Token 明文发给它们。
+	// 同仓 proxy/fetch.go 的 isGitHubRequest 用的是精确白名单，两处口径必须一致。
+	// 现补上点边界（与 .github.com 那条同款）；"githubusercontent.com" 裸域名
+	// 本身并不存在，因此只需匹配 ".githubusercontent.com"。
+	if host == "github.com" ||
+		host == "api.github.com" ||
+		strings.HasSuffix(host, ".github.com") ||
+		strings.HasSuffix(host, ".githubusercontent.com") {
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
 	}
 }

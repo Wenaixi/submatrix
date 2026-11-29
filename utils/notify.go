@@ -43,9 +43,16 @@ const (
 	maxRetries    = 4                // 最大重试次数（包含首次）
 	retryDelay    = 2 * time.Second  // 重试基础等待间隔，按 2s、4s、8s 指数退避
 
-	FallbackProxy = ""                                                                                                     // 兜底代理
-	RepoURL       = "https://github.com/sinspired/subs-check-pro"                                                          // 仓库地址
-	IconURL       = "https://raw.githubusercontent.com/sinspired/subs-check-pro-webui/main/webui/static/icon/icon-512.png" // 通用图标 URL
+	FallbackProxy = "" // 兜底代理
+	// 【修复 2026-11-30】通知里的品牌必须指向本仓。
+	//
+	// app/updater.go:22-27 早已把自更新源改成本仓（并注释说明了「此前指向
+	// sinspired/subs-check-pro 会把本程序换成结构完全不同的别的项目」），
+	// 但这里的 RepoURL / IconURL / 镜像名与 ntfy tags 全都没跟着改。
+	// 后果：用户收到升级通知 → 点进去是别人的项目 → 按正文执行
+	// `docker pull wenxiloveyou/submatrix:<版本>` 拉到的是**另一个项目**的镜像。
+	RepoURL = "https://github.com/Wenaixi/submatrix"       // 仓库地址
+	IconURL = ""                                           // 通用图标 URL（留空则由各渠道用默认图标）
 )
 
 // 全局级别的 TLS 会话缓存池，用于跨连接/跨请求复用 TLS 会话，减少握手耗时
@@ -131,21 +138,21 @@ func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
 	case "ntfy":
 		q.Set("avatar_url", WarpURL(IconURL, IsGhProxyAvailable))
 		q.Set("click", RepoURL)
-		q.Set("tags", "subs-check-pro")
+		q.Set("tags", "submatrix")
 		switch kind {
 		case NotifyNewRelease:
 			if downloadURL != "" {
 				q.Set("attach", downloadURL)
 			}
-			q.Set("tags", "subs-check-pro,new-release")
+			q.Set("tags", "submatrix,new-release")
 		case NotifyNodeStatus:
-			q.Set("tags", "subs-check-pro,node-status")
+			q.Set("tags", "submatrix,node-status")
 		case NotifyGeoDBUpdate:
-			q.Set("tags", "subs-check-pro,geodb-update")
+			q.Set("tags", "submatrix,geodb-update")
 		case NotifySubStoreAssetsUpdate:
-			q.Set("tags", "subs-check-pro,sub-store-update")
+			q.Set("tags", "submatrix,sub-store-update")
 		case NotifySelfUpdate:
-			q.Set("tags", "subs-check-pro,self-update")
+			q.Set("tags", "submatrix,self-update")
 		}
 	case "discord":
 		if IconURL != "" {
@@ -473,7 +480,7 @@ func SendNotifyDetectLatestRelease(current, latest string, isDocker, isGUI bool,
 	case isDocker:
 		body = "🐳 Docker 镜像" +
 			"  \n🏷️ " + latest +
-			"  \n📥 `docker pull sinspired/subs-check-pro:" + latest + "`" +
+			"  \n📥 `docker pull wenxiloveyou/submatrix:" + latest + "`" +
 			"  \n🕒 " + GetCurrentTime()
 	case isGUI:
 		body = "🖥️ GUI 内核" +

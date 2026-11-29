@@ -54,23 +54,24 @@ func ExecuteCallback(successCount int) {
 		return
 	}
 
-	slog.Info("执行回调脚本", "path", callbackScript)
+	slog.Info("执行回调脚本", "path", realScript)
 
 	// 检查脚本文件是否存在
-	if _, err := os.Stat(callbackScript); os.IsNotExist(err) {
-		slog.Error(fmt.Sprintf("回调脚本不存在: %s", callbackScript))
+	// 与执行路径保持一致：统一用 realScript，避免「检查一个文件、执行另一个」。
+	if _, err := os.Stat(realScript); os.IsNotExist(err) {
+		slog.Error(fmt.Sprintf("回调脚本不存在: %s", realScript))
 		return
 	}
 
 	// 在非Windows系统上检查并设置执行权限
 	if runtime.GOOS != "windows" {
-		err := os.Chmod(callbackScript, 0o755) // rwxr-xr-x 权限
+		err := os.Chmod(realScript, 0o755) // rwxr-xr-x 权限
 		if err != nil {
 			slog.Warn(fmt.Sprintf("设置脚本执行权限失败: %v", err))
 		}
 
 		// 检查脚本是否有shebang
-		content, err := os.ReadFile(callbackScript)
+		content, err := os.ReadFile(realScript)
 		if err == nil && len(content) > 0 {
 			hasShebang := false
 			if len(content) >= 2 && content[0] == '#' && content[1] == '!' {
@@ -84,44 +85,38 @@ func ExecuteCallback(successCount int) {
 	}
 
 	// 根据操作系统类型选择不同的执行方式
+	//
+	// 【安全修复 2026-11-30】所有分支一律执行 realScript（EvalSymlinks 解析后
+	// 的**真实**路径），而不是 absScript / absPath / 原始配置串。
+	//
+	// 此前这里有个 TOCTOU 窗口：函数开头（:42-55）用 realScript 通过白名单校验，
+	// 而执行用的是词法路径 absScript（filepath.Abs 只做字符串绝对化，不解析软链）。
+	// 于是在「校验通过」与「exec 执行」之间，把 output/x.bat 换成一个指向
+	// 任意程序的软链，exec 就会跑到白名单之外去。注释里那句
+	// 「白名单校验在函数开头已用 absScript 完成」与事实不符——校验用的是 realScript。
+	//
+	// 改为检查与执行同路径后，这个窗口自然消失。
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		// Windows 系统
-		switch ext := strings.ToLower(filepath.Ext(callbackScript)); ext {
+		switch ext := strings.ToLower(filepath.Ext(realScript)); ext {
 		case ".bat", ".cmd":
-			// 使用完整路径，并正确处理带空格的路径
-			absPath, err := filepath.Abs(callbackScript)
-			if err != nil {
-				slog.Error("获取脚本绝对路径失败: " + err.Error())
-				return
-			}
-			cmd = exec.Command("cmd", "/C", absPath)
+			cmd = exec.Command("cmd", "/C", realScript)
 
 		case ".ps1":
-			// PowerShell 脚本
-			absPath, err := filepath.Abs(callbackScript)
-			if err != nil {
-				slog.Error("获取脚本绝对路径失败: " + err.Error())
-				return
-			}
 			// 使用 -ExecutionPolicy Bypass 绕过执行策略限制
-			cmd = exec.Command("powershell", "-ExecutionPolicy", "Bypass", "-File", absPath)
+			cmd = exec.Command("powershell", "-ExecutionPolicy", "Bypass", "-File", realScript)
 
 		default:
-			// 用绝对路径，不能用原始的相对路径。
-			// 下面会把 cmd.Dir 切到脚本所在目录；若这里传相对路径，
-			// exec.Command 会以新的工作目录为基准解析，实际查找变成
-			// <脚本目录>/<脚本相对路径>（如 output\output\cb.exe），执行必然失败。
-			// 另外两个分支（.bat/.cmd 与 .ps1）已经用 absPath，保持一致。
-			// 白名单校验在函数开头已用 absScript 完成，这里复用同一个路径。
-			cmd = exec.Command(absScript)
+			cmd = exec.Command(realScript)
 		}
 
-		// 设置工作目录为脚本所在目录
-		cmd.Dir = filepath.Dir(absScript)
+		// 设置工作目录为脚本真实所在目录
+		cmd.Dir = filepath.Dir(realScript)
 	} else {
 		// Unix/Linux/MacOS 系统
-		cmd = exec.Command(callbackScript)
+		cmd = exec.Command(realScript)
+		cmd.Dir = filepath.Dir(realScript)
 	}
 
 	// 设置环境变量，传递成功节点数量

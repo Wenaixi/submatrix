@@ -2,7 +2,6 @@ package producer
 
 import (
 	"fmt"
-	"net/url"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/converter/model"
@@ -44,11 +43,11 @@ func qxLine(p model.Proxy) (string, bool) {
 	var parts []string
 	switch strings.ToLower(p.Type()) {
 	case "ss":
-		parts = []string{"shadowsocks=" + hostPort, "method=" + cipherOf(p), "password=" + p.GetString("password")}
+		parts = []string{"shadowsocks=" + hostPort, "method=" + cipherOf(p), "password=" + sanitizeLineValue(p.GetString("password"))}
 
 	case "ssr":
 		parts = []string{"shadowsocks=" + hostPort,
-			"method=" + cipherOf(p), "password=" + p.GetString("password")}
+			"method=" + cipherOf(p), "password=" + sanitizeLineValue(p.GetString("password"))}
 		if proto := p.GetString("protocol"); proto != "" {
 			parts = append(parts, "protocol="+proto)
 		}
@@ -57,7 +56,7 @@ func qxLine(p model.Proxy) (string, bool) {
 		}
 
 	case "trojan":
-		parts = []string{"trojan=" + hostPort, "password=" + p.GetString("password")}
+		parts = []string{"trojan=" + hostPort, "password=" + sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "tls-host="+sni)
 		}
@@ -66,7 +65,7 @@ func qxLine(p model.Proxy) (string, bool) {
 		}
 
 	case "vmess":
-		parts = []string{"vmess=" + hostPort, "method=" + cipherOf(p), "password=" + p.GetString("uuid")}
+		parts = []string{"vmess=" + hostPort, "method=" + cipherOf(p), "password=" + sanitizeLineValue(p.GetString("uuid"))}
 		if p.Get("tls") == true {
 			parts = append(parts, "obfs=over-tls")
 			if sni := sniOf(p); sni != "" {
@@ -84,7 +83,7 @@ func qxLine(p model.Proxy) (string, bool) {
 		}
 
 	case "vless":
-		parts = []string{"vless=" + hostPort, "method=none", "password=" + p.GetString("uuid")}
+		parts = []string{"vless=" + hostPort, "method=none", "password=" + sanitizeLineValue(p.GetString("uuid"))}
 		if p.Get("tls") == true {
 			parts = append(parts, "obfs=over-tls")
 			if sni := sniOf(p); sni != "" {
@@ -96,7 +95,7 @@ func qxLine(p model.Proxy) (string, bool) {
 		}
 
 	case "hysteria2":
-		parts = []string{"hysteria2=" + hostPort, "password=" + p.GetString("password")}
+		parts = []string{"hysteria2=" + hostPort, "password=" + sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "tls-host="+sni)
 		}
@@ -108,14 +107,14 @@ func qxLine(p model.Proxy) (string, bool) {
 		}
 		parts = []string{typ + "=" + hostPort}
 		if user := p.GetString("username"); user != "" {
-			parts = append(parts, "username="+url.PathEscape(user))
+			parts = append(parts, "username="+sanitizeLineValue(user))
 		}
 		if pass := p.GetString("password"); pass != "" {
-			parts = append(parts, "password="+url.PathEscape(pass))
+			parts = append(parts, "password="+sanitizeLineValue(pass))
 		}
 
 	case "anytls":
-		parts = []string{"anytls=" + hostPort, "password=" + p.GetString("password")}
+		parts = []string{"anytls=" + hostPort, "password=" + sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "tls-host="+sni)
 		}
@@ -125,6 +124,9 @@ func qxLine(p model.Proxy) (string, bool) {
 	}
 
 	// tag 放最后
-	parts = append(parts, "tag="+p.Name())
+	// 【安全修复 2026-11-30】QX 用 ", " 分隔参数，名称里的逗号会被解析成新参数键。
+	// sanitizeLineName 去掉换行与 =，但**逗号仍需转义**——这里用 PathEscape 处理名称。
+	// 注意 QX 的 tag= 是参数值位置，用 sanitizeLineValue 更贴切（会转义逗号）。
+	parts = append(parts, "tag="+sanitizeLineValue(p.Name()))
 	return strings.Join(parts, ", "), true
 }
