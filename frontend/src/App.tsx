@@ -18,7 +18,7 @@ import {
   BarChart2,
   Settings,
   Play,
-  Github,
+  ExternalLink,
   Sun,
   Moon } from 'lucide-react';
 
@@ -214,7 +214,7 @@ export const App: React.FC = () => {
               aria-label="打开 SubMatrix 项目主页（在新窗口打开）"
               style={{ color: 'var(--text-secondary)' }}
             >
-              <Github size={15} aria-hidden="true" />
+              <ExternalLink size={15} aria-hidden="true" />
             </a>
           </div>
         </div>
