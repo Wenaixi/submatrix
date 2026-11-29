@@ -17,11 +17,26 @@ import (
 	"github.com/Wenaixi/submatrix/utils"
 )
 
+// 自更新的发布来源。
+//
+// 此前这里指向 sinspired/subs-check-pro —— 那是**另一个项目**的仓库。
+// go-selfupdate 会把该仓库的 release 资产下载下来并 rename 覆盖当前可执行文件，
+// 也就是说一次自动更新就会把本程序换成结构完全不同的别的项目。
+// 现改为本仓自己的发布地址（module 路径即 github.com/Wenaixi/submatrix）。
+const (
+	releaseRepoOwner = "Wenaixi"
+	releaseRepoName  = "submatrix"
+	// releaseAssetPrefix 是 goreleaser 产出的资产名前缀，用于拼 checksum 文件名。
+	// 必须与 .goreleaser.yaml 的 project_name 保持一致，否则校验文件找不到、
+	// 自更新会因校验失败静默不生效。
+	releaseAssetPrefix = "submatrix"
+)
+
 var (
-	originExePath string                                                        // exe路径,避免linux syscall路径错误
-	repo          = selfupdate.NewRepositorySlug("sinspired", "subs-check-pro") // 更新仓库
-	arch          = getArch()                                                   // 架构映射
-	isSysProxy    bool                                                          // 系统代理是否可用
+	originExePath string                                                    // exe路径,避免linux syscall路径错误
+	repo          = selfupdate.NewRepositorySlug(releaseRepoOwner, releaseRepoName) // 更新仓库
+	arch          = getArch()                                               // 架构映射
+	isSysProxy    bool                                                      // 系统代理是否可用
 )
 
 var lastNotify struct {
@@ -106,12 +121,12 @@ func detectSuccessNotify(currentVersion string, latest *selfupdate.Release) {
 	}
 
 	if needNotify {
-		fmt.Println("\033[32m🔎 详情查看: https://github.com/sinspired/subs-check-pro")
+		fmt.Printf("\033[32m🔎 详情查看: https://github.com/%s/%s\033[0m`n", releaseRepoOwner, releaseRepoName)
 
 		var updateHint string
 		switch {
 		case isDockerEnv:
-			updateHint = fmt.Sprintf("docker pull sinspired/subs-check-pro:%s", latest.Version())
+			updateHint = fmt.Sprintf("docker pull wenxiloveyou/%s:%s", releaseRepoName, latest.Version())
 		case isGUI:
 			updateHint = "GUI内核: " + latest.AssetURL
 		default:
@@ -218,7 +233,7 @@ func tryUpdateOnce(parentCtx context.Context, latest *selfupdate.Release,
 	if err != nil {
 		return fmt.Errorf("创建客户端失败: %w", err)
 	}
-	checksumFile := "subs-check-pro_" + latest.Version() + "_checksums.txt"
+	checksumFile := releaseAssetPrefix + "_" + latest.Version() + "_checksums.txt"
 	updater, err := newUpdater(client, checksumFile, true)
 	if err != nil {
 		return fmt.Errorf("创建更新器失败: %w", err)
@@ -292,7 +307,7 @@ func (app *App) detectLatestRelease() (*selfupdate.Release, bool, error) {
 
 	// 此时探测到了 latest 版本，重新创建带验证器的 updater 获取包含 ValidationAssetID 信息的 Release 对象
 	// 否则 go-selfupdate 在后续下载时 ValidationAssetID 为 0，触发 404 或下载到无效 HTML
-	checksumFile := "subs-check-pro_" + latest.Version() + "_checksums.txt"
+	checksumFile := releaseAssetPrefix + "_" + latest.Version() + "_checksums.txt"
 	updaterWithVal, err := newUpdater(client, checksumFile, true)
 	if err == nil {
 		if valLatest, valFound, valErr := updaterWithVal.DetectLatest(ctx, repo); valErr == nil && valFound {

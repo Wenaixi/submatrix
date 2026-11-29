@@ -1,5 +1,16 @@
 version: 2
 
+# 项目名：决定归档文件名与 checksum 文件名的前缀。
+#
+# 必须与 app/updater.go 的 releaseAssetPrefix 一致，否则自更新去下载
+# <prefix>_<version>_checksums.txt 时找不到文件，校验失败、更新静默不生效。
+project_name: submatrix
+
+# 校验文件：goreleaser 默认会把所有 checksums 汇总成 <project_name>_<version>_checksums.txt
+checksum:
+  name_template: '{{ .ProjectName }}_{{ .Version }}_checksums.txt'
+  algorithm: sha256
+
 before:
   hooks:
     - go mod tidy
@@ -14,11 +25,11 @@ release:
   # 底部说明模板
   footer: |
     ---
-    ![GitHub Downloads (all assets, specific tag)](https://img.shields.io/github/downloads/sinspired/subs-check-pro/{{ .Tag }}/total?style=flat&logo=github&label=当前版本下载次数&labelColor=black&color=0ea5a0)
+    ![GitHub Downloads (all assets, specific tag)](https://img.shields.io/github/downloads/Wenaixi/submatrix/{{ .Tag }}/total?style=flat&logo=github&label=当前版本下载次数&labelColor=black&color=0ea5a0)
 
     - 🧪 v{{.Major}} 移除 Node，支持 Android，大幅压缩体积！
     - 💡 **变更日志**: [{{ .PreviousTag }}...{{ .Tag }}]({{ .GitURL }}/compare/{{ .PreviousTag }}...{{ .Tag }})
-    - 🐳 Docker 镜像 `docker pull sinspired/subs-check-pro:{{ .Version }}`
+    - 🐳 Docker 镜像 `docker pull wenxiloveyou/submatrix:{{ .Version }}`
     - 💬 反馈方式
       - 👥 Telegram 群组：[subs-check性能版](https://t.me/subs_check_pro)
       - 📣 Telegram 频道：[关注频道](https://t.me/sinspired_ai)
@@ -66,8 +77,8 @@ changelog:
 # 构建配置
 builds:
   # 1. Linux 构建组 (使用 musl 进行静态链接)
-  - id: subs-check-pro-linux
-    binary: subs-check-pro
+  - id: submatrix-linux
+    binary: submatrix
     env:
       - CGO_ENABLED=1
       # 使用镜像内置的 Linux GNU 编译器
@@ -87,8 +98,8 @@ builds:
       - -s -w -extldflags "-static -Wl,-z,stack-size=8388608" -X main.Version={{ .Version }} -X main.CurrentCommit={{ .ShortCommit }}
 
   # 2. Windows 构建组 (使用 gnu 兼容层)
-  - id: subs-check-pro-windows
-    binary: subs-check-pro
+  - id: submatrix-windows
+    binary: submatrix
     env:
       - CGO_ENABLED=1
       # 使用镜像内置的 MinGW 编译器
@@ -105,8 +116,8 @@ builds:
       - -s -w -extldflags "-static" -X main.Version={{ .Version }} -X main.CurrentCommit={{ .ShortCommit }}
 
   # 3. macOS 构建组
-  - id: subs-check-pro-darwin
-    binary: subs-check-pro
+  - id: submatrix-darwin
+    binary: submatrix
     env:
       - CGO_ENABLED=1
       # 使用 OSXCross (苹果跨平台编译器)，镜像内自带了 Apple SDK
@@ -125,9 +136,9 @@ builds:
 # 归档配置
 archives:
   - ids:
-      - subs-check-pro-linux
-      - subs-check-pro-windows
-      - subs-check-pro-darwin
+      - submatrix-linux
+      - submatrix-windows
+      - submatrix-darwin
     formats:
       - tar.gz
     name_template: >-
@@ -144,15 +155,15 @@ archives:
 
 # Docker 镜像多架构自动打包与分发
 dockers_v2:
-  - id: subs-check-pro
+  - id: submatrix
     # 明确告诉 Docker 构建只取用 Linux 系列的产物
-    ids: [subs-check-pro-linux]
+    ids: [submatrix-linux]
     # 使用专用 Dockerfile 文件
     dockerfile: Dockerfile.goreleaser
     # 同时发布到 GitHub Container Registry 和 Docker Hub
     images:
       - 'ghcr.io/{{ .Env.GITHUB_REPOSITORY }}'
-      - '{{ .Env.DOCKERHUB_USERNAME }}/subs-check-pro'
+      - '{{ .Env.DOCKERHUB_USERNAME }}/submatrix'
 
     # 自动发布 latest 和 版本号
     tags:
@@ -167,7 +178,7 @@ dockers_v2:
 
     # OCI 镜像规范标签
     annotations:
-      'org.opencontainers.image.title': 'subs-check-pro'
+      'org.opencontainers.image.title': 'submatrix'
       'org.opencontainers.image.description': '高性能代理检测筛选工具，支持高并发测活、测速、媒体检测'
       'org.opencontainers.image.created': '{{.Date}}'
       'org.opencontainers.image.name': '{{.ProjectName}}'
@@ -181,12 +192,12 @@ dockers_v2:
 
 # 压缩可执行文件
 upx:
-  - ids: [subs-check-pro-linux]
+  - ids: [submatrix-linux]
     enabled: true
     goos: [linux]
     goarch: [amd64, arm64, arm]
 
-  - ids: [subs-check-pro-windows]
+  - ids: [submatrix-windows]
     enabled: true
     goos: [windows]
     goarch: [amd64]
