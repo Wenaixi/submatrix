@@ -8,6 +8,7 @@ package model
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -113,6 +114,11 @@ func (p Proxy) int(key string) int {
 	case uint32:
 		return int(v)
 	case uint64:
+		// 大值先判上界再转换：int(v) 对超过 MaxInt 的 uint64 会静默回绕成负数。
+		// goccy 把 YAML 裸数字解成 uint64，所以这条路径是真实可触达的。
+		if v > math.MaxInt {
+			return 0
+		}
 		return int(v)
 	case float32:
 		return int(v)
@@ -127,12 +133,23 @@ func (p Proxy) int(key string) int {
 
 func atoiSafe(s string) int {
 	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	// 累加前检查上界。此前没有任何范围判断，Go 的整数溢出是静默回绕：
+	// 端口写成 "9999999999999999999" 会变成一个负数或任意值，
+	// 下游据此生成非法配置，且全程不报错。端口合法范围本就很小，
+	// 这里用 math.MaxInt/10 做保守的前置判断即可。
 	n := 0
 	for _, r := range s {
 		if r < '0' || r > '9' {
 			return 0
 		}
-		n = n*10 + int(r-'0')
+		d := int(r - '0')
+		if n > (math.MaxInt-d)/10 {
+			return 0 // 溢出，按无效输入处理（端口为 0 会在下游被拒）
+		}
+		n = n*10 + d
 	}
 	return n
 }
