@@ -1980,12 +1980,16 @@ CGO_ENABLED=1 CC=C:/msys64/ucrt64/bin/gcc.exe go test ./app/ -run 'TestEnsureDef
 | `claudeAgent` | `claude-sonnet-5-5` | 503「No available channel」 |
 | `claudeAgent` | `claude-fable-5-2` | 503「No available channel」 |
 | **`antigravity`** | **`claude-sonnet-4-6`** | **可用，但个人配额极易耗尽**（6 路跑一半即报 quota reached，重置需 5 小时） |
-| **`codex`** | **`gpt-5.6-sol`（自动选定）** | **可用，独立配额池，首选** |
+| `codex` | `gpt-5.6-sol` | 503 —— 被映射到 `muse-spark-1.2-contributor-max`，该模型渠道池空 |
+| **`opencode`** | **`opencode/beam-free`** | **可用，实测可并行 4 路，首选** |
 
-派工首选 **`providerInstanceId: "codex"`**，不指定 model（让它自动选）。
-antigravity 只适合零星补充，**不要批量派**——它的个人配额按轮次消耗，
-一次派 6 路就可能把 5 小时额度吃光。codex 不需要任何 options；
-antigravity 若要指定推理强度用 `options: {"thought_level": "high"}`。
+**根因**：`claudeAgent` 与 `codex` 最终都打到同一个 NewAPI 网关
+（`http://127.0.0.1:15726/v1/responses` → `api.wenxi.dev`），
+而网关里这些模型的渠道池是空的。换 provider 常常只是换了个名字，底层 channel 一样缺。
+
+派工首选 **`providerInstanceId: "opencode"`**，不指定 model。
+**不要再逐个试 claudeAgent / codex**，它们共享同一个空渠道池。
+antigravity 若要指定推理强度用 `options: {"thought_level": "high"}`；opencode 不需要 options。
 
 **识别特征**：整批代理几乎同时 `failed`，且每条末句完全相同 ——
 这是通道问题，不是任务书写错，**不要为此改写任务内容重试**。
