@@ -108,11 +108,17 @@ func ExecuteCallback(successCount int) {
 			cmd = exec.Command("powershell", "-ExecutionPolicy", "Bypass", "-File", absPath)
 
 		default:
-			cmd = exec.Command(callbackScript)
+			// 用绝对路径，不能用原始的相对路径。
+			// 下面会把 cmd.Dir 切到脚本所在目录；若这里传相对路径，
+			// exec.Command 会以新的工作目录为基准解析，实际查找变成
+			// <脚本目录>/<脚本相对路径>（如 output\output\cb.exe），执行必然失败。
+			// 另外两个分支（.bat/.cmd 与 .ps1）已经用 absPath，保持一致。
+			// 白名单校验在函数开头已用 absScript 完成，这里复用同一个路径。
+			cmd = exec.Command(absScript)
 		}
 
 		// 设置工作目录为脚本所在目录
-		cmd.Dir = filepath.Dir(callbackScript)
+		cmd.Dir = filepath.Dir(absScript)
 	} else {
 		// Unix/Linux/MacOS 系统
 		cmd = exec.Command(callbackScript)
