@@ -705,6 +705,16 @@ func convertListToNodes(list []any) []map[string]any {
 
 // ExtractAndParseProxies 提取分散的 proxies: 块并解析
 func ExtractAndParseProxies(data []byte) []map[string]any {
+	// 【安全修复 2026-11-30】含 YAML 别名（*）的数据一律跳过本入口。
+	//
+	// 这里原先是别名防护的唯一缺口：stream.go / parse.go / yamlchunk.go 的整体解析
+	// 路径都有 hasYamlAlias 检测，但行级解析器没有。别名在 goccy Unmarshal 里是共享
+	// 引用（同一指针，内存不涨），但落盘时 save 的 yaml.Marshal 无法共享、必须逐份写出，
+	// 于是展开后的全部内容要同时存在于输出缓冲区。实测 915 字节的别名词典
+	// 在 Marshal 阶段可分配到 11 GB，足以打挂容器。
+	if hasYamlAlias(data) {
+		return nil
+	}
 	// 没有 proxies: 就不可能有块，省掉整份数据的逐行扫描
 	if !bytes.Contains(data, []byte("proxies:")) {
 		return nil
@@ -779,6 +789,13 @@ func ExtractAndParseProxies(data []byte) []map[string]any {
 // 为控制内存，每 flowChunkLines 行为一块解析（见 clashChunkItems 的说明）；
 // 某一块解析失败时逐行重试，只丢弃损坏的行，而不是让整份订阅的节点全部作废。
 func ParseYamlFlowList(data []byte) []map[string]any {
+	// 【安全修复 2026-11-30】含 YAML 别名（*）的数据一律跳过本入口。
+	// 原因与 ExtractAndParseProxies 同一处（见其上方的详细说明）：
+	// 别名在 Unmarshal 阶段是共享引用不占内存，但会被原样带进节点 map，
+	// 最终在 save 的 yaml.Marshal 阶段逐份展开写出，1 KB 输入可占 11 GB。
+	if hasYamlAlias(data) {
+		return nil
+	}
 	// 每个节点行都要同时含 "{" 和 "}"，整份数据里没有就不用扫描了
 	if bytes.IndexByte(data, '{') < 0 {
 		return nil

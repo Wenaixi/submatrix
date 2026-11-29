@@ -1077,9 +1077,42 @@ func replaceDatePlaceholders(s string, t time.Time) string {
 	return out
 }
 
+// isLocalRequest 判断请求是否指向「本机自己的订阅产物」，这类请求才允许注入订阅凭据。
+//
+// 【安全修复 2026-11-30】此前传的是 u.Hostname()（裸主机名）给 utils.IsLocalURL，
+// 而 url.Parse("evil.example.com") 的结果是 Host=""、Path="evil.example.com"，
+// u.Hostname() 返回空串 —— 空串命中 IsLocalURL 的 `host == ""` 分支，恒返回 true。
+// 于是本函数退化成「只看路径是否含 all/history」，任意第三方域名只要路径含 all
+// 就会通过，fetch.go 随之把 X-API-Key: config.SubscriptionToken() 明文发给它。
+// 默认配置 subscription-key 为空时，那个 token 就是 api-key（完整管理凭据）。
+//
+// 【为什么不用 utils.IsLocalURL(u.String())】
+// 该函数对域名做 DNS 解析，且**解析失败时保守返回 true**（utils/proxy.go:93）。
+// 在无 DNS 的环境（离线测试、DNS 故障、受限容器）里，这会把所有公网 URL
+// 都判成本机 —— 既会把凭据发给第三方，也会让组间引用全挂。
+// 因此这里改用**纯文本**判定：只认回环/本机字面量，不做 DNS。
+// 安全性由「端口必须等于本机监听端口」这一条兜底：第三方域名即使碰巧
+// 解析到 127.0.0.1，端口也对不上本程序。
 func isLocalRequest(u *url.URL) bool {
-	return utils.IsLocalURL(u.Hostname()) &&
-		(strings.Contains(u.Fragment, "Keep") || strings.Contains(u.Path, "history") || strings.Contains(u.Path, "all"))
+	if u == nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	// 只认明确的本机字面量，不做 DNS 解析（理由见上）
+	switch host {
+	case "localhost", "127.0.0.1", "::1", "0.0.0.0", "":
+	default:
+		// 其他任何主机（含公网域名、公网 IP、裸名）一律不是「本机产物」
+		return false
+	}
+	// 端口必须与本机监听端口一致：只有本程序自己起的 HTTP 服务才是「本机产物」。
+	// 端口为空时不放行（http://127.0.0.1/path 指向 80，不是本服务）。
+	if u.Port() != config.ListenPortNumber(config.GlobalConfig.ListenPort) {
+		return false
+	}
+	return strings.Contains(u.Fragment, "Keep") ||
+		strings.Contains(u.Path, "history") ||
+		strings.Contains(u.Path, "all")
 }
 
 // isGitHubRequest 判断是否为 GitHub 相关域名
