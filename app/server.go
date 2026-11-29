@@ -565,10 +565,17 @@ func maskSecret(s string) string {
 
 // sensitiveConfigKeys 是需要脱敏（保存时需还原）的 YAML 键。
 // 读取与写回共用这一份清单，避免两处各自维护而漂移。
+//
+// 维护要求：这里的每一项都必须与 config/config.go 的 `yaml:"..."` 标签逐字一致。
+// 此前 s3 的访问凭据被写成 "s3-access-key"，而真实字段标签是 "s3-access-id"，
+// 正则永远不命中，导致 S3 Access ID 以明文经 /api/config 下发；
+// worker-token 与 mihomo-api-secret 两枚凭据则完全漏登记，同样明文暴露。
+// 新增任何凭据类配置项时必须同步加进这份清单，并补 app/redact_test.go 的断言。
 var sensitiveConfigKeys = []string{
 	"api-key", "subscription-key", "github-token", "github-gist-id", "webdav-password",
-	"share-password", "s3-secret-key", "s3-access-key", "apprise-api-server",
-	"callback-script", "mihomo-overwrite-url",
+	"webdav-username", "share-password", "s3-secret-key", "s3-access-id",
+	"apprise-api-server", "callback-script", "mihomo-overwrite-url",
+	"worker-token", "mihomo-api-secret",
 }
 
 // redactedPlaceholder 是脱敏时写入的占位符。
