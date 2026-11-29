@@ -311,6 +311,12 @@ func embeddedTemplate(filename string) ([]byte, bool) {
 		return assets.EmbeddedOverrideYamlSinspiredRulesCDN, true
 	case "Mihomo-Rules-Lite-CDN.yaml":
 		return assets.EmbeddedOverrideYamlSinspiredRulesLiteCDN, true
+	case "Mihomo-Rules-126.yaml":
+		// 126 是 pro_full（前端新建组的默认预设）真正要用的模板。
+		// 此前这一支缺失，而 assets/assets.go 也没有对应的 //go:embed，
+		// 导致容器内四层兜底（output → assets/ 目录 → 嵌入 → HTTP 自拉）全部失效，
+		// 默认预设静默降级成不含任何 proxy-groups/rules 的裸节点列表。
+		return assets.EmbeddedOverrideYaml126, true
 	}
 	return nil, false
 }

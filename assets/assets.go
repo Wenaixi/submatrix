@@ -13,6 +13,9 @@ import (
 //go:embed Shadowrocket-Rules-CDN.conf
 var EmbeddedShadowrocketConfig []byte
 
+//go:embed Mihomo-Rules-126.yaml
+var EmbeddedOverrideYaml126 []byte
+
 //go:embed ACL4SSR_Online_Full.yaml
 var EmbeddedOverrideYamlACL4SSR []byte
 
