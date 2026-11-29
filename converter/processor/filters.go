@@ -12,6 +12,13 @@ import (
 // regexFilter 保留名称匹配正则的节点。
 func regexFilter(ps []model.Proxy, args map[string]any) ([]model.Proxy, error) {
 	pattern := argString(args, "regex", "pattern")
+	if pattern == "" {
+		// 参数缺失/空串按「不过滤」原样返回。
+		// 不能交给 regexp.Compile("")：Go 的空正则匹配任意字符串，
+		// 会让「写了算子但漏填参数」静默变成「全部保留」，
+		// 与 regexDiscard 的空参数行为（全部丢弃）正好相反，用户无从察觉。
+		return ps, nil
+	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return nil, err
@@ -28,6 +35,11 @@ func regexFilter(ps []model.Proxy, args map[string]any) ([]model.Proxy, error) {
 // regexDiscard 丢弃名称匹配正则的节点。
 func regexDiscard(ps []model.Proxy, args map[string]any) ([]model.Proxy, error) {
 	pattern := argString(args, "regex", "pattern")
+	if pattern == "" {
+		// 同上：空正则匹配一切，取反后会把全部节点丢弃，而且返回 err == nil，
+		// 调用方无法区分「用户就是想全丢」与「参数漏填」。按「不过滤」返回。
+		return ps, nil
+	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return nil, err
