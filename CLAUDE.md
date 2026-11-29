@@ -2252,3 +2252,31 @@ converter/producer/line_escape_test.go 行式格式注入防护 + 正常值不�
 `updateConfig` 无锁读改写、`converter/parser|processor|script` 三包的潜伏缺陷
 （**零生产引用**）、sing-box 忽略 `IncludeUnsupportedProxy`。
 理由与复核证据见 `.omo/review/FIX-LEDGER.md`。
+
+### 36.7 补修：对抗验证通道带回的 6 条（2026-11-30 晚）
+
+第一轮 3 个 opencode 通道因 TLS/地区封锁失败，重派后带回的线索核实如下。
+
+**真缺陷（已修）**：
+
+| 编号 | 缺陷 | 关键点 |
+|---|---|---|
+| **C-38** | ticker/interval 数据竞争 | `if ticker != nil` 与 `.Reset()` 之间 `setTimer` 可置 nil → nil panic。**race detector 实锤**。加 `timerMu`，所有临界区短且无嵌套（`setTimer` 解锁后才可能调 `useIntervalTimer`） |
+| **C-39** | 包级 lastNotify / isSysProxy / latestVersion 无锁 | 启动探测与定时任务并发读写；`/api/version` 无锁读。`lastNotify` 加 mu、`isSysProxy` 改 `atomic.Bool`、`latestVersion` 改 `atomic.Value` |
+| **C-40** | `@every` / `@daily` 让「下次检测时间」算错 | 调度器带 `cron.Descriptor` 能跑，但 `nextCronTime` 只切 5/6 字段 → 描述符返回 false → 日志与 `/sub-info` 的 expire 全按 CheckInterval 算 |
+| **C-41** | `migrateConfig` 写前不校验输出 | **这才是「迁移写出重复键毁配置」能发生的真正原因**。补 `yaml.Unmarshal` 预检 + `writeFileAtomic` |
+| **C-36** | CI 的 build-arg 被静默丢弃 | `docker.yml` 传 `VERSION`/`GITHUB_SHA` 但 Dockerfile 无 `ARG` → 镜像永远 `dev-unknown` |
+| **C-37** | `.dockerignore` 没排除运行时凭据 | `config/` 下有 `auth.json`(password_hash+session_secret)、`config.yaml`(api-key)、4 个 `.bak`、9.4MB 日志。原规则的 `config.yaml` 只匹配仓库根 |
+
+**C-37 的踩坑**（值得记住）：第一版我写了 `config/`，但那目录里有
+`config.go` / `group.go` **源代码**，整体排除会让 `go build` 直接失败。
+`.dockerignore` 必须精确到文件。
+
+**核实为假阳性（不修）**：
+- **构建产物入库**：`subctl.exe` / `.build-astryx-latest.log` 已被
+  `.gitignore` 的 `*.exe` / `*.log` 覆盖，`git status` 干净。
+- **`login.js` 的 `loginBtn` 空引用**：`login.html:81` 与 `setup.html:98`
+  都有 `id="login-button"`。
+
+**C-41 的教训**：我第一版注释里写了「已做过 YAML 校验」，核实后发现**并没有**。
+差点留下假注释。**写注释声称某事已做时，必须回到代码确认它真的做了。**
