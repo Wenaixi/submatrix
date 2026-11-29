@@ -703,6 +703,18 @@ func (pc *ProxyChecker) distributeJobs(proxies []map[string]any, ctx context.Con
 	// 启动工作协程池
 	for range concurrency {
 		wg.Go(func() {
+			// panic 必须在本层恢复。
+			//
+			// 这里的任何一次 panic 都会让这个 worker 直接退出、wg 计数不归零，
+			// 于是下面 wg.Wait() 永不返回，整轮检测（以及后续各组的串行检测）
+			// 永久挂死，只能重启进程。节点数据来自外部订阅源，是不可信输入，
+			// 上游平台解析（如 iprisk 的 strings.Split 后取 [1]）一旦遇到格式
+			// 变化的响应就会越界 panic——这类故障必须被隔离在单个节点上。
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("节点分发 worker 发生 panic，已恢复", "panic", fmt.Sprint(r))
+				}
+			}()
 			for {
 				// 原子地获取下一个代理索引
 				index := proxyIndex.Add(1)

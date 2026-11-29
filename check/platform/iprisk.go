@@ -45,15 +45,8 @@ func CheckIPRisk(httpClient *http.Client, ip string) (string, error) {
 		}
 		var score, rist string
 		{
-			score = strings.TrimSpace(lines[4])
-			tmp := strings.Split(score, ":")
-			score = strings.ReplaceAll(tmp[1], "\"", "")
-			score = strings.ReplaceAll(score, ",", "")
-
-			rist = strings.TrimSpace(lines[5])
-			tmp = strings.Split(rist, ":")
-			rist = strings.ReplaceAll(tmp[1], "\"", "")
-			rist = strings.ReplaceAll(rist, ",", "")
+			score = secondField(strings.TrimSpace(lines[4]))
+			rist = secondField(strings.TrimSpace(lines[5]))
 		}
 
 		if score != "" && rist != "" {
@@ -63,4 +56,20 @@ func CheckIPRisk(httpClient *http.Client, ip string) (string, error) {
 
 	}
 	return "", nil
+}
+
+// secondField 取 "key: "value"," 形式里冒号后的第二段，并剥掉引号与逗号。
+//
+// 不能直接 strings.Split(s, ":")[1]：页面格式稍有变化（维护页、错误页、
+// 或字段名里没有冒号）时 Split 只返回 1 个元素，取 [1] 直接索引越界 panic。
+// 这个 panic 会发生在检测 worker 内部，配合 worker 无 recover 会让整轮检测
+// 永久挂死，所以这里必须返回空串而不是让调用方去承担越界风险。
+func secondField(s string) string {
+	parts := strings.SplitN(s, ":", 2)
+	if len(parts) < 2 {
+		return ""
+	}
+	out := strings.ReplaceAll(parts[1], "\"", "")
+	out = strings.ReplaceAll(out, ",", "")
+	return strings.TrimSpace(out)
 }
