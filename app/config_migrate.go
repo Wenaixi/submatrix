@@ -674,25 +674,41 @@ func rewriteKeepSuccessProxies(content string, oldValue bool) string {
 // 按行匹配 + 保留缩进，因此顶层与组内（如 groups: 下的嵌套）都能正确处理。
 func rewriteRenameNode(content string, oldValue bool) string {
 	lines := strings.Split(content, "\n")
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
+
+	// 【修复 2026-11-30】遍历**所有** rename-node，而不是命中第一处就返回。
+	//
+	// 原实现 `return` 在第一处，而配置文件里「组级」与「顶层」通常各有一处
+	// rename-node —— 结果每次启动只迁完第一处，需要启动两次才迁完
+	// （每次都伴随一次配置写盘与可能的恢复循环）。
+	//
+	// 实现方式：逐行重建输出。遇到 rename-node 行就按块边界规则决定
+	// 「写一条 enhanced-tag」还是「只删掉这一行」；其它行原样保留。
+	// 这样天然不会写出重复键（每个 rename-node 只在其所属块内补一次），
+	// 也不会跨块误删（块的判定只看缩进层级）。
+	var out []string
+	out = make([]string, 0, len(lines))
+
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
 		if !strings.HasPrefix(trimmed, "rename-node:") {
+			out = append(out, lines[i])
 			continue
 		}
 
-		start := i
-		// 回溯删除紧邻上方的注释（与 rewriteKeepSuccessProxies 一致）
-		for start > 0 {
-			prev := strings.TrimSpace(lines[start-1])
-			if strings.HasPrefix(prev, "#") || prev == "" {
-				start--
+		// 回溯删除紧邻上方的注释（与 rewriteKeepSuccessProxies 一致）。
+		// 由于 out 是逐行累积的，这里等价于把 out 尾部满足条件的行弹出。
+		for len(out) > 0 {
+			prev := out[len(out)-1]
+			pt := strings.TrimSpace(prev)
+			if strings.HasPrefix(pt, "#") || pt == "" {
+				out = out[:len(out)-1]
 				continue
 			}
 			break
 		}
 
 		// 保留原缩进
-		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		indent := len(lines[i]) - len(strings.TrimLeft(lines[i], " \t"))
 		keyIndent := strings.Repeat(" ", indent)
 
 		// 【修复 2026-11-30】此前这里有两个叠加缺陷：
@@ -710,7 +726,7 @@ func rewriteRenameNode(content string, oldValue bool) string {
 		// 块边界的判据与 hasKeyAtIndent 完全一致（lineIndent < indent 才算出块），
 		// 因此同缩进的兄弟键（enabled / enhanced-tag / ...）都算在同一个块内。
 		blockStart := 0
-		for j := start - 1; j >= 0; j-- {
+		for j := i - 1; j >= 0; j-- {
 			lineIndent := len(lines[j]) - len(strings.TrimLeft(lines[j], " \t"))
 			if lineIndent < indent && strings.TrimSpace(lines[j]) != "" {
 				blockStart = j + 1
@@ -742,17 +758,18 @@ func rewriteRenameNode(content string, oldValue bool) string {
 		// 已存在同块 enhanced-tag 时：只删除 rename-node 行本身，不写出新键。
 		// 这保留了用户已经写好的 enhanced-tag 值（可能是 false），
 		// 而不是用迁移默认的 true 覆盖它。
-		var out []string
-		out = append(out, lines[:start]...)
+		//
+		// 注意：回溯删除的注释行在 [start, i) 区间内，这里要一并跳过，
+		// 因此尾部不能简单 append(lines[i+1:]) —— 那样会把注释也留下。
+		// 外层循环会在 i 前进时自然跳过 rename-node 行（我们在这里不 append 它）。
 		if oldValue && !hasEnhancedTag {
 			out = append(out, keyIndent+"enhanced-tag: true")
 		}
-		// 跳过 rename-node 行本身（它在 [i, i+1) 区间内）
-		out = append(out, lines[i+1:]...)
-
-		return strings.Join(out, "\n")
+		// 不 append lines[i]：那一行就是 rename-node，要被删掉。
+		continue
 	}
-	return content
+
+	return strings.Join(out, "\n")
 }
 
 // renameKeyLine 把每一处「旧键」按行改写成「新键」，保留原缩进与原值。
