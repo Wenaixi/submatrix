@@ -1413,6 +1413,21 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 
 // updateProxyName 更新代理名称
 func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, speed int, db *maxminddb.Reader, cfLoc string, cfIP string, jctx context.Context) {
+	// 【修复 2026-12-01】panic 就地隔离。
+	//
+	// 本函数内部会调 proxyutils.GetProxyCountry（外部 HTTP + 第三方解析）、
+	// platform.CheckIPRisk 等，节点字段来自外部订阅源、不可信。
+	// media worker 的循环体在调用它时没有函数级 recover（只有 goroutine 顶层的，
+	// 那层捕获后 worker 就退出、剩余 job 无人处理）。
+	//
+	// 收在这一层：panic 只让**这个节点**的名字更新失败（名字保持原名），
+	// worker 继续处理后续 job。名字没改总比整轮检测作废好。
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("节点改名过程中 panic，已隔离（该节点保留原名）", "panic", fmt.Sprint(r))
+		}
+	}()
+
 	// 先保存原始名：重命名会覆盖 name 字段，而前端「节点明细」需要展示
 	// 「这个节点原本叫什么」（含机场自定义的 |标签 后缀），
 	// 否则用户看到 mtf-1 完全不知道它原来对应哪个节点。

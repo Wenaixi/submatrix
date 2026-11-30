@@ -69,3 +69,45 @@ func TestLineFormatsKeepNormalValues(t *testing.T) {
 		}
 	}
 }
+
+// TestSanitizeLineValueIsInjective 固化 2026-12-01 修的 %2C 二次转义碰撞。
+//
+// 原实现只把 `,` 换成 `%2C`，没先转义 `%` 本身，于是：
+//   password = "abc,def"    → "abc%2Cdef"
+//   password = "abc%2Cdef"  → "abc%2Cdef"   ← 完全相同！
+// 客户端解码两条都得到 "abc,def"，也就是说**原本密码含字面 %2C 的节点
+// 密码被改成了另一个值，直接连不上**。
+//
+// 修复：先 % → %25，再 , → %2C，保证映射是单射、可逆。
+func TestSanitizeLineValueIsInjective(t *testing.T) {
+	cases := []struct{ in string }{
+		{"abc,def"},
+		{"abc%2Cdef"},
+		{"abc%def"},
+		{"a%b,c%d"},
+		{"normal-password"},
+		{"%"},
+		{"%%"},
+	}
+	seen := make(map[string]string)
+	for _, c := range cases {
+		out := sanitizeLineValue(c.in)
+		if prev, dup := seen[out]; dup {
+			t.Errorf("碰撞：%q 与 %q 都输出 %q（解密后无法区分）", prev, c.in, out)
+		}
+		seen[out] = c.in
+	}
+
+	// 具体断言：含字面 %2C 的输入必须被转义成 %252C
+	if got := sanitizeLineValue("abc%2Cdef"); got != "abc%252Cdef" {
+		t.Errorf("含字面 %%2C 的密码应编码为 abc%%252Cdef，得到 %q", got)
+	}
+	// 真逗号仍然编成 %2C
+	if got := sanitizeLineValue("abc,def"); got != "abc%2Cdef" {
+		t.Errorf("真逗号应编码为 %%2C，得到 %q", got)
+	}
+	// 普通密码原样保留
+	if got := sanitizeLineValue("MyP@ssw0rd-2026"); got != "MyP@ssw0rd-2026" {
+		t.Errorf("普通密码被误改: %q", got)
+	}
+}

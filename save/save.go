@@ -427,11 +427,19 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	// 结果是同一组目录里 all.yaml 是空的、其余产物还是旧的完整列表，两套互相矛盾；
 	// 而上一份可用订阅已被覆盖，无法恢复（use-last-result 回灌能力已随按组重构删除）。
 	//
-	// 现在：本轮零节点且历史池也空时，只记一条警告并保留磁盘现状。
-	// 注意不算「失败」——它只是「这轮没什么可写的」，不该让日志看起来像出错了。
-	if len(results) == 0 && len(historyPool) == 0 {
+	// 【修复 2026-12-01】判据必须看「真正 alive 的节点数」，不是「结果条数」。
+	//
+	// 上一版写的是 `len(results) == 0 && len(historyPool) == 0`，但 results 里
+	// 可以全是 _state=slow / skipped 的节点（测速不达标、协议被过滤）——
+	// 那种情况下 results 非空、守卫不触发，而 proxiesList 会是空的，
+	// writeGroupYAML 照样把 all.yaml 覆盖成 `proxies: []`。
+	// 最典型的触发场景：组开了测速且 min-speed 偏高，或机场集体降速——整组全 slow。
+	// 后果与原先一样：all.yaml 变空、all-raw.yaml 保留旧内容，两套矛盾，
+	// 而 slow 按设计是「可恢复的软禁用」，用户调低 min-speed 本该能恢复，
+	// 此时却已经无产物可用了。
+	if countAlive(results) == 0 && len(historyPool) == 0 {
 		slog.Warn("本轮无任何可用节点，保留磁盘上已有的组产物不覆盖",
-			"组", grp.Name)
+			"组", grp.Name, "结果条数", len(results))
 		return
 	}
 
@@ -567,6 +575,31 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	}
 
 	// 成功日志已在调用 writeGroupYAML 之后打印（据其返回值决定），此处不再重复
+}
+
+// countAlive 统计结果集中「真正 alive」的节点数，与下方落盘循环同一套口径：
+// _state 优先；缺失时回退看 skipped:bool；两者都缺省视为 alive。
+//
+// 存在的理由：SaveGroup 的零节点守卫必须看这个数，而不是 len(results)。
+// results 里可以全是 slow / skipped，那种情况下 len 非零但产物会是空的。
+func countAlive(results []check.Result) int {
+	n := 0
+	for _, r := range results {
+		if r.Proxy == nil {
+			continue
+		}
+		st, _ := r.Proxy["_state"].(string)
+		if st == "" {
+			if skipped, _ := r.Proxy["skipped"].(bool); skipped {
+				continue
+			}
+			// 两个标记都没有 → alive
+		} else if st != "alive" {
+			continue
+		}
+		n++
+	}
+	return n
 }
 
 // stripInternalState 返回去掉内部标记字段的节点副本。

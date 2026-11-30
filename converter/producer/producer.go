@@ -147,18 +147,28 @@ func sanitizeLineName(name string) string {
 //   - 逗号：surge/loon/qx/egern 都用逗号分隔参数
 //   - 换行：行式格式里换行就是「新起一条记录」
 //
-// 处理方式：逗号 → %2C、换行 → 空格、CR → 去掉。
-// 选 %2C 而不是别的转义，是因为它恰好也是 url.PathEscape 对逗号的输出，
-// 与既有 socks5 分支的写法一致；客户端按标准 URL 解码即可还原。
+// 【修复 2026-12-01】必须先转义 `%` 本身，否则会与 `%2C` 碰撞：
+// 原实现只把 `,` 换成 `%2C`，于是
+//     password = "abc,def"      → "abc%2Cdef"
+//     password = "abc%2Cdef"    → "abc%2Cdef"   ← 完全相同！
+// 客户端解码第一个得到 "abc,def"（正确），解码第二个也得到 "abc,def"，
+// 也就是说**原本密码里就含字面 %2C 的节点被改成了另一个密码，直接连不上**。
+//
+// 先做 `%` → `%25`（这就是标准 URL 编码对 % 的处理），再替换逗号，
+// 保证映射是单射、可逆：
+//     "abc,def"    → "abc%2Cdef"   （解码回 abc,def）
+//     "abc%2Cdef"  → "abc%252Cdef" （解码回 abc%2Cdef）
 func sanitizeLineValue(v string) string {
 	if v == "" {
 		return v
 	}
 	replacer := strings.NewReplacer(
+		"%", "%25", // 必须放在最前：先转义 % 本身，避免后续替换串被二次解码
 		"\r\n", " ",
 		"\n", " ",
 		"\r", "",
 		",", "%2C",
+		"\t", "%09", // tab 在部分客户端被当作参数分隔符，一并转义
 	)
 	return replacer.Replace(v)
 }

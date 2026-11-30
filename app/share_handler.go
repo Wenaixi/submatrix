@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -115,13 +116,13 @@ func getClientIP(c *gin.Context) string {
 	return remoteHost
 }
 
-// trustedProxies 可信代理 IP 白名单（配置 trusted-proxy-ips 填充）。
+// 可信代理 IP 白名单（配置 trusted-proxy-ips 填充）。
 // 空 = 默认宽松模式（信 XFF 最右）；非空 = 严格模式（仅白名单来源信 XFF）。
-var (
-	trustedProxies        = map[string]bool{}
-	trustedNets           []*net.IPNet
-	trustedProxiesEnabled bool
-)
+//
+// 【2026-12-01】原先这里是三个包级变量（map + 切片 + bool），
+// 由 configureTrustedProxies 原地重建。加进热重载路径后产生
+// 「并发 map 读 + 写」→ Go 运行时 fatal，进程直接退出。
+// 现在改为 trustedProxySnapshot（atomic.Value）持有不可变快照，见其定义处。
 
 // configureTrustedProxies 从配置填充可信代理白名单。
 //
@@ -133,9 +134,46 @@ var (
 // 但远端 IP（如 173.245.48.5）不匹配字符串 "173.245.48.0/20"，
 // 于是 XFF 被整体忽略、所有请求都被算成同一个 CF 边缘 IP：
 // 一个访客连输 5 次错密码，全体管理员一起被 429 封 5 分钟。
+// trustedProxySet 是一份**不可变**的可信代理快照。
+//
+// 【安全修复 2026-12-01】改成整体快照 + atomic.Value，修掉一个由「热重载刷新白名单」
+// 自己引入的进程级崩溃竞态：
+//
+// 原实现用三个包级变量（trustedProxies map / trustedNets 切片 / trustedProxiesEnabled bool），
+// 由 configureTrustedProxies 直接 make 新 map 再逐条插入。它在启动时写一次是安全的，
+// 但 2026-11-30 把它加进了 onConfigChange（配置热重载路径）之后就有了并发：
+//   T0  保存配置 goroutine → onConfigChange → configureTrustedProxies（正在重建 map）
+//   T1  同时到达的登录/管理请求 → getClientIP → isTrustedProxy（读同一个 map）
+//   T2  Go 运行时检测到并发 map 读写 → fatal error，**进程直接退出且无法 recover**
+//
+// 改成「构建完整快照 → 一次性 Store」：读侧 Load 拿到的是一个再也不会被改动的结构，
+// 写侧永远构造新对象。这是 Go 里无锁共享配置的标准做法，且天然不会读到半新半旧的表。
+type trustedProxySet struct {
+	enabled bool
+	exact   map[string]bool
+	nets    []*net.IPNet
+}
+
+var trustedProxySnapshot atomic.Value // 存的类型是 *trustedProxySet
+
+// currentTrustedProxySet 返回当前可信代理快照，未初始化时返回一个空集合（不阻塞、不 panic）。
+func currentTrustedProxySet() *trustedProxySet {
+	if v, ok := trustedProxySnapshot.Load().(*trustedProxySet); ok && v != nil {
+		return v
+	}
+	return &trustedProxySet{}
+}
+
+// configureTrustedProxies 从配置构建**一份新的**可信代理快照并原子替换。
+//
+// 支持 CIDR 段（如 Cloudflare 边缘 173.245.48.0/20）：
+// config/config.go 对该字段的注释就写着「如 Cloudflare 边缘 IP 段」，
+// 而旧实现只做精确字符串匹配，用户按文档填 CIDR 后所有条目永不命中，
+// 导致 XFF 被整体忽略、所有请求被算成同一个 CF 边缘 IP。
 func configureTrustedProxies(ips []string) {
-	trustedProxies = make(map[string]bool, len(ips))
-	trustedNets = nil
+	set := &trustedProxySet{
+		exact: make(map[string]bool, len(ips)),
+	}
 	for _, raw := range ips {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
@@ -144,27 +182,32 @@ func configureTrustedProxies(ips []string) {
 		// 含 / 视为 CIDR 段；否则按精确 IP/主机名处理
 		if strings.Contains(raw, "/") {
 			if _, cidr, err := net.ParseCIDR(raw); err == nil {
-				trustedNets = append(trustedNets, cidr)
+				set.nets = append(set.nets, cidr)
 				continue
 			}
 			// CIDR 解析失败：退回精确匹配（至少不会静默丢弃这一条）
 			slog.Warn("trusted-proxy-ips 中的 CIDR 无法解析，按字面量处理", "entry", raw)
 		}
-		trustedProxies[raw] = true
+		set.exact[raw] = true
 	}
-	trustedProxiesEnabled = len(trustedProxies) > 0 || len(trustedNets) > 0
+	set.enabled = len(set.exact) > 0 || len(set.nets) > 0
+	// 整体替换：读侧要么看到旧的完整表、要么看到新的完整表，不存在中间态
+	trustedProxySnapshot.Store(set)
 }
 
 // isTrustedProxy 判断来源 IP 是否命中可信代理白名单（精确 IP 或 CIDR 段）。
 func isTrustedProxy(host string) bool {
-	if !trustedProxiesEnabled {
+	// 一次性 Load 拿快照：整个判断都在这份不可变结构上完成，
+	// 期间 configureTrustedProxies 可以任意 Store 新快照而不影响本次读。
+	set := currentTrustedProxySet()
+	if !set.enabled {
 		return false
 	}
-	if trustedProxies[host] {
+	if set.exact[host] {
 		return true
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		for _, cidr := range trustedNets {
+		for _, cidr := range set.nets {
 			if cidr.Contains(ip) {
 				return true
 			}

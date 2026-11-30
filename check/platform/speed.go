@@ -69,7 +69,23 @@ func (r *networkLimitedReader) Read(p []byte) (int, error) {
 // 返回 (speed, traffic, err)。speedURL 为空时按配置语义「关闭测速」处理：
 // 返回 (0, 0, nil)，由调用方结合 min-speed 判定——min-speed 为 0 时视为通过，
 // 不再发出注定失败的请求（旧实现在此会构造空 URL 并必然失败，导致节点被误判死亡）。
-func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, getNetBytes func() uint64, speedURL string, downloadTimeoutSec, downloadMB int) (int, int64, error) {
+func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, getNetBytes func() uint64, speedURL string, downloadTimeoutSec, downloadMB int) (speedKB int, netBytes int64, err error) {
+	// 【修复 2026-12-01】panic 就地隔离，避免单个节点打挂整个 speed worker。
+	//
+	// 本函数会经 httpClient 向外部测速地址发起下载，底层的 mihomo 传输层
+	// 直接吃节点字段（外部订阅源提供，不可信）。speed worker 的循环体没有
+	// 函数级 recover（只有 goroutine 顶层那一层，捕获后 worker 就退出、
+	// 剩余 job 再没人消费，aliveChan/speedChan 填满后整轮检测白跑）。
+	//
+	// 收在这一层：panic 判该节点测速失败（返回 err），worker 继续下一个。
+	// 判失败而不是跳过：测不出速度就按 speed_fail 处理，与既有语义一致。
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("测速过程中 panic，该节点测速判失败", "panic", fmt.Sprint(r))
+			speedKB, netBytes, err = 0, 0, fmt.Errorf("测速时 panic: %v", r)
+		}
+	}()
+
 	// 确定测速 URL，根据配置使用随机下载测速链接
 	url := strings.TrimSpace(speedURL)
 	if strings.Contains(url, "random") && len(testURLs) > 0 {
