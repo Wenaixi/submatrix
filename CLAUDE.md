@@ -2280,3 +2280,25 @@ converter/producer/line_escape_test.go 行式格式注入防护 + 正常值不�
 
 **C-41 的教训**：我第一版注释里写了「已做过 YAML 校验」，核实后发现**并没有**。
 差点留下假注释。**写注释声称某事已做时，必须回到代码确认它真的做了。**
+
+### 36.8 第三轮补修（2026-12-01）：从中断通道的 partial 结论里挖出的 3 条
+
+两条 opencode 通道被中断，但留下了 partial 结论。逐条核实后 3 条成立：
+
+| 编号 | 缺陷 | 关键点 |
+|---|---|---|
+| **C-42** | `hasDatePlaceholder` 裸子串匹配 | 对整个 URL 扫 `"mm"/"dd"/"yy"/"day"/"month"`，而 `dateRegexes` 才是权威定义（占位符必须带 `${ymd}`/`%Y%m%d` 这类标记）。实测 5 个真实订阅里 4 个被误判 → ① fatal 短路失效，404 仍对所有代理策略重试白等超时 ② 全部失败返回 `ErrIgnore`，**真实网络错误被记成「日期占位符不可用」** |
+| **C-43** | `ExtractAndParseProxies` scanner 无 Buffer | 同文件另三处都有 2~4MB Buffer，只这里漏。默认 64KB 上限，base64 长行一超，后续所有 `proxies:` 块**静默消失且零日志**（从不检查 `scanner.Err()`） |
+| **C-44** | 抽屉「放弃改动」永不关闭 | `if (d && dirty) { setWarn(true); return; }` —— 注释说「走 requestClose」而**该函数不存在**。叠加 Esc 被 preventDefault 拦截、遮罩有 `!dirty` 守卫，**用户被困在抽屉里**，只能保存或删组 |
+
+**三条共性教训**：都是「注释描述了一个正确的意图，代码没跟上」。
+修 C-44 时我特意核实了 `requestClose` 是否真的存在（grep 零命中）——
+与 §36.7 的 C-41 同一类陷阱：**别信注释，回代码确认**。
+
+**另外两条是假阳性，勿重复怀疑**：
+- 「`converter/script` 包不编译」（报 P0）：实测 `go build ./converter/script/` = 0，
+  `injectScriptGlobals` 在 `globals.go:28`、`processor.Input` 在 `input.go:11`。
+  该通道是**在工作树被清空的窗口期**跑的编译，看到的是残缺文件。
+  → **教训**：`go build` 报「未定义 X」时，先确认 X 所在的文件在不在磁盘上。
+- 「裸主机名白名单无端口校验」：**生产死分支**，`dialGuardAllowlist` 只写 `host:port`。
+
