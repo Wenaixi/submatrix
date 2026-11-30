@@ -2302,3 +2302,72 @@ converter/producer/line_escape_test.go 行式格式注入防护 + 正常值不�
   → **教训**：`go build` 报「未定义 X」时，先确认 X 所在的文件在不在磁盘上。
 - 「裸主机名白名单无端口校验」：**生产死分支**，`dialGuardAllowlist` 只写 `host:port`。
 
+
+### 36.9 第四轮：3 路原生子代理复核，抓出我自己引入的 6 个问题
+
+2026-12-01 按主人指示改用原生 Claude Code 子代理（不再用 opencode，
+因为 opencode 地区封锁/TLS 失败率高）。三路分别审：
+save/check 产物一致性、app 并发与生命周期、**本轮 54 处修复的质量**。
+
+**第六条最重要**：子代理的价值不在找新缺陷，而在**把我的修复质量审一遍**。
+
+#### 我引入的 6 个问题
+
+| # | 缺陷 | 我的哪次修复 | 修正 |
+|---|---|---|---|
+| 1 | `groupFileAllowed` 连 `mihomo.yaml` 也拒了 | C-26 白名单（照搬了「分享」场景的窄名单） | 放行 mihomo，仍拒 history |
+| 2 | `defer recover()` 写在 goroutine 顶层 | C-29 | 下沉到 `checkAlive` / `CheckSpeed` / `updateProxyName` |
+| 3 | `rewriteRenameNode` 块边界用 `<=` | C-30 | 改 `<`（同缩进兄弟键属同一块） |
+| 4 | **`configureTrustedProxies` 无锁重建包级 map** | C-8 热重载刷新 | `atomic.Value` 不可变快照 |
+| 5 | `sanitizeLineValue` 的 `%2C` 碰撞 | C-15 | 先 `%`→`%25` 再转逗号 |
+| 6 | **`SaveGroup` 零可用守卫修过头** | C-16 | 见下 |
+
+#### #4 是进程级崩溃，机理值得记
+
+我把它加进 `onConfigChange` 之后就有了并发：保存配置的 goroutine
+正在 `make` 新 map 并逐条插入，同时到达的请求在 `isTrustedProxy` 里
+读同一个 map → Go 运行时 `fatal error: concurrent map read and map write`，
+**进程直接退出，无法 recover**。修复前它只在启动写一次，所以是我引入的。
+
+#### #6 连错两次，最终判据是「文件是否已存在」
+
+第一次：守卫写在函数入口直接 `return` → `TestSaveGroupAllSkipped` 报
+`all-raw.yaml 缺失`。**测试是对的**——全 skipped 的组里 all-raw.yaml
+本该保留全部原始节点（「取消过滤即可恢复」是它的设计语义）。
+
+第二次：改成跳过 `writeGroupYAML` → 仍然失败，因为测试断言
+「all.yaml 存在且 `proxies: []`」，而新组首轮全 skipped 时磁盘上压根没有该文件，
+跳过会让 `/group/<name>/all.yaml` 永远 404。
+
+第三次（正确）：`skipPrimaryArtifacts && allYamlExists`
+—— 只有**已有文件**才跳过覆盖；不存在时正常写出空列表。
+
+**语义分层（改 save 时照这张表核对）**：
+| 产物 | 代表什么 | 零可用时 |
+|---|---|---|
+| `all.yaml` / `mihomo.yaml` | 当前可用集，客户端直用 | 已有文件→不覆盖；不存在→写空列表 |
+| `all-raw` / `nodes-view` / `history` | 原始池与内部视图 | 照常写 |
+
+#### 一条刻意不修的 P1（架构级）
+
+`*config.GlobalConfig = newConfig` **整结构逐字段覆盖、完全无锁**
+（`app/config.go:60`，且 `app/config.go`/`app/server.go` 零 RWMutex）。
+检测 goroutine 并发读其中的 `NameServer` 切片与 `ProxyServerNameserverPolicy` map
+→ 同样可能触发运行时 fatal。
+
+**不修理由**：修它要把全局配置改成 `atomic.Pointer[Config]` 或加 RWMutex，
+动到几十处 `config.GlobalConfig.X` 读取点，风险远高于收益。这是**架构级既有设计**，
+不是本轮引入。要修应单独开一轮。
+
+#### 子代理确认可靠的项（勿重复怀疑）
+
+- `isLocalRequest` 纯文本判定：公网 public-url **不会**被误判成本机（C-32 目标达成）。
+  代价：组间自拉走公网域名时 `from_subs_check` 头不再设置 → 该请求会进访问日志。
+  功能无影响（token 在 query 里，鉴权照过）。
+- `rewriteRenameNode` 从 out 尾部弹注释：与原 `start` 回溯语义等价，跨块不污染。
+- `configureTrustedProxies` 两处消费点都走 `isTrustedProxy`，无遗漏裸 map 访问。
+
+#### 测试盲区（未修）
+
+`proxy/local_request_test.go` 只断言 `127.0.0.1:8199` / `localhost:8199` / `[::1]:8199`，
+**缺 public-url 公网域名的用例**。按逻辑推演不会误判，但缺测试保护。
