@@ -427,20 +427,26 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	// 结果是同一组目录里 all.yaml 是空的、其余产物还是旧的完整列表，两套互相矛盾；
 	// 而上一份可用订阅已被覆盖，无法恢复（use-last-result 回灌能力已随按组重构删除）。
 	//
-	// 【修复 2026-12-01】判据必须看「真正 alive 的节点数」，不是「结果条数」。
+	// 【修复 2026-12-01，本日二次修正】零可用节点时不要覆盖 all.yaml / mihomo.yaml，
+	// 但**必须继续写 all-raw.yaml / nodes-view.json / history.yaml**。
 	//
-	// 上一版写的是 `len(results) == 0 && len(historyPool) == 0`，但 results 里
-	// 可以全是 _state=slow / skipped 的节点（测速不达标、协议被过滤）——
-	// 那种情况下 results 非空、守卫不触发，而 proxiesList 会是空的，
-	// writeGroupYAML 照样把 all.yaml 覆盖成 `proxies: []`。
-	// 最典型的触发场景：组开了测速且 min-speed 偏高，或机场集体降速——整组全 slow。
-	// 后果与原先一样：all.yaml 变空、all-raw.yaml 保留旧内容，两套矛盾，
-	// 而 slow 按设计是「可恢复的软禁用」，用户调低 min-speed 本该能恢复，
-	// 此时却已经无产物可用了。
-	if countAlive(results) == 0 && len(historyPool) == 0 {
-		slog.Warn("本轮无任何可用节点，保留磁盘上已有的组产物不覆盖",
+	// 第一次修的时候我把守卫放在函数入口、直接 return 了整个 SaveGroup ——
+	// 那是错的：全 skipped 的组（协议全部命中 filter-protocols）里，
+	// all-raw.yaml 本该保留全部原始节点（「取消过滤即可恢复」是它的设计语义），
+	// 被我一起跳过后这个恢复能力就没了。回归 TestSaveGroupAllSkipped 直接打回。
+	//
+	// 正确的语义是：
+	//   - all.yaml / mihomo.yaml 是「给客户端直接用的当前可用集」，
+	//     本轮零可用时用空列表覆盖它会毁掉上一份可用订阅 → 跳过
+	//   - all-raw / nodes-view / history 是「原始池与内部视图」，
+	//     它们本就该反映本轮的真实状态 → 照常写
+	//
+	// 判据必须是 countAlive（真正 alive 的节点数），不是 len(results)：
+	// results 里可以全是 slow / skipped，那种情况下结果非空但产物会是空的。
+	skipPrimaryArtifacts := countAlive(results) == 0 && len(historyPool) == 0
+	if skipPrimaryArtifacts {
+		slog.Warn("本轮无可用节点，保留 all.yaml / mihomo.yaml 的磁盘现状（其余产物照常更新）",
 			"组", grp.Name, "结果条数", len(results))
-		return
 	}
 
 	saver, err := method.NewLocalSaver()
@@ -514,12 +520,26 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 		proxiesList = proxiesList[:grp.SuccessLimit]
 	}
 
-	// 3. 落盘 all.yaml（已检测）与 mihomo.yaml（融合规则）
-	if writeGroupYAML(grp, proxiesList) {
-		slog.Info("组产物已落盘", "组", grp.Name, "节点", len(proxiesList), "历史", len(historyPool))
+	// 3. 落盘 all.yaml（已检测）与 mihomo.yaml（融合规则）。
+	//    skipPrimaryArtifacts 时**只在目标文件已存在**的前提下跳过：
+	//    已有可用订阅不能被空的覆盖（这是守卫的全部意义）；
+	//    但若磁盘上压根没有 all.yaml（新组首轮就全 skipped），
+	//    必须正常写出空列表 —— 否则 /group/<name>/all.yaml 永远 404，
+	//    客户端连「这个组存在但没有可用节点」都看不到。
+	//    回归 TestSaveGroupAllSkipped 断言的是「all.yaml 存在且 proxies 为空」。
+	allYamlExists := false
+	if _, statErr := os.Stat(filepath.Join(groupDir, "all.yaml")); statErr == nil {
+		allYamlExists = true
+	}
+	if skipPrimaryArtifacts && allYamlExists {
+		slog.Warn("已有 all.yaml 且本轮无可用节点，保留其磁盘现状不覆盖", "组", grp.Name)
 	} else {
-		// 主产物未写全（磁盘满/权限不足等），不打印成功日志误导排障
-		slog.Error("组产物落盘不完整", "组", grp.Name)
+		if writeGroupYAML(grp, proxiesList) {
+			slog.Info("组产物已落盘", "组", grp.Name, "节点", len(proxiesList), "历史", len(historyPool))
+		} else {
+			// 主产物未写全（磁盘满/权限不足等），不打印成功日志误导排障
+			slog.Error("组产物落盘不完整", "组", grp.Name)
+		}
 	}
 
 	// 4. 落盘 all-raw.yaml（全量原始，含 skipped / slow 等软禁用节点）。
