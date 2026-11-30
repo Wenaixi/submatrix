@@ -590,9 +590,17 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
               type="button"
               className="btn-ghost"
               onClick={() => {
-                // 有改动时走 requestClose，让 cancel 拦截生效；无改动直接关闭
-                const d = dialogRef.current;
-                if (d && dirty) { setWarn(true); return; }
+                // 【修复 2026-12-01】「放弃改动」必须真的放弃并关闭。
+                //
+                // 原实现（注释还写着「走 requestClose，让 cancel 拦截生效」，
+                // 而 requestClose 这个函数根本不存在）：
+                //   const d = dialogRef.current;
+                //   if (d && dirty) { setWarn(true); return; }
+                //   onClose();
+                // 即 dirty 时只弹一次警告、抽屉不关、改动也不丢。
+                // 叠加 Esc 被 onCancel 的 preventDefault 拦截、点遮罩有 !dirty 守卫，
+                // 用户被**困在抽屉里**：要么点「保存本组」，要么删组，没有第三条路。
+                // 用户明确点了「放弃改动」，就是表达「我不要这些改动了」，直接关闭即可。
                 onClose();
               }}
             >

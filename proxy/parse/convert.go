@@ -721,6 +721,20 @@ func ExtractAndParseProxies(data []byte) []map[string]any {
 	}
 	var nodes []map[string]any
 	scanner := bufio.NewScanner(bytes.NewReader(data))
+	// 【修复 2026-12-01】必须设行缓冲上限并检查 Err()。
+	//
+	// bufio.Scanner 的默认单行上限是 64KB（bufio.MaxScanTokenSize）。
+	// base64 编码的长节点行、或把整段 proxies 挤在一行的订阅很容易超过它：
+	// 一旦超限，`scanner.Scan()` 直接返回 false 结束循环，
+	// **后续所有 proxies: 块静默消失**，且因为从不检查 `scanner.Err()`，
+	// 日志里一个字都没有 —— 用户只会看到「节点变少了」却查不到原因。
+	//
+	// 同文件的 ParseYamlFlowList(:1103) 与另两处（:811/:917）都设了
+	// 2~4MB 的 Buffer 并检查 Err，只有这里漏了。现在对齐。
+	//
+	// 上限取 4MB：与 ParseYamlFlowList 一致，远高于任何真实订阅的单行长度，
+	// 同时不至于让畸形输入把内存撑爆（整份数据本身还有上层的 50MB 限制）。
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	var buffer bytes.Buffer
 	inBlock := false
 
@@ -778,6 +792,13 @@ func ExtractAndParseProxies(data []byte) []map[string]any {
 	// 处理文件末尾的块
 	if inBlock {
 		parseBuf()
+	}
+
+	// 【修复 2026-12-01】扫描中途出错必须留痕，不能静默丢节点。
+	// 最常见的是单行超过 Buffer 上限（已提到 4MB，但仍可能被更极端的数据触发），
+	// 也可能是底层 Reader 读错误。没有这条日志时，用户只能看到「节点变少了」。
+	if err := scanner.Err(); err != nil {
+		slog.Warn("解析 proxies 块时扫描中断，其后内容可能丢失", "err", err, "已解析节点", len(nodes))
 	}
 	return nodes
 }

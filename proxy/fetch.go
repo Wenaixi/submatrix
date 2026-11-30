@@ -1052,19 +1052,34 @@ func buildCandidateURLs(u string) ([]string, bool) {
 	return []string{today, yesterday}, true
 }
 
+// hasDatePlaceholder 判断 URL 里是否真的含**日期占位符**。
+//
+// 【修复 2026-12-01】原先是对整个 URL 做裸子串扫描（`strings.Contains("mm")`
+// / `"dd"` / `"yy"` / `"day"` / `"month"` 等），把大量正常 URL 误判成占位符。
+// 实测被误判的真实订阅地址：
+//   https://example.com/sub?token=abcmmdef     （token 里含 mm）
+//   https://api.example.com/s/summary-clash    （含 mm）
+//   https://example.com/today.yaml             （含 day）
+//   https://example.com/command/latest         （含 mm）
+//   https://sub.example.com/subdays/2026       （含 day）
+//
+// 误判的后果不是"无害"：
+//  1. fetch.go:480 的 `if fail.fatal && !hasPlaceholder { return nil, fail.err }`
+//     短路被跳过 —— 404/410 这类确定性失败会继续对所有代理策略重试，白等超时。
+//  2. 全部策略失败后走到 :513 返回 `ErrIgnore`，上游把它记成
+//     「日期占位符链接今日/昨日均不可用」——**真实网络错误被错误归因**，
+//     排障时会被引向完全错误的方向。
+//
+// 正确判据：真实占位符必须带明确标记（`${ymd}` / `{ymd}` / `%Y%m%d` /
+// `[yyyymmdd]` 这一族），也就是 dateRegexes 里那些正则。
+// 直接复用同一份正则，保证「判断有没有」与「怎么替换」两个口径不分叉。
 func hasDatePlaceholder(s string) bool {
-	ls := strings.ToLower(s)
-	return strings.Contains(ls, "ymd") ||
-		strings.Contains(ls, "yy") ||
-		strings.Contains(ls, "year") ||
-		strings.Contains(ls, "mm") ||
-		strings.Contains(ls, "month") ||
-		strings.Contains(ls, "dd") ||
-		strings.Contains(ls, "day") ||
-		strings.Contains(s, "%Y") ||
-		strings.Contains(s, "%y") ||
-		strings.Contains(s, "%m") ||
-		strings.Contains(s, "%d")
+	for _, item := range dateRegexes {
+		if item.re.MatchString(s) {
+			return true
+		}
+	}
+	return false
 }
 
 func replaceDatePlaceholders(s string, t time.Time) string {
