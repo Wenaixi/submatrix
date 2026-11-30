@@ -13,17 +13,20 @@ import (
 
 // groupFileAllowed 判断某个组内的文件名是否允许经由 /group 订阅端点对外分发。
 //
-// 允许的是客户端真正需要的产物：纯净节点列表（all.yaml / all-raw.yaml）
-// 与六个客户端格式（surge.conf / loon.conf / qx.conf / singbox.json /
-// stash.yaml / egern.yaml）。
+// 【2026-12-01 修正边界】这个白名单最初照搬了 shareAllowedFiles（只放 all/all-raw），
+// 那是错的 —— /group 比「分享」多一层**订阅 token 鉴权**，它本来就是给订阅客户端
+// 用的入口，mihomo.yaml 在那里是正常产物而非泄漏。CLAUDE.md §27.3 明写
+// 「链接形态 .../group/<name>/<file>?token=...#组名」，八个导出格式全部经由这里；
+// 收紧后会导致前端「复制订阅链接」对默认选中的 mihomo.yaml 返回 403
+// （而「下载文件」走 /api/export 仍然 200，同一面板两个按钮行为不一致）。
+//
+// 因此放行：客户端真正需要的全部产物 —— 节点池（all/all-raw）、
+// 完整规则配置（mihomo.yaml）、六个客户端格式。
 //
 // 明确拒绝：
-//   - history.yaml   保留节点的 sub_url，即上游机场的完整订阅地址（含 token）
-//   - mihomo.yaml    内嵌本机 token（groupProviderURL 写入 token=）
-//   - nodes-view.json 前端内部视图载荷，含 _state 等内部标记
-//
-// 判据与 app/share_handler.go 的 shareAllowedFiles 同一原则：
-// 「订阅凭据是低权限」这条承诺，必须由每一个对外出口共同守住。
+//   - history.yaml   保留节点的 sub_url，即上游机场的完整订阅地址（含 token）。
+//                    客户端完全不需要它，而它会泄漏**比订阅 token 更值钱**的上游凭据。
+//   - nodes-view.json 前端内部视图载荷，含 _state 等内部标记。
 func groupFileAllowed(name string) bool {
 	// 只接受纯文件名，拒绝任何子路径（与 share_handler 的
 	// filepath.Base(filepath.Clean(relPath)) != relPath 同口径）
@@ -31,7 +34,7 @@ func groupFileAllowed(name string) bool {
 		return false
 	}
 	switch name {
-	case "all.yaml", "all-raw.yaml",
+	case "all.yaml", "all-raw.yaml", "mihomo.yaml",
 		"surge.conf", "loon.conf", "qx.conf",
 		"singbox.json", "stash.yaml", "egern.yaml":
 		return true

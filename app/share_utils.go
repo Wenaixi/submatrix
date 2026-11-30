@@ -170,6 +170,22 @@ func (app *App) handleSubVerify(c *gin.Context) {
 		return
 	}
 
+	// 【安全修复 2026-12-01】体积上限与限流都必须早于任何 body 读取。
+	//
+	// 原顺序是 c.PostForm("code") → ShouldBindJSON → allowRequest：
+	// 而 PostForm 会触发 ParseMultipartForm（默认 32MB 进内存、超出部分写临时文件），
+	// 也就是说匿名攻击者在**限流生效之前**就能用超大表单打爆内存或拖垮磁盘。
+	// 这条路由注册在裸 router 上（server.go 的 router.POST(SubPath+"/verify", ...)），
+	// 完全匿名可达。
+	//
+	// 分享码正常几十字节，4KB 已经非常宽松。先限流再读 body 还有一层好处：
+	// 被限流的请求连表单都不必解析。
+	if !allowRequest(getClientIP(c), "sub-verify") {
+		c.String(http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
+
 	// 同时接受表单与 JSON 两种提交方式，方便前端与 curl 调试。
 	code := c.PostForm("code")
 	if code == "" {
@@ -182,17 +198,8 @@ func (app *App) handleSubVerify(c *gin.Context) {
 	}
 	code = strings.TrimSpace(code)
 
-	// 【安全修复 2026-11-30】全局分享密码的校验必须限流。
-	//
-	// share-password 是**一个全局密码**，保护 /sub 下全部加密分享内容。
-	// 校验是纯内存 equalConstantTime，不涉 bcrypt、无计算成本，
-	// 单机每秒可尝试数十万次 —— 弱口令几秒内即被击穿。
-	// 而本仓为登录接口专门建了 5 次失败/10 分钟窗口/5 分钟冷却的退避（§31.2），
-	// 这里却完全空白。用 allowRequest 按 IP 复用同一套固定窗口限速。
-	if !allowRequest(getClientIP(c), "sub-verify") {
-		c.String(http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
-		return
-	}
+	// 限流已在函数开头完成（见上，理由同 §31.2 的登录退避）。
+	// 这里只做密码比对。
 
 	if code == "" || !equalConstantTime(code, serverPassword) {
 		// 失败也重定向回分享页，由页面重新显示输入框——

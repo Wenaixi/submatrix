@@ -24,6 +24,24 @@ type loginRequest struct {
 // 失败时统一返回「用户名或密码错误」：区分「用户不存在」与「密码错误」
 // 会让攻击者能枚举出有效用户名。
 func (app *App) handleLogin(c *gin.Context) {
+	// 【安全修复 2026-12-01】体积上限与限流都必须早于 body 解析。
+	//
+	// 原顺序是 ShouldBindJSON（:28）→ throttle.allow（:52）：
+	// 匿名攻击者在限流生效**之前**就能提交任意大小的 JSON，
+	// gin 会把它整包读进内存 → 单个请求即可打爆内存，
+	// 而限流本来要防的正是这类滥用。登录请求体正常几十字节，1KB 非常宽松。
+	//
+	// 先限流再解析还有一层意义：被限流的请求连 JSON 都不必解析，
+	// 少一次分配。注意限流只依赖 getClientIP，与请求体无关，顺序可以安全对调。
+	source := getClientIP(c)
+	throttle := app.loginThrottleState()
+	if !throttle.allow(source, time.Now()) {
+		slog.Warn("登录被限流拒绝", "ip", source)
+		rejectThrottled(c)
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<10)
+
 	var req loginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求格式错误"})
@@ -39,21 +57,7 @@ func (app *App) handleLogin(c *gin.Context) {
 		return
 	}
 
-	// 限流必须在 bcrypt 之前判定：bcrypt cost 12 单次约 200-400ms，
-	// 若先跑完 bcrypt 再拒绝，「限流」就失去了保护 CPU 的意义。
-	//
-	// 来源必须用 getClientIP() 而不是 gin 的 c.ClientIP()：
-	// 后者会无条件采信 X-Forwarded-For，攻击者每次换一个伪造值就能
-	// 让失败计数各自归零，限流形同虚设；更糟的是能反过来把别人的 IP
-	// 打进封禁名单。getClientIP() 默认只认 TCP 真实来源，
-	// 仅在 trusted-proxy-ips 命中时才信 XFF，与分享限速同一口径。
-	source := getClientIP(c)
-	throttle := app.loginThrottleState()
-	if !throttle.allow(source, time.Now()) {
-		slog.Warn("登录被限流拒绝", "ip", source)
-		rejectThrottled(c)
-		return
-	}
+	// 限流判定已在函数开头完成（见上），这里直接进入凭据校验。
 
 	// 用户名不等时也走一次 bcrypt 比对，让两条失败路径耗时接近，
 	// 避免通过响应时间差判断用户名是否存在。
