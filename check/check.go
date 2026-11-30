@@ -1157,10 +1157,35 @@ func (pc *ProxyChecker) collectResults() {
 }
 
 // checkAlive 使用谷歌服务执行基本的存活检测。
-func checkAlive(job *ProxyJob, ctx context.Context) bool {
+func checkAlive(job *ProxyJob, ctx context.Context) (alive bool) {
+	// 【修复 2026-12-01】单个节点测活时 panic 必须就地隔离。
+	//
+	// 实际执行在这里的是 platform.CheckAliveWithFallback → 底层 mihomo 的
+	// 协议实现（vless / hysteria2 / ss 等），节点字段来自外部订阅源、不可信。
+	// 上游解析一旦遇到超预期的结构就会 panic。
+	//
+	// 为什么在这里加而不是在 worker 循环外层：defer 是函数级的，
+	// 写在 goroutine 顶层意味着 panic 后那个 goroutine 直接退出，
+	// 后续 job 再没人处理（aliveChan 容量只有 aliveConcurrent*1.2，
+	// 很快填满，distributeJobs 会卡在发送那一支直到 ctx 被取消）。
+	// 收在这一层，panic 只让**这一个节点**判死，worker 继续读 channel。
+	//
+	// 判死而不是跳过：与既有的 alive_fail 语义一致 —— 测不出存活就当它不可用。
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("测活过程中 panic，该节点判为不可用", "panic", fmt.Sprint(r))
+			alive = false
+		}
+	}()
+
 	// 【修复 2026-11-12】测活综合判断：gstatic 不通时回退 Cloudflare 端点，
 	// 避免容器内无法访问 Google 导致所有节点误判死亡（实测 0 可用根因）。
-	alive, err := platform.CheckAliveWithFallback(job.Client.Client, ctx)
+	//
+	// 注意用 `=` 而不是 `:=`：alive 是命名返回值，`:=` 在存在同名返回值时
+	// 行为容易看错（虽然此处 err 是新变量、按 Go 规则不会遮蔽 alive，
+	// 但显式赋值更不容易被后来的人读错）。
+	var err error
+	alive, err = platform.CheckAliveWithFallback(job.Client.Client, ctx)
 	if err == nil && alive {
 		return true
 	}
