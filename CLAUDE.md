@@ -2371,3 +2371,71 @@ save/check 产物一致性、app 并发与生命周期、**本轮 54 处修复�
 
 `proxy/local_request_test.go` 只断言 `127.0.0.1:8199` / `localhost:8199` / `[::1]:8199`，
 **缺 public-url 公网域名的用例**。按逻辑推演不会误判，但缺测试保护。
+
+---
+
+## 37. 静默日志判据：来源 → 凭据（2026-12-01 修复）
+
+### 缺陷
+
+`silentLoggerMiddleware`（`app/server.go`）原本要求
+`marked && isInternalSource(RemoteAddr)`。注释把这解释为「可靠性约束」，
+但它只在**直连部署**下成立。
+
+本项目的生产形态是 **Cloudflare Tunnel**：cloudflared 在宿主机上回源，
+所以**每一个外部访客的 `RemoteAddr` 都是 127.0.0.1**。于是 `isInternalSource` 恒为真，
+判据退化成「只要带标记就静默」。任何匿名者加一个
+`?from_subs_check_pro=true`，自己的扫描、爆破、配置写入探测就完全不进访问日志，
+审计与取证链被整体切断。
+
+这与 §36 的 C-32 同型：**安全判据依赖了一个在真实部署形态下恒定成立的属性**。
+
+### 修法
+
+判据改为「标记 + 有效订阅凭据」。内部自拉一定会注入 `X-API-Key`
+（`proxy/fetch.go:877`，值是 `config.SubscriptionToken()`），外部伪造者没有凭据。
+这样判据不再依赖部署形态，直连与隧道下都成立。
+
+`hasValidInternalCredential` 与 `UnifiedAuthMiddleware` 同口径：
+`X-API-Key` → `Authorization: Bearer` → `?token=`，用 `subtle.ConstantTimeCompare` 比对。
+
+### 三个必须记住的点
+
+1. **必须用 `config.SubscriptionToken()` 而不是 `GlobalConfig.APIKey`**。
+   配了 `subscription-key` 的部署里，内部自拉注入的是前者；
+   拿后者比对会让所有内部请求在升级后被记进日志（刷屏），
+   而更糟的是把高权限管理凭据当成静默凭证。
+2. **`expected == ""` 时必须返回 false（失败关闭）**。否则空期望值匹配空请求值，
+   任何不带凭据的请求都静默，等于把审计链整体关掉。回归见
+   `TestSilentLoggerEmptyConfigNeverSilences`。
+3. **`isInternalSource` 已删除**（零调用者）。它不会再被误用。
+
+### 测试（`app/silent_logger_test.go`，8 条）
+
+正向与反向必须成对——只测「匿名被记日志」的话，把静默功能整个删掉也能通过；
+只测「内部静默」，改回按来源判断也能通过。
+
+| 断言 | 守什么 |
+|---|---|
+| `TestSilentLoggerRequiresCredential` | 4 种匿名伪造都进日志 |
+| `TestSilentLoggerSilencesValidInternal` | 3 种凭据载体仍静默 |
+| `TestSilentLoggerFallsBackToAPIKey` | 未配 sub-key 时回退 api-key |
+| `TestSilentLoggerIgnoresAPIKeyWhenSubscriptionKeySet` | 配了 sub-key 后管理凭据不得静默 |
+| `TestSilentLoggerEmptyConfigNeverSilences` | 失败关闭 |
+| `TestSilentLoggerUnmarkedAlwaysLogged` | 凭据不能替代标记 |
+| `TestSilentLoggerRejectsBearerLookalike` | `bearerx...` 不被当凭据 |
+
+**已做变异验证**：把判据改回 `if marked {`，上述 4 条立刻变红。
+这说明测试确实在守这条逻辑，不是假绿。
+
+### 观察手法
+
+`gin.Logger()` 在**每次请求时**才读 `gin.DefaultWriter`，所以测试里按用例接管
+writer 即可判断「这轮有没有写日志」，不需要 `TestMain` 或全局 sink。
+本仓 `app` 包原本没有 `TestMain`，加一个会与将来引入的冲突。
+
+### 一处自己犯的错（记下来防再犯）
+
+第一版测试把 8 条断言的方向整体写反了——匿名用例本来期望「被记日志」，
+却写成「记了就报错」。测试跑出来 8 条全红，看起来像实现坏了，
+实际是断言写反。**写「不应该发生」类断言时，先读一遍函数名与期望值是否同向**。
