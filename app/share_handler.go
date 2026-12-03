@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/Wenaixi/submatrix/utils"
 )
 
 // ---------- 常量 ----------
@@ -217,13 +219,13 @@ func isTrustedProxy(host string) bool {
 }
 
 // isPrivateIP 判断 IP 是否为私有/回环/链路本地（不可信 XFF 来源）。
+//
+// 【修复 2026-12-01】此前这里各自写了一遍判定，漏了 100.64.0.0/10（CGNAT）
+// 与组播段。配了 trusted-proxy-ips 后，第三方可在 X-Forwarded-For 里填一个
+// 100.64.x.x 地址，使限流按这个伪造 IP 独立计数、彼此互不影响，永远触发不了封禁。
+// 现统一用 utils.IsInternalIP 作为唯一口径（与 guardDialer、dialguard 同源）。
 func isPrivateIP(ip string) bool {
-	parsed := net.ParseIP(ip)
-	if parsed == nil {
-		return true // 解析失败按不可信处理
-	}
-	return parsed.IsPrivate() || parsed.IsLoopback() || parsed.IsLinkLocalUnicast() ||
-		parsed.IsLinkLocalMulticast() || parsed.IsUnspecified()
+	return utils.IsInternalIP(net.ParseIP(ip))
 }
 
 // ---------- 分享文件服务 ----------
