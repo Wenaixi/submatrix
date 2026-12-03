@@ -111,3 +111,67 @@ func TestSanitizeLineValueIsInjective(t *testing.T) {
 		t.Errorf("普通密码被误改: %q", got)
 	}
 }
+
+// TestLineFormatsSanitizeSniPathHostUsername 固化 2026-12-04 补的清理面。
+//
+// 上一轮只清理了 name 与 password，漏掉了 sni / ws-path / ws-host / username。
+// 这四个字段同样来自外部订阅源，同样会被直接拼进逗号分隔的行里：
+//   sni=xx,evil=true        → 凭空多出一个参数
+//   ws-path=/a\nss://...    → 凭空多出一条伪造代理行
+//
+// sniOf 的消费者全部是行式格式（surge/loon/qx），所以在取值处清理是安全的；
+// pathOf/hostOf 还被 uri.go 与 singbox.go 使用（URL 编码 / 结构化字段），
+// 因此只在行式拼接点清理，不在取值函数内部清理。
+func TestLineFormatsSanitizeSniPathHostUsername(t *testing.T) {
+	const inj = "x, injected=true"
+	const injNL = "x\nss://pwned@evil:1#x"
+
+	p := model.Normalize(map[string]any{
+		"type": "vmess", "server": "1.2.3.4", "port": 443,
+		"uuid": "11111111-2222-3333-4444-555555555555",
+		"tls":  true, "sni": inj,
+		"network": "ws",
+		"ws-opts": map[string]any{
+			"path":    injNL,
+			"headers": map[string]any{"Host": inj},
+		},
+	})
+
+	for _, target := range []string{"surge", "loon", "qx"} {
+		out, err := Produce([]model.Proxy{p}, target, Options{})
+		if err != nil {
+			t.Fatalf("[%s] Produce 失败: %v", target, err)
+		}
+		body := string(out)
+
+		if strings.Contains(body, ", injected=true") {
+			t.Errorf("[%s] sni/path/host 里的逗号注入了额外参数: %s", target, body)
+		}
+		for _, line := range strings.Split(body, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "ss://pwned") {
+				t.Errorf("[%s] ws-path 里的换行注入了伪造代理行: %q", target, line)
+			}
+		}
+	}
+}
+
+// TestLineFormatsSanitizeHTTPUsername 固化 Loon http/socks5 的 username 清理。
+//
+// Loon 的 http/socks5 是位置参数（类型, 主机, 端口, 用户名, 密码），
+// username 未经清理时，其中的逗号会让密码错位、或注入额外参数。
+// Surge 早已清理 username（`username=`+sanitizeLineValue），Loon 是漏网的一处。
+func TestLineFormatsSanitizeHTTPUsername(t *testing.T) {
+	p := model.Normalize(map[string]any{
+		"type": "http", "server": "1.2.3.4", "port": 8080,
+		"username": "u,injected=true", "password": "pw",
+	})
+
+	out, err := Produce([]model.Proxy{p}, "loon", Options{})
+	if err != nil {
+		t.Fatalf("Produce 失败: %v", err)
+	}
+	body := string(out)
+	if strings.Contains(body, ",injected=true") || strings.Contains(body, ", injected=true") {
+		t.Errorf("Loon http 的 username 逗号注入了额外参数: %s", body)
+	}
+}

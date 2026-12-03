@@ -58,7 +58,7 @@ func qxLine(p model.Proxy) (string, bool) {
 	case "trojan":
 		parts = []string{"trojan=" + hostPort, "password=" + sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "tls-host="+sni)
+			parts = append(parts, "tls-host="+sanitizeLineValue(sni))
 		}
 		if p.Get("skip-cert-verify") == true {
 			parts = append(parts, "tls-verification=false")
@@ -69,16 +69,16 @@ func qxLine(p model.Proxy) (string, bool) {
 		if p.Get("tls") == true {
 			parts = append(parts, "obfs=over-tls")
 			if sni := sniOf(p); sni != "" {
-				parts = append(parts, "tls-host="+sni)
+				parts = append(parts, "tls-host="+sanitizeLineValue(sni))
 			}
 		}
 		if networkOf(p) == "ws" {
 			parts = append(parts, "obfs=ws")
 			if path := pathOf(p); path != "" {
-				parts = append(parts, "obfs-uri="+path)
+				parts = append(parts, "obfs-uri="+sanitizeLineValue(path))
 			}
 			if host := hostOf(p); host != "" {
-				parts = append(parts, "obfs-host="+host)
+				parts = append(parts, "obfs-host="+sanitizeLineValue(host))
 			}
 		}
 
@@ -87,7 +87,7 @@ func qxLine(p model.Proxy) (string, bool) {
 		if p.Get("tls") == true {
 			parts = append(parts, "obfs=over-tls")
 			if sni := sniOf(p); sni != "" {
-				parts = append(parts, "tls-host="+sni)
+				parts = append(parts, "tls-host="+sanitizeLineValue(sni))
 			}
 		}
 		if flow := p.GetString("flow"); flow != "" {
@@ -97,7 +97,7 @@ func qxLine(p model.Proxy) (string, bool) {
 	case "hysteria2":
 		parts = []string{"hysteria2=" + hostPort, "password=" + sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "tls-host="+sni)
+			parts = append(parts, "tls-host="+sanitizeLineValue(sni))
 		}
 
 	case "http", "socks5":
@@ -116,7 +116,7 @@ func qxLine(p model.Proxy) (string, bool) {
 	case "anytls":
 		parts = []string{"anytls=" + hostPort, "password=" + sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "tls-host="+sni)
+			parts = append(parts, "tls-host="+sanitizeLineValue(sni))
 		}
 
 	default:

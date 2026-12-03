@@ -66,7 +66,7 @@ func loonLine(p model.Proxy) (string, bool) {
 	case "trojan":
 		parts := []string{"Trojan", p.Server(), itoa(p.Port()), sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "sni="+sni)
+			parts = append(parts, "sni="+sanitizeLineValue(sni))
 		}
 		if p.Get("skip-cert-verify") == true {
 			parts = append(parts, "skip-cert-verify=true")
@@ -78,16 +78,16 @@ func loonLine(p model.Proxy) (string, bool) {
 		if p.Get("tls") == true {
 			parts = append(parts, "over-tls=true")
 			if sni := sniOf(p); sni != "" {
-				parts = append(parts, "tls-name="+sni)
+				parts = append(parts, "tls-name="+sanitizeLineValue(sni))
 			}
 		}
 		if networkOf(p) == "ws" {
 			parts = append(parts, "transport=ws")
 			if path := pathOf(p); path != "" {
-				parts = append(parts, "path="+path)
+				parts = append(parts, "path="+sanitizeLineValue(path))
 			}
 			if host := hostOf(p); host != "" {
-				parts = append(parts, "host="+host)
+				parts = append(parts, "host="+sanitizeLineValue(host))
 			}
 		}
 		return name + " = " + strings.Join(parts, ","), true
@@ -97,7 +97,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		if p.Get("tls") == true {
 			parts = append(parts, "over-tls=true")
 			if sni := sniOf(p); sni != "" {
-				parts = append(parts, "tls-name="+sni)
+				parts = append(parts, "tls-name="+sanitizeLineValue(sni))
 			}
 		}
 		if flow := p.GetString("flow"); flow != "" {
@@ -108,7 +108,7 @@ func loonLine(p model.Proxy) (string, bool) {
 	case "hysteria2":
 		parts := []string{"Hysteria2", p.Server(), itoa(p.Port()), sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "tls-name="+sni)
+			parts = append(parts, "tls-name="+sanitizeLineValue(sni))
 		}
 		return name + " = " + strings.Join(parts, ","), true
 
@@ -121,7 +121,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		// Loon 的 http/socks5 是位置参数：类型, 主机, 端口, 用户名, 密码。
 		// 用户名与密码必须成对占位——只有密码没有用户名时，若把它们按
 		// 「非空才追加」的方式排列，密码会落到用户名位置，配置直接非法。
-		user := p.GetString("username")
+		user := sanitizeLineValue(p.GetString("username"))
 		pass := sanitizeLineValue(p.GetString("password"))
 		if user != "" || pass != "" {
 			// 用户名可为空，但位置不能省，否则密码错位
@@ -143,7 +143,7 @@ func appendLoonCommon(parts []string, p model.Proxy) []string {
 	}
 	if p.Get("tls") == true {
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "tls-name="+sni)
+			parts = append(parts, "tls-name="+sanitizeLineValue(sni))
 		}
 	}
 	return parts

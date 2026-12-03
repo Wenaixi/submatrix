@@ -65,7 +65,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 	case "trojan":
 		parts := []string{"trojan", p.Server(), itoa(p.Port()), "password=" + sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "sni="+sni)
+			parts = append(parts, "sni="+sanitizeLineValue(sni))
 		}
 		if p.Get("skip-cert-verify") == true {
 			parts = append(parts, "skip-cert-verify=true")
@@ -80,16 +80,16 @@ func surgeLine(p model.Proxy) (string, bool) {
 		if p.Get("tls") == true {
 			parts = append(parts, "tls=true")
 			if sni := sniOf(p); sni != "" {
-				parts = append(parts, "sni="+sni)
+				parts = append(parts, "sni="+sanitizeLineValue(sni))
 			}
 		}
 		if n := networkOf(p); n == "ws" {
 			parts = append(parts, "ws=true")
 			if path := pathOf(p); path != "" {
-				parts = append(parts, "ws-path="+path)
+				parts = append(parts, "ws-path="+sanitizeLineValue(path))
 			}
 			if host := hostOf(p); host != "" {
-				parts = append(parts, "ws-headers=Host:"+host)
+				parts = append(parts, "ws-headers=Host:"+sanitizeLineValue(host))
 			}
 		}
 		return name + " = " + strings.Join(parts, ", "), true
@@ -99,7 +99,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 		if p.Get("tls") == true {
 			parts = append(parts, "tls=true")
 			if sni := sniOf(p); sni != "" {
-				parts = append(parts, "sni="+sni)
+				parts = append(parts, "sni="+sanitizeLineValue(sni))
 			}
 		}
 		if flow := p.GetString("flow"); flow != "" {
@@ -110,7 +110,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 	case "hysteria2":
 		parts := []string{"hysteria2", p.Server(), itoa(p.Port()), "password=" + sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "sni="+sni)
+			parts = append(parts, "sni="+sanitizeLineValue(sni))
 		}
 		return name + " = " + strings.Join(parts, ", "), true
 
@@ -139,7 +139,7 @@ func appendCommonSurge(parts []string, p model.Proxy) []string {
 	}
 	if p.Get("tls") == true {
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "sni="+sni)
+			parts = append(parts, "sni="+sanitizeLineValue(sni))
 		}
 	}
 	if p.Get("skip-cert-verify") == true {
