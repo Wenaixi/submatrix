@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"regexp"
 	"log/slog"
 	"net/http"
@@ -443,7 +444,15 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	//
 	// 判据必须是 countAlive（真正 alive 的节点数），不是 len(results)：
 	// results 里可以全是 slow / skipped，那种情况下结果非空但产物会是空的。
-	skipPrimaryArtifacts := countAlive(results) == 0 && len(historyPool) == 0
+	//
+	// 【修复 2026-12-04】去掉残留的 `&& len(historyPool) == 0`。
+	// 8e76f4f 把判据从 len(results) 改成 countAlive，但漏删了 historyPool 这一半，
+	// 于是守卫只在「本轮零可用**且**历史池也为空」时生效。
+	// 只要组引用过自己的 history.yaml，历史池就会长期非空（scoreAndRecycle 不断续命），
+	// 这条分支永远走不到——恰好是最需要它生效的组（长期运行、有历史积累）失效。
+	// 实测：第一轮 1 个 alive，第二轮零可用 + historyPool 非空 → all.yaml 被覆盖成空。
+	// historyPool 只影响 history.yaml，不参与 proxiesList 构建，不该决定是否覆盖当前可用集。
+	skipPrimaryArtifacts := countAlive(results) == 0
 	if skipPrimaryArtifacts {
 		slog.Warn("本轮无可用节点，保留 all.yaml / mihomo.yaml 的磁盘现状（其余产物照常更新）",
 			"组", grp.Name, "结果条数", len(results))
@@ -544,7 +553,14 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 
 	// 4. 落盘 all-raw.yaml（全量原始，含 skipped / slow 等软禁用节点）。
 	// 写盘前剥离内部标记：这是客户端可加载的配置，不能带 _state。
-	if len(rawList) > 0 {
+	//
+	// 【修复 2026-12-04】去掉 `len(rawList) > 0` 条件（DO-04）。
+	// all-raw / nodes-view 的语义是「本轮原始池的真实状态」，与 all.yaml 的
+	// 「保护上一份可用订阅」完全不同。原实现空结果时整段跳过，
+	// 导致磁盘上留着上一轮的 all-raw.yaml 与 nodes-view.json：
+	// 前端节点明细页继续显示早已不存在的节点，而 all.yaml 却是空的，两套矛盾。
+	// 现在空结果也显式写空列表，三者口径一致。
+	{
 		stripped := make([]map[string]any, 0, len(rawList))
 		for _, n := range rawList {
 			stripped = append(stripped, stripInternalState(n))
@@ -733,14 +749,35 @@ func toStringField(v any) string {
 // 组产物是客户端反复拉取的订阅文件，直接覆盖时若进程在写一半被杀
 // （容器重启、OOM），留下的是半截 YAML，客户端会解析失败。
 // rename 在同一文件系统内是原子的，保证要么旧版完整、要么新版完整。
+//
+// 【修复 2026-12-04】临时名加随机后缀（DO-02）：
+// 原先固定 `path + ".tmp"`，两处并发写同一路径时会在同一临时文件上互覆 ——
+// 一个写出半截，另一个 rename 走它，落盘内容可能是两次写入的混合。
+// 固定名还让崩溃残留的 .tmp 被下一次写入直接覆盖，无法区分。
 func writeGroupFile(path string, data []byte) bool {
-	tmp := path + ".tmp"
+	tmp := fmt.Sprintf("%s.tmp.%d", path, rand.Uint64())
 	if err := os.WriteFile(tmp, data, 0644); err != nil {
 		slog.Error("组产物写入失败", "path", path, "err", err)
 		return false
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		slog.Error("组产物重命名失败", "path", path, "err", err)
+		_ = os.Remove(tmp)
+		return false
+	}
+	return true
+}
+
+// writeGroupFileAtomic 与 writeGroupFile 相同，只是把失败记成 Warn 而非 Error。
+// 给「增强产物」用：多格式配置写失败不影响主产物，不该在日志里冒充致命错误。
+func writeGroupFileAtomic(path string, data []byte) bool {
+	tmp := fmt.Sprintf("%s.tmp.%d", path, rand.Uint64())
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		slog.Warn("增强产物写入失败", "path", path, "err", err)
+		return false
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		slog.Warn("增强产物重命名失败", "path", path, "err", err)
 		_ = os.Remove(tmp)
 		return false
 	}

@@ -2,7 +2,6 @@ package save
 
 import (
 	"log/slog"
-	"os"
 	"path/filepath"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -71,8 +70,11 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 		if len(data) == 0 {
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(dir, t.file), data, 0o644); err != nil {
-			slog.Warn("写入客户端配置失败", "组", grp.Name, "文件", t.file, "err", err)
+		// 【修复 2026-12-04】改走原子写（DO-03）。
+		// 主产物早就是「临时文件 + rename」，多格式产物却直接 os.WriteFile：
+		// 进程在写 surge.conf 中途被杀时留下半截文件，客户端导入直接解析失败。
+		// 用 WriteFileAtomic（失败只记 Warn，因为多格式是增强而非必需）。
+		if !writeGroupFileAtomic(filepath.Join(dir, t.file), data) {
 			continue
 		}
 		wrote = true
