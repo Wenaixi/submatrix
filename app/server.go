@@ -236,42 +236,46 @@ func (app *App) ensureAPIKey() {
 
 // silentLoggerMiddleware 让程序自身发出的内部请求不写访问日志。
 //
-// 【安全约束】静默标记必须同时满足「来源可信」才生效：
-// 此前只要请求带 ?from_subs_check_pro=true 或同名请求头，任何匿名请求者
-// 都能让自己的流量完全不进访问日志，审计与取证链被切断——
-// 攻击者可以借此隐藏扫描、爆破、配置写入等行为。
-// 现在要求来源必须是本机/可信代理（与 getClientIP 同一套判据），
-// 外部来源即使伪造标记也会正常记日志。
+// 【安全修复 2026-12-01】判据从「来源是回环」改为「凭据有效」。
+//
+// 原实现要求 marked && isInternalSource(RemoteAddr)。在直连部署下这成立，
+// 但本项目生产形态是 Cloudflare Tunnel：cloudflared 在宿主机 127.0.0.1 回源，
+// 所有外部访客的 RemoteAddr 也都是回环地址，于是 isInternalSource 恒为真——
+// 任何匿名者只要带上标记参数，自己的扫描/爆破/探测流量就完全不进访问日志。
+//
+// 现改为要求请求携带有效的订阅凭据：内部自拉一定会注入 X-API-Key
+// （见 proxy/fetch.go 的 isLocalRequest 分支），外部伪造者没有凭据即无法静默。
+// 这样判据不再依赖部署形态，直连与隧道下都成立。
 func (app *App) silentLoggerMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		marked := c.Request.URL.Query().Get(QueryFromCheck) == "true" ||
 			strings.EqualFold(c.GetHeader(HeaderFromCheck), "true")
-		if marked && isInternalSource(c.Request.RemoteAddr) {
+		if marked && hasValidInternalCredential(c) {
 			c.Next()
-		} else {
-			gin.Logger()(c)
+			return
 		}
+		gin.Logger()(c)
 	}
 }
 
-// isInternalSource 判断连接的直接来源是否为本机/可信代理。
+// hasValidInternalCredential 判断请求是否携带了本程序的有效凭据。
 //
-// 用 RemoteAddr 而不是 XFF：静默日志的判定不该依赖可被伪造的头，
-// 只看 TCP 真实来源即可——内部自拉一定是本机发起。
-func isInternalSource(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = remoteAddr
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	if ip == nil {
+// 与 UnifiedAuthMiddleware 同口径：X-API-Key 优先，其次 Authorization: Bearer，
+// 再次 ?token=。比对用常量时间函数，避免时序侧信道。
+func hasValidInternalCredential(c *gin.Context) bool {
+	expected := config.SubscriptionToken()
+	if expected == "" {
 		return false
 	}
-	if ip.IsLoopback() {
-		return true
+	candidates := []string{
+		c.GetHeader("X-API-Key"),
+		extractBearerToken(c.GetHeader("Authorization")),
+		c.Query("token"),
 	}
-	if isTrustedProxy(host) {
-		return true
+	for _, got := range candidates {
+		if got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1 {
+			return true
+		}
 	}
 	return false
 }

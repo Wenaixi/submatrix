@@ -1,0 +1,208 @@
+package app
+
+// 本文件锁定静默日志中间件的判据（2026-12-01）。
+//
+// 背景：原判据是 marked && isInternalSource(RemoteAddr)，而本项目的生产形态是
+// Cloudflare Tunnel —— cloudflared 在宿主机 127.0.0.1 回源，所有外部访客的
+// RemoteAddr 都是回环地址，isInternalSource 恒为真。结果是任何匿名者只要带上
+// ?from_subs_check_pro=true，自己的扫描、爆破、探测流量就完全不进访问日志。
+//
+// 现判据改为「标记 + 有效订阅凭据」。正向与反向断言必须成对存在：
+// 只断言「匿名被记日志」，把静默功能整个删掉也能通过；
+// 只断言「内部静默」，改回按来源判断也能通过。
+//
+// 因此本文件里 accessLogged 的期望值必须逐条核对：
+// 默认所有人都该被记日志，只有「标记 + 有效凭据」这一种组合例外。
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Wenaixi/submatrix/config"
+	"github.com/gin-gonic/gin"
+)
+
+// accessLogged 跑一次中间件，返回本轮是否写了访问日志。
+//
+// gin.Logger() 在每次请求时读取 gin.DefaultWriter，因此按用例接管它即可观察，
+// 不需要 TestMain 或全局 sink。
+func accessLogged(t *testing.T, build func(*http.Request)) bool {
+	t.Helper()
+	gin.SetMode(gin.ReleaseMode)
+
+	old := gin.DefaultWriter
+	buf := &bytes.Buffer{}
+	gin.DefaultWriter = buf
+	t.Cleanup(func() { gin.DefaultWriter = old })
+
+	r := gin.New()
+	app := &App{}
+	r.Use(app.silentLoggerMiddleware())
+	r.GET("/probe", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	// 建完路由再清空，把注册阶段的任何输出排除在断言之外
+	buf.Reset()
+
+	req := httptest.NewRequest(http.MethodGet, "/probe", nil)
+	if build != nil {
+		build(req)
+	}
+	r.ServeHTTP(httptest.NewRecorder(), req)
+
+	return buf.Len() > 0
+}
+
+// withCreds 装一份独立配置，避免改动共享的 GlobalConfig 指针。
+func withCreds(t *testing.T, apiKey, subKey string) {
+	t.Helper()
+	restoreGlobalConfig(t)
+	config.GlobalConfig = &config.Config{APIKey: apiKey, SubscriptionKey: subKey}
+}
+
+func markQuery(r *http.Request) {
+	q := r.URL.Query()
+	q.Set(QueryFromCheck, "true")
+	r.URL.RawQuery = q.Encode()
+}
+
+func markHeader(r *http.Request) { r.Header.Set(HeaderFromCheck, "true") }
+
+// TestSilentLoggerRequiresCredential 是本轮安全修复的主断言：
+// 匿名请求即使带上静默标记，也必须照常进访问日志。
+//
+// 两种标记载体都要覆盖，因为中间件两条都认，只堵一条等于没堵。
+func TestSilentLoggerRequiresCredential(t *testing.T) {
+	withCreds(t, "admin-key-abc", "")
+
+	cases := []struct {
+		name  string
+		build func(*http.Request)
+	}{
+		{"查询参数伪造标记", markQuery},
+		{"请求头伪造标记", markHeader},
+		{"标记 + 错误凭据", func(r *http.Request) {
+			markQuery(r)
+			r.Header.Set("X-API-Key", "wrong-key")
+		}},
+		{"标记 + Bearer 伪造", func(r *http.Request) {
+			markHeader(r)
+			r.Header.Set("Authorization", "Bearer nope")
+		}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if !accessLogged(t, c.build) {
+				t.Fatal("匿名请求带静默标记后仍不进访问日志，审计链被切断")
+			}
+		})
+	}
+}
+
+// TestSilentLoggerSilencesValidInternal 确保静默功能本身还在：
+// 带有效凭据的内部自拉不该刷访问日志。三种凭据载体都要认。
+func TestSilentLoggerSilencesValidInternal(t *testing.T) {
+	const key = "sub-token-xyz"
+	withCreds(t, "admin-key-abc", key)
+
+	cases := []struct {
+		name  string
+		build func(*http.Request)
+	}{
+		{"X-API-Key", func(r *http.Request) {
+			markHeader(r)
+			r.Header.Set("X-API-Key", key)
+		}},
+		{"Bearer", func(r *http.Request) {
+			markHeader(r)
+			r.Header.Set("Authorization", "Bearer "+key)
+		}},
+		{"查询参数 token", func(r *http.Request) {
+			markQuery(r)
+			q := r.URL.Query()
+			q.Set("token", key)
+			r.URL.RawQuery = q.Encode()
+		}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if accessLogged(t, c.build) {
+				t.Fatal("带有效凭据的内部请求被写进了访问日志")
+			}
+		})
+	}
+}
+
+// TestSilentLoggerFallsBackToAPIKey 锁定 subscription-key 未配置时的回退语义。
+//
+// 这是升级兼容性关键：未配 subscription-key 的部署里，内部自拉注入的是 api-key，
+// 判据必须认它，否则升级后日志被内部请求刷屏。
+func TestSilentLoggerFallsBackToAPIKey(t *testing.T) {
+	const apiKey = "admin-only-key"
+	withCreds(t, apiKey, "")
+
+	if accessLogged(t, func(r *http.Request) {
+		markHeader(r)
+		r.Header.Set("X-API-Key", apiKey)
+	}) {
+		t.Fatal("未配置 subscription-key 时，内部请求带 api-key 应静默")
+	}
+}
+
+// TestSilentLoggerIgnoresAPIKeyWhenSubscriptionKeySet 锁定凭据分离后的边界。
+//
+// 配了 subscription-key 后，api-key 是更高权限的管理凭据，但内部自拉注入的是
+// subscription-key（fetch.go 用的就是 SubscriptionToken()）。因此拿 api-key
+// 静默不属于内部调用路径 —— 即便管理凭据外泄，也不会顺带获得隐藏流量的能力。
+func TestSilentLoggerIgnoresAPIKeyWhenSubscriptionKeySet(t *testing.T) {
+	withCreds(t, "admin-only-key", "sub-token-xyz")
+
+	if !accessLogged(t, func(r *http.Request) {
+		markHeader(r)
+		r.Header.Set("X-API-Key", "admin-only-key")
+	}) {
+		t.Fatal("配置了 subscription-key 后，管理凭据不应获得静默权限")
+	}
+}
+
+// TestSilentLoggerEmptyConfigNeverSilences 是失败关闭（fail-closed）断言。
+//
+// 凭据未加载时必须一律记日志。若退化成「空期望值匹配空请求值」，
+// 任何不带凭据的请求都会静默，等于把审计链整体关掉。
+func TestSilentLoggerEmptyConfigNeverSilences(t *testing.T) {
+	withCreds(t, "", "")
+
+	if !accessLogged(t, markHeader) {
+		t.Fatal("凭据为空时静默了请求，应失败关闭（一律记日志）")
+	}
+}
+
+// TestSilentLoggerUnmarkedAlwaysLogged 确保凭据不能替代标记 ——
+// 否则任何带凭据的正常访问都不留痕。
+func TestSilentLoggerUnmarkedAlwaysLogged(t *testing.T) {
+	const key = "sub-token-xyz"
+	withCreds(t, "admin-key-abc", key)
+
+	if !accessLogged(t, func(r *http.Request) {
+		r.Header.Set("X-API-Key", key)
+	}) {
+		t.Fatal("无静默标记的请求不该被静默，即使携带凭据")
+	}
+}
+
+// TestSilentLoggerRejectsBearerLookalike 守住凭据解析边界：
+// 以 bearer 开头的垃圾串不能被当成有效凭据。
+func TestSilentLoggerRejectsBearerLookalike(t *testing.T) {
+	const key = "sub-token-xyz"
+	withCreds(t, "admin-key-abc", key)
+
+	if !accessLogged(t, func(r *http.Request) {
+		markHeader(r)
+		r.Header.Set("Authorization", "bearerx"+key)
+	}) {
+		t.Fatal("非 Bearer 格式的头被当成了有效凭据")
+	}
+}
