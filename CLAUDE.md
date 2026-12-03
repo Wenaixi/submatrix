@@ -2439,3 +2439,80 @@ writer 即可判断「这轮有没有写日志」，不需要 `TestMain` 或全�
 第一版测试把 8 条断言的方向整体写反了——匿名用例本来期望「被记日志」，
 却写成「记了就报错」。测试跑出来 8 条全红，看起来像实现坏了，
 实际是断言写反。**写「不应该发生」类断言时，先读一遍函数名与期望值是否同向**。
+
+---
+
+## 38. 第五轮分区审查：E converter / D save（2026-12-04）
+
+> 本轮派 opencode 分 10 区并行审。本节只记 **E 区与 D 区**的核实结论，
+> 其余区（A1/A2/A3/B/C/F/G/H）的结论待复核。
+> 按 §35.8 的教训，每条都回代码核实，**不采信报告原文**。
+
+### 38.1 可达性分级（本轮最重要的产出）
+
+审查报告把大量缺陷标成 P2/P3 而未区分「生产可达」与「零引用」。
+核实后的分级：
+
+| 包 | 生产可达 | 依据 |
+|---|---|---|
+| `converter/producer` | **是** | `save/multiformat.go` 直接 import，六格式落盘 |
+| `converter/model` | **是** | 同上 |
+| `converter/parser` | 否（仅测试与 script 引用） | 生产路径不解析，节点已在 check 层结构化 |
+| `converter/processor` | 否（仅 script 引用） | 同上 |
+| `converter/script` | **否，但「上膛」** | 零生产 import，但 `init()` 注册 `processor.ScriptHandler` / `InputHandler`，任何未来 import 即启用 |
+
+**结论：producer 的缺陷是真缺陷，parser/processor/script 的缺陷当前不可达。**
+这与 §35.9 的判断一致，本轮复核后仍成立。
+
+### 38.2 已修（4 条，全部有回归）
+
+| 编号 | 缺陷 | 关键点 |
+|---|---|---|
+| **DO-01** | `skipPrimaryArtifacts` 残留 `&& len(historyPool) == 0` | P1 功能。`8e76f4f` 把判据改成 countAlive 但只改一半。组只要引用过自己的 `history.yaml`，历史池就长期非空，守卫永不触发——恰好是长期运行的组完全失去保护。**已实测复现**：第一轮 1 alive → 第二轮零可用 + 池非空 → `all.yaml` 变 `proxies: []` |
+| **EO-01** | Loon http/socks5 的 `username` 未清理 | 位置参数格式，逗号让密码错位。Surge 早就清理了，Loon 是漏网 |
+| **EO-02** | 行式格式的 `sni`/`ws-path`/`ws-host` 未清理 | 18 处拼接点，可注入额外参数或伪造整条代理行 |
+| **DO-03** | 多格式产物用 `os.WriteFile` 直写 | 主产物早就是原子写，增强产物不是。写一半被杀留下半截 `surge.conf` |
+
+**顺带修**：DO-02（`writeGroupFile` 临时名加随机后缀）、
+DO-04（`all-raw`/`nodes-view` 空结果时显式写空列表，不保留陈旧产物）。
+
+### 38.3 修复位置的选择（EO-02 的关键决策）
+
+`sniOf` 的消费者**全部**是行式格式，但 `pathOf`/`hostOf` 还被
+`uri.go`（URL 编码）与 `singbox.go`（结构化字段）使用。
+
+因此在 **18 处拼接点**逐个 `sanitizeLineValue`，**不在取值函数内部清理**：
+在 `pathOf`/`hostOf` 里清理会污染 URL 编码与 JSON 输出这两条正确路径。
+
+### 38.4 刻意不修（可达性为零，重复发现请先看这里）
+
+| 编号 | 缺陷 | 不修理由 |
+|---|---|---|
+| EO-03 | `RunString` 无超时/Interrupt | `script` 零生产引用 |
+| EO-04 | `ProxyUtils.download` 无 SSRF 防护 | 同上 |
+| EO-05 | `isIPv4`/`isIPv6` 按字符计数 | 同上（但接入前必须改，见 §35.9） |
+| EO-06/07/08/09 | console 无节流 / artifactProvider 无同步 / isFunctionForm 子串匹配 / 静默跳过非 map | 同上 |
+| EO-10 | `resolveWithTimeout` 超时后 goroutine 滞留 | `processor` 不可达，且有 8 并发上限封顶 |
+| EO-11 | `converter/parser` 无 YAML 别名防护 | `parser` 不可达。别名防护在 `proxy/parse` 已覆盖生产路径（§30.3、§36.1 C-33） |
+| EO-13 | 正则 ReDoS | Go regexp 是 RE2 线性时间，不成立 |
+
+**接入 script/processor 前必须补的（来自 §35.9 + 本轮）**：
+`RunString` 超时与 Interrupt、`ProxyUtils.download` 的 SSRF 防护、
+`isIPv4`/`isIPv6` 换 `net.ParseIP`、`artifactProvider` 加同步。
+
+### 38.5 已核实正确的控制点（勿重复怀疑）
+
+- `sanitizeLineValue` 先 `%`→`%25` 再转逗号，映射单射可逆（§36.7 修）。
+- `sanitizeLineName` 去换行与 `=`，且 `=` 换全角保留可读性。
+- `supported` 白名单与 `surgeLine`/`loonLine`/`qxLine` 的实现集严格同步。
+- `parser/clashyaml.go` 的 base64 嵌套深度限制为 2，防套娃。
+- `save/multiformat.go` 的 `DeleteUnderscoreFields` 防内部字段泄漏到客户端配置。
+- `save/save.go` 的 `nodeViewItem` 白名单结构体不含凭据（§31.6 已测试固化）。
+
+### 38.6 方法论：报告的可达性必须自己核
+
+本轮报告的 13 条发现里，**8 条落在零生产引用的包**（parser/processor/script）。
+若照单全修，会花掉大半时间改不影响任何用户的代码。
+
+判据只有一条：`grep -rn "<包路径>" --include=*.go save/ app/ check/ proxy/ | grep -v _test`
+——空即不可达。这一步应该在动手前做，而不是修完之后。
