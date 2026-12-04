@@ -67,7 +67,14 @@ type App struct {
 	// nil 指针 panic（Ticker.Reset 对未初始化接收者会 panic）。
 	// app.interval 同理（onConfigChange 写、triggerCheck 读）。
 	timerMu sync.Mutex
-	cron            *cron.Cron    // crontab调度器（代理检测定时任务）
+	// shuttingDown 标记进程已进入关闭流程。
+	//
+	// 【修复 2026-12-04】Shutdown 把 done 置 nil 之后，若热重载回调
+	// （防抖定时器 / 轮询 goroutine）晚一步触发，setTimer 会重建 done
+	// 并拉起新 ticker —— 进程正在退出却又起了个定时 goroutine。
+	// setTimer 入口读它，为真则直接返回。
+	shuttingDown atomic.Bool
+	cron *cron.Cron // crontab调度器（代理检测定时任务）
 	// updateCron 版本更新定时任务调度器，独立存储以便 SetupUpdateTasks 重调时先停止旧实例，
 	// 避免每次配置变更触发重建时 goroutine 持续累积。
 	updateCron *cron.Cron
@@ -239,12 +246,15 @@ func (app *App) Run() {
 		if app.watcher != nil {
 			_ = app.watcher.Close()
 		}
-		if app.ticker != nil {
-			app.ticker.Stop()
-		}
+		// 【修复 2026-12-04】ticker/cron 的读取必须在 timerMu 内，理由同 Shutdown：
+		// setTimer 在热重载 goroutine 里会把它们置 nil，无锁读就是 C-38 那类数据竞争。
+		app.stopTimerLocked()
+		app.timerMu.Lock()
 		if app.cron != nil {
 			app.cron.Stop()
+			app.cron = nil
 		}
+		app.timerMu.Unlock()
 		if app.updateCron != nil {
 			app.updateCron.Stop()
 		}
@@ -332,15 +342,19 @@ func (app *App) nextRunTime(from time.Time) time.Time {
 func (app *App) setTimer() {
 	// 【修复 2026-11-30】ticker/done 的所有权转移必须在锁内完成，
 	// 否则与 triggerCheck 的「判空 + Reset」形成 TOCTOU。
-	app.timerMu.Lock()
-	// 停止现有定时器
-	if app.ticker != nil {
-		// 应该先发送停止信号，防止被=nil后panic
-		close(app.done)                // 发送停止信号
-		app.done = make(chan struct{}) // 创建新通道
-		app.ticker.Stop()
-		app.ticker = nil
+	//
+	// 【修复 2026-12-04】关闭 done 的动作抽到 stopTimerLocked，与 Shutdown 共用，
+	// 修掉「关闭时正好热重载 → 双 close panic」。
+	//
+	// 已进入关闭流程则不再拉起新定时器。否则 Shutdown 置 nil 之后，
+	// 防抖/轮询回调晚一步触发就会把 ticker 重新建起来。
+	if app.shuttingDown.Load() {
+		return
 	}
+	app.stopTimerLocked()
+	// 重建 done：本函数要接着拉起新的定时器，需要一个全新的未关闭通道。
+	app.timerMu.Lock()
+	app.done = make(chan struct{})
 	app.timerMu.Unlock()
 
 	// 停止现有cron
@@ -382,6 +396,14 @@ func (app *App) useIntervalTimer() {
 	// 【修复 2026-11-30】赋值必须在锁内，与 setTimer 的清理段、
 	// triggerCheck 的 Reset 段互斥。
 	app.timerMu.Lock()
+	// 【修复 2026-12-04】done 为 nil 表示已进入关闭流程（由 stopTimerLocked 置空）。
+	// 此时绝不能建 ticker：nil 通道的 <-done 永远阻塞，这个 goroutine 只能靠
+	// ticker.Stop 才退出，而关闭流程已经走完，没人会再 Stop 它 —— 泄漏。
+	// setTimer 入口已拦这种情况，这里再兜一层，防止将来有人绕过 setTimer 直接调。
+	if app.done == nil {
+		app.timerMu.Unlock()
+		return
+	}
 	app.ticker = time.NewTicker(time.Duration(app.interval) * time.Minute)
 	// 捕获局部变量：setTimer 会在另一 goroutine 把 app.ticker 置 nil，
 	// 循环里直接读字段会撞上 nil 解引用 panic。
@@ -684,13 +706,23 @@ func (app *App) Shutdown() error {
 		app.cancel()
 	}
 
+	// 标记进入关闭流程：之后任何 setTimer（热重载尚未退出的窗口）都不再拉起新定时器。
+	// 没有这个标志时，Shutdown 把 done 置 nil 后，若防抖/轮询回调晚一步触发，
+	// setTimer 会重建 done 并拉起新 ticker —— 进程明明在退出却又起了个定时 goroutine。
+	app.shuttingDown.Store(true)
+
 	// 停止 ticker/cron/updateCron/watcher（如果存在）
-	if app.ticker != nil {
-		app.ticker.Stop()
-	}
+	//
+	// 【修复 2026-12-04】ticker/cron 的读取同样必须在 timerMu 内：
+	// setTimer 在热重载 goroutine 里会把它们置 nil，这里无锁读同一字段
+	// 就是 §36.7 的 C-38 那类数据竞争（race detector 会报 WARNING: DATA RACE）。
+	app.stopTimerLocked()
+	app.timerMu.Lock()
 	if app.cron != nil {
 		app.cron.Stop()
+		app.cron = nil
 	}
+	app.timerMu.Unlock()
 	if app.updateCron != nil {
 		app.updateCron.Stop()
 	}
@@ -712,17 +744,44 @@ func (app *App) Shutdown() error {
 	}
 
 	// 关闭 done 通道以通知定时 goroutine 退出（如果仍在）
-	select {
-	case <-app.done:
-		// already closed or receiving
-	default:
-		// 保护性关闭 done，避免 panic
-		close(app.done)
-	}
+	//
+	// 【修复 2026-12-04】此前是无锁的 `select` 判空 + `close`：
+	//   ① 判空与 close 之间是 TOCTOU，两个 goroutine 可同时通过 default 分支；
+	//   ② 它不与 setTimer 互斥，而 setTimer 在同一时刻也在 close(app.done)，
+	//      于是「关闭时正好发生配置热重载」就是双 close → panic:
+	//      close of closed channel，而且这是进程退出路径，无法 recover。
+	//
+	// 改为走 stopTimerLocked：整个「判空 + 关闭 + 重建」在 timerMu 内完成，
+	// 与 setTimer 的清理段互斥。判空本身也不再必要 —— close 前先置 nil，
+	// 由 nil 作为「已关闭」的标记，语义比 select 更明确。
+	app.stopTimerLocked()
 
 	// 等待短时间，给子 goroutine 清理时间（作为最小可行方案）
 	time.Sleep(500 * time.Millisecond)
 
 	slog.Info("应用已关闭")
 	return lastErr
+}
+
+// stopTimerLocked 停止定时器并关闭 done 通道，整个动作在 timerMu 内完成。
+//
+// 调用方可以是 setTimer（热重载重建定时器）或 Shutdown（进程退出）。
+// 两者共用这一把锁、共用这一段逻辑，是「双 close panic」的唯一根治点：
+// 并发调用时后进入者看到的 done 已是 nil，直接返回，不会再 close 一次。
+//
+// done 置 nil 而不是重建：Shutdown 之后不应再有定时 goroutine 启动，
+// 而 setTimer 若在 Shutdown 后再跑，会因为 done == nil 而跳过关闭 —— 这正是
+// 期望的行为（进程正在退出，不该再拉起新的 ticker）。
+func (app *App) stopTimerLocked() {
+	app.timerMu.Lock()
+	defer app.timerMu.Unlock()
+	if app.done == nil {
+		return // 已关闭过，幂等
+	}
+	close(app.done)
+	app.done = nil
+	if app.ticker != nil {
+		app.ticker.Stop()
+		app.ticker = nil
+	}
 }
