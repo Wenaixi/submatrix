@@ -2516,3 +2516,66 @@ DO-04（`all-raw`/`nodes-view` 空结果时显式写空列表，不保留陈旧�
 
 判据只有一条：`grep -rn "<包路径>" --include=*.go save/ app/ check/ proxy/ | grep -v _test`
 ——空即不可达。这一步应该在动手前做，而不是修完之后。
+
+---
+
+## 39. 第七轮：proxy/save/lifecycle 簇对抗验证（2026-12-04）
+
+> opencode 对抗验证通道带回 6 条，逐条回代码与实测核实。
+> **误报率 0/6，但两条严重度需调整、一条机制描述需修正。**
+
+### 39.1 已修（5 条，全部有回归）
+
+| 编号 | 缺陷 | 关键点 |
+|---|---|---|
+| **CAND-21** | `ensureAPIKey` 随机 key 只写内存不落盘 | **升为 P1**。`config.yaml.example` 默认 `api-key: ''`，首次部署即走随机分支；重启后磁盘仍为空 → 再生成新 key。而 `subscription-key` 留空时 `SubscriptionToken()` 回退到 `api-key`，**每次重启所有订阅链接集体失效**。日志又 `maskSecret` 打码，用户拿不到新值 |
+| **CAND-22** | 裸 `%d`/`%m` 正则撞 percent-encoding | 实测 `%d0%bf%d1%81` → `040%bf041%81`，URL 彻底损坏。机场订阅含 percent-encoded 路径是常态 |
+| **CAND-23** | `url.Redacted()` 不遮 userinfo 用户名位 token | 实测：`https://secrettoken@host/sub` **原样返回**，只有 `user:pass` 形态才遮密码位。代码注释「Redacted() 把 userinfo 替换为 xxxxx」是**错的**。token 顺 `sub_url` 进 `history.yaml` |
+| **CAND-24** | 策略链用 `utils.IsLocalURL` 判本机 | 该函数 DNS 失败时**保守返回 true**，DNS 一抖动所有公网订阅被判成本机 → `fetch-proxy` 静默跳过。改用纯文本 `isLoopbackLiteral` |
+| **CAND-26** | `RenameDuplicateNodes` 两次独立编号 | rawList 是全集、proxiesList 是 alive 子集，编号空间不同。skipped 排在 alive 之前时同一节点在 `all.yaml` 叫 `node`、`nodes-view` 叫 `node-1` |
+
+### 39.2 降级（1 条）
+
+**CAND-25** `history.yaml` 落盘未剥离 `_state` → **P3**。
+代理称「跨轮延续」**不成立**：全仓 grep 确认 `history.yaml` 从未被读回 `historyPool`
+（`check/check.go` 的池全在内存构建）。且 `groupFileAllowed` 白名单**不含**
+`history.yaml`，当前不对外分发。仍修（随 output 上云时不该带内部字段），但非 P2。
+
+### 39.3 修复位置的两个决策
+
+1. **`stripQuery` 显式 `u.User = nil`，不依赖 `Redacted()`**。不能只改注释——
+   Redacted 对「凭据在用户名位」的形态就是原样返回，必须自己清。
+2. **策略链新增 `isLoopbackLiteral`，不改 `isLocalRequest`**。后者服务于
+   「是否注入订阅凭据」，要求端口等于监听端口且路径像本程序产物，口径必须严；
+   策略选择只需要回答「是不是回环字面量」，两者职责不同不能合并。
+
+### 39.4 我自己引入并当场修掉的回归（重要教训）
+
+把裸码从 `dateRegexes` 拆到 `bareCodeRegexes` 时，**连带删掉了
+`{mm}` / `${mm}` / `[mm]` 等花括号变体**——只有裸 `%m` 需要单独处理，
+括号变体必须留在原表。`TestDynamicDateEngine` 立刻变红，抓到了。
+
+第二个更隐蔽：单码逐个替换时，`%m%d` 的第二个匹配尾随字符正好是下一个
+占位符的 `%`，它会随 `$2` 原样保留，结果变成 `12%04` 而不是 `1204`。
+**修法：捕获组写成 `(?:%[ymd])+` 整段序列一次匹配、逐码拼接**，
+这样 `%m%d`→`1204`、`%d%m`→`0412` 都正确，且 `%d0` 仍不替换。
+
+教训：**拆分正则表时，先确认「哪些变体属于同一个语义」再删**；
+替换类修改必须同时验证「相邻连写」和「后跟同族字符」两种边界。
+
+### 39.5 验证
+
+- `go build ./...` = 0，`go vet` = 0
+- `proxy` / `save` / `converter` 五包 / `config` / `utils` 全绿
+- 既有 `TestDynamicDateEngine`、`TestHasDatePlaceholderOnlyMatchesRealPlaceholders` 仍过
+- 新增 4 个测试文件：`proxy/date_percent_test.go`、`proxy/strip_query_test.go`、
+  `proxy/loopback_literal_test.go`、`save/rename_consistency_test.go`、
+  `app/apikey_persist_test.go`
+
+### 39.6 供后人复用：实测 Go 标准库行为（勿凭记忆）
+
+```
+url.Redacted():  https://user:pass@host/s     → https://user:xxxxx@host/s
+                 https://token@host/s         → https://token@host/s   ← 原样！
+                 https://host/s?token=abc     → 不变（查询串需自己清）
+```
