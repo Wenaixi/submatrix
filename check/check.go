@@ -323,7 +323,17 @@ func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, err
 	mediaON = grp.MediaCheck
 
 	// 标记订阅获取阶段开始
+	//
+	// 【修复 2026-12-05】用 defer 兜底复位，同时保留下方的显式复位。
+	// 原实现有两个提前 return 分支（拉取失败、零节点）都没复位 Fetching，
+	// 任一组拉取失败后该标志永久停在 true，前端一直显示「正在拉取订阅」。
+	//
+	// 为什么不只用 defer：Fetching 的原意是「拉取订阅阶段」，
+	// 检测阶段开始（下方显式 Store(false)）就该清掉。只用 defer 会把它
+	// 一直拖到整个检测函数返回，与前端「拉取中」的语义不符。
+	// defer 只作异常路径的兜底，正常路径仍由显式复位收尾。
 	Fetching.Store(true)
+	defer Fetching.Store(false)
 	CurrentStepName.Store("解析组订阅")
 	// 按组拉取节点（不再使用全局 GetProxies · 组 URLs 独立拉取合并去重）
 	proxies, rawCount, err := proxyutils.FetchGroupProxies(grp)
