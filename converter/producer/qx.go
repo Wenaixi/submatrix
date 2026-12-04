@@ -38,16 +38,16 @@ func produceQX(ps []model.Proxy, opts Options) ([]byte, error) {
 
 // qxLine 把单个节点转成 QX 的一行配置。
 func qxLine(p model.Proxy) (string, bool) {
-	hostPort := fmt.Sprintf("%s:%d", p.Server(), p.Port())
+	hostPort := fmt.Sprintf("%s:%d", sanitizeLineValue(p.Server()), p.Port())
 
 	var parts []string
 	switch strings.ToLower(p.Type()) {
 	case "ss":
-		parts = []string{"shadowsocks=" + hostPort, "method=" + cipherOf(p), "password=" + sanitizeLineValue(p.GetString("password"))}
+		parts = []string{"shadowsocks=" + hostPort, "method=" + sanitizeLineValue(cipherOf(p)), "password=" + sanitizeLineValue(p.GetString("password"))}
 
 	case "ssr":
 		parts = []string{"shadowsocks=" + hostPort,
-			"method=" + cipherOf(p), "password=" + sanitizeLineValue(p.GetString("password"))}
+			"method=" + sanitizeLineValue(cipherOf(p)), "password=" + sanitizeLineValue(p.GetString("password"))}
 		if proto := p.GetString("protocol"); proto != "" {
 			parts = append(parts, "protocol="+proto)
 		}
@@ -65,7 +65,7 @@ func qxLine(p model.Proxy) (string, bool) {
 		}
 
 	case "vmess":
-		parts = []string{"vmess=" + hostPort, "method=" + cipherOf(p), "password=" + sanitizeLineValue(p.GetString("uuid"))}
+		parts = []string{"vmess=" + hostPort, "method=" + sanitizeLineValue(cipherOf(p)), "password=" + sanitizeLineValue(p.GetString("uuid"))}
 		if p.Get("tls") == true {
 			parts = append(parts, "obfs=over-tls")
 			if sni := sniOf(p); sni != "" {
@@ -91,7 +91,7 @@ func qxLine(p model.Proxy) (string, bool) {
 			}
 		}
 		if flow := p.GetString("flow"); flow != "" {
-			parts = append(parts, "flow="+flow)
+			parts = append(parts, "flow="+sanitizeLineValue(flow))
 		}
 
 	case "hysteria2":

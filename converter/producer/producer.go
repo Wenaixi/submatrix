@@ -122,16 +122,27 @@ func Targets() []string {
 //  2. 名称含 `=` → 自家 parser 在第一个 `=` 处切断，名称失真、类型被丢弃
 //     （机场真实命名 "HK05=Premium" 就会触发）。
 //
-// 这个函数只处理「名称」这一侧：去掉换行（含 \r），把 = 换成全角等号保留可读性。
+// 【修复 2026-12-04】补上逗号与原始 `%`。
+// 名字虽在 `=` 左边，但逗号在行式格式里同样是结构字符：
+//   - Loon / Surge / Egern 的解析器按 `,` 切分整行（名称部分也不例外）
+//   - QX 的名字走 `tag=` 参数，是真正的值位置
+// 实测 `name = "1.2.3.4,evil=true:8388"` 会产出
+// `1.2.3.4,evil＝true:8388 = ss, ...`，逗号之后被当成额外参数。
+// 与 sanitizeLineValue 同口径：先 `%`→`%25` 再 `,`→`%2C`，保证单射可逆。
+//
+// 名称仍用全角等号而不是 %3D：那部分是可读性取舍（避免 "HK05=Premium"
+// 被自家 parser 切断），不影响结构安全。
 func sanitizeLineName(name string) string {
 	if name == "" {
 		return name
 	}
 	// 换行必须彻底去掉：它在行式格式里是「新起一条记录」的分隔符
 	replacer := strings.NewReplacer(
+		"%", "%25", // 与 sanitizeLineValue 同序：先转义 % 本身，避免碰撞
 		"\r\n", " ",
 		"\n", " ",
 		"\r", " ",
+		",", "%2C", // 逗号是参数分隔符，名称里也不能留
 		"=", "＝", // 全角等号：语义等价、不破坏 `名称 = 值` 的切分
 	)
 	return replacer.Replace(name)

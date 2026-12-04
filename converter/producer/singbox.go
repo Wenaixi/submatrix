@@ -77,8 +77,21 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 		if flow := p.GetString("flow"); flow != "" {
 			ob["flow"] = flow
 		}
-	case "trojan", "hysteria2", "anytls":
+	case "trojan", "anytls":
 		ob["password"] = p.GetString("password")
+	case "hysteria2":
+		ob["password"] = p.GetString("password")
+		// 【修复 2026-12-04】hysteria2 的 obfs 此前完全没输出，
+		// 带 salamander 混淆的节点转成 sing-box 后连不上（服务端期望混淆握手）。
+		// sing-box 的字段形态是 obfs: {type, password}，与我们的平铺
+		// obfs / obfs-password 不同，需要重排。
+		if obfsType := p.GetString("obfs"); obfsType != "" {
+			obfs := map[string]any{"type": obfsType}
+			if pw := p.GetString("obfs-password"); pw != "" {
+				obfs["password"] = pw
+			}
+			ob["obfs"] = obfs
+		}
 	case "tuic":
 		ob["uuid"] = p.GetString("uuid")
 		ob["password"] = p.GetString("password")
@@ -96,7 +109,12 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 }
 
 func buildSingBoxTLS(p model.Proxy) map[string]any {
-	if p.Get("tls") != true {
+	// 【修复 2026-12-04】hysteria2 / tuic / anytls 协议本身就强制 TLS，
+	// 节点数据里通常没有 `tls: true`（解析层不写该字段）。
+	// 原先一律以 `p.Get("tls") != true` 返回 nil，这三种协议产出的 outbound
+	// 完全没有 tls 对象，sing-box 会拒绝连接——是功能性缺陷而非格式瑕疵。
+	tlsImplied := map[string]bool{"hysteria2": true, "tuic": true, "anytls": true}
+	if p.Get("tls") != true && !tlsImplied[strings.ToLower(p.Type())] {
 		return nil
 	}
 	tls := map[string]any{"enabled": true}
@@ -113,6 +131,19 @@ func buildSingBoxTLS(p model.Proxy) map[string]any {
 	}
 	if fp := p.GetString("client-fingerprint"); fp != "" {
 		tls["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
+	}
+	// reality：sing-box 用 tls.reality 子对象承载。
+	// 解析层产出 `reality-opts: {public-key, short-id}`，这里按字段存在性输出，
+	// 不额外判断 security 是否为 reality——字段在就说明节点确实是 reality。
+	if ro, ok := p.Get("reality-opts").(map[string]any); ok {
+		reality := map[string]any{"enabled": true}
+		if pbk, ok := ro["public-key"].(string); ok && pbk != "" {
+			reality["public_key"] = pbk
+		}
+		if sid, ok := ro["short-id"].(string); ok && sid != "" {
+			reality["short_id"] = sid
+		}
+		tls["reality"] = reality
 	}
 	return tls
 }
@@ -141,6 +172,17 @@ func buildSingBoxTransport(p model.Proxy) map[string]any {
 		}
 		if host := hostOf(p); host != "" {
 			tr["host"] = []any{host}
+		}
+		return tr
+	// 【修复 2026-12-04】httpupgrade 此前落进 default 返回 nil，
+	// 节点被静默降级成裸 TCP——服务端期望 upgrade 握手，必然连不上。
+	case "httpupgrade":
+		tr := map[string]any{"type": "httpupgrade"}
+		if path := pathOf(p); path != "" {
+			tr["path"] = path
+		}
+		if host := hostOf(p); host != "" {
+			tr["host"] = host
 		}
 		return tr
 	default:
