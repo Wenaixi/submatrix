@@ -2,10 +2,24 @@ package platform
 
 import (
 	"net/http"
+	"os"
 	"testing"
 )
 
+// requireNetwork 是外网测试的统一门控。
+//
+// 【修复 2026-12-04】同目录的 cloudflare_test.go 早已有 NETWORK_TEST 门控，
+// 但本文件与 speed_test.go 三条测试没有 —— 无网络环境下必然失败，
+// 让「全仓测试」这条基线不可信（每次都要人工分辨哪条红是环境问题）。
+func requireNetwork(t *testing.T) {
+	t.Helper()
+	if os.Getenv("NETWORK_TEST") == "" {
+		t.Skip("跳过外网测试（设置 NETWORK_TEST=1 启用）")
+	}
+}
+
 func TestCheckGemini(t *testing.T) {
+	requireNetwork(t)
 	client := &http.Client{}
 
 	status, err := CheckGemini(client)
@@ -50,6 +64,7 @@ func geminiTag(g GeminiStatus, nodeCountry string) string {
 }
 
 func TestCheckCopilot_Success(t *testing.T) {
+	requireNetwork(t)
 	// 使用默认 http.Client
 	client := &http.Client{}
 

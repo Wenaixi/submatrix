@@ -917,6 +917,16 @@ func ParseYamlFlowList(data []byte) []map[string]any {
 	}
 	flush()
 
+	// 【修复 2026-12-04】补 scanner.Err() 检查（与 C-43 同型缺陷）。
+	// Scanner 默认单行上限 64KB，虽已 Buffer 到 2MB，但超长行仍会 Err。
+	// 不检查的后果是**静默丢失**：扫描在中途停止，后续所有节点行
+	// 都不会被收集，而函数照常返回已收集的部分，调用方看不出异常。
+	// 同文件其余三处（ExtractAndParseProxies / ParseSingBoxWithMetadata 等）
+	// 都有这道检查，只这里漏了。
+	if err := scanner.Err(); err != nil {
+		slog.Warn("逐行 YAML 解析扫描中断，结果可能不完整", "err", err)
+	}
+
 	if len(nodes) > 0 {
 		slog.Debug("使用逐行 YAML 容错解析成功", "count", len(nodes))
 	}

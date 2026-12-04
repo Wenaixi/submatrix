@@ -30,6 +30,7 @@ type speedResult struct {
 
 // TestCheckSpeedConcurrently 测试下载链接并输出结果文件
 func TestCheckSpeedConcurrently(t *testing.T) {
+	requireNetwork(t)
 	// Limit each download to 20MB to keep test quick and cheap
 	const limitBytes = int64(20 * 1024 * 1024)
 

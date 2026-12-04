@@ -71,6 +71,16 @@
                 els.passwordInput.focus();
                 return;
             }
+            if (resp.status === 429) {
+                // 【修复 2026-12-04】限流（app/login_throttle.go，5 次失败封 5 分钟）
+                // 原本落进下面的 `!resp.ok` 泛化分支，只显示「登录失败（429）」——
+                // 用户不知道该等多久，会继续重试，而每次重试都在刷新冷却起点。
+                // 与 401 一样清空密码框，避免用户误以为密码对了只是网络问题。
+                showError('尝试次数过多，请 5 分钟后再试（上限 5 次 / 10 分钟）');
+                els.passwordInput.value = '';
+                els.passwordInput.focus();
+                return;
+            }
             if (resp.status === 503) {
                 showError('凭据未加载，请检查服务端日志');
                 return;

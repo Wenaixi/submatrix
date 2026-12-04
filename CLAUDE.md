@@ -249,11 +249,15 @@
 - `App.tsx` 的 `if (gRes.apiKey) setKey(...)`：后端 `getGroupsHandler` 从不返回该字段（未清理）。
 - **旧版静态脚本已全部删除**（2026-11-26，commit `095be2f`）：`admin.js`、`analysis.js`、
   `config-form.js`、`cfg-quickpreview.js`、`icons.js`、`reg-sw.js`、`sw.js`、
-  `libs/codemirror.bundle.js`、`libs/yaml.bundle.js`。`webui/static/js/` 现只剩 `login.js`。
+  `libs/codemirror.bundle.js`、`libs/yaml.bundle.js`。
   同时删除 `admin-cfg-form.css`、`analysis.css`（commit `39b17dd`），
   以及孤儿包 `utils/script/` 与 `webui/{codemirror,yaml}-build/`（commit `1d98ea4`）。
   三者合计使二进制体积由 130,774,016 降至 127,757,312 字节（-2.88 MB / -2.31%）。
   如需恢复任一分包，从上述提交的父提交取回即可。
+- **`webui/static/js/` 当前只有两个文件**（`login.js` 与 `share.js`）。
+  此处原写「只剩 `login.js`」，2026-12-04 核实为错误记载：`share.js` 仍被
+  `share.html` 加载（加密分享页的验证框与复制链接逻辑）。两者都是「未认证页面
+  用独立小脚本」的分层结果，不是遗漏（见 29.2）。
 - **`admin.css` 必须保留**：`share.html:11` 仍以 `?v20260324` 引用它渲染分享页，
   它不是死文件。
 
