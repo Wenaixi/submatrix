@@ -207,6 +207,18 @@ func (app *App) initHTTPServer() error {
 }
 
 // ensureAPIKey 如未设置，生成一个随机值
+//
+// 【修复 2026-12-04】随机生成后必须写回配置文件。
+//
+// config.yaml.example 默认 `api-key: ''`，于是首次部署走的就是随机生成分支。
+// 原实现只写内存：重启后磁盘上还是空的，再生成一个新 key。
+// 而 subscription-key 留空时 SubscriptionToken() 直接回退到 api-key，
+// 结果是**每次重启所有订阅链接集体失效**；日志又用 maskSecret 打码，
+// 用户拿不到新值，只能手动翻配置文件。
+//
+// 落盘与 ensureSubStorePath 是同一类处理（内存态随机值必须持久化才稳定），
+// 同样走 YAML 预检 + 原子写，避免把配置写坏。
+// 环境变量 API_KEY 是部署者显式提供的稳定来源，走该分支时不落盘。
 func (app *App) ensureAPIKey() {
 	if config.GlobalConfig.APIKey == "" {
 		if apiKey := os.Getenv("API_KEY"); apiKey != "" {
@@ -220,6 +232,7 @@ func (app *App) ensureAPIKey() {
 			// 打码输出：日志会落盘、被轮转备份与导出，而 /api/logs 恰恰由该 key 保护，
 			// 明文写进日志属自我循环的凭据暴露。与同文件启动日志的 maskSecret 口径一致。
 			slog.Warn("未设置api-key，已随机生成", "api-key", maskSecret(config.GlobalConfig.APIKey))
+			app.persistGeneratedAPIKey(config.GlobalConfig.APIKey)
 		}
 	}
 	// 两者被设成同一个值时，SubscriptionToken() 会回退到它，
@@ -232,6 +245,37 @@ func (app *App) ensureAPIKey() {
 			"影响", "拿到订阅链接仍可调用 /api 修改服务器配置",
 			"建议", "把 subscription-key 改成另一个随机值")
 	}
+}
+
+// persistGeneratedAPIKey 把随机生成的 api-key 写回配置文件。
+//
+// 只做「把空值填上」这一件事，不改用户已写的任何内容。
+// 失败不致命：内存里的 key 仍然可用，只是下次重启会再换一个
+// （与修复前的行为一致），因此记 Warn 而不是让启动失败。
+func (app *App) persistGeneratedAPIKey(key string) {
+	if app.configPath == "" {
+		return
+	}
+	data, err := os.ReadFile(app.configPath)
+	if err != nil {
+		slog.Warn("api-key 已生成但读取配置失败，未能持久化（重启后会换新值）", "err", err)
+		return
+	}
+	newContent, changed := ensureAPIKeyPersisted(string(data), key)
+	if !changed {
+		return
+	}
+	// 与 migrateConfig 同样的保护：行级文本操作易写出重复键，先验证再落盘。
+	var probe map[string]any
+	if perr := yaml.Unmarshal([]byte(newContent), &probe); perr != nil {
+		slog.Warn("api-key 持久化后的配置无法解析，已放弃写回", "err", perr)
+		return
+	}
+	if werr := writeFileAtomic(app.configPath, []byte(newContent), 0o644); werr != nil {
+		slog.Warn("api-key 持久化失败，重启后会换新值", "err", werr)
+		return
+	}
+	slog.Info("api-key 已写入配置文件，重启后保持稳定")
 }
 
 // silentLoggerMiddleware 让程序自身发出的内部请求不写访问日志。

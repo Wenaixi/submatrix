@@ -487,6 +487,8 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	// 但全仓从来没有任何地方写过这个键，所以节点明细页的速度列恒显示「—」。
 	// 这里用独立切片把 Result.Speed 带过去，产物与视图各取所需。
 	rawSpeeds := make([]int, 0, len(results))
+	// proxiesList[i] 对应 rawList 的下标，编号后据此回填名字（防止两套编号错位）
+	proxiesRawIdx := make([]int, 0, len(results))
 	for _, r := range results {
 		if r.Proxy == nil {
 			continue
@@ -514,14 +516,26 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 		// 只有 alive 进 all.yaml；skipped/slow 是软禁用，只出现在视图里
 		if state == "alive" {
 			proxiesList = append(proxiesList, stripInternalState(clean))
+			proxiesRawIdx = append(proxiesRawIdx, len(rawList)-1)
 		}
 	}
 
 	// 1b. 名称唯一化：必须在 SuccessLimit 截取之前做。
 	// 统一命名（unify-name）下同组节点基础名完全相同，靠这一步自动追加 -1 / -2。
 	// 此前只有历史池做了唯一化，主产物从来没做，导致统一命名后一堆同名节点无法区分。
-	utils.RenameDuplicateNodes(proxiesList)
+	//
+	// 【修复 2026-12-04】只对 rawList（全集）编号一次，proxiesList 按记录的
+	// rawList 下标回填同一个名字。原先两次独立调用 RenameDuplicateNodes：
+	// rawList 是全集、proxiesList 是 alive 子集，编号空间不同。当 skipped
+	// 排在 alive 之前时，同一节点在 all.yaml 叫 node、在 nodes-view 里叫 node-1。
 	utils.RenameDuplicateNodes(rawList)
+	for i, rawIdx := range proxiesRawIdx {
+		if rawIdx < len(rawList) {
+			if name, ok := rawList[rawIdx]["name"].(string); ok {
+				proxiesList[i]["name"] = name
+			}
+		}
+	}
 
 	// 2. 单组节点上限（仅截取已检测列表，raw 全量保留）
 	if grp.SuccessLimit > 0 && len(proxiesList) > int(grp.SuccessLimit) {
@@ -591,7 +605,12 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 			if grp.MatchesProtocol(typ) {
 				continue
 			}
-			pool = append(pool, sanitizeProxyForYAML(p))
+			// 【修复 2026-12-04】落盘前剥离内部标记。
+			// historyPool 节点带着 _state/_state_reason（check 层评分需要），
+			// 但 history.yaml 是落盘产物，与 all.yaml / all-raw.yaml 同口径，
+			// 不该把内部字段写出去。此前这里只调 sanitizeProxyForYAML，
+			// 而它只清洗类型不删键，_state 就跟着进了文件。
+			pool = append(pool, sanitizeProxyForYAML(stripInternalState(p)))
 		}
 		if len(pool) > 0 {
 			deduped := deduplicateByProxyKey(pool)

@@ -225,6 +225,16 @@ func expandGroupRelativeURL(raw string) (string, error) {
 // 现在走 url.Parse + Redacted()，同时剥掉查询串与 userinfo，并保留 fragment
 // （组间引用常用 `#tag` 标记来源，剥掉会让不同来源的统计键混在一起）。
 //
+// 【修复 2026-12-04】上一版注释说的「Redacted() 同时剥掉 userinfo」是错的。
+// 实测 Go 1.27：
+//
+//	https://user:pass@host/sub  → https://user:xxxxx@host/sub   （只遮密码位）
+//	https://secrettoken@host/sub → https://secrettoken@host/sub （原样返回！）
+//
+// 机场常用 `https://<token>@host/` 把凭据放在用户名位，那种形态下
+// Redacted() 完全不遮，token 会顺着 sub_url 进 history.yaml。
+// 因此这里显式把 User 置空，而不是依赖 Redacted()。
+//
 // 解析失败时退回原来的字符串截断，保证行为不至于更差。
 func stripQuery(raw string) string {
 	u, err := neturl.Parse(raw)
@@ -235,6 +245,9 @@ func stripQuery(raw string) string {
 		return raw
 	}
 	u.RawQuery = ""
-	// Redacted() 把 userinfo 替换为 "xxxxx"，保留结构且不泄漏凭据。
+	// 显式清空 userinfo，而不是依赖 Redacted()。
+	// Redacted() 只遮 `user:pass` 的密码位，对 `https://<token>@host/`
+	// 这种「凭据放在用户名位」的形态原样返回（详见上方实测注释）。
+	u.User = nil
 	return u.Redacted()
 }

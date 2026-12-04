@@ -39,19 +39,36 @@ var (
 
 		// 2. 四位年份 (2006)
 		{regexp.MustCompile(`(?i)(\$\{yyyy\}|\{yyyy\}|\$\{yy\}|\{yy\}|\$\{y\}|\{y\}|%Y|\[yyyy\])`), "2006"},
-		// 两位年份 (06)
-		{regexp.MustCompile(`(?i)(%y|\[yy\])`), "06"},
 
-		// 3. 两位月份 (01)
-		{regexp.MustCompile(`(?i)(\$\{mm\}|\{mm\}|%m|\[mm\])`), "01"},
+		// 3. 两位月份——仅花括号/方括号变体；裸 %m 由 bareCodeRegexes 处理
+		{regexp.MustCompile(`(?i)(\$\{mm\}|\{mm\}|\[mm\])`), "01"},
 		// 一位月份 (1)
 		{regexp.MustCompile(`(?i)(\$\{m\}|\{m\}|\[m\])`), "1"},
 
-		// 4. 两位日期 (02)
-		{regexp.MustCompile(`(?i)(\$\{dd\}|\{dd\}|%d|\[dd\])`), "02"},
+		// 4. 两位日期——同上；裸 %d 由 bareCodeRegexes 处理
+		{regexp.MustCompile(`(?i)(\$\{dd\}|\{dd\}|\[dd\])`), "02"},
 		// 一位日期 (2)
 		{regexp.MustCompile(`(?i)(\$\{d\}|\{d\}|\[d\])`), "2"},
 	}
+
+	// bareDateCodeRe 处理裸 %m / %d（含它们相邻连写的形式）。
+	//
+	// 【修复 2026-12-04】实测 `https://x/sub?x=%d0%bf%d1%81`
+	// （UTF-8 中文的 percent-encoded 形态）里 `%d0` 的前两字符 `%d`
+	// 被替换成当天的日号，URL 变成 `040%bf041%81` 彻底损坏。
+	// 机场订阅地址出现 percent-encoded 路径是常态，这不是理论风险。
+	//
+	// Go regexp 不支持 lookahead，因此用「捕获组 + 显式尾随字符」表达：
+	// 尾随字符必须不是十六进制（或已到末尾），替换时把它原样保留（$2）。
+	//
+	// 捕获组写成 `(?:%[ymd])+` 而不是单个 `%[md]`：`%m%d` 这种相邻写法
+	// （不带年份的日期订阅格式）若逐个替换，第一个匹配的尾随字符正好是
+	// 下一个占位符的 `%`，它会随 $2 被原样保留，结果变成 `12%04`。
+	// 整段序列一次匹配、逐码拼接，才能得到 `1204`。反向的 `%d%m` 同理。
+	//
+	// 裸 `%y` 不在其中：`(?i)` 下它本来就被四位年份的 `%Y` 先匹配掉
+	// （既有行为，`%y` 产出四位年份）。`%Y%m%d` 组合形式由第 1 组处理。
+	bareDateCodeRe = regexp.MustCompile(`(?i)((?:%[ymd])+)([^0-9a-f]|$)`)
 )
 
 const (
@@ -403,8 +420,16 @@ func fetchSubsDataWithProxy(rawURL string, proxyOverride string) ([]byte, error)
 
 	strategies := make([]strategy, 0, 3)
 	switch {
-	case utils.IsLocalURL(rawURL):
+	case isLoopbackLiteral(rawURL):
 		// 本机地址不能交给上游代理：代理端访问不到客户端自己的回环地址。
+		//
+		// 【修复 2026-12-04】这里原本调 utils.IsLocalURL(rawURL)。
+		// 那个函数在域名 DNS 解析失败时**保守返回 true**（见 utils/proxy.go 的
+		// `if resErr != nil { return true }`），于是 DNS 一抖动，
+		// 所有公网订阅 URL 都被判成本机地址：fetch-proxy 被静默跳过，
+		// 只剩 ghproxy 改写这一条路，ghproxy 不可用时整批失败。
+		// 策略选择宁可多走代理，也不能因 DNS 故障误判本机。
+		// 因此改用纯文本的 isLoopbackLiteral，完全不碰 DNS。
 		strategies = append(strategies, strategy{useProxy: false, urlFunc: warpFunc})
 	case strings.TrimSpace(proxyOverride) != "":
 		// 组级 fetch-proxy：订阅拉取只走这一个代理，不混入 ghproxy 改写与直连策略，
@@ -1079,7 +1104,7 @@ func hasDatePlaceholder(s string) bool {
 			return true
 		}
 	}
-	return false
+	return bareDateCodeRe.MatchString(s)
 }
 
 func replaceDatePlaceholders(s string, t time.Time) string {
@@ -1089,7 +1114,57 @@ func replaceDatePlaceholders(s string, t time.Time) string {
 			out = item.re.ReplaceAllString(out, t.Format(item.format))
 		}
 	}
+	// 裸 %m / %d 单独处理：整段占位符序列一次匹配，逐码拼接后再补回尾随字符。
+	out = bareDateCodeRe.ReplaceAllStringFunc(out, func(m string) string {
+		g := bareDateCodeRe.FindStringSubmatch(m)
+		if len(g) < 3 {
+			return m
+		}
+		seq, tail := g[1], g[2]
+		var b strings.Builder
+		for i := 0; i+1 < len(seq); i += 2 {
+			switch strings.ToLower(seq[i+1 : i+2]) {
+			case "y":
+				b.WriteString(t.Format("06"))
+			case "m":
+				b.WriteString(t.Format("01"))
+			case "d":
+				b.WriteString(t.Format("02"))
+			}
+		}
+		b.WriteString(tail)
+		return b.String()
+	})
 	return out
+}
+
+// isLoopbackLiteral 纯文本判断 URL 是否指向本机回环地址，不做任何 DNS 解析。
+//
+// 与 isLocalRequest 的区别：
+//   - isLocalRequest 服务于「是否允许注入订阅凭据」，因此额外要求端口等于监听端口、
+//     且路径像本程序产物（all/history），口径必须严。
+//   - isLoopbackLiteral 只服务于「这条 URL 能不能交给上游代理」，
+//     判据只需回答「它是不是回环字面量」。回环地址交给上游代理必然失败，
+//     而公网地址多走一次代理只是多一跳，不会产生错误结果。
+//
+// 绝不能换成 utils.IsLocalURL：那个函数在 DNS 解析失败时保守返回 true，
+// 用于策略选择会把所有公网订阅误判成本机（详见调用点注释）。
+func isLoopbackLiteral(raw string) bool {
+	u, err := url.Parse(raw)
+	// url.Parse 对 "localhost:8199/x" 不报错，但会把 host 解析成 "localhost:8199"
+	// 之外的形态（scheme="localhost"）。因此只要 Hostname 为空就补 scheme 再试。
+	if err != nil || u.Hostname() == "" {
+		if u2, err2 := url.Parse("http://" + raw); err2 == nil {
+			u = u2
+		} else {
+			return false
+		}
+	}
+	switch strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) {
+	case "localhost", "127.0.0.1", "::1", "0.0.0.0":
+		return true
+	}
+	return false
 }
 
 // isLocalRequest 判断请求是否指向「本机自己的订阅产物」，这类请求才允许注入订阅凭据。

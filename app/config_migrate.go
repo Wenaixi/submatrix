@@ -511,6 +511,58 @@ func rewriteMihomoOverwriteURL(content, newURL string) string {
 	return content
 }
 
+// ensureAPIKeyPersisted 在 api-key 为空且将生成随机值时，把生成的值写进配置。
+//
+// 【修复 2026-12-04】此前 ensureAPIKey 只把随机 key 写进内存：
+//
+//	config.yaml.example 默认 `api-key: ''` → 首次启动生成随机 key（仅内存）
+//	→ 重启后磁盘上仍为空 → 再生成一个新 key
+//
+// 后果是每次重启 api-key 都变，而 subscription-key 留空时
+// SubscriptionToken() 直接回退到 api-key —— **所有订阅链接随每次重启集体失效**。
+// 日志又用 maskSecret 打码，用户拿不到新 key，只能手动去翻配置文件。
+//
+// 这与 ensureSubStorePath 是同一类问题（内存态随机值必须落盘才稳定），
+// 因此放在同一条迁移链里，共享 YAML 预检 + 原子写的保护。
+//
+// 只处理「键存在但值为空」与「键完全缺失」两种情况；
+// 用户显式写了非空值、或通过环境变量 API_KEY 提供时都不动
+// （env 是部署者显式提供的稳定来源，不需要也不应该写进配置文件）。
+func ensureAPIKeyPersisted(content, generatedKey string) (string, bool) {
+	if strings.TrimSpace(generatedKey) == "" {
+		return content, false
+	}
+
+	lines := strings.Split(content, "\n")
+	cr := ""
+	if strings.HasSuffix(content, "\r\n") || strings.Contains(content, "\r\n") {
+		cr = "\r"
+	}
+
+	foundIdx := -1
+	for i, line := range lines {
+		// 只认顶层键：api-key 必须顶格，避免误改到 isp-check-api-key-ipapi 等子键
+		if strings.HasPrefix(strings.TrimSpace(line), "api-key:") && len(line)-len(strings.TrimLeft(line, " \t")) == 0 {
+			foundIdx = i
+			break
+		}
+	}
+
+	if foundIdx >= 0 {
+		value := strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[foundIdx]), "api-key:")), `"'`)
+		if value != "" {
+			return content, false // 用户已指定 api-key，保持原样
+		}
+		lines[foundIdx] = `api-key: "` + generatedKey + `"` + cr
+		return strings.Join(lines, "\n"), true
+	}
+
+	if !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	return content + `api-key: "` + generatedKey + `"` + cr + "\n", true
+}
+
 // ensureSubStorePath 在 Sub-Store 已启用但路径留空时，写入一条固定路径。
 //
 // 留空时 substore 层会在启动时随机生成路径，但这个值只存在内存、不回写配置，
