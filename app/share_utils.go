@@ -261,7 +261,15 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 		} else if hasCookie {
 			verified = true
 			// 地址形如 /sub/<文件名>：把该段当文件路径处理。
-			if inputCode != "" && relPath == "" {
+			//
+			// 【修复 2026-12-04】必须同时接受 relPath == "/"。
+			// 路由是 gin 的 catch-all（SubPath+":code/*filepath"），而 catch-all
+			// **要求路径以 / 结尾**才能匹配。浏览器请求模板里给出的 /sub/all.yaml
+			// 会先被 gin 301 到 /sub/all.yaml/，此时 code="all.yaml"、filepath="/"。
+			// 原先只处理 relPath == "" 的形态，"/" 漏进下方「无子路径 → 渲染列表页」
+			// 的分支，于是加密分享页点任何文件下载都只拿到 HTML 列表页，
+			// 订阅内容永远取不到 —— 加密分享功能整体不可用。
+			if inputCode != "" && (relPath == "" || relPath == "/") {
 				relPath = "/" + inputCode
 				inputCode = ""
 			}

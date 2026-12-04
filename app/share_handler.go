@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/utils"
 )
 
@@ -119,7 +121,18 @@ func getClientIP(c *gin.Context) string {
 }
 
 // 可信代理 IP 白名单（配置 trusted-proxy-ips 填充）。
-// 空 = 默认宽松模式（信 XFF 最右）；非空 = 严格模式（仅白名单来源信 XFF）。
+//
+// 【修复 2026-12-04】注释此前与实现相反。
+// 旧注释写「空 = 默认宽松模式（信 XFF 最右）」，而 isTrustedProxy 的实现是
+// `if !set.enabled { return false }` —— 空 = **严格模式**，完全不信 XFF，
+// 一律以 TCP 真实来源（RemoteAddr）为准。
+//
+// 为什么必须如实描述：本项目的生产形态是 Cloudflare Tunnel，cloudflared 在
+// 宿主机回源，所有外部访客的 RemoteAddr 都是 127.0.0.1。此时若 trusted-proxy-ips
+// 为空，全体访客会被算成同一个来源 —— 一个访客连输 5 次错密码，
+// 所有人都被 429 封 5 分钟。因此隧道部署下配 trusted-proxy-ips 是必配项，
+// 不是可选项；启动时若发现 public-url 是公网域名而该字段为空，会打 Warn
+// （见 app/config_migrate.go 的 warnTrustedProxyMissing）。
 //
 // 【2026-12-01】原先这里是三个包级变量（map + 切片 + bool），
 // 由 configureTrustedProxies 原地重建。加进热重载路径后产生
@@ -226,6 +239,55 @@ func isTrustedProxy(host string) bool {
 // 现统一用 utils.IsInternalIP 作为唯一口径（与 guardDialer、dialguard 同源）。
 func isPrivateIP(ip string) bool {
 	return utils.IsInternalIP(net.ParseIP(ip))
+}
+
+// warnTrustedProxyMissing 在「隧道/反代部署但没配可信代理白名单」时给出启动警告。
+//
+// 为什么需要：本项目生产形态是 Cloudflare Tunnel，cloudflared 在宿主机回源，
+// 于是所有外部访客的 RemoteAddr 都是 127.0.0.1。而 isTrustedProxy 在
+// trusted-proxy-ips 为空时返回 false（严格模式，不信 XFF），getClientIP 因此
+// 把所有访客算成同一个回环 IP。后果是分享页/登录的限流按单一起点计数 ——
+// 一个访客连输 5 次错密码，全体用户一起被 429 封 5 分钟。
+//
+// 判定刻意保守，只在「配了公网 public-url」且「白名单为空」时警告：
+//   - public-url 为空或指向回环/内网 → 本机直连部署，不配白名单是正常的，不刷警告
+//   - 白名单非空 → 用户已配，无需提示
+//
+// 与 ensureAPIKey 里「subscription-key 与 api-key 相同」的警告同一范式：
+// 只提示后果与解法，不阻断启动，也不擅自替用户改配置。
+func warnTrustedProxyMissing() {
+	if len(config.GlobalConfig.TrustedProxyIPs) > 0 {
+		return
+	}
+	publicURL := strings.TrimSpace(config.GlobalConfig.PublicURL)
+	if publicURL == "" {
+		return
+	}
+	// 仅公网形态才警告：解析失败或指向本机字面量都不算反代部署。
+	host := publicURL
+	if u, err := url.Parse(publicURL); err == nil && u.Hostname() != "" {
+		host = u.Hostname()
+	}
+	if isLoopbackHostname(host) {
+		return
+	}
+	slog.Warn("已配置公网 public-url 但未配置 trusted-proxy-ips，限流会把所有访客算成同一来源",
+		"后果", "一个访客连输 5 次错密码，全体用户一起被封 5 分钟",
+		"建议", "在 Cloudflare 后面部署时填入 CF 边缘 IP 段，如 173.245.48.0/20、103.21.244.0/22 等")
+}
+
+// isLoopbackHostname 判断主机名是否为回环/本机字面量（不查 DNS，纯文本）。
+// 与 proxy 包的 isLoopbackLiteral 同口径：这里只用于决定是否打启动警告，
+// 绝不能依赖 DNS 解析（解析失败在离线环境下会误判）。
+func isLoopbackHostname(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "localhost", "127.0.0.1", "::1", "0.0.0.0":
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	return false
 }
 
 // ---------- 分享文件服务 ----------

@@ -168,6 +168,8 @@ func (app *App) Initialize() error {
 	store.EnsureDefaultShares(groupNames())
 	// 初始化可信代理白名单（分享限速/统计的 XFF 信任依据）
 	configureTrustedProxies(config.GlobalConfig.TrustedProxyIPs)
+	// 隧道部署但没配白名单时提示后果（只警告，不阻断）
+	warnTrustedProxyMissing()
 
 	httpPortAvailable := app.CheckPortConflict()
 
