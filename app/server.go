@@ -57,7 +57,39 @@ const (
 	// 正常配置文本在 20KB 量级，1MB 已非常宽松；设上限是为了挡住
 	// 「一条请求写入 10MB 垃圾、重启后服务再也起不来」这条瘫痪路径。
 	maxConfigBodyBytes = 1 << 20
+
+	// defaultAPIBodyBytes 是 /api 下其余 JSON 端点的统一请求体上限。
+	//
+	// 【修复 2026-12-04】此前只有 updateConfig 自己有 MaxBytesReader，
+	// saveGroupsHandler / toggleGroupHandler / createShareHandler 等全部裸奔 ——
+	// 攻击者持有效凭据后可以 POST 一个几百 MB 的 JSON 把进程内存打爆。
+	// 挂在 api 路由组上统一拦截，比在每个 handler 里各加一行更不容易漏。
+	//
+	// 取 4MB 而不是 1MB：组配置在多组多订阅源的部署下可以很大
+	// （几十个组 × 几十条 URL），1MB 会误伤正常保存。config 那条仍保留
+	// 自己更严格的 1MB —— 两层的 MaxBytesReader 取更严者，互不冲突。
+	defaultAPIBodyBytes = 4 << 20
 )
+
+// bodyLimitMiddleware 给带请求体的方法套上体积上限。
+//
+// 为什么不限制 GET/HEAD：它们没有 body，套上只会让 gin 多包一层读取器，
+// 没有防护收益。只有可能携带大体积 body 的方法才需要拦。
+//
+// 超限时由 MaxBytesReader 在读取阶段返回 *http.MaxBytesError，
+// 各 handler 的 ShouldBindJSON 会拿到它；此处不预读 body，
+// 以保留 gin 对各 handler 原有错误分支的语义。
+func bodyLimitMiddleware(limit int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		switch c.Request.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch:
+			if c.Request.Body != nil {
+				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+			}
+		}
+		c.Next()
+	}
+}
 
 // publicStaticFileList 公共规则文件入口，无需鉴权
 var publicStaticFileList = []struct {
@@ -498,6 +530,7 @@ func (app *App) registerPublicRoutes(router *gin.Engine) {
 func (app *App) registerAPIRoutes(router *gin.Engine) {
 	api := router.Group("/api")
 	api.Use(app.authMiddleware())
+	api.Use(bodyLimitMiddleware(defaultAPIBodyBytes))
 	{
 		api.GET("/config", app.getConfig)
 		api.POST("/config", app.updateConfig)
@@ -680,6 +713,9 @@ var sensitiveConfigKeys = []string{
 const redactedPlaceholder = "***REDACTED***"
 
 // redactConfigSecrets 对 YAML 配置文本中的敏感字段做占位替换（不破坏结构，仅掩码值）。
+//
+// 分两路：标量键走行级正则（sensitiveConfigKeys），
+// 列表键走缩进扫描（listSensitiveKeys，见 config_redact_list.go）。
 func redactConfigSecrets(content string) string {
 	out := content
 	for _, k := range sensitiveConfigKeys {
@@ -696,7 +732,7 @@ func redactConfigSecrets(content string) string {
 			return m[1] + redactedPlaceholder
 		})
 	}
-	return out
+	return redactListSecrets(out)
 }
 
 // restoreRedactedSecrets 把提交内容里的占位符换回磁盘上的真实值。
@@ -705,30 +741,68 @@ func redactConfigSecrets(content string) string {
 // 若不还原，占位符会被当成真实密钥写进磁盘（api-key 变成 ***REDACTED***，
 // 且 YAML 解析直接失败）。这里逐键与磁盘现值对齐：内容未变的键沿用旧值，
 // 用户改了明文的键则采用用户输入。
+//
+// 【修复 2026-12-04】原实现用 FindStringSubmatch 只取**第一处**磁盘值，
+// 再由 ReplaceAllStringFunc 套到所有占位符上。同一标量键出现多次且值不同
+// （最典型是多个组各自的 share-password）时，后几处会被静默改成第一处的值，
+// UI 仍显示保存成功 —— 数据正确性缺陷。
+//
+// 现改为**按出现顺序成对还原**：磁盘值与提交值各自按顺序列出，逐个对齐。
+// 若提交值与磁盘值数量不一致（用户增删了条目），按共同前缀对齐，
+// 多出的占位符原样保留（后续 YAML 预检会因非法标量拒绝，不会静默写坏）。
 func restoreRedactedSecrets(submitted, onDisk string) string {
 	out := submitted
 	for _, k := range sensitiveConfigKeys {
-		// 取出磁盘上该键的真实值（行级，只看顶层与缩进键）
-		re := regexp.MustCompile(`(?m)^(\s*` + regexp.QuoteMeta(k) + `\s*:\s*)(.+)$`)
-		diskMatch := re.FindStringSubmatch(onDisk)
-		if len(diskMatch) != 3 {
+		re := regexp.MustCompile(`(?m)^(\s*`+regexp.QuoteMeta(k)+`\s*:\s*)(.+)$`)
+
+		diskVals := collectScalarValues(onDisk, re)
+		if len(diskVals) == 0 {
 			continue
 		}
-		realVal := strings.TrimSpace(diskMatch[2])
 
-		// 只在提交内容里出现占位符的位置做替换
+		idx := 0
 		out = re.ReplaceAllStringFunc(out, func(line string) string {
 			m := re.FindStringSubmatch(line)
 			if len(m) != 3 {
 				return line
 			}
-			if strings.TrimSpace(m[2]) != redactedPlaceholder {
+			// 比较时去掉引号：配置里常写 'value' 或 "value"，
+			// 而占位符是裸文本。不脱引号会让带引号的占位符永远匹配不上，
+			// 表现为「保存后占位符原样写进磁盘」。
+			if strings.Trim(strings.TrimSpace(m[2]), `"'`) != redactedPlaceholder {
 				return line // 用户填了新明文，按用户的来
 			}
-			return m[1] + realVal
+			if idx >= len(diskVals) {
+				return line // 磁盘值不够，保留占位符（预检会拒，不会静默写坏）
+			}
+			v := diskVals[idx]
+			idx++
+			return m[1] + v
 		})
 	}
-	return out
+	return restoreListSecrets(out, onDisk)
+}
+
+// collectScalarValues 按出现顺序取出某个标量键的所有真实值（去行尾注释）。
+func collectScalarValues(content string, re *regexp.Regexp) []string {
+	var vals []string
+	for _, m := range re.FindAllStringSubmatch(content, -1) {
+		if len(m) != 3 {
+			continue
+		}
+		v := strings.TrimSpace(m[2])
+		// 去掉行尾注释（`key: value # 说明`）。但引号内的 # 属值本身。
+		if len(v) > 0 && v[0] != '\'' && v[0] != '"' {
+			if p := strings.Index(v, " #"); p >= 0 {
+				v = strings.TrimSpace(v[:p])
+			}
+		}
+		if strings.Trim(v, `"'`) == redactedPlaceholder {
+			continue // 磁盘上本来就是占位符（不该发生，防御）
+		}
+		vals = append(vals, v)
+	}
+	return vals
 }
 
 // updateConfig 更新配置
@@ -786,6 +860,28 @@ func (app *App) updateConfig(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "YAML格式或解析错误: " + err.Error()})
 		slog.Error("配置更新失败，YAML格式或解析错误", "error", err)
 		return
+	}
+
+	// ④b 订阅源 scheme 校验。
+	//
+	// 【修复 2026-12-04】组保存入口（saveGroupsHandler）会校验 URLs 协议，
+	// 但「整份配置保存」这条路没有 —— 同一个字段经两个入口得到不同的放行标准。
+	// 只在 WebUI 里直接编辑 YAML 也能把 file:// 写进 subs-urls，
+	// 而执行层的拦截要等到检测时才暴露，排查方向会被误导。
+	//
+	// 只校验组级 URLs，不校验整份文件里所有 URL：
+	// recipient-url 用的是 ntfy:// / tgram:// / bark:// 等非 HTTP 协议，
+	// 一刀切会把用户正常的通知配置直接拒掉。
+	for _, grp := range probe.Groups {
+		for _, u := range grp.URLs {
+			if !isValidSubURL(u) {
+				c.JSON(http.StatusBadRequest, gin.H{
+					"error": fmt.Sprintf("分组 %q 的订阅地址不合法（只允许 http/https 或 / 开头的站内引用）: %s", grp.Name, u),
+				})
+				slog.Warn("配置更新被拒绝：订阅地址 scheme 不安全", "group", grp.Name, "url", u)
+				return
+			}
+		}
 	}
 
 	// ⑤ 备份 → 原子替换 → 显式重载。
