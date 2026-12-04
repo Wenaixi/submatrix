@@ -2579,3 +2579,75 @@ url.Redacted():  https://user:pass@host/s     → https://user:xxxxx@host/s
                  https://token@host/s         → https://token@host/s   ← 原样！
                  https://host/s?token=abc     → 不变（查询串需自己清）
 ```
+
+---
+
+## 40. FIX-PLAN 三项结项（2026-12-04）
+
+> 委派通道（opencode）被地区封锁挡回三次，本地接手完成。
+> 台账 `.omo/review/FIX-PLAN.md` 已同步标注完成状态与两处「台账写法有误」。
+
+### 40.1 三项状态
+
+| 任务 | 结论 | commit |
+|---|---|---|
+| **FIX-01** save 零可用守卫 + history `_state` | 早已完成，本轮核实 | `57c5074` + `0d9b86b` |
+| **FIX-06** proxy 拉取与脱敏 | 早已完成，本轮核实 | `0d9b86b` |
+| **FIX-04** converter/producer | 本轮补齐剩余一半 | `f7fe361` |
+
+### 40.2 FIX-04 的实质内容
+
+**CAND-06 的清理面比上一轮以为的更宽**。`c856336` 只做了
+sni/path/host/username，本轮 grep 出还有三类：
+
+| 字段 | 位置 | 为什么可注入 |
+|---|---|---|
+| `server` | surge/loon/qx 共 20 处位置参数 | URI 的 host 段允许逗号（`ss://b64@host,evil:443` 合法）；Clash YAML 里更是任意字符串 |
+| `cipher` | loon 位置参数、surge `encrypt-method=`、qx `method=` | 来自 YAML，任意字符串 |
+| `flow` | vless 的 `flow=` | 同上 |
+
+**连带发现**：`sanitizeLineName` **缺逗号转义**。surge/loon 的节点名是
+`fmt.Sprintf("%s:%d", p.Server(), p.Port())`，含 server 原始值；而名字只过
+`sanitizeLineName`（原只处理 `=` 与换行）。实测产出
+`1.2.3.4,evil＝true:8388 = ss, ...`——名称侧的逗号照样切断结构。
+已补 `%`→`%25` 再 `,`→`%2C`，与 `sanitizeLineValue` 同序同口径。
+
+这是**测试写出来才发现的**：先写的断言只检查值位置，跑绿之后我改判据
+按结构字符切分，才照出名字侧这个洞。
+
+### 40.3 sing-box 四项能力补齐
+
+| 编号 | 缺陷 | 影响 |
+|---|---|---|
+| **CAND-05** | `buildSingBoxTLS` 一律要求 `tls: true` | hysteria2/tuic/anytls **协议本身强制 TLS**，解析层不写该字段 → 产出无 tls 的 outbound，客户端拒绝连接。功能性缺陷 |
+| **CAND-29** | hysteria2 的 `obfs` 未输出 | 平铺的 `obfs`/`obfs-password` 需重排成 `obfs: {type, password}`；带 salamander 的节点连不上 |
+| **CAND-30** | `httpupgrade` 落进 default 返回 nil | 节点被静默降级成裸 TCP，服务端期望 upgrade 握手 |
+| **CAND-28** | reality 未处理 | `reality-opts` → `tls.reality {public_key, short_id}`；已核实解析层在 `security=reality` 时确实产出该字段 |
+
+### 40.4 台账写法与实现不符的两处（重要）
+
+1. **CAND-22**：台账写「移除裸 `%y/%m/%d`」。实际**不能移除裸 `%y`**——
+   `(?i)` 下它本来就被四位年份的 `%Y` 先匹配，移除会改变既有语义
+   （`%y` 目前产出四位年份）。只移除裸 `%m`/`%d` 才是最小改动。
+2. **CAND-23**：台账写 `u.User = url.User("xxxxx")`。实测 `Redacted()`
+   对 `https://token@host/` **原样返回**，而 `url.User("xxxxx")` 只是把
+   token 换成占位符、仍保留 userinfo 结构。要真正去掉必须 `u.User = nil`。
+
+**教训**：台账是「当时的判断」，不是可直接执行的规格。动手前回代码与实测核对，
+两处都会让照抄的实现出错。
+
+### 40.5 验证
+
+- `go build ./...` = 0，`go vet ./converter/...` = 0
+- `converter` 五包 / `save` / `proxy` 全绿
+- `converter/producer/singbox_tls_test.go` 7 条
+- **变异验证**：删掉 `sanitizeLineName` 的逗号转义 → `TestLineFormatsSanitizeServerAndCipher` 立刻变红
+
+### 40.6 我自己写错的测试断言（第二次同类）
+
+第一版断言 `!strings.Contains(body, "evil=true")`——但 `evil=true` 作为
+**已转义字段值的一部分**出现（`1.2.3.4%2Cevil=true`）是完全正确的。
+正确判据是「按结构字符 `,` / `=` 切分后，不该出现独立的 `evil` / `injected` 键」。
+
+与 §37 的「8 条断言方向写反」同型：**写「不应该发生」类断言时，
+先想清楚「什么形态才算真的发生」，不要用子串搜索代替结构判断。**
