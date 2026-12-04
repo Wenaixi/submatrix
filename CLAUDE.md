@@ -2655,3 +2655,99 @@ sni/path/host/username，本轮 grep 出还有三类：
 
 与 §37 的「8 条断言方向写反」同型：**写「不应该发生」类断言时，
 先想清楚「什么形态才算真的发生」，不要用子串搜索代替结构判断。**
+
+---
+
+## 41. FIX-PLAN 结项：剩余五项与「台账不是规格」的代价（2026-12-05）
+
+> 承接 §40。本轮把 FIX-02 / FIX-03 / FIX-05 / FIX-07 / FIX-08 做完，
+> 至此 FIX-PLAN 全部八项结项。
+
+### 41.1 开账前的核实挽回了多少工作量
+
+台账 12-04 的状态行只覆盖 FIX-01/04/06，其余写着「未刷新，使用前请先回代码核实」。
+真去核实后，**五项里近一半条目早已完成**：
+
+| 条目 | 台账状态 | 实际 |
+|---|---|---|
+| CAND-08 静默日志 | 待修 | 2026-12-01 已完成（§37，8 条测试在） |
+| CAND-90 isPrivateIP | 待修 | 已改为 `utils.IsInternalIP` |
+| CAND-21 api-key 落盘 | 待修 | `config_migrate.go:531` + `server.go:235` 已在 |
+| F-07 `.dockerignore` | 待修 | L92 已有 `blackbox/` |
+| A1-03 的 `access-token` | 待修 | **误报**：全仓零命中，配置里没这个键 |
+
+**教训**：这份台账的「待修」标记不等于「未修」。不核实就照单动手，
+轻则重复劳动，重则把已正确的代码改坏（尤其 A1-03，真去加 `access-token`
+会往脱敏清单塞一个不存在的键，纯噪声）。
+
+### 41.2 五项修复的实质内容
+
+| 项 | commit | 关键点 |
+|---|---|---|
+| FIX-02 加密分享下载 | `bcc63b1` | 根因是 gin catch-all 的 301：`/sub/all.yaml` → `/sub/all.yaml/`，`relPath="/"` 漏判。台账方案「改 URL 形态」是多余的，已发链接全部继续有效 |
+| FIX-03 来源识别 | `bcc63b1` | 注释修正 + 实现 `warnTrustedProxyMissing` 启动警告 |
+| FIX-05 端点加固 | `d812a38` | 体积上限挂路由组而非逐个 handler；`recipient-url` 列表脱敏新增 `config_redact_list.go`；重复键按序还原 |
+| FIX-07 生命周期 | `b0deb41` | `sync.Once` 不可行，改两处共用 `stopTimerLocked` |
+| FIX-08 顺手修 | `d4c5893` | `check/platform` 由必红变必绿 |
+| B-04（FIX-07 内） | `6175aef` | `Fetching` 提前返回未复位 |
+
+### 41.3 三处「台账写法与实现不符」的再次出现
+
+§40.4 已记过两处。本轮又遇三处：
+
+1. **FIX-07 的「done 改 sync.Once」不可行**。`setTimer` 每次热重载都要关闭旧
+   `done` 并重建新通道，`sync.Once` 只能关一次。正确修法是让 `Shutdown` 与
+   `setTimer` 共用一把锁、一段逻辑。
+2. **FIX-02 的「改 URL 形态 + 向后兼容」是多余设计**。真正的根因是
+   `relPath == "/"` 漏判，一行条件就够，不需动任何链接形态。
+3. **FIX-05 的「给每个端点加 MaxBytesReader」太散**。挂到 `api` 路由组
+   上一个中间件即可，且不会漏掉将来新增的端点。
+
+### 41.4 慢读代码换来的两条额外修复
+
+不是台账要求的，是修的过程中撞见的：
+
+- **`restoreRedactedSecrets` 的引号隐性缺陷**。比较占位符时不去引号，
+  `'***REDACTED***'`（带引号）永远匹配不上裸占位符。这条在
+  「脱敏输出不带引号」的自产自销链路里看不出来，只有用户手写带引号才暴露。
+- **`Shutdown`/`Run` 的 defer 无锁读 `ticker`/`cron`**。与 §36.7 的 C-38
+  同型数据竞争，`setTimer` 在热重载 goroutine 里会把它们置 nil。
+
+### 41.5 我这次犯的两个错（都靠测试/工具抓回）
+
+**1. 写注释时声称调用了不存在的函数。**
+修 CAND-07 时我在注释里写「见 `warnTrustedProxyMissing`」，而该函数不存在。
+grep 核实后改为真正实现它——这与 §36.7 的 C-41、§36.8 的 C-44 完全同型：
+**注释声称做了某事时，必须回代码确认它真的做了。**
+
+**2. 第一版 scheme 测试是假绿。**
+我在测试文件里自己复刻了一份校验逻辑（`containsBadScheme`），
+而不是调真实的 `updateConfig` handler。变异验证时把 handler 里的校验关掉，
+测试仍然是绿的——这正是 §30.5 记的「测试复刻结构而非调真实代码」。
+重写为真实走 handler 后才抓到（响应 200 vs 400 + 文件是否真被写入）。
+
+### 41.6 本轮验证矩阵
+
+```
+go build ./...                                         = 0
+go vet ./...                                           = 0
+go test ./app/ （按 -run 筛）                          全绿
+go test ./config ./save ./proxy ./utils               全绿
+go test ./converter/... （五包）                       全绿
+go test ./proxy/parse ./check/platform                全绿
+```
+
+变异验证 6 处，全部确认「改回旧实现 → 测试变红 → 恢复 → 复测通过」：
+列表脱敏、列表还原顺序、scheme 校验、`stopTimerLocked` 的锁（race detector）、
+`Fetching` 的 defer、FIX-02 的 `relPath == "/"`。
+
+### 41.7 明确仍未做（技术债，不是遗漏）
+
+| 项 | 不修理由 |
+|---|---|
+| A3-03 配置写互斥锁 | `updateConfig`/`saveGroupsHandler`/`toggleGroupHandler` 三处并发保存会互覆。需引入一把进程级锁，动到三个 handler，与本轮已改的代码相邻，风险高于收益。单管理员模型下概率极低 |
+| A3-01 保存组配置保注释与 CRLF | 现走 map 往返会抹掉 YAML 注释。需重写为 `yaml.Node` 或文本级替换，属独立重构 |
+| A1-04 凭据版本号 | 单管理员模型概率极低 |
+| A1-01 限流冷却删条目 | 设计本意，已在 §31.2 记录 |
+| A1-06 auth.json 自愈 | 会掩盖磁盘故障 |
+| F-01 Windows 路径含空格 | 属边缘部署形态 |
