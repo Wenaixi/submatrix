@@ -10,7 +10,7 @@
 
 ---
 
-## [未发布]
+## [Unreleased]
 
 暂无。下一个版本的改动会先出现在这里。
 
@@ -175,5 +175,5 @@
 
 ---
 
-[未发布]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.1...HEAD
+[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.1...HEAD
 [0.1.0-beta.1]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.1
