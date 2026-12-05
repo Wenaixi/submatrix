@@ -61,6 +61,13 @@
 - **`timeout` 全局项废弃**，改由每组自己的 `timeout` 控制，未配置时取默认 8000ms。
 - **组级 `min-speed` 与 `timeout` 的三态语义明确**：留空表示继承全局，填 `0`
   表示不限制，不再用 `0` 兼作「继承」。
+- **依赖升级到当前最新**。直接依赖中 `metacubex/mihomo` 1.19.34、
+  `go-selfupdate` 1.7.1、`goja`、`klauspost/compress` 1.20.5、
+  `maxminddb` 2.9.1、`urfave/cli` 2.27.7、`x/crypto` 0.60.0、`x/net` 0.63.0
+  全部升到可用最新版；其余 13 个已是最高版本。
+- **CI 的六个 GitHub Action 升级到最新主版本**：`checkout` v7、
+  `setup-qemu-action` v4、`setup-buildx-action` v4、`login-action` v4、
+  `metadata-action` v6、`build-push-action` v7。
 
 ### Removed
 
@@ -73,6 +80,9 @@
   与两个构建脚手架目录。可执行文件体积从 130,774,016 降到 127,757,312 字节。
 - **`docs-site/` 文档站删除**。它整站是上游项目的原文，与本项目现状不符，
   留着只会误导访客。
+- **Android 与 iOS 移动端支持移除**。本项目定位为服务器与桌面端部署，
+  手机端不做。删除两个移动端专用的路径实现与 `wails` 依赖及其三个间接依赖，
+  构建标签里的 `android` / `ios` 条件一并收敛。
 
 ### Fixed
 
@@ -120,6 +130,10 @@
 - **大洲码被当成国家码拼国旗**，中国节点显示美属萨摩亚旗。已修正。
 - **前端「放弃改动」按钮永不关闭抽屉**。注释描述了一个不存在的 `requestClose`，
   叠加 Esc 被拦截与遮罩守卫，用户被困在抽屉里。已重新实现关闭路径。
+- **`TestFetchCFTrace` 缺外网门控，导致测试不稳定**。同文件其他测试早已有
+  `NETWORK_TEST` 门控，这个漏了，直接访问十几个公网地址。整包并发跑时
+  网络稍慢就全部超时，单独跑却能过。补上门控后默认跳过，
+  `check/platform` 整包耗时从 16.2 秒降到 0.3 秒。
 
 ### Security
 
