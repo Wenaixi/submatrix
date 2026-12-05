@@ -26,6 +26,10 @@ config/*.bak.*
 # 管理面板凭据（bcrypt 哈希与会话签名密钥），绝不入库
 auth.json
 
+# 工程内部记忆库（含服务器拓扑、审查方法论与排障细节），不对外发布
+# 本地始终保留该文件，仅停止版本跟踪
+CLAUDE.md
+
 # ---------- ② 运行时产物（落盘数据与检测产物） ----------
 # output/ 是检测落盘目录（all.yaml/mihomo.yaml/history.yaml/sub-store.json），
 # 内含明文节点（含密码）与统计，属运行时数据不入库。
@@ -35,12 +39,9 @@ output/
 shares.json
 share_stats.json
 
-# substore 运行时数据
+# Sub-Store 运行时数据（该功能已于 2026-11-25 整体移除，规则仅为旧工作区残留兜底）
 sub-store.json
 sub-store.log
-sub-store/
-substore/*.json
-!substore/init.js
 
 # 结果缓存（含历史节点）
 config/cache/
@@ -84,7 +85,6 @@ frontend/dist/
 logs/
 log/
 *.log
-!substore/*.log
 subs-check-pro*
 mihomo-check*
 speed_*.csv
@@ -138,7 +138,8 @@ test
 *.rej
 
 # ---------- ⑦ 追回的例外（白名单，覆盖上面规则） ----------
-# 模板 assets（源码级规则集）必须入库
+# 变更日志与模板 assets（源码级规则集）必须入库
+!CHANGELOG.md
 !assets/
 !assets/**
 # 前端源码（非构建产物）必须入库
