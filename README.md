@@ -118,8 +118,8 @@ ResolveAllGroups → 按 priority 排序 → 逐组串行：
 
 | 预设 | 说明 |
 |---|---|
-| `pro_full`（默认） | 126 策略组分流矩阵，流媒体、AI、各厂全家桶、去广告与隐私拦截 |
-| `pro_lite` | 精简分流矩阵 |
+| `pro_full`（默认） | 126 个策略组，含流媒体、AI、各厂全家桶、去广告与隐私拦截 |
+| `pro_lite` | 精简策略组 |
 | `acl4ssr` | 经典 ACL4SSR 在线全量规则集 |
 | `direct_pure` | 纯节点直通，只有节点列表 |
 | `custom` | 自定义外部模板，配 `overwrite-url` |

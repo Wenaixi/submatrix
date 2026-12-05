@@ -235,7 +235,7 @@ export const AnalysisView: React.FC = () => {
         </div>
       )}
 
-      {/* 全球节点真实雷达航线与地理拓扑地图 */}
+      {/* 全球节点分布地图，按真实经纬度绘制 */}
       <WorldMap distribution={activeView.geography} />
 
       {/* 国家与协议分布双栏极简看板 */}

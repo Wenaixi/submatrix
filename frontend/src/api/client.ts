@@ -76,7 +76,7 @@ export const getStatus = () => apiRequest<TelemetryStatus>("/api/status");
 export const triggerCheck = () => apiRequest<{ message: string }>("/api/trigger-check", { method: "POST" });
 export const forceClose = () => apiRequest<{ message: string }>("/api/force-close", { method: "POST" });
 
-// 2. 分组矩阵
+// 2. 分组管理
 export interface GroupItem {
   Name: string;
   Remark?: string;

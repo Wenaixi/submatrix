@@ -98,8 +98,8 @@ function SwitchField({ label, tip, checked, onChange }: {
 }
 
 const RULE_PRESETS = [
-  { id: 'pro_full', name: '最详分流矩阵' },
-  { id: 'pro_lite', name: '精简分流矩阵' },
+  { id: 'pro_full', name: '完整规则（推荐）' },
+  { id: 'pro_lite', name: '精简规则' },
   { id: 'acl4ssr', name: 'ACL4SSR 经典' },
   { id: 'direct_pure', name: '纯节点直通' },
   { id: 'custom', name: '自定义外部直链' },
@@ -470,7 +470,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
 
             <Section id="rules" title="分流模板">
               <Field full label="分流规则模板（客户端导入订阅时生效）" tip={
-                <InfoTooltip title="分流规则集模板 (Rule Preset)" text="决定客户端导入这组订阅后，带哪些策略组和分流规则。" hint="日常用最详分流矩阵，规则最全。" />
+                <InfoTooltip title="分流规则集模板 (Rule Preset)" text="决定客户端导入这组订阅后，带哪些策略组和分流规则。" hint="日常用「完整规则」，规则最全。" />
               }>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                   {RULE_PRESETS.map((r) => {

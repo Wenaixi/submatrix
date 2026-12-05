@@ -286,7 +286,7 @@ func fetchTemplateByPreset(preset, overwriteURL string) ([]byte, error) {
 	case config.RulePresetProFull, "":
 		fallthrough
 	default:
-		// 默认使用最详分流矩阵（126 策略组 + 流媒体/AI 全分流，静态化资产）
+		// 默认使用完整规则模板（126 策略组 + 流媒体/AI 全分流，静态化资产）
 		return fetchLocalOrAssetTemplate("Mihomo-Rules-126.yaml")
 	}
 }

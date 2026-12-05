@@ -297,7 +297,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
         pointerEvents: 'none'
       }}>
         <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-primary)' }}>
-          全球真实地理地图与节点航线拓扑 (Real World Geography & Radar Arcs)
+          全球节点分布地图
         </span>
         <span className="badge" style={{ fontSize: '10px' }}>
           真实陆地版图 · 16国连通覆盖

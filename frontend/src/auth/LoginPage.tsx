@@ -118,7 +118,7 @@ export function LoginPage() {
   }
 
   return (
-    <AuthShell title="SubMatrix" subtitle="订阅拓扑矩阵与检测控制台" footer={version || undefined}>
+    <AuthShell title="SubMatrix" subtitle="订阅检测与分发管理" footer={version || undefined}>
       <form className="auth-form" onSubmit={submit} noValidate>
         <div className="auth-field">
           <label htmlFor="username">用户名</label>

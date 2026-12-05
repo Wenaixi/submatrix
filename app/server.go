@@ -1564,7 +1564,7 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 	GetShareStore().SyncSharesWithGroups(groupNames(), req.Renames)
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "分组矩阵已成功保存并即时生效",
+		"message": "分组配置已保存并生效",
 		"groups":  config.GlobalConfig.Groups,
 	})
 }

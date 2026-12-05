@@ -82,8 +82,8 @@ func IsSubscriptionOnlyKey(key string) bool {
 
 // 规则集预设标识符定义
 const (
-	RulePresetProFull    = "pro_full"    // 默认最详分流矩阵 (PRO 全量，126 策略组 + 流媒体 + AI 全分流)
-	RulePresetProLite    = "pro_lite"    // 精简分流矩阵 (PRO-Lite 核心轻量)
+	RulePresetProFull    = "pro_full"    // 默认完整规则模板 (PRO 全量，126 策略组 + 流媒体 + AI 全分流)
+	RulePresetProLite    = "pro_lite"    // 精简规则模板 (PRO-Lite 核心轻量)
 	RulePresetACL4SSR    = "acl4ssr"     // 经典 ACL4SSR 在线全量规则集
 	RulePresetDirectPure = "direct_pure" // 纯节点直通 (仅节点列表，不带策略组)
 	RulePresetCustom     = "custom"      // 自定义外部/内部链接 (使用 OverwriteURL)
