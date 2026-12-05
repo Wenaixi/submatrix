@@ -446,23 +446,38 @@
 `fetchLocalOrAssetTemplate` 每次调用都 `os.ReadFile`，无任何缓存。
 改 `output/` 里任一模板，下次检测自动用新版，无需重启。
 
-## 13. 全量检测配置基线（2026-11-15 实测 448 可用）
+## 13. 全量检测配置基线（2026-12-05 实测 324 可用）
 
 ### 容器启动参数（缺一不可）
 ```powershell
-docker run -d --name submatrix-test --restart always -p 8199:8199 `
+docker run -d --name submatrix-test --restart unless-stopped -p 8199:8199 `
   --dns 223.5.5.5 --dns 119.29.29.29 `
-  --add-host "host.docker.internal:192.168.2.13" `
+  --add-host host.docker.internal:host-gateway `
+  -e TZ=Asia/Shanghai -e RUNNING_IN_DOCKER=true `
   -e HTTP_PROXY= -e HTTPS_PROXY= -e http_proxy= -e https_proxy= `
   -e ALL_PROXY= -e all_proxy= `
   -v "D:/newC/CCC/fuwuq/artifacts/submatrix/config:/app/config" `
   -v "D:/newC/CCC/fuwuq/artifacts/submatrix/output:/app/output" `
-  wenxiloveyou/submatrix:latest
+  submatrix:latest
 ```
-- `--dns` 公共解析器：容器默认 DNS(192.168.65.7) 不返回 ECH 的 HTTPS 记录
-- `--add-host`：换 `--dns` 后 `host.docker.internal` 失效，必须写死宿主机 WLAN IP
+- `--dns` 公共解析器：**主因不是 ECH 记录**（那是次要的一层），而是宿主 Clash Verge
+  （`verge-mihomo` 占 10801）在做 fake-ip 劫持，把**正常公网域名**解析成
+  `127.0.0.1`/`::1`。容器沿用 Docker Desktop 的 `192.168.65.7` 转发宿主 DNS，
+  拿到被污染的答案，`check/dialguard.go` 的 `isForbiddenDialTarget` 按「解析到内网」
+  拒掉，日志刷 `拒绝检测指向本机/内网的节点`。**防护没写错，是输入脏了。**
+  实测同域名：宿主默认 DNS → `127.0.0.1`；`223.5.5.5` / `1.1.1.1` → `66.163.117.65`。
+  修复前后同一套检测：252 → **324 可用**（+28.6%），拒绝日志 542 → 60 条；
+  未受污染的 hneko(8)、mtf(7) 完全不变，构成对照。
+- `--add-host ...:host-gateway`：**一旦指定 `--dns`，Docker Desktop 就不再注入
+  `host.docker.internal` 的解析**（实测 `nslookup` 返回 NXDOMAIN），
+  四个组的 `fetch-proxy: http://host.docker.internal:10801` 会全线失败。
+  用 `host-gateway` 由 Docker 自动填当前网关，替代 2026-11-15 的「写死 WLAN IP」做法——
+  那个做法换网络就失效（`192.168.2.13` → `192.168.1.141` 已踩过两次）。
 - `-e *PROXY=`：Docker Desktop 会注入 `127.0.0.1:10801`，容器内那是自己，必然 connection refused
-- Docker Desktop 的 `~/.docker/config.json` 的 `proxies` 段优先级最高，重建容器前先确认已移除
+- Docker Desktop 的 `~/.docker/config.json` 的 `proxies` 段优先级最高，重建容器前先确认已移除。
+  该段同时以 **build-arg** 形式注入构建容器，`docker build` 必须显式传 6 个空 build-arg
+  （`HTTP_PROXY= HTTPS_PROXY= http_proxy= https_proxy= ALL_PROXY= all_proxy=`），
+  否则 `go mod download` 会去连一个构建沙箱内不存在的代理。
 
 ### 五组配置（2026-11-15）
 | 组 | URL 数 | 可用 | 说明 |
