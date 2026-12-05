@@ -1,4 +1,4 @@
-//go:build !setup && !android && !ios
+//go:build !setup
 
 package utils
 
