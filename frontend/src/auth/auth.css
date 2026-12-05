@@ -44,6 +44,13 @@
 }
 
 /* ── 主布局：宽屏左右分栏，窄屏堆叠 ── */
+.auth-topright {
+  position: fixed;
+  top: max(16px, env(safe-area-inset-top));
+  right: max(16px, env(safe-area-inset-right));
+  z-index: 2;
+}
+
 .auth-layout {
   position: relative;
   z-index: 1;
@@ -353,3 +360,51 @@ html[data-theme='dark'] .auth-mark {
   .share-file-meta { grid-column: 1; }
   .share-copy { grid-column: 2; grid-row: 1 / span 2; }
 }
+
+/* ── 三态主题切换（登录页用紧凑版）──
+   与主应用共用同一套分段控件视觉，样式在此重复一份，
+   因为登录页只加载 auth.css，不加载主应用的 index.css。 */
+.theme-switch {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  background: var(--surface-0);
+  overflow: hidden;
+}
+
+.theme-switch:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 1px;
+}
+
+.theme-switch-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border: none;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+}
+
+.theme-switch-item:last-child { border-right: none; }
+
+.theme-switch-item:hover {
+  color: var(--text-primary);
+  background: var(--surface-1);
+}
+
+.theme-switch-item.is-active {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+}
+
+.theme-switch.is-compact .theme-switch-item { padding: 7px 10px; }

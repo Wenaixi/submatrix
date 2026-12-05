@@ -16,15 +16,19 @@ interface AuthShellProps {
   children: ReactNode
   /** 卡片下方的辅助说明，如版本号 */
   footer?: ReactNode
+  /** 页面右上角的浮动控件，用于主题切换等全局设置 */
+  topRight?: ReactNode
 }
 
-export function AuthShell({ title, subtitle, children, footer }: AuthShellProps) {
+export function AuthShell({ title, subtitle, children, footer, topRight }: AuthShellProps) {
   return (
     <div className="auth-page">
       {/* 菱格铺满整页，作为结构而非装饰：颜色取自主题变量，随主题切换 */}
       <div className="auth-grid" aria-hidden="true">
         <IsoGrid />
       </div>
+
+      {topRight && <div className="auth-topright">{topRight}</div>}
 
       <main className="auth-layout">
         <section className="auth-brand">

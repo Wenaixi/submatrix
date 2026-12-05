@@ -12,15 +12,40 @@ import { MonitorView } from './views/MonitorView';
 import { AnalysisView } from './views/AnalysisView';
 import { ConfigView } from './views/ConfigView';
 import { useToast } from './components/Toast';
+import { ThemeSwitch } from './components/ThemeSwitch';
+import {
+  ThemePreference,
+  applyTheme,
+  readPreference,
+  resolveTheme,
+  savePreference,
+  watchSystemTheme,
+} from './auth/theme';
 import {
   Layers,
   Activity,
   BarChart2,
   Settings,
-  Play,
-  ExternalLink,
-  Sun,
-  Moon } from 'lucide-react';
+  Play } from 'lucide-react';
+
+/**
+ * GitHub 品牌图标。
+ *
+ * 为什么不从 lucide-react 引入：lucide 刻意不收录第三方品牌标志。
+ * 这里用 GitHub 官方 mark 的标准路径，currentColor 描色以便跟随主题。
+ */
+const GitHubMark: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 16 16"
+    fill="currentColor"
+    aria-hidden="true"
+    focusable="false"
+  >
+    <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.57-.16 1.18-.24 1.8-.24.61 0 1.22.08 1.8.24 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
+  </svg>
+);
 
 export const App: React.FC = () => {
   const { showToast } = useToast();
@@ -37,18 +62,25 @@ export const App: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'groups' | 'monitor' | 'analysis' | 'config'>(parseTab);
 
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    return (localStorage.getItem('submatrix_theme') as 'light' | 'dark') || 'light';
-  });
+  // 主题偏好三态：浅色 / 深色 / 跟随系统。实际渲染主题由偏好折算得出。
+  const [themePref, setThemePref] = useState<ThemePreference>(() => readPreference());
 
   const [groups, setGroups] = useState<GroupItem[]>([]);
   const [telemetry, setTelemetry] = useState<TelemetryStatus | null>(null);
   const [listenPort, setListenPort] = useState('8199');
 
+  // 应用主题；「自动」时跟随系统，并在系统变化时实时响应
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('submatrix_theme', theme);
-  }, [theme]);
+    applyTheme(resolveTheme(themePref));
+    if (themePref !== 'auto') return
+    // 只在 auto 下监听：用户手动选了浅/深色，不该被系统切换覆盖
+    return watchSystemTheme(t => applyTheme(t))
+  }, [themePref]);
+
+  // 把偏好写回存储与服务端（服务端同步失败不影响本地生效）
+  useEffect(() => {
+    savePreference(themePref)
+  }, [themePref]);
 
   // 监听浏览器前进/后退/Hash变化
   useEffect(() => {
@@ -66,11 +98,6 @@ export const App: React.FC = () => {
   const switchTab = (tabId: 'groups' | 'monitor' | 'analysis' | 'config') => {
     setActiveTab(tabId);
     window.location.hash = tabId === 'groups' ? '' : tabId;
-  };
-
-  const toggleTheme = () => {
-    setTheme(prev => prev === 'light' ? 'dark' : 'light');
-    showToast(theme === 'light' ? "已切换至全黑深色模式" : "已切换至纯白极简模式");
   };
 
   const loadData = async () => {
@@ -149,21 +176,17 @@ export const App: React.FC = () => {
         top: 0
       }}>
         <div>
-          {/* 品牌标识 */}
+          {/* 品牌标识。标志是透明底折纸图形，深色主题下由 CSS 反转为白色，
+              与登录页、分享页共用同一份资源，避免各处硬编码出现不一致。 */}
           <div style={{ padding: '24px 20px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <svg width="26" height="26" viewBox="0 0 100 100" fill="none" aria-hidden="true">
-              <rect width="100" height="100" fill="#000000" />
-              <path d="M25 25 H75 M25 50 H75 M25 75 H75 M25 25 V75 M50 25 V75 M75 25 V75" stroke="#FFFFFF" strokeWidth="5" strokeLinecap="square"/>
-              <rect x="17" y="17" width="16" height="16" fill="#000000" stroke="#FFFFFF" strokeWidth="5" />
-              <rect x="42" y="17" width="16" height="16" fill="#000000" stroke="#FFFFFF" strokeWidth="5" />
-              <rect x="67" y="17" width="16" height="16" fill="#000000" stroke="#FFFFFF" strokeWidth="5" />
-              <rect x="17" y="42" width="16" height="16" fill="#000000" stroke="#FFFFFF" strokeWidth="5" />
-              <rect x="42" y="42" width="16" height="16" fill="#000000" stroke="#FFFFFF" strokeWidth="5" />
-              <rect x="67" y="42" width="16" height="16" fill="#000000" stroke="#FFFFFF" strokeWidth="5" />
-              <rect x="17" y="67" width="16" height="16" fill="#000000" stroke="#FFFFFF" strokeWidth="5" />
-              <rect x="42" y="67" width="16" height="16" fill="#000000" stroke="#FFFFFF" strokeWidth="5" />
-              <rect x="67" y="67" width="16" height="16" fill="#000000" stroke="#FFFFFF" strokeWidth="5" />
-            </svg>
+            <img
+              src="/static/icon/brand-mark.png"
+              alt=""
+              width={26}
+              height={26}
+              className="brand-mark-sm"
+              aria-hidden="true"
+            />
             <div>
               <h1 style={{ fontSize: '18px', fontWeight: 500, color: 'var(--text-primary)', letterSpacing: '0.04em' }}>SubMatrix</h1>
               <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>节点分组与订阅管理</div>
@@ -212,9 +235,10 @@ export const App: React.FC = () => {
               target="_blank"
               rel="noopener noreferrer"
               aria-label="打开 SubMatrix 项目主页（在新窗口打开）"
-              style={{ color: 'var(--text-secondary)' }}
+              title="GitHub 项目主页"
+              className="github-mark-link"
             >
-              <ExternalLink size={15} aria-hidden="true" />
+              <GitHubMark size={16} />
             </a>
           </div>
         </div>
@@ -258,14 +282,7 @@ export const App: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <button
-              onClick={toggleTheme}
-              className="btn-ghost"
-              aria-label={theme === 'light' ? '切换到深色模式' : '切换到浅色模式'}
-              style={{ padding: '6px 10px' }}
-            >
-              {theme === 'light' ? <Moon size={15} aria-hidden="true" /> : <Sun size={15} aria-hidden="true" />}
-            </button>
+            <ThemeSwitch value={themePref} onChange={setThemePref} />
             <button onClick={handleQuickCheck} className="btn-primary" disabled={telemetry?.checking}>
               <Play size={13} aria-hidden="true" /> {telemetry?.checking ? '正在测活...' : '开始检测'}
             </button>

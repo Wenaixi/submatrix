@@ -20,8 +20,94 @@
   --btn-primary-fg: #ffffff;
   --btn-primary-hover: #27272a;
 
+  /* 日志终端配色：浅色模式下是黑字白底，深色模式反转成白字黑底。
+     单列三个变量而不是复用 surface/text，因为日志区需要比卡片更高的对比度，
+     且分隔线要比普通边框更淡，才不喧宾夺主。 */
+  --log-bg: #ffffff;
+  --log-fg: #18181b;
+  --log-rule: #f4f4f5;
+
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+/* 品牌标志的小尺寸变体（侧栏顶部）。深色主题下反转为白色，
+   与登录页的大图共用同一份透明底资源。 */
+.brand-mark-sm {
+  display: block;
+  transition: filter 0.25s ease;
+}
+
+html[data-theme="dark"] .brand-mark-sm {
+  filter: invert(1);
+}
+
+/* 侧栏底部的 GitHub 链接。默认低调，悬停时才提亮，
+   避免与主导航争夺注意力。 */
+.github-mark-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: color 0.15s ease;
+  border-radius: 2px;
+}
+
+.github-mark-link:hover,
+.github-mark-link:focus-visible {
+  color: var(--text-primary);
+}
+
+/* 三态主题切换的分段控件。
+   三段紧贴、内部分隔线而非各自独立的按钮，
+   视觉上表达「同一个设置下的三个选项」。 */
+.theme-switch {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  overflow: hidden;
+}
+
+.theme-switch:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 1px;
+}
+
+.theme-switch-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: none;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+}
+
+.theme-switch-item:last-child {
+  border-right: none;
+}
+
+.theme-switch-item:hover {
+  color: var(--text-primary);
+  background: var(--surface-2);
+}
+
+/* 选中项用反色，与主应用的按钮主色一致 */
+.theme-switch-item.is-active {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+}
+
+.theme-switch.is-compact .theme-switch-item {
+  padding: 5px;
 }
 
 /* 2. 深色模式：极致全黑 (Pitch Black) */
@@ -40,6 +126,12 @@ html[data-theme="dark"] {
   --btn-primary-bg: #ffffff;
   --btn-primary-fg: #000000;
   --btn-primary-hover: #e4e4e7;
+
+  /* 日志终端配色反转：白字黑底。用近黑而非纯黑，让日志块与全黑背景
+     在边缘处仍可区分；分隔线用极淡白，保持可读又不抢眼。 */
+  --log-bg: #0a0a0b;
+  --log-fg: #f4f4f5;
+  --log-rule: rgba(255, 255, 255, 0.07);
 }
 
 *, *::before, *::after {

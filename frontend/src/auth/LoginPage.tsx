@@ -7,6 +7,15 @@
  */
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { AuthShell } from './AuthShell'
+import { ThemeSwitch } from '../components/ThemeSwitch'
+import {
+  ThemePreference,
+  applyTheme,
+  readPreference,
+  resolveTheme,
+  savePreference,
+  watchSystemTheme,
+} from './theme'
 
 /** 校验跳转目标是否安全：仅允许同源相对路径，拒绝协议相对与反斜杠绕过 */
 function safeRedirect(raw: string | null): string {
@@ -28,9 +37,21 @@ export function LoginPage() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [version, setVersion] = useState('')
+  const [themePref, setThemePref] = useState<ThemePreference>(() => readPreference())
 
   const userRef = useRef<HTMLInputElement>(null)
   const passRef = useRef<HTMLInputElement>(null)
+
+  // 登录页也要跟随主题偏好；「自动」时监听系统变化
+  useEffect(() => {
+    applyTheme(resolveTheme(themePref))
+    if (themePref !== 'auto') return
+    return watchSystemTheme(t => applyTheme(t))
+  }, [themePref])
+
+  useEffect(() => {
+    savePreference(themePref)
+  }, [themePref])
 
   const redirectTarget = useMemo(
     () => safeRedirect(new URLSearchParams(window.location.search).get('redirect')),
@@ -118,7 +139,12 @@ export function LoginPage() {
   }
 
   return (
-    <AuthShell title="SubMatrix" subtitle="订阅检测与分发管理" footer={version || undefined}>
+    <AuthShell
+      title="SubMatrix"
+      subtitle="订阅检测与分发管理"
+      footer={version || undefined}
+      topRight={<ThemeSwitch value={themePref} onChange={setThemePref} compact />}
+    >
       <form className="auth-form" onSubmit={submit} noValidate>
         <div className="auth-field">
           <label htmlFor="username">用户名</label>

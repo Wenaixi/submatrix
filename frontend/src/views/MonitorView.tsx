@@ -201,27 +201,30 @@ export const MonitorView: React.FC = () => {
           </div>
         </div>
 
-        {/* 纯白/深灰高对比日志输出区域 */}
+        {/* 日志输出区。底色与文字跟随主题反转：
+            深色主题下是白字黑底，浅色主题下是黑字白底，两边都保持高对比，
+            且不会在深色界面里突兀地出现一块白色区域。 */}
         <div
           ref={logBoxRef}
           style={{
             height: '480px',
             overflowY: 'auto',
             padding: '12px 16px',
-            background: '#ffffff',
+            background: 'var(--log-bg)',
             fontFamily: 'var(--font-mono)',
             fontSize: '12px',
             lineHeight: '1.6',
-            color: '#18181b',
+            color: 'var(--log-fg)',
             whiteSpace: 'pre-wrap',
-            wordBreak: 'break-all'
+            wordBreak: 'break-all',
+            border: '1px solid var(--border)'
           }}
         >
           {filteredLogs.length === 0 ? (
-            <div style={{ color: 'var(--text-secondary)' }}>暂无日志输出...</div>
+            <div style={{ color: 'var(--text-muted)' }}>暂无日志输出...</div>
           ) : (
             filteredLogs.map((line, i) => (
-              <div key={i} style={{ borderBottom: '1px solid #f4f4f5', padding: '1px 0' }}>
+              <div key={i} style={{ borderBottom: '1px solid var(--log-rule)', padding: '1px 0' }}>
                 {line}
               </div>
             ))

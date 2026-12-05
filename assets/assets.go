@@ -25,11 +25,6 @@ var EmbeddedOverrideYamlSinspiredRulesCDN []byte
 //go:embed Mihomo-Rules-Lite-CDN.yaml
 var EmbeddedOverrideYamlSinspiredRulesLiteCDN []byte
 
-//go:embed scp-logo.svg
-var EmbeddedSubsCheckProLogo []byte
-
-//go:embed scp-app.svg
-var EmbeddedScpAppLogo []byte
-
-//go:embed sing-box.svg
-var EmbeddedSingBoxLogo []byte
+// 此处原有三个品牌图标的 go:embed 声明（scp-logo.svg / scp-app.svg / sing-box.svg），
+// 对应变量在全仓零消费者，只把约 23KB 数据白打进二进制。
+// 2026-12-05 品牌图标换代时一并删除，模板与前端统一改用 webui/static/icon/brand-mark.png。

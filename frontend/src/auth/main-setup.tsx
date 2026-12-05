@@ -2,10 +2,10 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { SetupPage } from './SetupPage'
-import { applyTheme, readTheme } from './theme'
+import { applyTheme, readPreference, resolveTheme } from './theme'
 import './auth.css'
 
-applyTheme(readTheme())
+applyTheme(resolveTheme(readPreference()))
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
