@@ -14,7 +14,10 @@ checksum:
 before:
   hooks:
     - go mod tidy
-    - go get -u github.com/sinspired/subs-check-pro-webui
+    # 生成 Windows 资源（版本号与图标），main.go 顶部有对应的 go:generate 指令。
+    # 原有一行 `go get -u github.com/sinspired/subs-check-pro-webui` 已移除：
+    # 该依赖随 Sub-Store 于 2026-11-25 删除，go.mod 里早已不存在；
+    # 留着它会让每次发布都把上游包重新拉回来并改写 go.mod。
     - env GOBIN=/usr/local/bin go install github.com/tc-hib/go-winres@latest
     - go generate ./...
 
@@ -27,12 +30,9 @@ release:
     ---
     ![GitHub Downloads (all assets, specific tag)](https://img.shields.io/github/downloads/Wenaixi/submatrix/{{ .Tag }}/total?style=flat&logo=github&label=当前版本下载次数&labelColor=black&color=0ea5a0)
 
-    - 🧪 v{{.Major}} 移除 Node，支持 Android，大幅压缩体积！
-    - 💡 **变更日志**: [{{ .PreviousTag }}...{{ .Tag }}]({{ .GitURL }}/compare/{{ .PreviousTag }}...{{ .Tag }})
+    - 💡 **变更日志**: [CHANGELOG.md]({{ .GitURL }}/blob/{{ .Tag }}/CHANGELOG.md) ｜ [{{ .PreviousTag }}...{{ .Tag }}]({{ .GitURL }}/compare/{{ .PreviousTag }}...{{ .Tag }})
     - 🐳 Docker 镜像 `docker pull wenxiloveyou/submatrix:{{ .Version }}`
-    - 💬 反馈方式
-      - 👥 Telegram 群组：[subs-check性能版](https://t.me/subs_check_pro)
-      - 📣 Telegram 频道：[关注频道](https://t.me/sinspired_ai)
+    - 📦 预发布版本不打 `latest` 标签，也不生成 SBOM，需要稳定版请等正式版
 
 # 变更日志配置
 changelog:

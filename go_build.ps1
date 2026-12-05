@@ -1,5 +1,5 @@
 # ==============================================================================
-# Go 应用程序跨平台编译脚本 (PowerShell) - Zig 交叉编译 (支持 QuickJS CGO)
+# Go 应用程序跨平台编译脚本 (PowerShell) - Zig 交叉编译
 # ==============================================================================
 
 param(
@@ -15,11 +15,13 @@ param(
 # --- 1. 配置 ---
 $relativeOutputDir = "bin"
 $outputDir = Join-Path $PSScriptRoot $relativeOutputDir
-$execName = "subs-check-pro"
+$execName = "submatrix"
 
 # --- 2. Zig 交叉编译器设置 ---
 function Set-CrossCompiler($goos, $goarch) {
-    # 引入 quickjs-go 后，所有平台都必须开启 CGO
+    # 开启 CGO 以便用 musl / MinGW 做静态链接，产出不依赖系统 C 库的独立二进制。
+    # 注：本项目自 2026-11-25 移除 Sub-Store 后已无任何 #cgo 代码，
+    # 纯 Go 构建（CGO_ENABLED=0）同样可用，此处保留是为与 goreleaser 的静态链接口径一致。
     $env:CGO_ENABLED = "1"
 
     # 检查 Zig 是否存在
