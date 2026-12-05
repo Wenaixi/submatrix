@@ -361,10 +361,10 @@ html[data-theme='dark'] .auth-mark {
   .share-copy { grid-column: 2; grid-row: 1 / span 2; }
 }
 
-/* ── 三态主题切换的圆形按钮 ──
-   登录页与分享页只加载 auth.css，不加载主应用的 index.css，
-   故本样式在此重复一份，保持两边形态完全一致。 */
-button.theme-round {
+/* ── 三态主题切换按钮 ──
+   方形、零圆角，与主应用同一形体语言。登录页只加载 auth.css，
+   不加载主应用 index.css，故本样式与 index.css 中的同名规则保持一致。 */
+button.theme-square {
   width: 30px;
   height: 30px;
   display: inline-flex;
@@ -372,20 +372,18 @@ button.theme-round {
   justify-content: center;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 50% !important;
   background: var(--surface-0);
   color: var(--text-secondary);
   cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+  transition: color 0.15s ease, border-color 0.15s ease;
 }
 
-button.theme-round:hover {
+button.theme-square:hover {
   color: var(--text-primary);
   border-color: var(--border-strong);
-  transform: rotate(12deg);
 }
 
-button.theme-round:focus-visible {
+button.theme-square:focus-visible {
   outline: 2px solid var(--text-primary);
   outline-offset: 2px;
 }

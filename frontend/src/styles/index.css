@@ -42,12 +42,14 @@ html[data-theme="dark"] .brand-mark-sm {
   filter: invert(1);
 }
 
-/* 侧栏底部的 GitHub 链接。GitHub 标记加一枚朝右上的细箭头，
-   说明「新窗口打开」。默认低调，悬停时整体提亮，箭头随之变色。 */
+/* 侧栏底部的 GitHub 链接。
+   GitHub 标记右侧跟一枚很淡的小箭头，说明「新窗口打开」。
+   箭头默认几乎不可见，只在悬停这一整条链接时随标记一起显现并右移，
+   这样它是一句附注而不是第二个图标 —— 之前做成 13px 时太抢眼。 */
 .github-mark-link {
   display: inline-flex;
-  align-items: center;
-  gap: 3px;
+  align-items: flex-end;
+  gap: 1px;
   color: var(--text-muted);
   text-decoration: none;
   transition: color 0.15s ease;
@@ -59,20 +61,25 @@ html[data-theme="dark"] .brand-mark-sm {
   color: var(--text-primary);
 }
 
-/* 箭头独立提升，悬停时再往上走一点，强化「向外跳转」的方向感 */
+/* 箭头：常态低透明度，悬停才显现 */
 .github-mark-link svg:last-child {
-  transition: transform 0.15s ease;
+  opacity: 0.35;
+  transition: opacity 0.15s ease, transform 0.2s ease;
+  /* 略下沉对齐到标记的基线，避免顶到上方 */
+  margin-bottom: 1px;
 }
 
-.github-mark-link:hover svg:last-child {
+.github-mark-link:hover svg:last-child,
+.github-mark-link:focus-visible svg:last-child {
+  opacity: 1;
   transform: translate(1px, -1px);
 }
 
-/* 三态主题切换的圆形按钮。
-   与附近的图标按钮同形态，点一下循环切换，当前状态由图标表达。
-   注意：全局 `*, *::before, *::after { border-radius: 0 !important }` 是零圆角
-   设计语言的一部分，圆按钮是刻意的例外，必须同样带 !important 才能生效。 */
-button.theme-round {
+/* 三态主题切换按钮。
+   方形、零圆角，与主应用的其它控件同一套形体语言 —— 之前试过圆形，
+   需要写 border-radius: 50% !important 才能压过全局零圆角规则，
+   属于为形式而破例，方形反而更协调。 */
+button.theme-square {
   width: 30px;
   height: 30px;
   display: inline-flex;
@@ -80,20 +87,18 @@ button.theme-round {
   justify-content: center;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 50% !important;
   background: var(--surface-0);
   color: var(--text-secondary);
   cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+  transition: color 0.15s ease, border-color 0.15s ease;
 }
 
-button.theme-round:hover {
+button.theme-square:hover {
   color: var(--text-primary);
   border-color: var(--border-strong);
-  transform: rotate(12deg);
 }
 
-button.theme-round:focus-visible {
+button.theme-square:focus-visible {
   outline: 2px solid var(--text-primary);
   outline-offset: 2px;
 }

@@ -66,7 +66,7 @@ export function ThemeSwitch({ value, onChange }: ThemeSwitchProps) {
   return (
     <button
       type="button"
-      className="theme-round"
+      className="theme-square"
       onClick={() => onChange(next)}
       title={`当前：${THEME_LABELS[value]}，点击切换为${THEME_LABELS[next]}`}
       aria-label={`主题：${THEME_LABELS[value]}。点击切换为${THEME_LABELS[next]}`}

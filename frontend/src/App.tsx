@@ -57,23 +57,30 @@ const GitHubMark: React.FC<{ size?: number }> = ({ size = 16 }) => (
  *
  * 用 currentColor 描色，因此会跟随链接的悬停提亮一起变色。
  */
-const OutboundArrow: React.FC<{ size?: number }> = ({ size = 13 }) => (
+/**
+ * 朝向右上的外链指示。
+ *
+ * 设计取向是「几乎不存在」：它只是一个附注，不是第二个图标。
+ * 因此用单笔路径而非双笔箭尖 —— 双笔在各处都拼接时容易显得突兀，
+ * 单笔的斜线加一个小折角本身就是最简的心智模型：「往右上去」。
+ *
+ * 默认透明度压低，悬停时随链接一起提亮并轻微外移，
+ * 只在用户把注意力放到这个链接上时才被看见。
+ */
+const OutboundArrow: React.FC<{ size?: number }> = ({ size = 10 }) => (
   <svg
     width={size}
     height={size}
-    viewBox="0 0 12 12"
+    viewBox="0 0 10 10"
     fill="none"
     stroke="currentColor"
-    strokeWidth="1.15"
+    strokeWidth="1.1"
     strokeLinecap="round"
     strokeLinejoin="round"
     aria-hidden="true"
     focusable="false"
   >
-    {/* 主干：从左下指向右上 */}
-    <path d="M2 10 L9.5 2.5" />
-    {/* 箭头两翼：只画右上端的两笔，形成开放箭尖 */}
-    <path d="M4.5 2.5 H9.5 V7.5" />
+    <path d="M2.5 7.5 L7.5 2.5 M4 2.5 H7.5 V6" />
   </svg>
 );
 
@@ -268,8 +275,8 @@ export const App: React.FC = () => {
               title="GitHub 项目主页"
               className="github-mark-link"
             >
-              <GitHubMark size={17} />
-              <OutboundArrow size={13} />
+              <GitHubMark size={16} />
+              <OutboundArrow size={10} />
             </a>
           </div>
         </div>
