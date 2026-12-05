@@ -6,7 +6,7 @@ import { InfoTooltip } from '../../components/InfoTooltip';
 import {
   getGroupName, getGroupUrls, validateGroupName, patchGroup,
 } from './model';
-import { previewNodeNames, namingFieldsFromDraft } from './namingPreview';
+import { previewNodeNames, namingFieldsFromDraft, sampleTags } from './namingPreview';
 
 interface GroupDetailDrawerProps {
   open: boolean;
@@ -15,6 +15,8 @@ interface GroupDetailDrawerProps {
   onClose: () => void;
   onApply: (next: GroupItem) => void;
   onDelete: () => void;
+  /** 全局平台清单（config.yaml 的 platforms），供命名预览生成平台标签 */
+  platforms?: string[];
 }
 
 const LABEL: React.CSSProperties = {
@@ -105,7 +107,7 @@ const RULE_PRESETS = [
   { id: 'custom', name: '自定义外部直链' },
 ];
 
-export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, onClose, onApply, onDelete }) => {
+export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, onClose, onApply, onDelete, platforms = [] }) => {
   const [draft, setDraft] = useState<GroupItem>({ Name: '', name: '' });
   const [baseline, setBaseline] = useState('');
   const [err, setErr] = useState<string | null>(null);
@@ -216,16 +218,26 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const enhancedTag = (draft.EnhancedTag ?? draft.enhanced_tag ?? draft.enhancedTag) === true;
 
   // 命名结果预览：纯函数，随每次输入重算。
-  // 用真实的组名字段与四个命名字段代入，用户改开关就能立刻看到名字变化。
+  // 用真实的组名字段与全部影响命名的开关代入（含探测与质检），
+  // 用户改任何一个开关都能立刻看到名字变化。
   // 示例节点固定为香港的一个「原始名」，因为预览的目的只是展示命名规则，
   // 不是预测某个特定订阅源的某个节点。
   // country 传两字母代码 "HK"：后端 res.Country 就是这个形态，见 namingPreviewCore.js。
+  // platforms 来自全局配置（config.yaml 的 platforms 项），组级不可配，故由 props 传入。
+  const previewFields = namingFieldsFromDraft(draft, platforms);
   const previewNodes: string[] = previewNodeNames({
-    ...namingFieldsFromDraft(draft),
+    ...previewFields,
     rawName: 'HK-hy2-01',
     country: 'HK',
     countryCodeTag: 'HK¹',
     count: 3,
+  });
+  // 标签来源：哪些是探测结果、哪些是配置值。界面据此标注「示意」。
+  const tagInfo = sampleTags({
+    ...previewFields,
+    rawName: 'HK-hy2-01',
+    country: 'HK',
+    countryCodeTag: 'HK¹',
   });
 
   // 组名校验：不在键入过程中报错，只在 blur 或提交时暴露。
@@ -462,7 +474,16 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     ))}
                   </ul>
                   <div style={{ marginTop: '8px', fontSize: '10px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                    序号仅为形态示意，实际由检测顺序决定；速度、平台、ISP 标签在检测通过后另行叠加。
+                    {tagInfo.tags.length > 0 ? (
+                      <>
+                        标签
+                        <span style={{ fontFamily: 'var(--font-mono)' }}> |{tagInfo.tags.join('|')}</span>
+                        {' '}已按当前开关叠加{tagInfo.fromProbe.some(Boolean) ? '，其中探测类标签为示例值，实际结果取决于节点检测' : ''}。
+                      </>
+                    ) : (
+                      <>当前没有开启任何打标项，节点名只由上方命名规则决定。</>
+                    )}
+                    {' '}序号仅为形态示意，实际由检测顺序决定。
                   </div>
                 </div>
               </div>

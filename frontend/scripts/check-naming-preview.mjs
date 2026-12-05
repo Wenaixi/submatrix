@@ -6,7 +6,7 @@
 // 内部把调用原样转发给本模块）。因此这里不存在「第二份等价实现」，
 // 断言失败即预览逻辑真的错了。
 
-import { previewNodeNames, previewBranch } from '../src/views/groups/namingPreviewCore.js';
+import { previewNodeNames, previewBranch, sampleTags } from '../src/views/groups/namingPreviewCore.js';
 
 let passed = 0;
 let failed = 0;
@@ -92,6 +92,108 @@ check('count 下限 1', previewNodeNames({ ...base, count: 0 }).length, 1);
 // 八、同一节点名重复三次时序号连续（验证 k 的推进逻辑）
 check('三个重名 → 序号连续',
   previewNodeNames({ ...base, count: 3 }), ['HK-hy2-01', 'HK-hy2-01-1', 'HK-hy2-01-2']);
+
+// 九、质检标签：速度 / 平台 / ISP / 后缀的叠加顺序与形态
+//
+// 触发条件必须与后端 check/check.go 的 updateProxyName 一致：
+//   速度：CheckSpeed && speed > 0，<100 用 KB/s，>=100 用 MB/s
+//   平台：MediaCheck 为真时按 Platforms 顺序逐个判断
+//   ISP ：ISPCheck && ISPTag != ""
+//   顺序：速度 → 平台 → 后缀 → ISP
+
+// 9.1 速度标签：KB/s 与 MB/s 两种形态
+check('测速开启且速度 80KB/s → 追加 KB/s 标签',
+  previewNodeNames({ ...base, checkSpeed: true, sample: { speed: 80 } })[0],
+  'HK-hy2-01|80KB/s');
+
+check('测速开启且速度 2560KB/s → 换算成 MB/s',
+  previewNodeNames({ ...base, checkSpeed: true, sample: { speed: 2560 } })[0],
+  'HK-hy2-01|2.5MB/s');
+
+check('测速关闭 → 不追加任何速度标签',
+  previewNodeNames({ ...base, checkSpeed: false, suffix: '' })[0],
+  'HK-hy2-01');
+
+// 9.2 平台标签：只对 Platforms 里列出的平台生效
+check('流媒体开启 + platforms 含 openai → GPT⁺',
+  previewNodeNames({ ...base, mediaCheck: true, platforms: ['openai'] })[0],
+  'HK-hy2-01|GPT⁺');
+
+check('流媒体开启但 platforms 为空 → 无平台标签',
+  previewNodeNames({ ...base, mediaCheck: true, platforms: [] })[0],
+  'HK-hy2-01');
+
+check('流媒体关闭 → 即使 platforms 有值也不出标签',
+  previewNodeNames({ ...base, mediaCheck: false, platforms: ['openai', 'netflix'] })[0],
+  'HK-hy2-01');
+
+// 9.3 多平台按配置顺序排列（后端 for 循环追加，不排序）
+check('多平台按 platforms 顺序拼接',
+  previewNodeNames({
+    ...base, mediaCheck: true,
+    platforms: ['openai', 'netflix', 'gemini'],
+  })[0],
+  'HK-hy2-01|GPT⁺|NF|GM');
+
+// 9.4 平台标签触发条件：封锁的 gemini 不出标签
+check('gemini 封锁 → 不生成 GM 标签',
+  previewNodeNames({
+    ...base, mediaCheck: true, platforms: ['gemini'],
+    sample: { unlocked: { gemini: 'blocked' } },
+  })[0],
+  'HK-hy2-01');
+
+// 9.5 youtube 跨地区才带地区后缀
+check('youtube 地区与节点一致 → 只出 YT',
+  previewNodeNames({
+    ...base, mediaCheck: true, platforms: ['youtube'],
+    sample: { unlocked: { youtube: 'HK' } },
+  })[0],
+  'HK-hy2-01|YT');
+
+check('youtube 地区与节点不同 → YT-地区',
+  previewNodeNames({
+    ...base, mediaCheck: true, platforms: ['youtube'],
+    sample: { unlocked: { youtube: 'US' } },
+  })[0],
+  'HK-hy2-01|YT-US');
+
+// 9.6 ISP 标签
+check('ISP 检测开启 → 追加 ISP 标签',
+  previewNodeNames({ ...base, ispCheck: true, sample: { ispTag: '住宅' } })[0],
+  'HK-hy2-01|住宅');
+
+check('ISP 检测关闭 → 无 ISP 标签',
+  previewNodeNames({ ...base, ispCheck: false, sample: { ispTag: '住宅' } })[0],
+  'HK-hy2-01');
+
+// 9.7 完整标签顺序：速度 → 平台 → 后缀 → ISP
+check('四类标签按真实顺序叠加',
+  previewNodeNames({
+    ...base,
+    checkSpeed: true,
+    mediaCheck: true,
+    platforms: ['youtube'],
+    ispCheck: true,
+    suffix: '免费A',
+    sample: { speed: 2560, ispTag: 'VPS', unlocked: { youtube: 'US' } },
+  })[0],
+  'HK-hy2-01|2.5MB/s|YT-US|免费A|VPS');
+
+// 9.8 统一命名时后缀被跳过，但速度/平台标签仍然叠加（后端行为）
+check('统一命名 → 后缀跳过、速度标签仍叠加',
+  previewNodeNames({
+    ...base, unifyName: true, suffix: '免费A',
+    checkSpeed: true, sample: { speed: 2560 },
+  })[0],
+  'mtf|2.5MB/s');
+
+// 9.9 sampleTags 的 fromProbe 标记：配置值不是探测结果
+const tagRes = sampleTags({ ...base, ispCheck: true, suffix: '免费A' });
+check('sampleTags → 后缀标记为非探测来源',
+  tagRes.fromProbe[tagRes.tags.indexOf('免费A')], false);
+check('sampleTags → ISP 标记为探测来源',
+  tagRes.fromProbe[tagRes.tags.indexOf('VPS')], true);
 
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
 if (failed > 0) process.exit(1);

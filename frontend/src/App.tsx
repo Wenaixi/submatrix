@@ -2,8 +2,10 @@ import React, { useState, useEffect } from 'react';
 import {
   GroupItem,
   TelemetryStatus,
+  ReportData,
   getGroups,
   getStatus,
+  getAnalysisReport,
   triggerCheck,
   setUnauthorizedHandler
 } from './api/client';
@@ -104,6 +106,15 @@ export const App: React.FC = () => {
 
   const [groups, setGroups] = useState<GroupItem[]>([]);
   const [telemetry, setTelemetry] = useState<TelemetryStatus | null>(null);
+  /**
+   * 上次检测的落盘结果。
+   *
+   * 为什么要单独维护这份数据：telemetry 里的 proxyCount / available 是
+   * 「本轮检测的实时计数器」，进程重启后归零，与磁盘上的产物完全脱节。
+   * 顶栏若只读它，就会出现「产物里有 219 个节点、顶栏显示 0」的矛盾。
+   * 这份数据来自 /api/analysis-report，反映的是上一次检测真正落盘的结果。
+   */
+  const [lastResult, setLastResult] = useState<ReportData | null>(null);
   const [listenPort, setListenPort] = useState('8199');
 
   // 应用主题；「自动」时跟随系统，并在系统变化时实时响应
@@ -152,6 +163,15 @@ export const App: React.FC = () => {
     } catch {
       // 静默待命
     }
+
+    // 上次检测的落盘结果。与 telemetry 分开取：前者可能没有产物，
+    // 后者在进程重启后归零，两者互补才能让顶栏既不显示 0 也不显示陈旧值。
+    try {
+      const r = await getAnalysisReport();
+      if (r.report_data) setLastResult(r.report_data);
+    } catch {
+      // 没跑过检测时该接口可能返回空数据，忽略即可
+    }
   };
 
   // 注册全局 401 处理：会话失效时跳转登录页。
@@ -173,7 +193,18 @@ export const App: React.FC = () => {
       if (document.hidden) return;
       getStatus().then(setTelemetry).catch(() => {});
     }, 3000);
-    return () => clearInterval(interval);
+
+    // 页面从后台切回时立刻补一次数据。
+    // 否则切回来的头 3 秒里顶栏还是离开前的旧值，看起来像「数据不是最新的」。
+    const onVisible = () => {
+      if (!document.hidden) loadData();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   const handleQuickCheck = async () => {
@@ -304,19 +335,36 @@ export const App: React.FC = () => {
               <span style={{ color: 'var(--text-secondary)' }}>状态:</span>
               <span style={{ fontWeight: 500 }}>{telemetry?.checking ? `检测中 (${telemetry.stepName || '处理中'})` : '空闲'}</span>
             </div>
+            {/* 总量与可用数：检测中显示实时进度，空闲时显示上次落盘的真实结果。
+                两者分开取值，避免进程重启后实时计数器归零导致顶栏显示 0，
+                而磁盘产物其实有几百个节点。 */}
             <div>
               <span style={{ color: 'var(--text-secondary)' }}>总节点: </span>
-              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{telemetry?.proxyCount || telemetry?.lastCheck?.total || 0}</span>
+              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 500 }}>
+                {telemetry?.checking
+                  ? (telemetry.proxyCount ?? 0)
+                  : (lastResult?.check_info?.check_count_raw ?? telemetry?.lastCheck?.total ?? 0)}
+              </span>
             </div>
             <div>
               <span style={{ color: 'var(--text-secondary)' }}>可用: </span>
-              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{telemetry?.available || telemetry?.lastCheck?.available || 0}</span>
+              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 500 }}>
+                {telemetry?.checking
+                  ? (telemetry.available ?? 0)
+                  : (lastResult?.global_analysis?.alive_count ?? telemetry?.lastCheck?.available ?? 0)}
+              </span>
             </div>
-            {telemetry?.lastCheck?.time && (
-              <div style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>
-                上次检测: {telemetry.lastCheck.time}
-              </div>
-            )}
+            {(() => {
+              // 检测中显示实时进度；空闲时用上次检测的落盘时间。
+              // 优先 lastCheck.time（本轮进程的），回退分析报告的 check_time。
+              const time = telemetry?.checking ? '' : (telemetry?.lastCheck?.time || lastResult?.check_info?.check_time || '')
+              if (!time) return null
+              return (
+                <div style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>
+                  上次检测: {time}
+                </div>
+              )
+            })()}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

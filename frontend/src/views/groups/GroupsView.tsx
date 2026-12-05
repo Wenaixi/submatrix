@@ -1,6 +1,6 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Save } from 'lucide-react';
-import { GroupItem, saveGroups, toggleGroup } from '../../api/client';
+import { GroupItem, getConfig, saveGroups, toggleGroup } from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { GroupsTable } from './GroupsTable';
 import { GroupDetailDrawer } from './GroupDetailDrawer';
@@ -17,6 +17,46 @@ interface GroupsViewProps {
   onRefresh: () => void;
 }
 
+/**
+ * 后端 config.go 里 platforms 的默认清单。
+ * 配置未写该项或写成空值时，后端就用这四个，预览必须与之一致。
+ */
+const DEFAULT_PLATFORMS = ['iprisk', 'openai', 'gemini', 'youtube'];
+
+/**
+ * 从 config.yaml 原文里解析 platforms 列表。
+ *
+ * 为什么手写行解析而不是引入 YAML 库：这里只需要读一个已知形态的
+ * 二级列表（`platforms:` 后跟若干 `  - xxx`），引入解析库会让前端包体
+ * 增加几十 KB，且要处理任意 YAML 的所有边界情况，收益不成比例。
+ * 解析失败或该项不存在都返回空数组，调用方回退到默认清单。
+ */
+function parsePlatforms(yaml: string): string[] {
+  const lines = yaml.split('\n');
+  const out: string[] = [];
+  let inBlock = false;
+  for (const raw of lines) {
+    const line = raw.replace(/\r$/, '');
+    if (/^platforms\s*:/.test(line)) {
+      inBlock = true;
+      continue;
+    }
+    if (!inBlock) continue;
+    // 块内的列表项：允许 2~4 空格缩进
+    const m = line.match(/^\s{2,4}-\s+(.+)$/);
+    if (m) {
+      // 去掉行尾注释与引号
+      const v = m[1].split('#')[0].trim().replace(/^['"]|['"]$/g, '');
+      if (v) out.push(v);
+      continue;
+    }
+    // 遇到空行继续；遇到非列表项（下一个顶层键）则结束
+    if (line.trim() === '') continue;
+    break;
+  }
+  return out;
+}
+
 export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRefresh }) => {
   const { showToast } = useToast();
   const [saving, setSaving] = useState(false);
@@ -29,6 +69,29 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   const [dirty, setDirty] = useState(0);
   // 导出面板当前瞄准的组名，null 表示面板关闭
   const [exportGroup, setExportGroup] = useState<string | null>(null);
+  /**
+   * 全局平台清单，供命名预览生成流媒体标签。
+   *
+   * platforms 是全局配置项（不在组内），且配成空值时后端会回退到默认清单。
+   * 这里同样如此：配置里没写该项就用后端默认的四个，保证预览与落盘一致。
+   */
+  const [platforms, setPlatforms] = useState<string[]>(DEFAULT_PLATFORMS);
+
+  useEffect(() => {
+    let live = true;
+    getConfig()
+      .then(r => {
+        if (!live) return;
+        const parsed = parsePlatforms(r.content);
+        if (parsed.length) setPlatforms(parsed);
+      })
+      .catch(() => {
+        // 取不到配置时沿用默认清单，不影响预览的基础功能
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const markDirty = () => setDirty((n) => n + 1);
 
@@ -289,6 +352,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         onClose={() => setDetailIdx(null)}
         onApply={handleApplyDetail}
         onDelete={() => detailIdx !== null && handleDelete(detailIdx)}
+        platforms={platforms}
       />
 
       {/* 导出面板同样始终挂载：卸载节点会让 dialog 的 close() 无处调用，
