@@ -59,8 +59,17 @@ export function savePreference(pref: ThemePreference) {
     // 写不进去只影响下次打开，当前页面已生效
   }
   applyTheme(resolveTheme(pref))
+  syncPreferenceToServer(pref)
+}
 
-  // 已登录时同步到服务端；未登录会 401，属预期，静默忽略
+/**
+ * 把偏好推给服务端。
+ *
+ * 分享页面向未登录访客，POST /admin/theme 必然 401。虽然失败会被 catch
+ * 吞掉、本地照样生效，但每次切换都在服务端访问日志里留下一条 401，
+ * 既污染审计记录也没有意义。所以分享页不调用这个函数。
+ */
+export function syncPreferenceToServer(pref: ThemePreference) {
   fetch('/admin/theme', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

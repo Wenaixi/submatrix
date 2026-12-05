@@ -1,71 +1,77 @@
 /**
- * ThemeSwitch —— 三态主题切换（浅色 / 深色 / 跟随系统）
+ * ThemeSwitch —— 三态主题切换的圆形按钮
  *
- * 用三段式分段控件而不是一个来回翻的按钮：
- * 「自动」不是浅色和深色的中间态，而是第三种明确的选择，
- * 用按钮翻页永远表达不了它。三段控件让三个选项同时可见，
- * 当前选中项一目了然。
+ * 为什么是圆按钮而不是三段式长条：
+ * 三段式在侧栏顶栏里占横向空间，且视觉上像三个独立开关，与其它图标按钮不同类。
+ * 圆按钮与附近的图标按钮（GitHub、检测）同一形态，点一下循环切换三种状态，
+ * 当前状态用图标本身表达 —— 不需要额外的文字或高亮块。
  *
- * 无障碍：整体作为一个单选组（radiogroup），方向键可在段间移动，
- * 与原生单选组的行为一致。
+ * 三态的循环顺序：浅色 → 跟随系统 → 深色 → 浅色。
+ * 「跟随系统」用显示器图标，与太阳、月亮并列时语义清楚。
+ *
+ * 无障碍：用 aria-label 播报当前状态与下一次会切到什么，
+ * 键盘可直接空格/回车触发（原生 button 已支持）。
  */
-import { KeyboardEvent } from 'react'
-import { Monitor, Moon, Sun } from 'lucide-react'
 import { ThemePreference, THEME_LABELS } from '../auth/theme'
 
 const ORDER: ThemePreference[] = ['light', 'auto', 'dark']
 
-const ICONS: Record<ThemePreference, typeof Sun> = {
-  light: Sun,
-  auto: Monitor,
-  dark: Moon,
+/** 三态的图标。内联 SVG 而非图标库：只有三个，且需要 18px 下依然清晰。 */
+function SunIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+    </svg>
+  )
+}
+
+function AutoIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="4" width="20" height="13" rx="2" />
+      <path d="M8 21h8M12 17v4" />
+    </svg>
+  )
+}
+
+function MoonIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+    </svg>
+  )
+}
+
+const ICONS: Record<ThemePreference, () => JSX.Element> = {
+  light: SunIcon,
+  auto: AutoIcon,
+  dark: MoonIcon,
 }
 
 interface ThemeSwitchProps {
   value: ThemePreference
   onChange: (next: ThemePreference) => void
-  /** 紧凑模式：用于登录页等空间有限处 */
+  /** 紧凑模式保留兼容，圆按钮本身尺寸已固定 */
   compact?: boolean
 }
 
-export function ThemeSwitch({ value, onChange, compact = false }: ThemeSwitchProps) {
-  function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
-    const idx = ORDER.indexOf(value)
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-      e.preventDefault()
-      onChange(ORDER[(idx + 1) % ORDER.length])
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-      e.preventDefault()
-      onChange(ORDER[(idx - 1 + ORDER.length) % ORDER.length])
-    }
-  }
+export function ThemeSwitch({ value, onChange }: ThemeSwitchProps) {
+  const next = ORDER[(ORDER.indexOf(value) + 1) % ORDER.length]
+  const Icon = ICONS[value]
 
   return (
-    <div
-      className={`theme-switch${compact ? ' is-compact' : ''}`}
-      role="radiogroup"
-      aria-label="主题"
-      tabIndex={0}
-      onKeyDown={onKeyDown}
+    <button
+      type="button"
+      className="theme-round"
+      onClick={() => onChange(next)}
+      title={`当前：${THEME_LABELS[value]}，点击切换为${THEME_LABELS[next]}`}
+      aria-label={`主题：${THEME_LABELS[value]}。点击切换为${THEME_LABELS[next]}`}
     >
-      {ORDER.map(id => {
-        const Icon = ICONS[id]
-        const active = value === id
-        return (
-          <button
-            key={id}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            title={THEME_LABELS[id]}
-            className={`theme-switch-item${active ? ' is-active' : ''}`}
-            onClick={() => onChange(id)}
-          >
-            <Icon size={compact ? 14 : 15} aria-hidden="true" />
-            {!compact && <span>{THEME_LABELS[id]}</span>}
-          </button>
-        )
-      })}
-    </div>
+      <Icon />
+    </button>
   )
 }

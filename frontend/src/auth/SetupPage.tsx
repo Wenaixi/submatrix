@@ -8,6 +8,15 @@
  */
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { AuthShell } from './AuthShell'
+import { ThemeSwitch } from '../components/ThemeSwitch'
+import {
+  ThemePreference,
+  applyTheme,
+  readPreference,
+  resolveTheme,
+  savePreference,
+  watchSystemTheme,
+} from './theme'
 
 /** 密码强度：长度、字母数字混合、是否含符号，四档各占 25% */
 function strengthOf(v: string): number {
@@ -36,11 +45,22 @@ export function SetupPage() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const [themePref, setThemePref] = useState<ThemePreference>(() => readPreference())
 
   const userRef = useRef<HTMLInputElement>(null)
   const confirmRef = useRef<HTMLInputElement>(null)
 
   const strength = useMemo(() => strengthOf(password), [password])
+
+  useEffect(() => {
+    applyTheme(resolveTheme(themePref))
+    if (themePref !== 'auto') return
+    return watchSystemTheme(t => applyTheme(t))
+  }, [themePref])
+
+  useEffect(() => {
+    savePreference(themePref)
+  }, [themePref])
 
   useEffect(() => {
     userRef.current?.focus()
@@ -112,7 +132,11 @@ export function SetupPage() {
   }
 
   return (
-    <AuthShell title="SubMatrix" subtitle="初始化管理员账号">
+    <AuthShell
+      title="SubMatrix"
+      subtitle="初始化管理员账号"
+      topRight={<ThemeSwitch value={themePref} onChange={setThemePref} />}
+    >
       <p className="auth-hint">
         首次登录必须先设置管理员账号。保存后当前会话会失效，需要用新密码重新登录。
       </p>

@@ -47,6 +47,36 @@ const GitHubMark: React.FC<{ size?: number }> = ({ size = 16 }) => (
   </svg>
 );
 
+/**
+ * 朝向右上的外链箭头。
+ *
+ * 「高级艺术」在这里的具体做法：不用常见的实心箭头符号，
+ * 而是一条细描边的斜线加一条短横线构成的方向指示 —— 线宽 1.25px、
+ * 端点是圆角，在 9px 下仍然干净不糊。它跟在 GitHub 标记右侧，
+ * 说明「点了会离开当前页面、新窗口打开」，这正是 offset 语义。
+ *
+ * 用 currentColor 描色，因此会跟随链接的悬停提亮一起变色。
+ */
+const OutboundArrow: React.FC<{ size?: number }> = ({ size = 9 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 12 12"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.25"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    focusable="false"
+  >
+    {/* 主干：从左下指向右上 */}
+    <path d="M2 10 L9.5 2.5" />
+    {/* 箭头两翼：只画右上端的两笔，形成开放箭尖 */}
+    <path d="M4.5 2.5 H9.5 V7.5" />
+  </svg>
+);
+
 export const App: React.FC = () => {
   const { showToast } = useToast();
 
@@ -239,6 +269,7 @@ export const App: React.FC = () => {
               className="github-mark-link"
             >
               <GitHubMark size={16} />
+              <OutboundArrow size={9} />
             </a>
           </div>
         </div>

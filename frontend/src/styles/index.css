@@ -42,13 +42,14 @@ html[data-theme="dark"] .brand-mark-sm {
   filter: invert(1);
 }
 
-/* 侧栏底部的 GitHub 链接。默认低调，悬停时才提亮，
-   避免与主导航争夺注意力。 */
+/* 侧栏底部的 GitHub 链接。GitHub 标记加一枚朝右上的细箭头，
+   说明「新窗口打开」。默认低调，悬停时整体提亮，箭头随之变色。 */
 .github-mark-link {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  gap: 2px;
   color: var(--text-muted);
+  text-decoration: none;
   transition: color 0.15s ease;
   border-radius: 2px;
 }
@@ -58,56 +59,43 @@ html[data-theme="dark"] .brand-mark-sm {
   color: var(--text-primary);
 }
 
-/* 三态主题切换的分段控件。
-   三段紧贴、内部分隔线而非各自独立的按钮，
-   视觉上表达「同一个设置下的三个选项」。 */
-.theme-switch {
-  display: inline-flex;
-  align-items: stretch;
-  border: 1px solid var(--border);
-  background: var(--surface-1);
-  overflow: hidden;
+/* 箭头独立提升，悬停时再往上走一点，强化「向外跳转」的方向感 */
+.github-mark-link svg:last-child {
+  transition: transform 0.15s ease;
 }
 
-.theme-switch:focus-visible {
-  outline: 2px solid var(--text-primary);
-  outline-offset: 1px;
+.github-mark-link:hover svg:last-child {
+  transform: translate(1px, -1px);
 }
 
-.theme-switch-item {
+/* 三态主题切换的圆形按钮。
+   与附近的图标按钮同形态，点一下循环切换，当前状态由图标表达。
+   注意：全局 `*, *::before, *::after { border-radius: 0 !important }` 是零圆角
+   设计语言的一部分，圆按钮是刻意的例外，必须同样带 !important 才能生效。 */
+button.theme-round {
+  width: 30px;
+  height: 30px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border: none;
-  border-right: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 12px;
-  line-height: 1;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50% !important;
+  background: var(--surface-0);
+  color: var(--text-secondary);
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-  white-space: nowrap;
+  transition: color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
 }
 
-.theme-switch-item:last-child {
-  border-right: none;
-}
-
-.theme-switch-item:hover {
+button.theme-round:hover {
   color: var(--text-primary);
-  background: var(--surface-2);
+  border-color: var(--border-strong);
+  transform: rotate(12deg);
 }
 
-/* 选中项用反色，与主应用的按钮主色一致 */
-.theme-switch-item.is-active {
-  background: var(--btn-primary-bg);
-  color: var(--btn-primary-fg);
-}
-
-.theme-switch.is-compact .theme-switch-item {
-  padding: 5px;
+button.theme-round:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
 }
 
 /* 2. 深色模式：极致全黑 (Pitch Black) */

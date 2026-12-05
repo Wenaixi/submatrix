@@ -15,6 +15,14 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { IsoGrid } from './IsoGrid'
+import { ThemeSwitch } from '../components/ThemeSwitch'
+import {
+  ThemePreference,
+  applyTheme,
+  readPreference,
+  resolveTheme,
+  watchSystemTheme,
+} from './theme'
 
 /** 后端注入的页面数据，字段与 Go 的 SharePageData 一一对应 */
 interface ShareData {
@@ -44,6 +52,21 @@ export function SharePage() {
   const data = useMemo(readShareData, [])
   const [code, setCode] = useState('')
   const [copied, setCopied] = useState('')
+  const [themePref, setThemePref] = useState<ThemePreference>(() => readPreference())
+
+  // 访客也能选主题；「自动」时跟随系统变化。
+  // 这里刻意只写 localStorage 不同步服务端：访客没有会话，POST /admin/theme
+  // 必然 401，虽不影响本地生效，但每条都是一次无意义的访问日志污染。
+  useEffect(() => {
+    applyTheme(resolveTheme(themePref))
+    try {
+      localStorage.setItem('submatrix_theme', themePref)
+    } catch {
+      // 隐私模式下不可写，当前页面已生效
+    }
+    if (themePref !== 'auto') return
+    return watchSystemTheme(t => applyTheme(t))
+  }, [themePref])
 
   /**
    * 分享码提交：用隐藏表单做普通导航。
@@ -98,6 +121,10 @@ export function SharePage() {
     <div className="auth-page share-page">
       <div className="auth-grid" aria-hidden="true">
         <IsoGrid />
+      </div>
+
+      <div className="auth-topright">
+        <ThemeSwitch value={themePref} onChange={setThemePref} />
       </div>
 
       <main className="share-layout">

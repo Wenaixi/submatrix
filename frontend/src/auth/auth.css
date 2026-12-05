@@ -361,50 +361,31 @@ html[data-theme='dark'] .auth-mark {
   .share-copy { grid-column: 2; grid-row: 1 / span 2; }
 }
 
-/* ── 三态主题切换（登录页用紧凑版）──
-   与主应用共用同一套分段控件视觉，样式在此重复一份，
-   因为登录页只加载 auth.css，不加载主应用的 index.css。 */
-.theme-switch {
-  display: inline-flex;
-  align-items: stretch;
-  border: 1px solid var(--border);
-  background: var(--surface-0);
-  overflow: hidden;
-}
-
-.theme-switch:focus-visible {
-  outline: 2px solid var(--text-primary);
-  outline-offset: 1px;
-}
-
-.theme-switch-item {
+/* ── 三态主题切换的圆形按钮 ──
+   登录页与分享页只加载 auth.css，不加载主应用的 index.css，
+   故本样式在此重复一份，保持两边形态完全一致。 */
+button.theme-round {
+  width: 30px;
+  height: 30px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 6px 12px;
-  border: none;
-  border-right: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 12px;
-  line-height: 1;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50% !important;
+  background: var(--surface-0);
+  color: var(--text-secondary);
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-  white-space: nowrap;
+  transition: color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
 }
 
-.theme-switch-item:last-child { border-right: none; }
-
-.theme-switch-item:hover {
+button.theme-round:hover {
   color: var(--text-primary);
-  background: var(--surface-1);
+  border-color: var(--border-strong);
+  transform: rotate(12deg);
 }
 
-.theme-switch-item.is-active {
-  background: var(--btn-primary-bg);
-  color: var(--btn-primary-fg);
+button.theme-round:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
 }
-
-.theme-switch.is-compact .theme-switch-item { padding: 7px 10px; }
