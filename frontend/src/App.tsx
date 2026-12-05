@@ -57,14 +57,14 @@ const GitHubMark: React.FC<{ size?: number }> = ({ size = 16 }) => (
  *
  * 用 currentColor 描色，因此会跟随链接的悬停提亮一起变色。
  */
-const OutboundArrow: React.FC<{ size?: number }> = ({ size = 9 }) => (
+const OutboundArrow: React.FC<{ size?: number }> = ({ size = 13 }) => (
   <svg
     width={size}
     height={size}
     viewBox="0 0 12 12"
     fill="none"
     stroke="currentColor"
-    strokeWidth="1.25"
+    strokeWidth="1.15"
     strokeLinecap="round"
     strokeLinejoin="round"
     aria-hidden="true"
@@ -268,8 +268,8 @@ export const App: React.FC = () => {
               title="GitHub 项目主页"
               className="github-mark-link"
             >
-              <GitHubMark size={16} />
-              <OutboundArrow size={9} />
+              <GitHubMark size={17} />
+              <OutboundArrow size={13} />
             </a>
           </div>
         </div>
