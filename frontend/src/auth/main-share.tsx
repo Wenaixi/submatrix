@@ -1,0 +1,15 @@
+/** 分享页入口 */
+import React from 'react'
+import ReactDOM from 'react-dom/client'
+import { SharePage } from './SharePage'
+import { applyTheme, readTheme } from './theme'
+import './auth.css'
+
+// 分享页面向未登录访客：优先用本地偏好，没有则跟随系统
+applyTheme(readTheme())
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <SharePage />
+  </React.StrictMode>
+)

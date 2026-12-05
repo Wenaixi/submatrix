@@ -1,0 +1,355 @@
+/* ═══════════════════════════════════════════════════════════════════
+   Auth Shell —— 登录 / 初始化 / 分享三个页面共用
+   设计母题取自项目标志：一个等轴测菱形（宽高比 1.264，折面约 30°）。
+   整页的斜线、间距与边框都沿这个角度展开，而不是给标志旁边铺一层无关装饰。
+
+   颜色全部复用主应用的 CSS 变量（见 styles/index.css），
+   因此主题切换时本页自动跟随，无需另立一套配色。
+   ═══════════════════════════════════════════════════════════════════ */
+
+.auth-page {
+  position: relative;
+  min-height: 100vh;
+  margin: 0;
+  background: var(--surface-1);
+  color: var(--text-primary);
+  /* 安全区：刘海屏与 Home Indicator 下不贴边 */
+  padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+/* 菱格背景。透明度极低：它是结构暗示，不是视觉主体。
+   颜色走 --border，浅色主题下是淡灰、深色主题下是淡白。 */
+.auth-grid {
+  position: fixed;
+  inset: 0;
+  color: var(--border);
+  opacity: 0.55;
+  pointer-events: none;
+  /* 缓慢的横向漂移，暗示「矩阵在运行」。尊重减弱动效偏好 */
+  animation: grid-drift 40s linear infinite;
+}
+
+@keyframes grid-drift {
+  from { transform: translate3d(0, 0, 0); }
+  to   { transform: translate3d(-56px, -32px, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-grid { animation: none; }
+}
+
+/* ── 主布局：宽屏左右分栏，窄屏堆叠 ── */
+.auth-layout {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 960px;
+  display: grid;
+  grid-template-columns: 1fr 380px;
+  gap: clamp(32px, 6vw, 96px);
+  align-items: center;
+}
+
+/* ── 品牌区 ── */
+.auth-brand {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  /* 左对齐：字标建立阅读起点，卡片在右侧形成明确的交互区 */
+  align-items: flex-start;
+  text-align: left;
+}
+
+.auth-mark {
+  width: 56px;
+  height: 56px;
+  display: block;
+  transition: filter 0.25s ease;
+}
+
+/* 标志黑白随主题反转：浅色主题显黑色折纸，深色主题反转为白色。
+   filter 会自然保留折纸的镜面高光层次，比另备一张图片更准。 */
+html[data-theme='dark'] .auth-mark {
+  filter: invert(1);
+}
+
+.auth-brand-name {
+  margin: 0;
+  font-size: clamp(40px, 6vw, 64px);
+  line-height: 1;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+.auth-brand-sub {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  max-width: 34ch;
+}
+
+/* ── 卡片 ── */
+.auth-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-card {
+  background: var(--surface-0);
+  border: 1px solid var(--border);
+  padding: 28px 24px;
+  /* 零圆角：与主应用的分组表格、抽屉保持同一套形体语言 */
+  border-radius: 0;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auth-field > label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.auth-field > input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  font-size: 14px;
+  border-radius: 0;
+  font-family: inherit;
+}
+
+.auth-field > input:focus {
+  outline: none;
+  border-color: var(--border-black);
+}
+
+.auth-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.auth-check > input {
+  width: auto;
+  cursor: pointer;
+  accent-color: var(--text-primary);
+}
+
+.auth-error {
+  font-size: 12px;
+  color: #dc2626;
+  line-height: 1.5;
+}
+
+.auth-notice {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.auth-hint {
+  margin: 0 0 16px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-secondary);
+}
+
+.auth-submit {
+  width: 100%;
+  padding: 11px;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  border: 1px solid var(--btn-primary-bg);
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+  border-radius: 0;
+  transition: opacity 0.15s ease;
+}
+
+.auth-submit:hover:not(:disabled) { opacity: 0.88; }
+.auth-submit:disabled { opacity: 0.55; cursor: default; }
+
+.auth-ghost {
+  width: 100%;
+  padding: 9px;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  border-radius: 0;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.auth-ghost:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+/* 密码强度条 */
+.auth-strength {
+  height: 3px;
+  background: var(--border);
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.auth-strength > i {
+  display: block;
+  height: 100%;
+  background: var(--text-primary);
+  transition: width 0.2s ease;
+}
+
+.auth-footer {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 分享页 ── */
+.share-layout {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 620px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  background: var(--surface-0);
+  border: 1px solid var(--border);
+  padding: 32px 28px;
+}
+
+.share-head {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.share-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--text-secondary);
+}
+
+.share-icon svg { width: 28px; height: 28px; display: block; }
+
+.share-badge {
+  align-self: flex-start;
+  font-size: 11px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.share-badge.is-success { border-color: #16a34a; color: #16a34a; }
+.share-badge.is-danger  { border-color: #dc2626; color: #dc2626; }
+.share-badge.is-warning { border-color: #d97706; color: #d97706; }
+
+.share-title {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+.share-desc,
+.share-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-secondary);
+}
+
+.share-verify {
+  padding-top: 4px;
+}
+
+.share-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+}
+
+.share-file {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.share-file-name {
+  font-size: 13px;
+  word-break: break-all;
+}
+
+.share-file-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.share-copy {
+  width: auto;
+  padding: 5px 10px;
+  white-space: nowrap;
+}
+
+.share-foot {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+/* ── 窄屏堆叠 ── */
+@media (max-width: 760px) {
+  .auth-layout {
+    grid-template-columns: 1fr;
+    gap: 32px;
+    max-width: 420px;
+  }
+  .auth-brand-name { font-size: 34px; }
+  .auth-brand { gap: 12px; }
+  .share-layout { padding: 24px 20px; }
+  .share-file {
+    grid-template-columns: 1fr auto;
+    row-gap: 6px;
+  }
+  .share-file-meta { grid-column: 1; }
+  .share-copy { grid-column: 2; grid-row: 1 / span 2; }
+}

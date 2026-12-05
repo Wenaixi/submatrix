@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"html/template"
 	"net/http"
 	"os"
@@ -12,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gin-gonic/gin"
 	"github.com/Wenaixi/submatrix/config"
+	"github.com/gin-gonic/gin"
 )
 
 // FileEntry 表示目录中的单个文件条目
@@ -37,6 +38,26 @@ type SharePageData struct {
 	BadgeText   string
 	Files       []FileEntry
 	ShareCode   string
+}
+
+// sharePageView 是交给 React 读取的视图数据。
+//
+// 为什么不直接把 SharePageData 序列化：其中 HeaderIcon / Description / ExtraHint
+// 是 template.HTML，序列化后前端拿到的仍是 HTML 字符串，字段语义容易混淆；
+// 而且 ShareCode 等内部字段不该下发到页面。这里显式挑出前端真正需要的字段。
+//
+// HTML 片段（图标、含 <code> 的说明）是服务端模板常量生成的，
+// 内容完全由本程序控制，不含用户输入，前端可直接渲染。
+type sharePageView struct {
+	HeaderIcon  string     `json:"HeaderIcon,omitempty"`
+	HeaderTitle string     `json:"HeaderTitle,omitempty"`
+	Description string     `json:"Description,omitempty"`
+	ExtraHint   string     `json:"ExtraHint,omitempty"`
+	FooterText  string     `json:"FooterText,omitempty"`
+	ShowInput   bool       `json:"ShowInput,omitempty"`
+	BadgeStyle  string     `json:"BadgeStyle,omitempty"`
+	BadgeText   string     `json:"BadgeText,omitempty"`
+	Files       []FileEntry `json:"Files,omitempty"`
 }
 
 // 定义内联svg图标
@@ -63,11 +84,36 @@ const (
 // renderSharePage 统一渲染 share.html 页面
 func renderSharePage(c *gin.Context, statusCode int, data SharePageData) {
 	// 自动为标题追加品牌名
-	if !strings.HasSuffix(data.Title, "Subs-Check-PRO") {
-		data.Title += " - Subs-Check-PRO"
+	if !strings.HasSuffix(data.Title, "SubMatrix") {
+		data.Title += " - SubMatrix"
 	}
+
+	// 组装交给 React 的视图数据
+	view := sharePageView{
+		HeaderIcon:  string(data.HeaderIcon),
+		HeaderTitle: data.HeaderTitle,
+		Description: string(data.Description),
+		ExtraHint:   string(data.ExtraHint),
+		FooterText:  data.FooterText,
+		ShowInput:   data.ShowInput,
+		BadgeStyle:  data.BadgeStyle,
+		BadgeText:   data.BadgeText,
+		Files:       data.Files,
+	}
+	payload, err := json.Marshal(view)
+	if err != nil {
+		// 序列化失败不该让页面整体 500，降级为无数据的提示页
+		payload = []byte("{}")
+	}
+
 	c.Header("Cache-Control", "no-store, no-cache, must-revalidate")
-	c.HTML(statusCode, "share.html", data)
+	c.HTML(statusCode, "share.html", gin.H{
+		"Title": data.Title,
+		// template.JS 告诉 html/template 这是已序列化的 JS 字面量，
+		// 在 <script type="application/json"> 上下文里不会被二次转义，
+		// 同时保留对 </script> 序列的安全处理。
+		"PageDataJSON": template.JS(payload),
+	})
 }
 
 // serveFileNoCache 以禁缓存方式返回文件内容（纯文本）
