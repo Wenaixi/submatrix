@@ -200,7 +200,7 @@ public-url: ""            # 公网地址，可留空，浏览器端自动识别
 api-key: ""               # 订阅与 API 凭据，留空则自动生成并落盘
 subscription-key: ""      # 可选，订阅专用凭据，填了之后 api-key 拉不到订阅
 listen-port: ":8199"
-min-speed: 128            # 最低测速门槛 KB/s
+min-speed: 128            # 全局最低测速门槛 KB/s；组级 min-speed 覆盖它，0 表示不限制
 enhanced-tag: true        # 增强位置角标
 cron-expression: "0 2 * * *"  # 定时检测，填了就忽略 check-interval
 check-interval: 2880      # 间隔分钟，cron 留空时才生效
