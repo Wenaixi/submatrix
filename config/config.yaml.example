@@ -5,22 +5,28 @@
 groups:
   # ---- 普通组：直连远程订阅 ----
   - name: free-a                 # 组名（仅允许字母/数字/下划线/连字符，参与文件路径）
-    display-name: 公网免费 A 组    # 显示名称
-    tag: 免费A                    # 节点标签后缀
+    remark: 公网免费 A 组         # 中文备注，纯展示，可为空
     enabled: true                # 是否启用
     priority: 10                 # 执行优先级：越小越先执行
     check-alive: true            # 是否测活（false = 免检直通，全部放行）
     check-speed: true            # 是否测速
     min-speed: 0                 # 最低测速门槛（KB/s），0 = 不限制
     media-check: false           # 是否检测流媒体解锁
-    rename-node: true            # 是否按 IP 地区重命名节点
+    # 命名与打标：三个子项独立生效，优先级 unify-name > enhanced-tag > node-prefix
+    # 三个全为 false/空 时保持机场原始名
+    enhanced-tag: false          # 增强位置角标（国旗 + HK²/HK¹⁺ 这类角标 + 序号）
+    unify-name: false            # 统一命名：基础名取 node-prefix 或组名，自动补 -1/-2 序号
+    node-prefix: ""              # 节点名前缀，加在最终名字最前
+    suffix: ""                   # 追加 |后缀，只影响节点名，不参与组匹配
+    isp-check: false             # 是否检测出口 ISP 类型（机房/住宅/移动）
     drop-on-fail: true           # 检测失败是否淘汰
     rule-preset: pro_full        # 规则集预设：pro_full/pro_lite/acl4ssr/direct_pure/custom
-    overwrite-url: ""            # rule-preset=custom 时的自定义模板地址
+    overwrite-url: ""            # rule-preset=custom 时的自定义规则模板地址
     timeout: 3000                # 单节点超时（毫秒），留空或 0 取默认 8000
     success-limit: 0             # 本组最多保留节点数，0 = 不限制
     download-mb: 10              # 测速下载上限（MB）
     proxy: ""                    # 本组测活测速走的前置代理（如 http://127.0.0.1:7890）
+    fetch-proxy: ""              # 本组订阅拉取走的前置代理；留空回退全局 system-proxy
     # 协议过滤：命中的协议不参与检测，但仍落盘到 all-raw.yaml
     # 默认过滤 http 明文协议；置空 [] 则全部节点都检测
     filter-protocols:
@@ -31,8 +37,7 @@ groups:
 
   # ---- 聚合组：引用其他组的产物（相对路径，自动展开为公网地址）----
   - name: all-in-one
-    display-name: 全量聚合组
-    tag: 聚合
+    remark: 全量聚合组
     enabled: true
     priority: 900               # 放最后，确保前面的组已落盘
     check-alive: false          # 聚合组通常免检，直接透传
@@ -40,7 +45,7 @@ groups:
     rule-preset: pro_full
     filter-protocols: []
     urls:
-      # 相对路径 = 系统内引用，自动展开为 <基准地址>/group/<name>/all.yaml?token=<api-key>
+      # 相对路径 = 系统内引用，自动展开为 <基准地址>/group/<name>/all.yaml?token=<订阅凭据>
       # 基准地址优先取 public-url；未配置则回退 http://127.0.0.1:<listen-port>
       - /group/free-a/all.yaml
       - /group/free-b/all.yaml
@@ -209,7 +214,7 @@ public-url: ''
 # 访问地址：http://127.0.0.1:8199/admin
 # 建议使用 Cloudflare Tunel隧道 映射主机端口
 # 可使用域名编辑、管理配置,开始、结束检测任务
-# 在项目地址 https://github.com/sinspired/subs-check-pro 查看教程
+# 在项目地址 https://github.com/Wenaixi/submatrix 查看教程
 enable-web-ui: true
 # 填写Web控制面板的api-key，如果为空，则自动生成 !请在终端窗口查看apikey
 # 配置文件为空时，支持使用环境变量设置 API_KEY
@@ -232,117 +237,50 @@ subscription-key: ''
 # 比如: http://127.0.0.1:8199/sub/{share-password}/all.yaml
 share-password: ''
 
-# -----------SUB-STORE-----------
-# Sub-Store 前后端资源自动更新任务
-sub-store-update-cron: '14 13 * * 5'
-
-# Sub-Store 前后端资源更新通知开关
-sub-store-update-notify: true
-
-# 隐藏 Sub-Store Web 面板，只保留订阅转换功能
-# true  = 网页上看不到面板，但订阅生成、算子、定时任务全部照常工作
-# false = 保持现状，面板可见（默认）
-sub-store-panel-hidden: false
-
-# Sub-Store 启动端口，为空则不启动sub-store
-# 更新需重启程序，不可监听局域网IP，只有三种写法 :8299, 127.0.0.1:8299, 0.0.0.0:8299
-# Sub-Store 已整体移除，此字段仅为旧配置兼容保留，新配置无需填写
-sub-store-port: ''
-# sub-store自定义访问路径，后续访问订阅要带上此路径
-# 设置path之后，可以开启订阅分享功能，无需暴露真实的path
-# 订阅示例：http://127.0.0.1:8299/{sub-store-path}/api/file/mihomo
-# WebUI 支持分享订阅，直接复制订阅链接
-# {建议设置}：首次运行如未设置将自动生成随机路径，且不会回写配置，
-# 每次重启都会变化，之前发出去的订阅链接全部失效。
-# 程序启动迁移会自动补写一条固定值（见 app/config_migrate.go 的 ensureSubStorePath）。
-sub-store-path: ''
-
-# 覆写订阅的url，这个的作用是生成带指定规则的mihomo/clash.meta订阅链接
-# 防止网络不好，所以现在内置，依赖:8199端口
-# 内置 ACL4SSR_Online_Full 和 Mihomo-Rules-CDN.yaml
+# -----------规则模板覆写-----------
+# 生成 mihomo.yaml 时用于融合策略组的规则模板来源。
+#
+# 默认值指向本程序自己在 :8199 提供的内置模板（Mihomo-Rules-CDN.yaml），
+# 由 app/server.go 本地兜底，不依赖外网，改 listen-port 后会自动跟随。
+#
+# 三种写法：
+#   1. 留空           → 自动取 <本机地址>:<listen-port>/Mihomo-Rules-CDN.yaml
+#   2. http(s) 地址   → 从远端拉取（如你自己的 ACL4SSR 模板）
+#   3. 相对路径       → 读 output/ 目录内的本地模板，如 output/my-template.yaml
+#
+# 安全约束：本地路径只允许产物目录内的相对路径，写绝对路径或含 .. 会被拒绝。
 mihomo-overwrite-url: http://127.0.0.1:8199/Mihomo-Rules-CDN.yaml
 
-# Sub-Store 节点操作，针对默认的 sub 订阅
-sub-process:
-  # DNS 解析操作
-  resolve-domain:
-    # 是否开启 DNS 解析
-    enable: false
-    # DNS 服务商（ali / cloudflare / google）
-    provider: ali
-    # EDNS 设置
-    edns: ''
-    # 并发数，默认10，在代理软件中不要超过20
-    concurrency: 10
-    # 超时（毫秒），默认8000
-    timeout: 8000
-    # 解析类型 ipv4 / ipv6
-    type: ipv4
-    # 缓存策略
-    cache: enable
-    # 缓存时长(秒)
-    cache-ttl: 3600
-    custom-url: ''
-
-  # 开启节点裂变（将多 IP 展开为独立节点）
-  node-split: false
-
-  # 注入订阅流量信息节点
-  sub-info: false
-
-  # true=保留匹配节点（白名单），false=丢弃匹配节点（黑名单）
-  regex-filter-keep: true
-  # 正则筛选表达式列表
-  regex-filter:
-  # - '.*\bYT\b(?!-CN).*'
-
-  # 正则排序表达式列表，按照匹配顺序排序
-  # 正则过滤，国家、协议过滤等操作，请进入 WebUI，点 “订阅管理”操作
-  regex-sort:
-  # - '.*\bSG[¹²]\b.*'
-  # - '.*\bUS[¹²]\b.*'
-  # - '(.*GPT⁺.*)(.*GM.*)'
-  # - '.*\bGM\b.*'
-  # - '.*GPT⁺.*'
-  # - '.*\bYT\b(?!-CN).*'
-
-# singbox规则配置
-# json文件为分流规则
-# js脚本用来根据规则对节点进行处理
-# singbox每个版本规则不兼容，须根据客户端版本选择合适的规则
+# -----------sing-box 版本显示-----------
+# 只影响 WebUI「关于」页展示的 sing-box 兼容版本号，不参与格式转换。
+# 节点转 sing-box 格式由本地 converter 包完成，无需在此配置规则或脚本地址。
+# 留空则取默认值 1.14 / 1.15-pre。
 singbox-latest:
   version: 1.14
-  json: 'https://raw.githubusercontent.com/sinspired/sub-store-template/main/1.14.x/sing-box.json'
-  js: 'https://raw.githubusercontent.com/sinspired/sub-store-template/main/1.14.x/sing-box.js'
 
 singbox-extra:
   version: 1.15-pre
-  json: 'https://raw.githubusercontent.com/sinspired/sub-store-template/main/1.15.x/sing-box.json'
-  js: 'https://raw.githubusercontent.com/sinspired/sub-store-template/main/1.15.x/sing-box.js'
-
-# 以下配置查看sub-store相关的教程：https://hub.docker.com/r/xream/sub-store
-# sub-store同步gist定时任务
-# 定时任务指定时将订阅/文件上传到私有 Gist. 在前端, 叫做 同步 或 同步配置.
-# 55 23 * * * 每天 23 点 55 分(避开部分机场后端每天0点定时重启)
-sub-store-sync-cron: '55 5-23/4 * * *'
-# 定时更新订阅
-# SUB_STORE_PRODUCE_CRON 在后台定时处理订阅. 格式为 0 */2 * * *,sub,sub_A;0 */3 * * *,col,col_B
-# 即每 2 小时处理一次单条订阅 sub_A，每 3 小时处理一次组合订阅 col_B。
-# subs-check-pro 默认上传的订阅名为： sub
-# 比如你有一个sub-store订阅,名称为 jichang,就可以填 0 */2 * * *,sub,sub,jichang
-sub-store-produce-cron: '0 */4 * * *,sub,sub'
-# sub-store推送服务地址
-# 例如：Bark: 'SUB_STORE_PUSH_SERVICE=https://api.day.app/XXXXXXXXXXXX/[推送标题]/[推送内容]'
-# 注意：仅需修改 XXXXXXXXXXXX 为自己的 token，[推送标题]/[推送内容] 会被sub-store自动替换为对应的内容
-# 苹果 App Store 下载 Brak，APP内获取 token
-sub-store-push-service: ''
 
 # -----------节点处理-----------
-# 以节点IP查询位置重命名节点
-# 质量差的节点可能造成IP查询失败，造成整体检查速度稍微变慢，默认true
-rename-node: true
-# 节点前缀，依赖rename-node为true才生效
+# 以下三项是全局默认值，组内写同名项会覆盖它。
+#
+# 「智能改名」旧大开关 rename-node 已被拆成三个独立子项（2026-11-21），
+# 旧配置里的 rename-node 由启动迁移自动转换，新配置请直接写下面三项。
+#
+# 增强的位置显示开关
+# 无法访问 CF 的 CF 节点: HK⁻¹
+# 正常访问 CF: a.出口位置与cdn位置一致: HK¹⁺; b.位置不一致: HK¹-US⁰
+# 非 CF 节点,直接显示: HK²
+# 未获取到位置: HKˣ (使用原方案)
+# 前两位字母是实际浏览网站识别的位置,-US⁰为使用CF CDN服务的网站识别的位置,比如GPT, X等
+# 关闭后不查位置，也不拼国旗与角标。
+enhanced-tag: false
+# 节点名前缀，加在最终名字最前。
 node-prefix: ''
+# 统一命名：同组节点都用同一基础名（取 node-prefix 或组名），自动补 -1/-2 序号。
+unify-name: false
+# 节点名后缀，追加在最后，形如「原名|后缀」，只影响名字不参与组匹配。
+suffix: ''
 
 # 只测试指定协议的节点
 node-type:
@@ -407,14 +345,6 @@ platforms:
   # - netflix
   # - disney
   - x
-
-# 增强的位置显示开关,默认开启
-# 无法访问 CF 的 CF 节点: HK⁻¹
-# 正常访问 CF: a.出口位置与cdn位置一致: HK¹⁺; b.位置不一致: HK¹-US⁰
-# 非 CF 节点,直接显示: HK²
-# 未获取到位置: HKˣ (使用原方案)
-# 前两位字母是实际浏览网站识别的位置,-US⁰为使用CF CDN服务的网站识别的位置,比如GPT, X等
-enhanced-tag: true
 
 # MaxMind 地理数据库每周自动更新，默认关闭通知
 # 设为 true 开启通知
