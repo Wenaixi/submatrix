@@ -9,6 +9,16 @@ import (
 )
 
 func TestFetchCFTrace(t *testing.T) {
+	// 本测试要真实访问 CfCdnApis 里的十几个公网地址，与同文件的
+	// TestGetCFTrace 一样属于外网依赖测试，按本文件既有约定门控。
+	//
+	// 不门控的后果：整包测试并发跑时，十几个 URL 共享同一个 10 秒 ctx，
+	// 网络稍慢就全部超时，测试随机失败；而单独跑往往能过。
+	// 这种「单独过、整包挂」的不稳定比测试本身更耗时。
+	if os.Getenv("NETWORK_TEST") == "" {
+		t.Skip("跳过外网测试（设置 NETWORK_TEST=1 启用）")
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	httpClient := &http.Client{}
