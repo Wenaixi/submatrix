@@ -375,15 +375,17 @@ button.theme-square {
   background: var(--surface-0);
   color: var(--text-secondary);
   cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease;
+  transition: color 0.15s ease, border-color 0.15s ease, transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 button.theme-square:hover {
   color: var(--text-primary);
   border-color: var(--border-strong);
+  transform: rotate(12deg);
 }
 
 button.theme-square:focus-visible {
   outline: 2px solid var(--text-primary);
   outline-offset: 2px;
+  transform: rotate(12deg);
 }
