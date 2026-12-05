@@ -1,38 +1,25 @@
 # SubMatrix
 
-高性能订阅拓扑矩阵与节点检测管理工具。按组独立检测、串行按优先级执行、每个组的订阅产物独立分发，内置 WebUI 与无头 CLI。
+按组独立检测的订阅管理工具。每个组配自己的订阅源、检测参数和分流模板，组之间按优先级串行执行，产物各自落盘、各自分发。内置 WebUI 与无头 CLI。
 
-基于 Go 与 React 构建，单二进制部署，适配云端、路由器与桌面环境。
-
----
+Go 后端加 React 前端，打包成单个二进制。云端、路由器、桌面环境都能跑。
 
 ## 特性
 
-- **按组独立检测**：每个组配置自己的订阅源、检测参数、规则预设，组间串行按 `priority` 执行
-- **组级优先级**：`priority` 小→大串行；优先级相同的组按配置声明顺序
-- **节点过滤双轨制**：`filter-protocols` 命中的节点不参与检测，但**仍然落盘**（`all-raw.yaml`）——取消过滤即瞬间恢复全部节点
-- **凭证指纹去重**：`type + server + port + 凭证 + TLS` 全字段指纹，同 IP 不同账号的节点都会保留
-- **组间引用**：组 URL 支持相对路径（`/group/<name>/all.yaml`），自动展开为公网域名，杜绝回环地址
-- **规则集预设**：内置 5 档预设，默认使用 126 策略组最详分流模板（含流媒体/AI 全分流）
-- **按组落盘**：每组独立生成 `all.yaml`（已检测）/ `all-raw.yaml`（全量原始）/ `mihomo.yaml`（融合规则）/ `history.yaml`（历史评分）
-- **现代 WebUI**：设置表单、分组拖拽排序、检测报告、文件管理、日志查看
-- **无头 CLI**：`subctl` 命令行精确读写配置，适合容器/服务器场景
-- **内置 Sub-Store**：订阅管理、合成、分享码，与主服务单端口整合
-- **增强位置标签**：`HK²`（非CF直连）/ `HK¹⁺`（CF同区）/ `HK¹-US⁰`（CF跨区）
+- 按组独立检测：每组自己的订阅源、检测参数、规则预设，组间按 `priority` 串行
+- 组间优先级：`priority` 小的先跑，相同时按配置里的声明顺序
+- 过滤双轨制：`filter-protocols` 命中的节点跳过检测，但照样落盘到 `all-raw.yaml`，把过滤清空就能恢复全部节点
+- 凭证指纹去重：`type + server + port + 凭证 + TLS` 全字段指纹，同 IP 不同账号的节点都保留
+- 组间引用：组 URL 可以写相对路径（`/group/<name>/all.yaml`），系统自动展开成公网地址
+- 规则预设五档，默认 `pro_full`（126 策略组，含流媒体与 AI 分流）
+- 每组落盘 `all.yaml`（已检测）、`all-raw.yaml`（全量原始）、`mihomo.yaml`（融合规则）、`history.yaml`（历史评分），另加 6 种客户端格式
+- 现代 WebUI：设置表单、分组拖拽排序、检测报告、节点明细、日志查看
+- 无头 CLI `subctl`，容器和服务器上精确读写配置
+- 位置角标 `HK²`（非 CF 直连）、`HK¹⁺`（CF 同区）、`HK¹-US⁰`（CF 跨区）
 
 ## 快速开始
 
-### 二进制运行
-
-下载 Releases 中适合平台的版本，解压后直接运行：
-
-```bash
-./submatrix -f ./config/config.yaml
-```
-
-首次运行会生成默认配置。记录终端输出的 `api-key`，访问 WebUI。
-
-### Docker 运行
+### Docker
 
 ```bash
 docker run -d \
@@ -40,60 +27,81 @@ docker run -d \
   -p 8199:8199 \
   -v ./config:/app/config \
   -v ./output:/app/output \
-  --restart always \
+  --restart unless-stopped \
   wenxiloveyou/submatrix:latest
 ```
 
-### WebUI 控制面板
+首次启动在 `config/` 生成默认配置和 `auth.json`。浏览器打开 `http://localhost:8199/login` 用初始账号登录，完成初始化。
 
-浏览器访问 `http://localhost:8199/admin`，输入 `api-key` 登录。
+### 二进制
 
-默认端口 `8199`，如已修改请以实际为准。
+下载 Releases 里对应平台的压缩包，解压运行：
+
+```bash
+./submatrix -f ./config/config.yaml
+```
+
+首次运行生成默认配置，终端会打印初始账号信息。Go 与 goja 都是纯 Go 实现，不需要 CGO 和 C 编译器，`CGO_ENABLED=0 go build` 直接能编。
+
+## 登录与凭据
+
+两套凭据，职责不重叠：
+
+| 凭据 | 用途 | 存在哪 |
+|---|---|---|
+| 用户名 + 密码 | 只用来登录网页 | `config/auth.json`（权限 0600，已 gitignore） |
+| `api-key` | 只服务订阅下载与程序化 API | `config/config.yaml` |
+
+`api-key` 登录不了网页。`auth.json` 丢了就删掉它重启，会重新生成随机初始账号。
+
+再有一个可选的 `subscription-key`：填了就把它写进订阅产物、`/group/*` 也只认它；不填时沿用 `api-key`，行为和旧版一致。配了之后 `api-key` 拉不到订阅，这是刻意的边界。
 
 ## 核心概念
 
-### 组（Group）
+### 组
 
-组是 SubMatrix 的基本执行单元：一组订阅源 + 一组检测参数 + 一组规则预设。组配置写在 `config.yaml` 的 `groups` 段：
+组是执行单元：一组订阅源加一组检测参数加一个规则预设。写在 `config.yaml` 的 `groups` 段：
 
 ```yaml
 groups:
   - name: free-a
-    display-name: 公网免费 A 组
-    priority: 10          # 越小越先执行
-    check-speed: true     # 是否测速
-    min-speed: 0          # 最低测速门槛（KB/s，0 不限制）
-    rule-preset: pro_full # 规则集预设
-    filter-protocols: [http]  # 过滤协议：不检测但保留
+    remark: 公网免费 A 组      # 中文备注，纯展示
+    priority: 10               # 越小越先执行
+    check-speed: true
+    min-speed: 0               # KB/s，0 不限制
+    rule-preset: pro_full
+    filter-protocols: [http]   # 不检测但保留
     urls:
       - https://example.com/sub.yaml
   - name: all-in-one
-    display-name: 全量聚合
-    priority: 900         # 聚合组放最后
+    remark: 全量聚合
+    priority: 900              # 聚合组放最后
     filter-protocols: []
     urls:
-      - /group/free-a/all.yaml  # 相对路径：引用其他组产物
+      - /group/free-a/all.yaml # 相对路径引用别的组
       - /group/free-b/all.yaml
 ```
 
+`name` 是唯一标识，只能用 `[A-Za-z0-9_-]`，它决定目录 `output/groups/<name>/` 和订阅端点 `/group/<name>/`。改名会让客户端手里那些链接全部 404。
+
 ### 组间引用与公网地址
 
-组 URL 支持两种写法：
+组 URL 两种写法：
 
-- **绝对地址**：`https://example.com/sub.yaml` —— 直接拉取。指向本机回环地址（`127.0.0.1` / `localhost`）会被拒绝。
-- **相对路径**：`/group/<name>/all.yaml` —— 系统内引用，自动展开为 `<基准地址>/group/<name>/all.yaml?token=<api-key>`，并附加鉴权参数。
+- 绝对地址 `https://example.com/sub.yaml`，直接拉取。指向本机回环的地址会被拒绝
+- 相对路径 `/group/<name>/all.yaml`，系统内引用，自动展开成 `<基准地址>/group/<name>/all.yaml?token=<订阅凭据>`
 
-基准地址的取法：配置了 `public-url` 就用它；未配置时回退 `http://127.0.0.1:<listen-port>`（服务端自拉自己的产物，属于预期回环，不对外暴露）。显式把 `public-url` 配成本机地址仍会被拒绝，避免误配。
+基准地址优先取 `public-url`，留空时回退 `http://127.0.0.1:<listen-port>` 让服务端自拉自己的产物。把 `public-url` 显式配成本机地址也会被拒绝，防误配。
 
-浏览器下载订阅时不需要填 `public-url`：网关会按当前请求的域名（含反向代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`）自动替换 provider 直链。
+浏览器下载订阅不用填 `public-url`，网关会按当前请求域名自动替换 provider 直链。
 
 ### 过滤双轨制
 
-`filter-protocols` 决定哪些协议**不参与检测**（默认过滤 `http` 明文协议）：
+`filter-protocols` 决定哪些协议不参与检测，默认过滤 `http` 明文：
 
-- 命中的节点跳过测活/测速/打标，但**仍然落盘**到 `all-raw.yaml`
-- `all.yaml` 只包含已检测节点，`mihomo.yaml` 只融合已检测节点
-- 把 `filter-protocols` 置空即可恢复全部节点的检测与落盘
+- 命中的节点跳过测活、测速、打标，但还是落盘到 `all-raw.yaml`
+- `all.yaml` 和 `mihomo.yaml` 只含已检测节点
+- 清空 `filter-protocols` 就恢复全部节点的检测
 
 ### 检测流程
 
@@ -101,98 +109,126 @@ groups:
 ResolveAllGroups → 按 priority 排序 → 逐组串行：
   FetchGroupProxies（拉组 URLs → 凭证指纹去重 → 过滤打标）
     → CheckGroup（测活 → 测速 → 媒体检测 → 重命名）
-      → SaveGroup（落盘 all/mihomo/history/all-raw）
+      → SaveGroup（落盘全部产物）
 ```
 
-组间失败互不影响，`ForceClose` 可随时中断剩余组。
+组间失败互不影响，`ForceClose` 能随时中断剩下的组。
 
-## 规则集预设
+## 规则预设
 
 | 预设 | 说明 |
 |---|---|
-| `pro_full`（默认） | 126 策略组最详分流矩阵：流媒体 + AI + 各厂全家桶 + 去广告/隐私拦截 |
-| `pro_lite` | 精简分流矩阵（PRO-Lite 核心轻量） |
+| `pro_full`（默认） | 126 策略组分流矩阵，流媒体、AI、各厂全家桶、去广告与隐私拦截 |
+| `pro_lite` | 精简分流矩阵 |
 | `acl4ssr` | 经典 ACL4SSR 在线全量规则集 |
-| `direct_pure` | 纯节点直通（仅节点列表，无策略组） |
-| `custom` | 自定义外部模板，配合 `overwrite-url` 使用 |
+| `direct_pure` | 纯节点直通，只有节点列表 |
+| `custom` | 自定义外部模板，配 `overwrite-url` |
 
-`pro_full` 模板内置 25 个 rule-providers：自家 5 个 Provider（指向组产物）+ blackmatrix7 全站 18 个 + AdRules 去广告 + Privacy 隐私。rules 首两条 `RULE-SET,AdRules,REJECT` 与 `RULE-SET,Privacy,REJECT` 优先拦截广告与隐私追踪。
+`pro_full` 模板带 25 个 rule-providers：自家 5 个（指向组产物）加 blackmatrix7 全站 18 个，再加 AdRules 去广告和 Privacy 隐私。rules 头两条是 `RULE-SET,AdRules,REJECT` 与 `RULE-SET,Privacy,REJECT`，先拦广告和追踪。
 
-## 产物说明
+## 产物
 
-每个组的产物输出在 `output/groups/<name>/`：
+每组产物在 `output/groups/<name>/`：
 
 | 文件 | 内容 |
 |---|---|
-| `all.yaml` | 已检测通过的节点纯列表（客户端直用） |
-| `all-raw.yaml` | 全量原始节点（含未检测的 skipped 节点） |
-| `mihomo.yaml` | 按组规则预设融合后的完整 Mihomo 配置 |
-| `history.yaml` | 本组历史评分池（供下次检测复用） |
+| `all.yaml` | 已检测通过的节点列表，客户端直接用 |
+| `all-raw.yaml` | 全量原始节点，含未检测的 skipped |
+| `mihomo.yaml` | 按规则预设融合后的完整 Mihomo 配置 |
+| `history.yaml` | 本组历史评分池，供下次检测复用 |
+| `nodes-view.json` | 节点明细，带状态和原因，不含任何凭据 |
+| `surge.conf` / `loon.conf` / `qx.conf` | Surge、Loon、Quantumult X 格式 |
+| `singbox.json` / `stash.yaml` / `egern.yaml` | sing-box、Stash、Egern 格式 |
 
-订阅直链：`https://<public-url>/group/<name>/all.yaml?token=<api-key>`（mihomo 配置在 `/group/<name>/mihomo.yaml`）。
+订阅直链 `https://<public-url>/group/<name>/all.yaml?token=<凭据>`，Mihomo 配置在 `/group/<name>/mihomo.yaml`。
 
-## 无头 CLI（subctl）
+多格式产物是本地 `converter` 包生成的，不需要任何外部转换服务。
 
-`subctl` 是随主程序一起构建的命令行工具，适合容器/服务器场景精确读写配置。
+## 命名
+
+`unify-name`、`enhanced-tag`、`node-prefix` 三个子项独立生效，优先级 `unify-name > enhanced-tag > node-prefix`，三个全关就保持机场原名。
+
+| 子项 | 效果 |
+|---|---|
+| `unify-name` | 基础名 = `node-prefix` 或 `name`，自动补序号 `-N`，开启时跳过后缀 |
+| `enhanced-tag` | 国旗加国家角标加序号，如 `🇭🇰HK²_1` |
+| `node-prefix` | 只在原始名前加前缀，不改名也不查位置 |
+
+`suffix` 单独追加 `|后缀`。WebUI 分组抽屉里有实时预览，改一项名字立刻变。
+
+## 无头 CLI
+
+`subctl` 跟主程序一起构建，容器和服务器场景下精确读写配置：
 
 ```bash
-subctl validate                # 校验配置语法与关键字段
-subctl get groups.0.name       # 读取配置值（点号路径 + 下标）
-subctl set public-url "https://sub.example.com"  # 写入配置值
-subctl groups list             # 列出分组（含优先级）
-subctl groups toggle free-b true   # 启停分组
-subctl set groups.0.priority 10    # 调整优先级
-subctl presets                 # 查看规则集目录与各组预设
+subctl validate                         # 校验配置语法与关键字段
+subctl get groups.0.name                # 点号路径 + 下标
+subctl set public-url "https://sub.example.com"
+subctl groups list                      # 列出分组含优先级
+subctl groups toggle free-b true        # 启停分组
+subctl set groups.0.priority 10          # 改优先级
+subctl presets                          # 查看预设目录
 ```
 
-路径语法：点号分隔字段名，切片用数字下标（如 `groups.0.urls`）。`set` 支持 bool / int / 字符串 / 逗号分隔数组。
+`set` 支持 bool、int、字符串和逗号分隔数组。
 
-## API 摘要
+## API
 
-带鉴权（`X-API-Key` 头、`?token=` 查询或 Bearer）：
+鉴权接受 `X-API-Key` 头、`Authorization: Bearer` 或 `?token=` 查询参数：
 
-- `GET /api/config` / `POST /api/config`：读取 / 保存配置
-- `GET /api/groups` / `POST /api/groups`：组列表 / 整表保存（拖拽排序复用此接口）
-- `POST /api/groups/toggle`：组启停
-- `GET /api/status`：检测状态
-- `POST /api/trigger-check`：手动触发检测
-- `POST /api/force-close`：强制中断
-- `GET /api/logs`：日志
-- `GET /api/analysis-report`：检测分析报告
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET/POST | `/api/config` | 读取 / 保存配置 |
+| GET/POST | `/api/groups` | 组列表 / 整表保存（拖拽排序走这个） |
+| POST | `/api/groups/toggle` | 单组启停 |
+| GET | `/api/status` | 检测状态 |
+| POST | `/api/trigger-check` | 手动触发检测 |
+| POST | `/api/force-close` | 强制中断 |
+| GET | `/api/logs` | 日志 |
+| GET | `/api/analysis-report` | 检测分析报告 |
+| GET | `/api/nodes-view` | 节点明细 |
+| GET/POST | `/api/shares` 等 | 分享链接管理 |
 
-公开路由：`/group/:name/*` 组订阅分发、`/sub/*` 加密分享、`/more/*` 文件分享。
+公开路由：`/group/:name/*` 组订阅分发、`/sub/*` 加密分享、`/more/*` 文件分享、`/login`、`/setup`。
 
 ## 配置速查
 
-关键配置项（完整见 `config/config.yaml.example`）：
+完整项见 `config/config.yaml.example`：
 
 ```yaml
-public-url: ""          # 公网访问地址（可留空；留空时浏览器端自动识别、后台回退本机端口）
-api-key: ""             # 所有接口与订阅链接的鉴权令牌
-listen-port: ":8199"    # 监听端口
-min-speed: 0            # 最低测速门槛（KB/s）
-rename-node: true       # 按 IP 地区重命名节点
-enhanced-tag: true      # 增强位置角标（HK² 等）
-filter-protocols: [http] # 组内过滤协议（不检测但保留）
-cron-expression: "0 2 * * *"  # 定时检测计划
+public-url: ""            # 公网地址，可留空，浏览器端自动识别
+api-key: ""               # 订阅与 API 凭据，留空则自动生成并落盘
+subscription-key: ""      # 可选，订阅专用凭据，填了之后 api-key 拉不到订阅
+listen-port: ":8199"
+min-speed: 128            # 最低测速门槛 KB/s
+enhanced-tag: true        # 增强位置角标
+cron-expression: "0 2 * * *"  # 定时检测，填了就忽略 check-interval
+check-interval: 2880      # 间隔分钟，cron 留空时才生效
+speed-test-url: "random"  # 留空会关掉所有组的测速
+allow-private-targets: false # 默认拒绝检测指向内网的节点
 ```
+
+登录失败按来源退避：同一来源 5 次错误密码封 5 分钟。挂在 Cloudflare 后面时记得配 `trusted-proxy-ips`，否则所有访客会被算成同一个来源。
 
 ## 开发
 
 ```bash
-# Go 后端
-go build -o submatrix .          # 需要 CGO（quickjs 依赖）；本地 Windows 无 gcc 时用 Docker 构建
+# 后端，不需要 CGO
+go build -o submatrix .
 
-# 前端
-cd frontend && npm install && npm run build   # 产物输出到 webui/static/dist/
+# 前端，产物落到 webui/static/dist/
+cd frontend && npm install && npm run build
 
-# Docker（国内网络：需清代理 build-arg）
-docker build --build-arg HTTP_PROXY= --build-arg HTTPS_PROXY= \
+# Docker，国内网络要清掉代理 build-arg
+docker build \
+  --build-arg HTTP_PROXY= --build-arg HTTPS_PROXY= \
   --build-arg http_proxy= --build-arg https_proxy= \
   --build-arg ALL_PROXY= --build-arg all_proxy= \
   -t wenxiloveyou/submatrix:latest .
 ```
 
+前端产物靠 `//go:embed` 打进二进制，所以改了前端必须先 `npm run build` 再构建镜像，顺序反了镜像里就是旧页面。
+
 ## License
 
-本项目基于 MIT License 分发。上游参考：subs-check-pro（sinspired）、subs-check（beck-8），本项目已在其基础上深度重构。
+MIT。上游参考 subs-check-pro（sinspired）与 subs-check（beck-8），本项目在其基础上重构。

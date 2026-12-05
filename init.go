@@ -62,7 +62,7 @@ func init() {
 	fmt.Println("SubMatrix 订阅分组与节点检测管理系统")
 	fmt.Println("1. 项目地址：https://github.com/Wenaixi/submatrix")
 	fmt.Println("2. 官方镜像：docker.io/wenxiloveyou/submatrix:latest")
-	fmt.Println("3. 统一端口：:8199 (支持WebUI管理与Sub-Store统一反代)")
+	fmt.Println("3. 统一端口：:8199 (WebUI 管理、订阅分发与多格式转换同端口)")
 	fmt.Println("===================================================")
 
 	if strings.ToLower(os.Getenv("SUB_CHECK_PPROF")) != "" {
