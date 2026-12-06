@@ -84,6 +84,8 @@ config/config.yaml
 config/config.yaml.bak.*
 config/auth-initial-password.txt
 config/cache/
+# 整目录冷备（config.bak.YYYYMMDD/，发版或升级前打的），含同一批凭据
+config.bak.*/
 **/*.log
 .claude/
 .omo/
