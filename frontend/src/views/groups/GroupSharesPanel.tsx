@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Plus, Link2, ChevronDown, ChevronRight, Power, Trash2 } from 'lucide-react';
+import { X, Plus, Link2, ExternalLink, ChevronDown, ChevronRight, Power, Trash2 } from 'lucide-react';
 import { ShareItem, ShareIPHit, getShares, createShare, toggleShare, deleteShare, getShareStats } from '../../api/client';
 import { useToast } from '../../components/Toast';
 
@@ -286,8 +286,24 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
                   {s.note && <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>备注: {s.note}</span>}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  <button type="button" className="btn-ghost" onClick={() => copy(shareURL(s.link))} aria-label={`复制分组 ${groupName} 的分享 ${s.id} 链接`}>
-                    <Link2 size={13} aria-hidden="true" /> 复制
+                  {/* 两个不同的东西，分开给，避免用户把网页入口当订阅地址粘贴进客户端 */}
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => copy(shareURL(s.subscription_link))}
+                    title="填进 Clash / Mihomo 等客户端的订阅地址"
+                    aria-label={`复制分组 ${groupName} 的分享 ${s.id} 订阅地址`}
+                  >
+                    <Link2 size={13} aria-hidden="true" /> 订阅链接
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => copy(shareURL(s.link))}
+                    title="给人用浏览器打开的分享页，不是订阅地址"
+                    aria-label={`复制分组 ${groupName} 的分享 ${s.id} 网页入口`}
+                  >
+                    <ExternalLink size={13} aria-hidden="true" /> 网页入口
                   </button>
                   <button type="button" className="btn-ghost" onClick={() => handleExpand(s)} aria-expanded={isExpanded} aria-label={`查看分组 ${groupName} 的分享 ${s.id} 拉取统计`}>
                     {isExpanded ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}

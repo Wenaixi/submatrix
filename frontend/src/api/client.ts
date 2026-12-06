@@ -286,6 +286,13 @@ export interface ShareItem {
   last_hit: string;
   per_file: Record<string, number>;
   link: string;
+  /**
+   * 可直接填进 Clash / Mihomo 等客户端的订阅直链（/share/<id>/all.yaml?code=<id>）。
+   *
+   * 与 link 不同：link 是给人用浏览器打开的入口页，返回 HTML，
+   * 客户端把它当订阅解析会报 `line 6: mapping values are not allowed in this context`。
+   */
+  subscription_link: string;
   /** 默认分享：每组一条永久链接，只能停用、不能删除，改组名时跟随迁移。 */
   default?: boolean;
 }

@@ -2,12 +2,13 @@ package app
 
 import (
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/Wenaixi/submatrix/config"
+	"github.com/gin-gonic/gin"
 )
 
 // ---------- 分享管理 API ----------
@@ -21,11 +22,20 @@ func (app *App) listSharesHandler(c *gin.Context) {
 
 	type shareResp struct {
 		*Share
-		TotalHits int               `json:"total_hits"`
-		UniqueIPs int               `json:"unique_ips"`
-		LastHit   time.Time         `json:"last_hit"`
-		PerFile   map[string]int    `json:"per_file"`
-		Link      string            `json:"link"`
+		TotalHits int            `json:"total_hits"`
+		UniqueIPs int            `json:"unique_ips"`
+		LastHit   time.Time      `json:"last_hit"`
+		PerFile   map[string]int `json:"per_file"`
+		Link      string         `json:"link"`
+		// SubscriptionLink 是可以直接填进 Clash/Mihomo 等客户端的订阅直链，
+		// 与 Link（给人点的网页入口）不同。
+		//
+		// 【2026-12-06 修复】此前只返回 Link（/share/<id> 网页），WebUI 又把它
+		// 命名为「复制链接」。用户照字面粘贴进客户端，拿到的是一份 HTML 页面，
+		// 而 HTML 第 6 行 `<meta name="viewport" content="...">` 里有多个冒号，
+		// 一进 YAML 解析器就报 `line 6: mapping values are not allowed in this context`。
+		// 产物本身始终是合法的，错的是被复制出去的那个地址。
+		SubscriptionLink string `json:"subscription_link"`
 	}
 
 	out := make([]shareResp, 0, len(shares))
@@ -38,18 +48,37 @@ func (app *App) listSharesHandler(c *gin.Context) {
 			resp.PerFile = st.PerFile
 		}
 		resp.Link = buildShareLink(sh)
+		resp.SubscriptionLink = buildShareSubscriptionLink(sh)
 		out = append(out, resp)
 	}
 	c.JSON(http.StatusOK, gin.H{"shares": out})
 }
 
 // buildShareLink 构造分享首页链接（含公网域名或本机）。
+// 这是给人用浏览器打开的入口页，**不能当订阅地址用**。
 func buildShareLink(sh *Share) string {
 	base := config.GlobalConfig.PublicURL
 	if base == "" {
 		return "/share/" + sh.ID
 	}
 	return trimRightSlash(base) + "/share/" + sh.ID
+}
+
+// buildShareSubscriptionLink 构造可直接填进客户端的订阅直链。
+//
+// 指向该分享的主产物 all.yaml，并内嵌分享码：
+//   /share/<id>/all.yaml?code=<id>
+//
+// 为什么内嵌码而不是依赖 Cookie：分享链接会被粘贴到手机、路由器、
+// 另一台电脑的客户端里，那些环境根本没有本浏览器的会话 Cookie。
+// 分享码本身就是这条分享的凭据，与「人拿到链接就能用」的语义一致。
+func buildShareSubscriptionLink(sh *Share) string {
+	base := config.GlobalConfig.PublicURL
+	prefix := "/share/" + sh.ID
+	if base != "" {
+		prefix = trimRightSlash(base) + prefix
+	}
+	return prefix + "/all.yaml?code=" + url.QueryEscape(sh.ID)
 }
 
 func trimRightSlash(s string) string {
