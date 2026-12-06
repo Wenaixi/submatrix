@@ -231,12 +231,12 @@ docker build \
 
 ## 版本
 
-版本号遵循语义化版本，当前为 `0.1.0-beta.1`（预发布）。
+版本号遵循语义化版本，当前为 `0.1.0-beta.2`（预发布）。
 
 预发布版在容器仓库里**不会打 `latest` 标签**，也不生成 SBOM，需要稳定版请等正式版。拉取时要写明确版本：
 
 ```bash
-docker pull wenxiloveyou/submatrix:0.1.0-beta.1
+docker pull wenxiloveyou/submatrix:0.1.0-beta.2
 ```
 
 版本号写作 `0.1.0-beta.1` 而不是 `0.1.0beta1`，这是硬性要求：程序用 semver 库解析版本号，缺少连字符的写法会被直接判为非法，自动更新检查随之失效。

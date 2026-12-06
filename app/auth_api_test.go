@@ -152,9 +152,16 @@ func TestAuthStatusWithoutSession(t *testing.T) {
 
 func TestLogoutClearsCookie(t *testing.T) {
 	app, _ := newAuthTestApp(t)
+	if err := app.currentAuth().SetPassword("logout-123456"); err != nil {
+		t.Fatalf("SetPassword 失败: %v", err)
+	}
 	router := setupAuthRouter(app)
+	session := loginAndGetCookie(t, app, router, "logout-123456")
 
-	w := postJSON(router, "/api/auth/logout", `{}`)
+	// 【前置会话】C-27 加固后，登出要求持有效会话，否则就是零成本的踢人接口
+	// （任何人循环调用即可让管理员永远登不进去）。所以这里必须先登录再登出，
+	// 无会话直接登出的 401 分支见 TestLogoutWithoutSessionReturns401。
+	w := postJSONWithCookie(router, "/api/auth/logout", `{}`, session)
 	if w.Code != http.StatusOK {
 		t.Fatalf("登出应返回 200，实际 %d", w.Code)
 	}
@@ -166,6 +173,26 @@ func TestLogoutClearsCookie(t *testing.T) {
 	}
 	if !cleared {
 		t.Errorf("登出应清除 %s Cookie（MaxAge 为负）", SessionCookieName)
+	}
+}
+
+// TestLogoutWithoutSessionReturns401 守住 C-27 的安全属性：
+// 无会话调用登出必须 401，且不得轮换会话密钥。
+//
+// 若这个测试失败（登出恒返回 200），说明登出退化成了匿名可调用的踢人接口——
+// 任何能访问本服务的人循环调用即可让管理员永远无法保持登录。
+func TestLogoutWithoutSessionReturns401(t *testing.T) {
+	app, _ := newAuthTestApp(t)
+	router := setupAuthRouter(app)
+
+	before := app.currentAuth().SessionSecret
+
+	w := postJSON(router, "/api/auth/logout", `{}`)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("无会话登出应返回 401，实际 %d", w.Code)
+	}
+	if app.currentAuth().SessionSecret != before {
+		t.Error("无会话的登出请求不得轮换会话密钥")
 	}
 }
 

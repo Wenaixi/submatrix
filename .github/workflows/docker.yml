@@ -36,7 +36,7 @@ jobs:
             # master 推送：打 latest 与 sha 短标签，供日常使用
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/master' }}
             # 标签推送：只打版本号。预发布版（含连字符）刻意不打 latest，
-            # 避免 0.1.0-beta.1 覆盖掉正式版的 latest
+            # 避免 0.1.0-beta.N 覆盖掉正式版的 latest
             type=ref,event=tag
             type=sha,format=short
 
