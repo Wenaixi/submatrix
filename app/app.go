@@ -126,6 +126,14 @@ type lastCheckResult struct {
 func New(originVersion string, version string, configPath string) *App {
 	ctx, cancel := context.WithCancel(context.Background())
 
+	// 【去掉前导 v】git tag 习惯写 v0.1.0-beta.2，而 CI 把 github.ref_name
+	// 原样塞进 ldflags，本地构建则可能来自 `git describe` 的无 v 形式。
+	// 不归一的话，同一个版本在界面上会时而显示 v0.1.0-beta.2、时而显示
+	// 0.1.0-beta.2，用户对照更新日志时容易困惑。
+	// semver 库本身容忍前导 v，这里剥掉是为了显示一致，不影响解析。
+	originVersion = strings.TrimPrefix(originVersion, "v")
+	version = strings.TrimPrefix(version, "v")
+
 	return &App{
 		ctx:           ctx,
 		cancel:        cancel,

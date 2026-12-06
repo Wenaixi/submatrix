@@ -22,6 +22,8 @@ secrets.*
 credentials*
 # 运行时配置备份（含明文凭据，绝不入库）
 config/*.bak.*
+# 整目录冷备（发版或升级前打的 config.bak.YYYYMMDD），同样含凭据
+config.bak.*/
 
 # 管理面板凭据（bcrypt 哈希与会话签名密钥），绝不入库
 auth.json
