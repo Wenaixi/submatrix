@@ -8,6 +8,7 @@ import (
 
 	"log/slog"
 
+	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/utils"
 	"github.com/goccy/go-yaml"
 )
@@ -915,4 +916,137 @@ func dropKeyLine(content, key string) string {
 		kept = append(kept, line)
 	}
 	return strings.Join(kept, "\n")
+}
+
+// replaceTopLevelSection 用新内容替换 YAML 文本里某个顶层键的整段，其余行原样保留。
+//
+// 【为什么需要它】
+// saveGroupsHandler 与 toggleGroupHandler 原先的做法是
+// yaml.Unmarshal 整份文件成 map、改 groups 键、再 yaml.Marshal 写回。
+// 实测 goccy/go-yaml 的 Marshal 不保留注释：124 字节的样本重新序列化后只剩
+// 48 字节，注释全部消失。于是用户在 WebUI 点一次「启用/禁用某个组」，
+// config.yaml 里 400 行注释（那本身就是这个项目的配置文档）就永久没了，
+// 且不可恢复。
+//
+// 本函数只替换目标顶层键的**值区间**，文件里其它所有行——包括注释、空行、
+// 别的键的排版与行尾注释——都原样保留，与 config_migrate.go 全程走行级
+// 文本操作的既有口径一致。
+//
+// 参数：
+//
+//	content  - 原始 YAML 全文（可能含 CRLF）
+//	key      - 顶层键名，不含冒号
+//	newBlock - 该键的完整新内容，**必须自带 "key:" 行**，且行尾风格与原文一致
+//
+// 返回替换后的全文。若原文里找不到该键，把整段追加到末尾（调用方负责判断
+// 是否属于异常情况）。
+func replaceTopLevelSection(content, key, newBlock string) string {
+	lines := strings.Split(content, "\n")
+	crlf := strings.Contains(content, "\r\n")
+
+	// 拆行后每行末尾残留 \r（CRLF 文件），判前缀前必须剥掉，
+	// 否则 "groups:\r" 匹配不上 "groups:"，整个函数找不到目标段。
+	stripCR := func(s string) string {
+		if crlf {
+			return strings.TrimSuffix(s, "\r")
+		}
+		return s
+	}
+
+	// 定位顶层键所在行：行首零缩进、以 "key:" 开头
+	start := -1
+	for i, line := range lines {
+		if strings.HasPrefix(stripCR(line), key+":") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		// 没有该键：追加到末尾，前置一个空行分隔
+		block := newBlock
+		if crlf {
+			block = strings.ReplaceAll(block, "\n", "\r\n")
+		}
+		if strings.HasSuffix(content, "\n") {
+			return content + block + "\n"
+		}
+		return content + "\n" + block
+	}
+
+	// 找段结束：下一个「行首零缩进且形如 key:」的顶层键；注释与空行归属前一键，
+	// 因此遇到注释不算结束（它们可能属于下一键的说明，也可能是本段内部的说明）。
+	// 这里取「下一个顶层键所在行」为界，注释随下一键一起保留在尾部。
+	end := len(lines)
+	for i := start + 1; i < len(lines); i++ {
+		raw := stripCR(lines[i])
+		// 顶层键判据：零缩进、非空、非注释、非列表项、含冒号。
+		//
+		// 「非列表项」这一条是关键：groups 段的内容形如
+		//   - name: hneko
+		// 首字符是 '-' 而非缩进，若只看「非空非注释含冒号」，
+		// 列表项会被误判成新的顶层键，导致本段只替换到第一个列表项为止，
+		// 后面的组原样留在文件里（实测表现为新旧组同时存在）。
+		if len(raw) > 0 && raw[0] != ' ' && raw[0] != '\t' && raw[0] != '-' &&
+			!strings.HasPrefix(raw, "#") && strings.Contains(raw, ":") {
+			end = i
+			break
+		}
+	}
+
+	// 把原段尾部的**注释与空行**留回去（它们常是给下一个键的说明）
+	tailStart := end
+	for tailStart > start+1 {
+		t := strings.TrimSpace(stripCR(lines[tailStart-1]))
+		if t == "" || strings.HasPrefix(t, "#") {
+			tailStart--
+			continue
+		}
+		break
+	}
+
+	block := newBlock
+	if crlf {
+		// 先把 \n 转成 \r\n，再按 \n 拆行，这样每行末尾都带 \r。
+		// 关键：拆行后**最后一行也要带 \r**，否则它与后续行 Join 时
+		// 会变成裸 LF，破坏整个文件的 CRLF 一致性（Windows 下编辑器会显示「混合行尾」）。
+		block = strings.ReplaceAll(block, "\n", "\r\n")
+	}
+	blockLines := strings.Split(block, "\n")
+	if crlf && len(blockLines) > 0 {
+		last := len(blockLines) - 1
+		if !strings.HasSuffix(blockLines[last], "\r") {
+			blockLines[last] += "\r"
+		}
+	}
+
+	out := make([]string, 0, len(lines)+len(blockLines))
+	out = append(out, lines[:start]...)
+	out = append(out, blockLines...)
+	out = append(out, lines[tailStart:]...)
+	return strings.Join(out, "\n")
+}
+
+// marshalGroupsBlock 把组配置序列化成 "groups:" 开头的 YAML 段。
+//
+// 组配置本身是结构化数据，用 yaml.Marshal 生成值部分是安全且正确的；
+// 会丢注释的是**整份文件**级别的 Marshal，而不是这一小段。
+// 这里只产出一个块，由 replaceTopLevelSection 嵌回原文件。
+func marshalGroupsBlock(groups []config.GroupConfig) (string, error) {
+	wrapper := map[string]any{"groups": groups}
+	out, err := yaml.Marshal(wrapper)
+	if err != nil {
+		return "", err
+	}
+	// goccy 输出的顶层键顺序不稳定，这里只可能有一个键，直接返回即可。
+	// 但要确保以 "groups:" 开头（wrapper 只有一个键，正常就是）。
+	s := string(out)
+	if !strings.HasPrefix(s, "groups:") {
+		// 极端兜底：重新拼装
+		inner, err2 := yaml.Marshal(groups)
+		if err2 != nil {
+			return "", err2
+		}
+		s = "groups:\n" + string(inner)
+	}
+	return strings.TrimRight(s, "\n"), nil
 }

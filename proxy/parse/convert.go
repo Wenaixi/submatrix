@@ -48,9 +48,31 @@ func ParseSingBoxWithMetadata(data []byte) []map[string]any {
 		return nil
 	}
 
+	// 【安全修复 2026-12-06】YAML 别名防护必须放在最前面。
+	//
+	// 这个函数是所有解析入口中**最先执行**的一个（parse.go 与 stream.go 都在
+	// 其它分支之前先调它），但原先唯独它没有 hasYamlAlias 检查。
+	// 同包另外六处（convert.go:715/817、parse.go:67、stream.go:82、yamlchunk.go:166）
+	// 都做了这道防护，只漏了这里 —— 而最先执行的入口恰恰是防护最该覆盖的位置。
+	//
+	// 危害：goccy 的别名是**横向指数膨胀**，深度只加 1，因此 maxDecodeDepth=10000
+	// 那条限制完全不奏效。实测一份 600 字节、定义 &a0..&a7 十叉膨胀链的订阅，
+	// 经 ConvertSingBoxOutbounds 原样透传进节点字段后，
+	// 在 utils.GenerateProxyKey 的 fmt.Sprint(v) 处展开成百万级对象，
+	// 最终在 save 层递归拷贝时 fatal error: cannot allocate memory（进程级崩溃，
+	// recover 拦不住）。攻击面是公网的免费订阅源，不需要任何凭据。
+	if hasYamlAlias(data) {
+		slog.Warn("订阅含 YAML 别名引用，跳过解析（防别名炸弹）",
+			"size", len(data))
+		return nil
+	}
+
 	// 1. 清洗注释行
 	var cleanBuf bytes.Buffer
 	scanner := bufio.NewScanner(bytes.NewReader(data))
+	// 与同包另四处同口径：默认 64KB 上限会让超长行（整段 outbounds 挤一行、
+	// 或超长 base64）导致 Scan 静默提前结束，后续内容全部丢失且零日志。
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
 		trimmed := strings.TrimSpace(line)
@@ -60,6 +82,10 @@ func ParseSingBoxWithMetadata(data []byte) []map[string]any {
 		}
 		cleanBuf.WriteString(line)
 		cleanBuf.WriteString("\n")
+	}
+	if err := scanner.Err(); err != nil {
+		slog.Warn("解析 Sing-Box 订阅时读取失败", "error", err, "size", len(data))
+		return nil
 	}
 
 	// 2. 解析 JSON/YAML

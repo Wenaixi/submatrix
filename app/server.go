@@ -1519,23 +1519,51 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 
 	config.GlobalConfig.Groups = req.Groups
 
-	// 解析与序列化失败必须显式报错。
-	// 原实现把 err 吃掉后继续返回 200，用户会看到「已保存」而配置未变。
-	var cfgMap map[string]interface{}
-	if err := yaml.Unmarshal(data, &cfgMap); err != nil {
+	// 【前置闸门】原配置必须自身可解析，否则拒绝写入。
+	//
+	// 行级替换不依赖原 YAML 的结构正确性（它只按文本定位 groups 段），
+	// 因此若不在这里拦一道，磁盘上已损坏的配置会被我们「修好」并覆盖 ——
+	// 用户的原始内容（哪怕是错的）就此丢失，且无从回滚。
+	// 磁盘配置损坏时正确做法是拒绝保存并提示，让用户去修文件，
+	// 而不是让一次 WebUI 操作悄悄改写它。
+	var origProbe map[string]interface{}
+	if err := yaml.Unmarshal(data, &origProbe); err != nil {
 		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
-		// loadConfig 回滚成功会打一条「配置文件读取成功」，紧接本处 500 返回；
-		// 这条日志明确说明是回滚，避免运维误读为「读取正常却莫名失败」。
-		slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", "unmarshal", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "解析配置文件失败: " + err.Error()})
+		slog.Error("分组保存失败：磁盘配置已损坏，拒绝覆盖", "stage", "precheck", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容: " + err.Error(),
+		})
 		return
 	}
-	cfgMap["groups"] = req.Groups
-	out, err := yaml.Marshal(cfgMap)
-	if err != nil {
+
+	// 【修复 2026-12-06】改为「只替换 groups 段」的行级改写。
+	//
+	// 原实现是：yaml.Unmarshal 整份文件成 map → cfgMap["groups"] = req.Groups
+	// → yaml.Marshal(cfgMap) 覆盖写回。实测 goccy/go-yaml 的 Marshal 不保留注释：
+	// 124 字节样本重新序列化后只剩 48 字节，注释全丢。后果是用户在 WebUI 点一次
+	// 「启用/禁用某个组」或改优先级保存，config.yaml 里 400 行注释（本身即本项目的
+	// 配置文档）就永久消失，且不可恢复。
+	//
+	// 现在只重新序列化 groups 这一个段，再用 replaceTopLevelSection 嵌回原文，
+	// 其它所有行（注释、空行、别的键的排版与行尾注释）原样保留。
+	// 与 config_migrate.go 全程走行级文本操作的口径一致。
+	block, merr := marshalGroupsBlock(req.Groups)
+	if merr != nil {
 		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
-		slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", "marshal", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化配置失败: " + err.Error()})
+		slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", "marshal", "error", merr)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化分组失败: " + merr.Error()})
+		return
+	}
+	out := []byte(replaceTopLevelSection(string(data), "groups", block))
+
+	// 【修复 2026-12-06 追加】写入前必须用 YAML 库预检输出。
+	// 行级改写出语法错误（比如缩进错位）时，若不预检就会把坏配置落盘，
+	// 而项目启动时解析失败会直接退出——那是比丢注释严重得多的故障。
+	var probe map[string]interface{}
+	if perr := yaml.Unmarshal(out, &probe); perr != nil {
+		_ = app.loadConfig()
+		slog.Error("分组保存失败：生成的配置无法解析，已回退", "stage", "verify", "error", perr)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "生成的配置无法解析，已取消保存: " + perr.Error()})
 		return
 	}
 	// 【修复 2026-11-30】改用「写前备份 + 原子替换」，与 updateConfig 同口径。
@@ -1605,19 +1633,34 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取配置文件失败: " + err.Error()})
 		return
 	}
-	var cfgMap map[string]interface{}
-	if err := yaml.Unmarshal(data, &cfgMap); err != nil {
-		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
-		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", "unmarshal", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "解析配置文件失败: " + err.Error()})
+	// 【前置闸门】与 saveGroupsHandler 同口径：磁盘配置已损坏时拒绝覆盖。
+	// 行级替换不依赖原文件结构正确性，缺了这道闸就会把用户的损坏配置覆盖掉。
+	var origProbe map[string]interface{}
+	if perr := yaml.Unmarshal(data, &origProbe); perr != nil {
+		_ = app.loadConfig()
+		slog.Error("分组启停失败：磁盘配置已损坏，拒绝覆盖", "stage", "precheck", "error", perr)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容: " + perr.Error(),
+		})
 		return
 	}
-	cfgMap["groups"] = config.GlobalConfig.Groups
-	out, err := yaml.Marshal(cfgMap)
-	if err != nil {
+
+	// 【修复 2026-12-06】与 saveGroupsHandler 同口径：只替换 groups 段，
+	// 不重排整份文件，避免 Marshal 抹掉 config.yaml 里的全部注释。
+	block, merr := marshalGroupsBlock(config.GlobalConfig.Groups)
+	if merr != nil {
 		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
-		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", "marshal", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化配置失败: " + err.Error()})
+		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", "marshal", "error", merr)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化分组失败: " + merr.Error()})
+		return
+	}
+	out := []byte(replaceTopLevelSection(string(data), "groups", block))
+	// 写前预检：行级改写若产生语法错误，落盘会让下次启动解析失败、服务起不来。
+	var probe map[string]interface{}
+	if perr := yaml.Unmarshal(out, &probe); perr != nil {
+		_ = app.loadConfig()
+		slog.Error("分组启停失败：生成的配置无法解析，已回退", "stage", "verify", "error", perr)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "生成的配置无法解析，已取消保存: " + perr.Error()})
 		return
 	}
 	// 同上：写前备份 + 原子替换，避免写坏配置后无自愈路径。

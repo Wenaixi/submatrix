@@ -109,6 +109,19 @@ const RULE_PRESETS = [
 
 export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, onClose, onApply, onDelete, platforms = [] }) => {
   const [draft, setDraft] = useState<GroupItem>({ Name: '', name: '' });
+  /**
+   * 订阅源文本框的原始文本。
+   *
+   * 为什么不直接用 urls.join('\n') 做受控值：那样每次按键都要
+   * split → trim → filter → join 一轮，用户刚按下的回车会被立刻吃掉
+   * （'a\nb\n' 归一化成 'a\nb'），光标被钳到行尾，继续输入的字符
+   * 会拼接到上一行末尾——逐条录入订阅源这个核心操作被静默破坏，
+   * 只有一次性粘贴多行才正常。
+   *
+   * 现在文本框持有自己的原始文本，只在「解析成 URL 列表」时做规范化，
+   * 回车与空行都能正常保留。
+   */
+  const [urlsText, setUrlsText] = useState('');
   const [baseline, setBaseline] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [active, setActive] = useState('basic');
@@ -139,6 +152,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     initKeyRef.current = selfIdx;
     const init = JSON.parse(JSON.stringify(groupsRef.current[selfIdx] ?? { Name: '', name: '' }));
     setDraft(init);
+    // 同步初始化文本框原始内容（不能让它停留在上一组的文本）
+    setUrlsText(getGroupUrls(init as GroupItem).join('\n'));
     setBaseline(JSON.stringify(init));
     setErr(null);
     setWarn(false);
@@ -207,7 +222,6 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
 
   const name = getGroupName(draft);
   const urls = getGroupUrls(draft);
-  const urlsText = urls.join('\n');
   const preset = draft.RulePreset ?? draft.rule_preset ?? 'pro_full';
   const checkAlive = (draft.CheckAlive ?? draft.check_alive ?? draft.checkAlive) !== false;
   const checkSpeed = (draft.CheckSpeed ?? draft.check_speed ?? draft.checkSpeed) === true;
@@ -303,7 +317,22 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
             </div>
             <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>详细编辑</div>
           </div>
-          <button className="btn-ghost" onClick={onClose} aria-label="关闭详细编辑"><X size={15} aria-hidden="true" /></button>
+          <button
+            className="btn-ghost"
+            onClick={() => {
+              // 与 Esc、遮罩点按保持同一套未保存拦截：
+              // 此前这个按钮直接 onClose，编辑多个字段后点 × 会静默丢失全部改动，
+              // 而注释却写着「未保存时拦截 Esc / 关闭请求」，只实现了一半。
+              if (dirtyRef.current) {
+                setWarn(true);
+                return;
+              }
+              onClose();
+            }}
+            aria-label="关闭详细编辑"
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
         </div>
 
         <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
@@ -533,7 +562,11 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   spellCheck={false}
                   style={{ whiteSpace: 'pre', overflowX: 'auto' }}
                   onChange={(e) => {
-                    const lines = e.target.value.split('\n').map((s) => s.trim()).filter(Boolean);
+                    // 保留原始文本（含回车与空行），只把它解析成 URL 列表写进草稿。
+                    // 规范化（trim / 去空行）放在这里做，而不是回写到文本框。
+                    const raw = e.target.value;
+                    setUrlsText(raw);
+                    const lines = raw.split('\n').map((s) => s.trim()).filter(Boolean);
                     set({ urls: lines });
                   }}
                 />

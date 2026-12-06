@@ -240,6 +240,13 @@ func TestShareAllowedFiles(t *testing.T) {
 
 func TestShareExpiry(t *testing.T) {
 	store := NewShareStore()
+	// serveShareFile 内部走 GetShareStore() 全局单例，而这里新建的是独立实例。
+	// 若不把全局指过来，测试实际会去读磁盘上的 output/shares.json
+	// （只要此前有任何测试调用过 GetShareStore，全局单例就已是磁盘 store），
+	// 于是本测试新建的分享根本不在那个 store 里，断言降级成「分享不存在或已停用」。
+	// 这是一条依赖测试执行顺序的隐性耦合：单独跑通过、全量跑失败。
+	useTestStore(t, store)
+
 	// 已过期分享
 	past := time.Now().Add(-time.Hour)
 	sh, _ := store.Create("free-a", "已过期", past, nil)

@@ -188,10 +188,27 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     loadData();
+    // 记录上一次轮询看到的检测状态，用于识别「检测刚刚结束」这个边沿。
+    // 不这么做的话：轮询只更新 telemetry，而顶栏在空闲时读的是 lastResult，
+    // 于是本轮刚跑完时顶栏显示的还是上一轮的数字，却配着本轮的时间 —— 自相矛盾。
+    let wasChecking = false;
     const interval = setInterval(() => {
       // 页面隐藏时跳过轮询，避免后台标签页持续请求
       if (document.hidden) return;
-      getStatus().then(setTelemetry).catch(() => {});
+      getStatus()
+        .then(s => {
+          setTelemetry(s);
+          // 检测由运行转为结束：重新拉一次分析报告，让顶栏立刻反映本轮结果
+          if (wasChecking && !s.checking) {
+            getAnalysisReport()
+              .then(r => {
+                if (r.report_data) setLastResult(r.report_data);
+              })
+              .catch(() => {});
+          }
+          wasChecking = s.checking;
+        })
+        .catch(() => {});
     }, 3000);
 
     // 页面从后台切回时立刻补一次数据。

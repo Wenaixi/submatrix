@@ -671,7 +671,18 @@ func stripInternalState(n map[string]any) map[string]any {
 		// 「取消过滤即可恢复」的**客户端可加载配置**，由 gateway 直接对外分发。
 		// 本函数上方的注释已写明「内部标记不能写进 all.yaml / all-raw.yaml」，
 		// skipped 正是同一类标记，只是漏了。
-		if k == "_state" || k == "_state_reason" || k == "skipped" {
+		//
+		// 【修复 2026-12-06】raw_name 同样必须剥离。
+		//
+		// check/check.go 的 updateProxyName 在重命名前把机场原名写进
+		// res.Proxy["raw_name"]，用于前端「节点明细」展示溯源。
+		// 但它是**程序内部字段**，不属于 Clash/Mihomo 的 proxy schema。
+		// 实测客户端解析 all.yaml 时在第 6 行（raw_name 所在行）报错——
+		// 因为该字段不在客户端认可的字段集里，严格校验的解析器会直接拒绝整个节点。
+		// 节点明细页不需要从这里读：buildNodeViewPayload 的输入是未剥离的 rawList
+		// （见上方 rawList = append(rawList, clean)），本函数返回的是新 map，
+		// 剥离不影响明细页拿 raw_name。
+		if k == "_state" || k == "_state_reason" || k == "skipped" || k == "raw_name" {
 			continue
 		}
 		out[k] = v

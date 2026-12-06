@@ -15,8 +15,12 @@ var presetCatalog = map[string][2]string{
 	"pro_full":   {"完整规则模板", "43 策略组 + 流媒体/AI 全分流（当前实际 126 组模板）"},
 	"pro_lite":   {"精简规则模板", "PRO-Lite 核心轻量策略组"},
 	"acl4ssr":    {"ACL4SSR 经典", "经典 ACL4SSR 在线全量规则集"},
-	"direct":     {"纯节点直通", "仅节点列表，不注入任何策略组"},
-	"custom":     {"自定义外链", "使用 overwrite-url 指定的外部模板"},
+	// 键必须与 config.RulePresetDirectPure 完全一致（含 _pure 后缀）。
+	// 曾写作 "direct"，而 save.fetchTemplateByPreset 的 switch 只认 "direct_pure"，
+	// 用户照 `subctl presets` 提示设置 "direct" 会落进 default 分支，
+	// 拿到 126 组全量模板 —— 与「纯节点直通」正好相反，且无任何报错。
+	"direct_pure": {"纯节点直通", "仅节点列表，不注入任何策略组"},
+	"custom":      {"自定义外链", "使用 overwrite-url 指定的外部模板"},
 }
 
 // presetsCmd 查看内置规则集目录与各组的预设

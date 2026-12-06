@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goccy/go-yaml"
 	"github.com/Wenaixi/submatrix/check"
 	"github.com/Wenaixi/submatrix/config"
+	"github.com/goccy/go-yaml"
 )
 
 func TestMergeMihomoTemplateKeepsRules(t *testing.T) {
@@ -140,6 +140,7 @@ func TestSaveGroupSuccessLimitTakesRaw(t *testing.T) {
 		t.Fatalf("all-raw.yaml 应含 2 节点（不受 limit 限制）, 实际 %d", n)
 	}
 }
+
 // TestNodesViewNeverLeaksCredentials 固化记忆库第 18 节的安全承诺：
 // nodes-view.json 是前端展示载荷，绝不能含任何凭据。
 //
@@ -150,26 +151,26 @@ func TestSaveGroupSuccessLimitTakesRaw(t *testing.T) {
 func TestNodesViewNeverLeaksCredentials(t *testing.T) {
 	nodes := []map[string]any{
 		{
-			"name":      "node-1",
-			"raw_name":  "原始名",
-			"type":      "vless",
-			"server":    "example.com",
-			"port":      443,
-			"network":   "ws",
-			"_state":    "alive",
-			"password":  "super-secret-password",
-			"uuid":      "550e8400-e29b-41d4-a716-446655440000",
+			"name":        "node-1",
+			"raw_name":    "原始名",
+			"type":        "vless",
+			"server":      "example.com",
+			"port":        443,
+			"network":     "ws",
+			"_state":      "alive",
+			"password":    "super-secret-password",
+			"uuid":        "550e8400-e29b-41d4-a716-446655440000",
 			"private-key": "-----BEGIN PRIVATE KEY-----",
-			"psk":       "psk-secret",
-			"auth":      "auth-token",
-			"username":  "upstream-user",
+			"psk":         "psk-secret",
+			"auth":        "auth-token",
+			"username":    "upstream-user",
 		},
 		{
-			"name":    "node-2",
-			"type":    "hysteria2",
-			"server":  "1.2.3.4",
-			"port":    8443,
-			"_state":  "slipped",
+			"name":     "node-2",
+			"type":     "hysteria2",
+			"server":   "1.2.3.4",
+			"port":     8443,
+			"_state":   "slipped",
 			"password": "another-secret",
 		},
 	}
@@ -206,5 +207,53 @@ func TestNodesViewNeverLeaksCredentials(t *testing.T) {
 	}
 	if payload.Alive != 1 {
 		t.Errorf("Alive = %d, want 1", payload.Alive)
+	}
+}
+
+// TestStripInternalStateRemovesRawName 固化「内部字段不进客户端产物」的契约。
+//
+// 背景：check/check.go 的 updateProxyName 在重命名前把机场原名写进
+// res.Proxy["raw_name"]，供前端节点明细展示溯源。但 raw_name 不属于
+// Clash/Mihomo 的 proxy schema —— 实测某分享链接的 all.yaml 在客户端解析时
+// 正是在 raw_name 那一行报错，导致整个订阅不可用。
+//
+// 这条测试守住两点：
+//  1. 写进客户端的产物（经 stripInternalState）不含 raw_name 与其它内部标记
+//  2. 节点明细（直接读未剥离的 map）仍然拿得到 raw_name
+func TestStripInternalStateRemovesRawName(t *testing.T) {
+	src := map[string]any{
+		"name":          "🇭🇰HK²_1|免费A",
+		"raw_name":      "🇮🇹IT_1|1.6MB/s",
+		"type":          "ss",
+		"server":        "202.50.253.63",
+		"port":          19999,
+		"_state":        "alive",
+		"_state_reason": "测试原因",
+		"skipped":       true,
+	}
+
+	got := stripInternalState(src)
+
+	for _, internal := range []string{"raw_name", "_state", "_state_reason", "skipped"} {
+		if _, exists := got[internal]; exists {
+			t.Errorf("产物不应包含内部字段 %q", internal)
+		}
+	}
+	// 客户端需要的业务字段必须保留
+	for _, keep := range []string{"name", "type", "server", "port"} {
+		if _, exists := got[keep]; !exists {
+			t.Errorf("产物不应丢失业务字段 %q", keep)
+		}
+	}
+
+	// 剥离必须返回新 map，不能改动入参——否则节点明细就读不到 raw_name
+	if _, still := src["raw_name"]; !still {
+		t.Fatal("stripInternalState 修改了入参 map，节点明细将拿不到 raw_name")
+	}
+
+	// 端到端确认：明细页仍能读到原名
+	payload := buildNodeViewPayload("g", []map[string]any{src}, []int{0})
+	if payload.Nodes[0].RawName != "🇮🇹IT_1|1.6MB/s" {
+		t.Errorf("节点明细应保留原始名，实际 %q", payload.Nodes[0].RawName)
 	}
 }
