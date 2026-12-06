@@ -241,6 +241,17 @@ func cleanPath(path string) string {
 	return path
 }
 
+// writeStringWithPrefix 把一个字段写进指纹，带类型前缀以免不同类型撞车。
+//
+// 【修复 2026-12-06】凭据值不得转小写。
+//
+// 原实现对 credential 值统一 ToLower 后入指纹。而 SS/Trojan/Hysteria 的
+// password 是**大小写敏感**的：两个仅大小写不同的密码是两个不同账号，
+// 会被算成同一节点并被 DeduplicateNodes 丢掉一个，用户少拿到可用节点且零日志。
+// 这与项目「GenerateProxyKey 含密码、同 IP 不同账号保留」的既定语义相反。
+//
+// 只有明确大小写不敏感的字段（type、server 域名）才该规范化，
+// 那些在各自的写入点单独处理，不在这个通用函数里做。
 func writeStringWithPrefix(sb *strings.Builder, m map[string]any, key, prefix string) bool {
 	val, ok := m[key]
 	if !ok || val == nil {
@@ -252,7 +263,7 @@ func writeStringWithPrefix(sb *strings.Builder, m map[string]any, key, prefix st
 			return false
 		}
 		sb.WriteString(prefix)
-		sb.WriteString(strings.ToLower(s))
+		sb.WriteString(s)
 		sb.WriteByte('|')
 		return true
 	}

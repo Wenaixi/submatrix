@@ -23,8 +23,12 @@ const QUICK_GROUPS: { title: string; items: QuickSetting[] }[] = [
     items: [
       {
         key: 'api-key', label: 'API 密钥', type: 'text',
-        text: '访问 WebUI、订阅链接和接口都要带这个密钥。',
-        hint: '留空会自动生成一个，可在终端日志里看到。',
+        // 说明必须与当前实现一致：api-key 是**机器凭据**，只服务订阅与 API，
+        // 登录网页用的是用户名密码（见 app/server.go 的 authMiddleware 与 auth_api.go）。
+        // 旧文案写「访问 WebUI、订阅链接和接口都要带这个密钥」，会让用户
+        // 拿 api-key 去登录（必然失败），或去日志里找已被打码的 key。
+        text: '服务订阅下载与程序化接口的机器凭据，登录网页用的是用户名密码，不是它。',
+        hint: '留空会自动生成并写入配置文件；启动日志里是打码显示，不会打印明文。',
       },
       {
         key: 'listen-port', label: '监听端口', type: 'text', unit: '端口',

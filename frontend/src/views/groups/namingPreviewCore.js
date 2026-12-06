@@ -29,9 +29,19 @@
 // 因此这里用「必须两个 ASCII 字母」表达后端真正想要的语义。
 const TWO_LETTERS = /^[A-Za-z]{2}$/;
 
+// 大洲码集合，与后端 proxy/rename.go 的 continentCodes 逐项对齐。
+//
+// 为什么预览也必须抑制：上游 checkip 对 CN 节点返回的是**大洲码** "AS"（亚洲），
+// 而 ISO 里 AS 是美属萨摩亚。后端 isContinentCode 命中时把国旗置空走海盗旗；
+// 预览若不做同样处理，中国节点会显示 🇦🇸 而实际产物是 🏴‍☠ ——
+// 这正是项目定性的「预览说谎比不预览更糟」。
+const CONTINENT_CODES = new Set(['AS', 'EU', 'AF', 'NA', 'SA', 'OC', 'AN']);
+
 export function countryCodeToFlag(code) {
   if (!TWO_LETTERS.test(code)) return '🏴‍☠';
   const up = code.toUpperCase();
+  // 大洲码按「无位置信息」处理，与后端一致
+  if (CONTINENT_CODES.has(up)) return '🏴‍☠';
   const base = 0x1f1e6;
   const r1 = base + (up.charCodeAt(0) - 'A'.charCodeAt(0));
   const r2 = base + (up.charCodeAt(1) - 'A'.charCodeAt(0));
@@ -56,6 +66,8 @@ export function baseName(input, n) {
   // 所以回退产物是 🇭🇰HKˣ_1 而不是「🇭🇰香港ˣ_1」。
   if (input.enhancedTag) {
     const tag = input.countryCodeTag.trim();
+    // 与后端 Rename 完全对齐：国旗单独抑制大洲码，但角标 label 用的是**原始代码**。
+    // 后端产出形如 🏴‍☠ASˣ_1（国旗是海盗旗，角标仍是 AS），不是 🏴‍☠_1。
     if (tag) {
       return prefix + countryCodeToFlag(input.country) + tag + '_' + n;
     }

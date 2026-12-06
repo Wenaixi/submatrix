@@ -85,6 +85,14 @@ check('非统一命名 → 拼接 |后缀',
 check('非两字母国家码 → 海盗旗 + 原角标',
   previewNodeNames({ ...base, enhancedTag: true, country: '火星', countryCodeTag: 'XX¹' })[0], '🏴‍☠XX¹_1');
 
+// 六b、大洲码抑制：与后端 proxy/rename.go 的 isContinentCode 对齐
+check('大洲码 AS（亚洲）→ 海盗旗，但角标保留 AS',
+  previewNodeNames({ ...base, enhancedTag: true, country: 'AS', countryCodeTag: '' })[0], '🏴‍☠ASˣ_1');
+check('大洲码 NA → 海盗旗而非纳米比亚旗',
+  previewNodeNames({ ...base, enhancedTag: true, country: 'NA', countryCodeTag: '' })[0], '🏴‍☠NAˣ_1');
+check('真国家码 HK 仍正常出旗',
+  previewNodeNames({ ...base, enhancedTag: true, country: 'HK', countryCodeTag: '' })[0], '🇭🇰HKˣ_1');
+
 // 七、数量上下限保护
 check('count 上限 8', previewNodeNames({ ...base, count: 99 }).length, 8);
 check('count 下限 1', previewNodeNames({ ...base, count: 0 }).length, 1);
