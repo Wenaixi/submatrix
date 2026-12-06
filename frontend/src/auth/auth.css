@@ -301,6 +301,44 @@ html[data-theme='dark'] .auth-mark {
   padding-top: 4px;
 }
 
+/* 订阅地址框：让访客一眼看到「该复制哪一条」，而不是把浏览器地址栏粘进客户端 */
+.share-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.share-sub-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.share-sub-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.share-sub-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-primary);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.share-sub-row input:focus {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .share-files {
   list-style: none;
   margin: 0;

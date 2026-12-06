@@ -35,6 +35,8 @@ interface ShareData {
   BadgeStyle?: string
   BadgeText?: string
   Files?: Array<{ Name: string; Size: string; ModTime: string }>
+  /** 可直接填进客户端的订阅直链（含分享码）。分享已启用时才有。 */
+  SubscriptionURL?: string
 }
 
 /** 从页面读取注入的数据。缺失时返回空对象，页面降级为无数据的提示态而非白屏。 */
@@ -115,6 +117,32 @@ export function SharePage() {
     }
   }, [])
 
+  /**
+   * 复制订阅直链。与 copy 分开是因为这里复制的是固定地址而不是文件名，
+   * 且地址里含分享码，属于敏感内容，不做任何改写。
+   */
+  const copyText = useCallback(async (url: string) => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(url)
+      } else {
+        const ta = document.createElement('textarea')
+        ta.value = url
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.focus()
+        ta.select()
+        document.execCommand('copy')
+        document.body.removeChild(ta)
+      }
+      setCopied('__sub')
+      setTimeout(() => setCopied(''), 2000)
+    } catch {
+      window.prompt('请手动复制订阅地址：', url)
+    }
+  }, [])
+
   const hasFiles = Boolean(data.Files && data.Files.length > 0)
 
   return (
@@ -162,6 +190,31 @@ export function SharePage() {
               验证并进入
             </button>
           </form>
+        )}
+
+        {data.SubscriptionURL && (
+          <div className="share-sub">
+            <label className="share-sub-label" htmlFor="share-sub-url">
+              订阅地址（填进 Clash / Mihomo 等客户端）
+            </label>
+            <div className="share-sub-row">
+              <input
+                id="share-sub-url"
+                type="text"
+                readOnly
+                value={data.SubscriptionURL}
+                onFocus={e => e.currentTarget.select()}
+                spellCheck={false}
+              />
+              <button
+                className="auth-ghost share-copy"
+                type="button"
+                onClick={() => copyText(data.SubscriptionURL!)}
+              >
+                {copied === '__sub' ? '已复制' : '复制'}
+              </button>
+            </div>
+          </div>
         )}
 
         {hasFiles && (

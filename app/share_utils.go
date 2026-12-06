@@ -38,6 +38,8 @@ type SharePageData struct {
 	BadgeText   string
 	Files       []FileEntry
 	ShareCode   string
+	// SubscriptionURL 可直接填进客户端的订阅直链；仅「分享已启用」时填。
+	SubscriptionURL string
 }
 
 // sharePageView 是交给 React 读取的视图数据。
@@ -49,15 +51,22 @@ type SharePageData struct {
 // HTML 片段（图标、含 <code> 的说明）是服务端模板常量生成的，
 // 内容完全由本程序控制，不含用户输入，前端可直接渲染。
 type sharePageView struct {
-	HeaderIcon  string     `json:"HeaderIcon,omitempty"`
-	HeaderTitle string     `json:"HeaderTitle,omitempty"`
-	Description string     `json:"Description,omitempty"`
-	ExtraHint   string     `json:"ExtraHint,omitempty"`
-	FooterText  string     `json:"FooterText,omitempty"`
-	ShowInput   bool       `json:"ShowInput,omitempty"`
-	BadgeStyle  string     `json:"BadgeStyle,omitempty"`
-	BadgeText   string     `json:"BadgeText,omitempty"`
+	HeaderIcon  string      `json:"HeaderIcon,omitempty"`
+	HeaderTitle string      `json:"HeaderTitle,omitempty"`
+	Description string      `json:"Description,omitempty"`
+	ExtraHint   string      `json:"ExtraHint,omitempty"`
+	FooterText  string      `json:"FooterText,omitempty"`
+	ShowInput   bool        `json:"ShowInput,omitempty"`
+	BadgeStyle  string      `json:"BadgeStyle,omitempty"`
+	BadgeText   string      `json:"BadgeText,omitempty"`
 	Files       []FileEntry `json:"Files,omitempty"`
+	// SubscriptionURL 可直接填进客户端的订阅直链（含分享码）。
+	//
+	// 【2026-12-06】此前页面上只说「文件直链需带 ?code= 参数」，访客要自己拼；
+	// 大多数人直接把浏览器地址栏里的 /share/<id> 粘进客户端，拿到的是本页 HTML，
+	// 在客户端里报 `line 6: mapping values are not allowed in this context`。
+	// 现在页面直接把完整直链摆出来，点一下就能复制。
+	SubscriptionURL string `json:"SubscriptionURL,omitempty"`
 }
 
 // 定义内联svg图标
@@ -99,6 +108,7 @@ func renderSharePage(c *gin.Context, statusCode int, data SharePageData) {
 		BadgeStyle:  data.BadgeStyle,
 		BadgeText:   data.BadgeText,
 		Files:       data.Files,
+		SubscriptionURL: data.SubscriptionURL,
 	}
 	payload, err := json.Marshal(view)
 	if err != nil {

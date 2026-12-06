@@ -409,12 +409,15 @@ func (app *App) registerGroupShareRoutes(router *gin.Engine) {
 			HeaderTitle: "分享已启用",
 			// 注意：code 来自 URL，只经 ShareCode 字段转义插值进入模板，
 			// 绝不拼进 templateHTML 字符串（防反射型 XSS）。
-			Description: templateHTML("此分享受分享码保护。文件直链需带 <code>?code=&lt;分享码&gt;</code> 参数。"),
+			Description: templateHTML("此分享受分享码保护。把下方的订阅地址填进客户端即可。"),
 			BadgeStyle:  "success",
 			BadgeText:   "Share",
 			ShareCode:   code,
-			FooterText:  "Shared via SubMatrix",
-			ExtraHint:   templateHTML("管理分享见 WebUI「节点分组」页，点击对应组的分享图标。分享码泄漏即可拉取，请妥善保管。"),
+			// 完整直链由 buildShareSubscriptionLink 统一构造，与 WebUI 面板同源，
+			// 避免两处各拼一次、其中一处漏掉 all.yaml 或 ?code= 又制造同类问题。
+			SubscriptionURL: buildShareSubscriptionLink(sh),
+			FooterText:      "Shared via SubMatrix",
+			ExtraHint:       templateHTML("管理分享见 WebUI「节点分组」页，点击对应组的分享图标。分享码泄漏即可拉取，请妥善保管。"),
 		})
 	})
 
