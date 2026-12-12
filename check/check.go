@@ -401,7 +401,7 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	}
 	rate := float64(limit) * 1024 * 1024
 	capacity := int64(rate / 10)
-	Bucket = ratelimit.NewBucketWithRate(rate, capacity)
+	Bucket.Store(ratelimit.NewBucketWithRate(rate, capacity))
 
 	// // 初始化全局上下文
 	ctx, cancel := context.WithCancel(context.Background())
@@ -694,7 +694,7 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 		proxies[i] = nil
 	}
 
-	Bucket = nil //nolint:ineffassign
+	Bucket.Store(nil)
 
 	CurrentStepName.Store("释放检测内存")
 
@@ -992,7 +992,7 @@ func (pc *ProxyChecker) runSpeedStage(ctx context.Context, cancel context.Cancel
 					continue
 				}
 				getBytes := func() uint64 { return job.Client.BytesRead.Load() }
-				speed, _, err := platform.CheckSpeed(job.Client.Client, Bucket, getBytes, pc.grp.SpeedTestURL, config.GlobalConfig.DownloadTimeout, pc.grp.DownloadMB)
+				speed, _, err := platform.CheckSpeed(job.Client.Client, Bucket.Load(), getBytes, pc.grp.SpeedTestURL, config.GlobalConfig.DownloadTimeout, pc.grp.DownloadMB)
 				utils.NetGuard.Release(utils.GateSpeed)
 				success := err == nil && speed >= pc.grp.MinSpeed
 				if job.speedMarked.CompareAndSwap(false, true) {
@@ -1901,8 +1901,8 @@ func (c *countingConn) Read(b []byte) (int, error) {
 	if n > 0 {
 		c.readCounter.Add(uint64(n))
 		// 在连接层消耗 token
-		if Bucket != nil && c.networkLimit {
-			Bucket.Wait(int64(n))
+		if b := Bucket.Load(); b != nil && c.networkLimit {
+			b.Wait(int64(n))
 		}
 	}
 	return n, err
