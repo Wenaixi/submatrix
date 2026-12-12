@@ -1,7 +1,6 @@
 package check
 
 import (
-	"context"
 	"net"
 	"sync"
 	"sync/atomic"
