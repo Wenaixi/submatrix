@@ -51,25 +51,25 @@ func groupFileAllowed(name string) bool {
 // 2. HTTP Header: X-API-Key: xxx
 // 3. HTTP Header: Authorization: Bearer xxx
 //
-// 【安全修复 2026-11-10】该函数改为运行时每次请求动态读取 config.GlobalConfig.APIKey，
-// 杜绝「中间件闭包捕获初始 key、配置热重载后旧 key 永久有效」的凭据轮换失效问题（CRITICAL）。
-func UnifiedAuthMiddleware(expectedKey string) gin.HandlerFunc {
+// 【安全修复 2026-12-13】删除了入参 expectedKey 兜底分支。
+// 原实现在 SubscriptionToken() 为空时用入参比对，而生产调用点传的正是
+// config.GlobalConfig.APIKey —— 于是配置为空的那一刻，管理凭据可以直接
+// 把订阅端点打开，这正是「订阅链接 = 管理凭据」的第二条通道。
+// 现在订阅端只认 config.SubscriptionToken()：该凭据缺失时 app 层会自动生成
+// 并写回配置（见 App.ensureCredentials），此处只做「未配置即失败关闭」。
+//
+// 【安全修复 2026-11-10】该函数运行时每次请求动态读取配置，
+// 杜绝「中间件闭包捕获初始 key、配置热重载后旧 key 永久有效」的问题。
+func UnifiedAuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 订阅端认哪个凭据，唯一依据是 config.SubscriptionToken()：
-		// 配了 subscription-key 就只认它（此时 api-key 在订阅端失效），
-		// 留空则退回 api-key（现有部署行为不变）。
-		// 入参 expectedKey 仅作兜底：配置尚未加载时（启动早期/单测）用它比对。
-		currentKey := config.SubscriptionToken()
-		if currentKey == "" {
-			currentKey = expectedKey
-		}
 		// 空 key 视为「未配置凭据」并拒绝，不再放行。
-		// 此前这里是 c.Next()：一旦 api-key 被清空（配置误写或热重载读到空值），
+		// 此前这里是 c.Next()：一旦订阅凭据被清空（配置误写或热重载读到空值），
 		// 全部 /group/* 订阅端点会对匿名完全开放。安全默认应当是失败关闭。
+		currentKey := config.SubscriptionToken()
 		if currentKey == "" {
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
 				"code":    503,
-				"message": "订阅鉴权未配置（api-key 为空），请先在配置中设置 api-key",
+				"message": "订阅凭据未配置（subscription-key 为空），请重启服务以自动生成",
 			})
 			return
 		}

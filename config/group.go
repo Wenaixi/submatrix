@@ -51,16 +51,18 @@ func LocalBaseURL() string {
 // export 接口拼导出链接、gateway 校验 /group/* 都必须走它，
 // 否则又会出现「一处用 subscription-key、一处用 api-key」的分叉。
 //
-// 规则：配置了 subscription-key 就只用它；留空则退回 api-key，
-// 保证未主动收紧的部署升级后行为不变（现有订阅链接继续可用）。
+// 规则：只返回 subscription-key，永不回退 api-key。
+//
+// 【安全修复 2026-12-13】此前留空会退回 api-key，而 save 层把这个值写进
+// 每一份 mihomo.yaml 的 provider 直链 —— 拿到任意一条订阅链接即拿到
+// /api 的全部管理权限。现在未配置时返回空串：由 app 层的 ensureCredentials
+// 在启动与热重载时自动生成并写回配置，空值期间订阅端点按「凭据未配置」
+// 失败关闭（503），不做任何静默降级。
 func SubscriptionToken() string {
 	if GlobalConfig == nil {
 		return ""
 	}
-	if k := strings.TrimSpace(GlobalConfig.SubscriptionKey); k != "" {
-		return k
-	}
-	return strings.TrimSpace(GlobalConfig.APIKey)
+	return strings.TrimSpace(GlobalConfig.SubscriptionKey)
 }
 
 // IsSubscriptionOnlyKey 判断某个 key 是否只被授权用于订阅。

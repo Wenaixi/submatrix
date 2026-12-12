@@ -479,13 +479,13 @@ func (app *App) onConfigChange() error {
 		return fmt.Errorf("重新加载配置文件失败: %w", err)
 	}
 
-	// 热重载后补一次 ensureAPIKey，与启动路径口径一致。
+	// 热重载后补一次 ensureCredentials，与启动路径口径一致。
 	//
-	// 不加这一步的后果：用户在 WebUI 里把 api-key 清空后，启动路径会重新生成，
-	// 但热重载路径不会 —— /api 侧拿空值与 header 比对恒失败（全部 401），
-	// 而 /group 侧继续用启动时快照的旧 key 通过。两套口径从「不同凭据类型」
-	// 进一步分裂成「不同密钥值」，脚本会一半 401 一半 200，极难排查。
-	app.ensureAPIKey()
+	// 不加这一步的后果：用户在 WebUI 里把 api-key 或 subscription-key 清空后，
+	// 启动路径会重新生成，但热重载路径不会 —— /api 侧拿空值与 header 比对恒失败
+	// （全部 401），而 /group 侧继续用启动时快照的旧 key 通过。两套口径从
+	// 「不同凭据类型」进一步分裂成「不同密钥值」，脚本会一半 401 一半 200，极难排查。
+	app.ensureCredentials()
 
 	// 【修复 2026-11-30】热重载时刷新可信代理白名单。
 	//

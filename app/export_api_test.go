@@ -51,7 +51,9 @@ func TestExportLinksIncludesAllEnabledGroups(t *testing.T) {
 	dir := t.TempDir()
 	config.GlobalConfig = &config.Config{
 		PublicURL: "https://sub-s.wenxi.dev",
-		APIKey:    "test-key-abc",
+		APIKey:    "admin-key-never-exported",
+		// 导出的链接必须带订阅凭据，而不是管理凭据。
+		SubscriptionKey: "test-key-abc",
 		Groups: []config.GroupConfig{
 			{Name: "free-a", Enabled: boolPtr(true)},
 			{Name: "disabled-group", Enabled: boolPtr(false)},
@@ -79,7 +81,11 @@ func TestExportLinksIncludesAllEnabledGroups(t *testing.T) {
 		t.Errorf("base 应为 public-url 拼组路径: %s", body)
 	}
 	if !stringsContains(body, "test-key-abc") {
-		t.Errorf("应下发 token: %s", body)
+		t.Errorf("应下发订阅凭据 token: %s", body)
+	}
+	// 反向断言：导出的链接绝不能内嵌管理凭据，否则拿到订阅链接即可改服务器配置。
+	if stringsContains(body, "admin-key-never-exported") {
+		t.Fatalf("导出链接泄露了管理凭据: %s", body)
 	}
 }
 

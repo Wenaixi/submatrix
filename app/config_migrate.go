@@ -530,6 +530,22 @@ func rewriteMihomoOverwriteURL(content, newURL string) string {
 // 用户显式写了非空值、或通过环境变量 API_KEY 提供时都不动
 // （env 是部署者显式提供的稳定来源，不需要也不应该写进配置文件）。
 func ensureAPIKeyPersisted(content, generatedKey string) (string, bool) {
+	return ensureTopLevelSecretPersisted(content, "api-key", generatedKey)
+}
+
+// ensureSubscriptionKeyPersisted 与 ensureAPIKeyPersisted 同构：把自动生成的
+// 订阅专用凭据写进配置。
+//
+// 【安全修复 2026-12-13】此前 subscription-key 留空时 SubscriptionToken()
+// 回退到 api-key，于是每份订阅产物都内嵌管理凭据。现在留空即自动生成独立值
+// 并落盘，跨重启稳定，且永不与管理凭据同值。
+func ensureSubscriptionKeyPersisted(content, generatedKey string) (string, bool) {
+	return ensureTopLevelSecretPersisted(content, "subscription-key", generatedKey)
+}
+
+// ensureTopLevelSecretPersisted 是上面两个函数的共同实现：定位顶层键，
+// 值为空（或只有行尾注释）时用生成值重写，键完全缺失时追加到文件末尾。
+func ensureTopLevelSecretPersisted(content, key, generatedKey string) (string, bool) {
 	if strings.TrimSpace(generatedKey) == "" {
 		return content, false
 	}
@@ -542,8 +558,8 @@ func ensureAPIKeyPersisted(content, generatedKey string) (string, bool) {
 
 	foundIdx := -1
 	for i, line := range lines {
-		// 只认顶层键：api-key 必须顶格，避免误改到 isp-check-api-key-ipapi 等子键
-		if hasTopLevelKey(line, "api-key") {
+		// 只认顶层键：必须顶格，避免误改到 isp-check-api-key-ipapi 这类子键
+		if hasTopLevelKey(line, key) {
 			foundIdx = i
 			break
 		}
@@ -555,18 +571,18 @@ func ensureAPIKeyPersisted(content, generatedKey string) (string, bool) {
 		// 旧实现取到 "# 待填" 判非空、认定用户已配置直接返回；而内存里的
 		// APIKey 是空的，于是 ensureAPIKey 每次热重载/重启都生成新的随机值，
 		// 全量订阅链接与外部脚本凭证集体失效，日志又用 maskSecret 打码。
-		_, value, _ := topLevelScalar(lines[foundIdx], "api-key")
+		_, value, _ := topLevelScalar(lines[foundIdx], key)
 		if value != "" {
-			return content, false // 用户已指定 api-key，保持原样
+			return content, false // 用户已指定该键，保持原样
 		}
-		lines[foundIdx] = setTopLevelScalar(lines[foundIdx], "api-key", generatedKey, cr)
+		lines[foundIdx] = setTopLevelScalar(lines[foundIdx], key, generatedKey, cr)
 		return strings.Join(lines, "\n"), true
 	}
 
 	if !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	return content + `api-key: "` + generatedKey + `"` + cr + "\n", true
+	return content + key + `: "` + generatedKey + `"` + cr + "\n", true
 }
 
 // ensureSubStorePath 在 Sub-Store 已启用但路径留空时，写入一条固定路径。

@@ -135,25 +135,25 @@ func TestSubscriptionKeyCannotAccessAPIViaBearer(t *testing.T) {
 	}
 }
 
-// TestEnsureAPIKeyOnReload 锁定 P1-19：热重载后 api-key 仍非空。
+// 凭据在热重载后仍非空。
 //
 // 改造前：配置里 api-key 被清空后，启动路径会重新生成，
 // 但热重载路径不会，于是 /api 全 401 而 /group 继续用启动快照的旧 key，
 // 两套口径分裂成「不同密钥值」。
 func TestEnsureAPIKeyOnReload(t *testing.T) {
 	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{}
+	config.GlobalConfig = &config.Config{SubscriptionKey: "sub-key"}
 
 	app := &App{}
-	app.ensureAPIKey()
+	app.ensureCredentials()
 	first := config.GlobalConfig.APIKey
 	if first == "" {
-		t.Fatal("ensureAPIKey 应生成非空 key")
+		t.Fatal("ensureCredentials 应生成非空 api-key")
 	}
 
 	// 模拟热重载把 api-key 清空
 	config.GlobalConfig.APIKey = ""
-	app.ensureAPIKey()
+	app.ensureCredentials()
 	second := config.GlobalConfig.APIKey
 	if second == "" {
 		t.Fatal("热重载后 api-key 被清空时应重新生成，否则 /api 会全部 401")

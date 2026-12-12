@@ -143,7 +143,7 @@ func (app *App) initHTTPServer() error {
 		return fmt.Errorf("获取http监听目录失败: %w", err)
 	}
 
-	app.ensureAPIKey()
+	app.ensureCredentials()
 	app.registerStaticRoutes(router, saver.OutputPath)
 	// 注册订阅流量信息路由
 	app.registerSubscriptionInfoRoute(router)
@@ -189,7 +189,7 @@ func (app *App) initHTTPServer() error {
 	})
 
 	// 注册按组分发订阅端点
-	RegisterGroupRoutes(router, saver.OutputPath, UnifiedAuthMiddleware(config.GlobalConfig.APIKey))
+	RegisterGroupRoutes(router, saver.OutputPath, UnifiedAuthMiddleware())
 
 	// 注册内部 Sub-Store 单端口反向代理（面板接口走这里，8299 不对外暴露）。
 	// 目标端口在 handler 内每次请求现算，不传启动时的快照，
@@ -238,89 +238,107 @@ func (app *App) initHTTPServer() error {
 	return nil
 }
 
-// ensureAPIKey 如未设置，生成一个随机值
+// ensureCredentials 保证管理凭据与订阅凭据都已就绪，缺哪个就生成哪个。
+//
+// 【安全修复 2026-12-13】此前 subscription-key 留空时订阅凭据「回退」为
+// api-key，而 save 层会把这个值写进每一份 mihomo.yaml 的 provider 直链：
+// 拿到任意一条订阅链接的人即可调用 /api 修改整份服务器配置。
+// 现在订阅凭据不再回退，空缺时自动生成一个与管理凭据不同的随机值并写回配置，
+// 部署者无需任何手工操作即可获得「订阅链接 != 管理凭据」的默认态。
+//
+// api-key 的修复历史见下方 persistGenerated 的相关注释（2026-12-04）：
+// 随机值只存内存会导致每次重启所有订阅链接集体失效，因此必须落盘。
+//
+// 环境变量 API_KEY 是部署者显式提供的稳定来源，走该分支时不落盘。
+// 订阅凭据没有对应的环境变量，一律落盘。
+func (app *App) ensureCredentials() {
+	app.ensureAPIKey()
+	app.ensureSubscriptionKey()
+}
+
+// ensureAPIKey 如未设置，生成一个随机值。
 //
 // 【修复 2026-12-04】随机生成后必须写回配置文件。
 //
-// config.yaml.example 默认 `api-key: ”`，于是首次部署走的就是随机生成分支。
-// 原实现只写内存：重启后磁盘上还是空的，再生成一个新 key。
-// 而 subscription-key 留空时 SubscriptionToken() 直接回退到 api-key，
-// 结果是**每次重启所有订阅链接集体失效**；日志又用 maskSecret 打码，
+// config.yaml.example 默认 `api-key: ''`，于是首次部署走的就是随机生成分支。
+// 原实现只写内存：重启后磁盘上还是空的，再生成一个新 key，
+// 结果是所有依赖该凭据的客户端访问集体失效；日志又用 maskSecret 打码，
 // 用户拿不到新值，只能手动翻配置文件。
 //
 // 落盘与 ensureSubStorePath 是同一类处理（内存态随机值必须持久化才稳定），
 // 同样走 YAML 预检 + 原子写，避免把配置写坏。
 // 环境变量 API_KEY 是部署者显式提供的稳定来源，走该分支时不落盘。
 func (app *App) ensureAPIKey() {
-	if config.GlobalConfig.APIKey == "" {
-		if apiKey := os.Getenv("API_KEY"); apiKey != "" {
-			config.GlobalConfig.APIKey = apiKey
-		} else {
-			config.GlobalConfig.APIKey = utils.GenerateRandomString(10)
-			// GUI_KEY_IS_RANDOM 是给 Wails 桌面版的约定信号（主页据此提示
-			// 「key 是随机生成的，请去看终端」）。Go 侧不消费它，但删掉会改变
-			// 桌面版行为，因此保留。
-			os.Setenv("GUI_KEY_IS_RANDOM", "1")
-			// 打码输出：日志会落盘、被轮转备份与导出，而 /api/logs 恰恰由该 key 保护，
-			// 明文写进日志属自我循环的凭据暴露。与同文件启动日志的 maskSecret 口径一致。
-			slog.Warn("未设置api-key，已随机生成", "api-key", maskSecret(config.GlobalConfig.APIKey))
-			app.persistGeneratedAPIKey(config.GlobalConfig.APIKey)
-		}
+	if config.GlobalConfig.APIKey != "" {
+		return
 	}
-	// 两者被设成同一个值时，SubscriptionToken() 会回退到它，
-	// IsSubscriptionOnlyKey() 也永远不会认定它低权限——即「隔离没有生效」。
-	// 这本身是允许的（用户显式选择两者等同），但必须让用户知道自己
-	// 并没有真正把订阅泄露的影响面收窄，否则会误以为已经安全。
-	sub := strings.TrimSpace(config.GlobalConfig.SubscriptionKey)
-	switch {
-	case sub == "":
-		// 【安全修复 2026-12-12】留空是最常见的形态，后果与「显式配成同一个值」
-		// 完全一样：SubscriptionToken() 回退到 api-key，而 save 层把这个值写进
-		// 每份 mihomo.yaml 的 provider 直链 —— 拿到订阅链接即拿到管理凭据
-		// （/api 全权限）。旧告警条件要求 sub != "" 且与 api-key 相等，
-		// 恰好把这一形态排除在告警之外，于是最危险的部署反而没有提示。
-		//
-		// 注意：这只是告警，不是解耦。彻底解耦需要 config 侧提供独立的订阅令牌
-		// （subscription-key 缺失时由 config 生成并持久化，而不是回退 api-key）。
-		slog.Warn("未配置 subscription-key，订阅凭据回退为 api-key：任何持有订阅链接的人都能调用 /api 修改服务器配置",
-			"影响", "订阅链接 = 管理凭据",
-			"建议", "在 WebUI 或 config.yaml 里设置独立的 subscription-key（轮换后旧链接需重新分发）")
-	case sub == strings.TrimSpace(config.GlobalConfig.APIKey):
-		slog.Warn("subscription-key 与 api-key 相同，订阅凭据与管理凭据未分离",
-			"影响", "拿到订阅链接仍可调用 /api 修改服务器配置",
-			"建议", "把 subscription-key 改成另一个随机值")
+	if apiKey := os.Getenv("API_KEY"); apiKey != "" {
+		config.GlobalConfig.APIKey = apiKey
+		return
 	}
+	config.GlobalConfig.APIKey = utils.GenerateRandomString(10)
+	// GUI_KEY_IS_RANDOM 是给 Wails 桌面版的约定信号（主页据此提示
+	// 「key 是随机生成的，请去看终端」）。Go 侧不消费它，但删掉会改变
+	// 桌面版行为，因此保留。
+	os.Setenv("GUI_KEY_IS_RANDOM", "1")
+	// 打码输出：日志会落盘、被轮转备份与导出，而 /api/logs 恰恰由该 key 保护，
+	// 明文写进日志属自我循环的凭据暴露。与同文件启动日志的 maskSecret 口径一致。
+	slog.Warn("未设置api-key，已随机生成", "api-key", maskSecret(config.GlobalConfig.APIKey))
+	app.persistGeneratedSecret(config.GlobalConfig.APIKey, ensureAPIKeyPersisted)
 }
 
-// persistGeneratedAPIKey 把随机生成的 api-key 写回配置文件。
+// ensureSubscriptionKey 保证订阅凭据存在且不等于管理凭据。
+//
+// 两种需要生成的情形：
+//   - 留空：回退形态已被删除，必须给出一个真实值，否则订阅端点 503
+//   - 与 api-key 相同：那是用户显式配成等值的旧习惯，等价于没有隔离。
+//     既然本函数的存在意义就是「订阅链接不等于管理凭据」，这里一并拆开，
+//     避免部署者以为自己已经安全而实际没有。
+func (app *App) ensureSubscriptionKey() {
+	sub := strings.TrimSpace(config.GlobalConfig.SubscriptionKey)
+	if sub != "" && sub != strings.TrimSpace(config.GlobalConfig.APIKey) {
+		return
+	}
+	// 生成 16 字符：它是长期有效的订阅链接内嵌值，比 10 位的 api-key 更长，
+	// 且与管理凭据不同字符集随机源，不会撞值。
+	config.GlobalConfig.SubscriptionKey = utils.GenerateRandomString(16)
+	slog.Warn("subscription-key 缺失或与 api-key 相同，已自动生成独立凭据并写回配置",
+		"subscription-key", maskSecret(config.GlobalConfig.SubscriptionKey),
+		"影响", "现有订阅链接需重新分发（旧 token 已失效）")
+	app.persistGeneratedSecret(config.GlobalConfig.SubscriptionKey, ensureSubscriptionKeyPersisted)
+}
+
+// persistGeneratedSecret 把随机生成的凭据写回配置文件。
 //
 // 只做「把空值填上」这一件事，不改用户已写的任何内容。
-// 失败不致命：内存里的 key 仍然可用，只是下次重启会再换一个
+// 失败不致命：内存里的值仍然可用，只是下次重启会再换一个
 // （与修复前的行为一致），因此记 Warn 而不是让启动失败。
-func (app *App) persistGeneratedAPIKey(key string) {
+//
+// persist 是 ensureAPIKeyPersisted / ensureSubscriptionKeyPersisted 之一，
+// 两者共用同一套行级文本改写实现（见 config_migrate.go）。
+func (app *App) persistGeneratedSecret(key string, persist func(string, string) (string, bool)) {
 	if app.configPath == "" {
 		return
 	}
 	data, err := os.ReadFile(app.configPath)
 	if err != nil {
-		slog.Warn("api-key 已生成但读取配置失败，未能持久化（重启后会换新值）", "err", err)
+		slog.Warn("凭据已生成但读取配置失败，未能持久化（重启后会换新值）", "err", err)
 		return
 	}
-	newContent, changed := ensureAPIKeyPersisted(string(data), key)
+	newContent, changed := persist(string(data), key)
 	if !changed {
 		return
 	}
 	// 与 migrateConfig 同样的保护：行级文本操作易写出重复键，先验证再落盘。
 	var probe map[string]any
 	if perr := yaml.Unmarshal([]byte(newContent), &probe); perr != nil {
-		slog.Warn("api-key 持久化后的配置无法解析，已放弃写回", "err", perr)
+		slog.Warn("凭据持久化后的配置无法解析，已放弃写回", "err", perr)
 		return
 	}
 	if werr := writeFileAtomic(app.configPath, []byte(newContent), 0o644); werr != nil {
-		slog.Warn("api-key 持久化失败，重启后会换新值", "err", werr)
+		slog.Warn("凭据持久化失败，重启后会换新值", "err", werr)
 		return
 	}
-	slog.Info("api-key 已写入配置文件，重启后保持稳定")
 }
 
 // silentLoggerMiddleware 让程序自身发出的内部请求不写访问日志。

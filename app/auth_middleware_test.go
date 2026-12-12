@@ -175,7 +175,9 @@ func TestAPIMiddlewareSurvivesNilGlobalConfig(t *testing.T) {
 func TestUnifiedAuthStillRejectsSession(t *testing.T) {
 	restoreGlobalConfig(t)
 	app, _ := middlewareTestApp(t)
-	config.GlobalConfig = &config.Config{APIKey: "the-api-key"}
+	// 显式给订阅凭据：否则中间件在「凭据未配置」时返回 503，
+	// 本用例会因为不是 200 而假通过，实际却没验证到「会话被拒」。
+	config.GlobalConfig = &config.Config{APIKey: "the-api-key", SubscriptionKey: "the-sub-token"}
 	a := app.currentAuth()
 	session, _, err := a.IssueSession(a.Username)
 	if err != nil {
@@ -184,7 +186,7 @@ func TestUnifiedAuthStillRejectsSession(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(UnifiedAuthMiddleware("the-api-key"))
+	r.Use(UnifiedAuthMiddleware())
 	r.GET("/group/x", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
 
 	req := httptest.NewRequest(http.MethodGet, "/group/x", nil)

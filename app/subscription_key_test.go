@@ -6,10 +6,10 @@ package app
 // 客户端才能拉到 all.yaml。这个 token 天然会外泄给每一个订阅使用者。
 // 若它同时是 /api 的 X-API-Key，那么「拿到任意一条订阅链接 = 拿到服务器配置写权限」。
 //
-// 解决方式不是删除订阅 token（那会让订阅机制无法工作），而是允许配置一个
-// 独立且更低权限的 subscription-key：
-//   - subscription-key 为空：退回用 api-key（与改造前完全一致，不打断现有部署）
-//   - subscription-key 非空：订阅端点只认它，api-key 在订阅端被拒
+// 解决方式不是删除订阅 token（那会让订阅机制无法工作），而是用一个
+// 独立且更低权限的 subscription-key，并保证它永不缺失：
+//   - 未配置时由 App.ensureCredentials 自动生成并写回配置（不再回退 api-key）
+//   - 订阅端点只认它，api-key 在订阅端被拒
 //   - subscription-key 永不通过 /api 的管理中间件（这是隔离的核心）
 
 import (
@@ -21,16 +21,18 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// TestSubscriptionKeyDefaultsToAPIKey 锁定向后兼容：
-// 未配置 subscription-key 时，订阅端点仍接受 api-key，
-// 现有部署升级后无需更换任何订阅链接。
-func TestSubscriptionKeyDefaultsToAPIKey(t *testing.T) {
+// TestSubscriptionKeyDisabledFailsClosed 锁定「不回退」的核心语义：
+// subscription-key 为空时订阅端点不再接受 api-key，而是失败关闭（503）。
+//
+// 【安全修复 2026-12-13】此前留空会退回 api-key，使订阅链接内嵌管理凭据。
+// 现要求该情形必须明确拒绝，不能有任何凭据能通过。
+func TestSubscriptionKeyDisabledFailsClosed(t *testing.T) {
 	restoreGlobalConfig(t)
 	config.GlobalConfig = &config.Config{APIKey: "admin-key"}
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(UnifiedAuthMiddleware(config.GlobalConfig.APIKey))
+	r.Use(UnifiedAuthMiddleware())
 	r.GET("/group/x/all.yaml", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
 
 	for _, tc := range []struct {
@@ -38,9 +40,8 @@ func TestSubscriptionKeyDefaultsToAPIKey(t *testing.T) {
 		query string
 		want  int
 	}{
-		{"api-key 可拉订阅", "token=admin-key", http.StatusOK},
-		{"错误 token 被拒", "token=wrong", http.StatusUnauthorized},
-		{"无 token 被拒", "", http.StatusUnauthorized},
+		{"未配置订阅凭据时即使带 api-key 也拒绝", "token=admin-key", http.StatusServiceUnavailable},
+		{"未配置订阅凭据时无 token 同样拒绝", "", http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/group/x/all.yaml?"+tc.query, nil)
@@ -65,7 +66,7 @@ func TestSubscriptionKeyOverridesAPIKey(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(UnifiedAuthMiddleware(config.GlobalConfig.APIKey))
+	r.Use(UnifiedAuthMiddleware())
 	r.GET("/group/x/all.yaml", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
 
 	cases := []struct {
@@ -137,7 +138,7 @@ func TestSubscriptionTokenUsedByGenerator(t *testing.T) {
 		cfg  config.Config
 		want string
 	}{
-		{"未配置时回退 api-key", config.Config{APIKey: "admin-key"}, "admin-key"},
+		{"未配置时不再回退 api-key（返回空串，由 app 层自动生成）", config.Config{APIKey: "admin-key"}, ""},
 		{"配置后只下发 subscription-key", config.Config{APIKey: "admin-key", SubscriptionKey: "sub-only-key"}, "sub-only-key"},
 	}
 	for _, tc := range cases {

@@ -136,19 +136,22 @@ func TestSilentLoggerSilencesValidInternal(t *testing.T) {
 	}
 }
 
-// TestSilentLoggerFallsBackToAPIKey 锁定 subscription-key 未配置时的回退语义。
+// TestSilentLoggerRejectsAPIKeyWhenNoSubscriptionKey 锁定「不回退」语义：
+// 订阅凭据未配置时，拿 api-key 不再获得静默权限。
 //
-// 这是升级兼容性关键：未配 subscription-key 的部署里，内部自拉注入的是 api-key，
-// 判据必须认它，否则升级后日志被内部请求刷屏。
-func TestSilentLoggerFallsBackToAPIKey(t *testing.T) {
+// 【安全修复 2026-12-13】此前未配 subscription-key 时内部自拉注入的是 api-key，
+// 静默判据必须认它，否则日志被内部请求刷屏。现在订阅凭据由
+// App.ensureCredentials 自动生成，回退通道已删除：api-key 不再是订阅凭据，
+// 也没有资格获得日志豁免权。
+func TestSilentLoggerRejectsAPIKeyWhenNoSubscriptionKey(t *testing.T) {
 	const apiKey = "admin-only-key"
 	withCreds(t, apiKey, "")
 
-	if accessLogged(t, func(r *http.Request) {
+	if !accessLogged(t, func(r *http.Request) {
 		markHeader(r)
 		r.Header.Set("X-API-Key", apiKey)
 	}) {
-		t.Fatal("未配置 subscription-key 时，内部请求带 api-key 应静默")
+		t.Fatal("未配置订阅凭据时，管理凭据不应获得静默权限")
 	}
 }
 

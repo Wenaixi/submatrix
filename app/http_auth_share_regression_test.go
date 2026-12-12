@@ -225,19 +225,25 @@ func TestClientIPIgnoresXFFForDirectClient(t *testing.T) {
 
 // ---------- app-web-13 ----------
 
-// subscription-key 留空时 SubscriptionToken() 回退到 api-key，
-// 而 mihomo.yaml 会把这个值写进 provider 直链 —— 拿到订阅链接即拿到管理凭据。
-// 该回退形态必须在启动时告警（不能被「两者显式配成同一个值」的条件排除）。
-func TestEnsureAPIKeyWarnsOnSubscriptionKeyFallback(t *testing.T) {
+// subscription-key 留空时必须自动生成独立凭据并写回配置，
+// 而不是继续让订阅凭据回退为 api-key —— 否则拿到订阅链接即拿到管理凭据。
+func TestEnsureSubscriptionKeyGeneratesWhenMissing(t *testing.T) {
 	restoreGlobalConfig(t)
 	config.GlobalConfig = &config.Config{APIKey: "admin-key", SubscriptionKey: ""}
 
-	buf := captureSlog(t)
 	app := &App{}
-	app.ensureAPIKey()
+	app.ensureCredentials()
 
-	if !strings.Contains(buf.String(), "subscription-key") {
-		t.Fatalf("订阅凭据回退为 api-key 时必须告警，实际日志=%q", buf.String())
+	sub := config.GlobalConfig.SubscriptionKey
+	if sub == "" {
+		t.Fatal("subscription-key 缺失时应自动生成非空值")
+	}
+	if sub == config.GlobalConfig.APIKey {
+		t.Fatal("自动生成的订阅凭据必须与管理凭据不同")
+	}
+	// 订阅端随即只认这把新钥匙，api-key 拉不到订阅。
+	if got := config.SubscriptionToken(); got != sub {
+		t.Fatalf("SubscriptionToken() = %q, want %q", got, sub)
 	}
 }
 

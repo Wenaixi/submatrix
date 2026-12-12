@@ -62,11 +62,10 @@ func TestZeroAliveRefreshesProviderToken(t *testing.T) {
 	groupDir := filepath.Join(outDir, "groups", grp.Name)
 
 	config.GlobalConfig.PublicURL = "https://sub.example.com"
-	config.GlobalConfig.SubscriptionKey = ""
-	config.GlobalConfig.APIKey = "old-token"
 
-	// 第一轮：写出 all.yaml 与 mihomo.yaml，建立「磁盘上已有可用产物」的现状。
-	config.GlobalConfig.APIKey = "old-token"
+	// 订阅凭据独立于 api-key：轮换的是 subscription-key，产物里应该跟着换。
+	config.GlobalConfig.SubscriptionKey = "old-token"
+	config.GlobalConfig.APIKey = "admin-key"
 	SaveGroup(grp, []check.Result{
 		{Proxy: map[string]any{"name": "alive-1", "type": "http", "server": "1.1.1.1", "port": 80}},
 	}, nil)
@@ -80,8 +79,8 @@ func TestZeroAliveRefreshesProviderToken(t *testing.T) {
 		t.Fatalf("准备 mihomo.yaml 失败: %v", err)
 	}
 
-	// 管理员轮换 api-key，恰好本轮零可用。
-	config.GlobalConfig.APIKey = "new-token"
+	// 管理员轮换订阅凭据，恰好本轮零可用。
+	config.GlobalConfig.SubscriptionKey = "new-token"
 	SaveGroup(grp, nil, nil)
 
 	data, err := os.ReadFile(filepath.Join(groupDir, "mihomo.yaml"))

@@ -61,7 +61,7 @@ func TestPersistGeneratedAPIKeyWritesFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &App{configPath: path}
-	app.persistGeneratedAPIKey("myrandomkey")
+	app.persistGeneratedSecret("myrandomkey", ensureAPIKeyPersisted)
 
 	data, err := os.ReadFile(path)
 	if err != nil {
