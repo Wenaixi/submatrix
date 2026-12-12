@@ -1,8 +1,10 @@
 package save
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -39,20 +41,75 @@ func TestMultiFormatRealNodes(t *testing.T) {
 		t.Fatalf("真实节点多格式落盘失败")
 	}
 
-	for _, f := range []string{"surge.conf", "loon.conf", "qx.conf", "singbox.json", "stash.yaml", "egern.yaml"} {
-		p := filepath.Join(dir, f)
-		data, err := os.ReadFile(p)
+	// 行式格式按各自语法逐行校验，而不是找一个可能来自节点名的关键字。
+	// 旧断言依赖夹具里某个节点名恰好含 "Proxy"，而那个节点正是必须跳过的
+	// hysteria2 + salamander 混淆；节点被正确跳过之后断言就假失败了。
+	lineCases := []struct {
+		file string
+		re   *regexp.Regexp
+		min  int
+	}{
+		// Surge / Egern：名称 = 协议, 主机, 端口, 参数...（参数用 ", " 分隔）
+		{"surge.conf", regexp.MustCompile(`^.+ = [A-Za-z0-9.+-]+, [^,]+, [0-9]+(, |$)`), 200},
+		{"egern.yaml", regexp.MustCompile(`^.+ = [A-Za-z0-9.+-]+, [^,]+, [0-9]+(, |$)`), 200},
+		// Loon 同源但参数不带空格：名称 = Shadowsocks,主机,端口,...
+		{"loon.conf", regexp.MustCompile(`^.+ = [A-Za-z0-9.]+, ?[^,]+, ?[0-9]+(,|$)`), 200},
+		// QX：协议=主机:端口, 参数..., tag=名称
+		{"qx.conf", regexp.MustCompile(`^[a-z0-9]+=[^,]+:[0-9]+, .*tag=.+$`), 200},
+	}
+	for _, c := range lineCases {
+		data, err := os.ReadFile(filepath.Join(dir, c.file))
 		if err != nil {
-			t.Errorf("%s 未生成: %v", f, err)
+			t.Errorf("%s 未生成: %v", c.file, err)
 			continue
 		}
-		t.Logf("%-14s %7d bytes", f, len(data))
-		if len(data) < 100 {
-			t.Errorf("%s 内容过短（%d 字节），可能没转换到节点", f, len(data))
+		body := string(data)
+		t.Logf("%-14s %7d bytes", c.file, len(data))
+
+		ok := 0
+		for _, line := range strings.Split(body, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if c.re.MatchString(line) {
+				ok++
+				continue
+			}
+			t.Errorf("%s 出现非法代理行: %q", c.file, line)
 		}
-		if !strings.Contains(string(data), "proxies") && !strings.Contains(string(data), "outbounds") &&
-			!strings.Contains(string(data), "[Proxy]") && !strings.Contains(string(data), "Proxy") {
-			t.Errorf("%s 未含预期的节点段标记", f)
+		if ok < c.min {
+			t.Errorf("%s 合法代理行只有 %d 条，少于 %d（产物可能整批丢失）", c.file, ok, c.min)
 		}
+		// 语义断言：hysteria2 的 salamander 混淆在行式格式里没有对应字段，
+		// 必须整条跳过。它一旦出现，说明又退回「写成无混淆行」的旧行为。
+		if strings.Contains(body, "Azarakhsh_Proxy") {
+			t.Errorf("%s 出现了带 salamander 混淆的 hysteria2 节点（客户端按无混淆握手必失败）", c.file)
+		}
+	}
+
+	// 结构化格式：解析顶层键并核对节点数量，而不是只找关键字。
+	var sb struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	sbData, err := os.ReadFile(filepath.Join(dir, "singbox.json"))
+	if err != nil {
+		t.Errorf("singbox.json 未生成: %v", err)
+	} else if err := json.Unmarshal(sbData, &sb); err != nil {
+		t.Errorf("singbox.json 不是合法 JSON: %v", err)
+	} else if len(sb.Outbounds) < 200 {
+		t.Errorf("singbox.json outbounds 只有 %d 条，少于 200", len(sb.Outbounds))
+	}
+
+	var stash struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	stashData, err := os.ReadFile(filepath.Join(dir, "stash.yaml"))
+	if err != nil {
+		t.Errorf("stash.yaml 未生成: %v", err)
+	} else if err := yaml.Unmarshal(stashData, &stash); err != nil {
+		t.Errorf("stash.yaml 解析失败: %v", err)
+	} else if len(stash.Proxies) < 200 {
+		t.Errorf("stash.yaml proxies 只有 %d 条，少于 200", len(stash.Proxies))
 	}
 }

@@ -11,20 +11,28 @@ export const MonitorView: React.FC = () => {
   const [filter, setFilter] = useState('');
   const logBoxRef = useRef<HTMLDivElement>(null);
 
+  // 在途标记：setInterval 不等待上一轮结束，单轮慢于 2 秒时请求会叠加，
+  // 先发后到的旧响应还会把进度与日志改回旧值（看起来像检测倒退了）。
+  // 在途期间新的 tick 直接丢弃，定时器与 visibilitychange 共用同一个 poll。
+  const inflightRef = useRef(false);
+
   // 轮询状态与日志
   useEffect(() => {
     let timer: any = null;
     const poll = async () => {
       // 页面在后台时跳过：浏览器会节流定时器，但切回前台仍会堆积一次无用请求。
       // 直接跳过能省掉后台标签页每 2 秒两次 API 调用。
-      if (document.hidden) return;
+      if (inflightRef.current || document.hidden) return;
+      inflightRef.current = true;
       try {
-        const s = await getStatus();
+        // 两个接口互不依赖，并行取以避免两次串行往返把单轮时间翻倍
+        const [s, l] = await Promise.all([getStatus(), getLogs()]);
         setStatus(s);
-        const l = await getLogs();
         setLogs(l.logs || []);
       } catch (e) {
         // 静默
+      } finally {
+        inflightRef.current = false;
       }
     };
     poll();

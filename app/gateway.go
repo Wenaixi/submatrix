@@ -3,8 +3,10 @@ package app
 import (
 	"crypto/subtle"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -25,7 +27,7 @@ import (
 //
 // 明确拒绝：
 //   - history.yaml   保留节点的 sub_url，即上游机场的完整订阅地址（含 token）。
-//                    客户端完全不需要它，而它会泄漏**比订阅 token 更值钱**的上游凭据。
+//     客户端完全不需要它，而它会泄漏**比订阅 token 更值钱**的上游凭据。
 //   - nodes-view.json 前端内部视图载荷，含 _state 等内部标记。
 func groupFileAllowed(name string) bool {
 	// 只接受纯文件名，拒绝任何子路径（与 share_handler 的
@@ -106,14 +108,9 @@ func UnifiedAuthMiddleware(expectedKey string) gin.HandlerFunc {
 	}
 }
 
-
-
-
-
 // Sub-Store 面板路由已于 2026-11-25 随 Sub-Store 一同移除。
 // 原先这里用 gin 的 NoRoute 兜底把官方前端挂在根路径上；
 // 现在没有任何前端需要服务，主程序路径之外的请求直接 404。
-
 
 // RegisterGroupRoutes 注册按组分发的订阅端点 /group/:name/*
 func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware gin.HandlerFunc) {
@@ -186,8 +183,20 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 				localBase := "http://127.0.0.1:" + config.ListenPortNumber(config.GlobalConfig.ListenPort)
 				content = strings.ReplaceAll(content, localBase, baseURL)
 				content = strings.ReplaceAll(content, strings.Replace(localBase, "http://", "https://", 1), baseURL)
-				if token != "" && token != defaultAPIKeyLiteral {
-					content = strings.ReplaceAll(content, "token="+defaultAPIKeyLiteral, "token="+token)
+				// 产物里的 token 是上一轮检测时的凭据快照，轮换后必须按当前值重写。
+				//
+				// 【修复 2026-12-12】旧实现以「文件里含字面量 token=wenxi-admin」
+				// 为前提，而 save 层写的是 SubscriptionToken() 的真实值 ——
+				// 替换命中数恒为 0，于是轮换 subscription-key 后已生成的
+				// mihomo.yaml 继续下发旧 token，客户端拉 provider 直接 401，
+				// 而面板显示「配置已保存」。
+				//
+				// 现在只改写「指向本服务 /group/ 的 provider 直链」里的 token 值：
+				// 按行定位、只换值（保留参数顺序与 #组名 片段），第三方 provider
+				// 自带的 token 参数原样保留；token 为空时不做任何改写 ——
+				// 宁可不换，也不删掉参数把客户端改成匿名拉取。
+				if token != "" {
+					content = rewriteOwnProviderTokens(content, baseURL+"/group/", token)
 				}
 
 				c.Header("Content-Type", "text/plain; charset=utf-8")
@@ -198,6 +207,28 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 
 		c.File(targetFile)
 	})
+}
+
+// providerTokenPattern 只匹配 token 参数的值部分（不含分隔符与前导 ?/&），
+// 因此替换后参数顺序、#片段 与引号原样保留。
+var providerTokenPattern = regexp.MustCompile(`token=[^&"'\s#]*`)
+
+// rewriteOwnProviderTokens 把「指向自身 /group/ 的 provider 直链」里的 token 参数
+// 改写为当前订阅凭据；其它行（第三方 provider）原样返回。
+//
+// marker 是 baseURL + "/group/"：上面的地址替换已把所有自身直链归一成 baseURL
+// 前缀，因此用 marker 定位即可 —— 不需要解析 URL，也不会误伤第三方 URL 自带的
+// token 参数（那类行的 host 不是本服务）。
+func rewriteOwnProviderTokens(content, marker, token string) string {
+	lines := strings.Split(content, "\n")
+	escaped := url.QueryEscape(token)
+	for i, line := range lines {
+		if !strings.Contains(line, marker) || !strings.Contains(line, "token=") {
+			continue
+		}
+		lines[i] = providerTokenPattern.ReplaceAllString(line, "token="+escaped)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // GetCanonicalBaseURL 计算当前请求的权威基准 URL（优先 public-url，次之 X-Forwarded 反代头，兜底 Host）

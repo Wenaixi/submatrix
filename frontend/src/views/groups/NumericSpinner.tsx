@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
 
 interface NumericSpinnerProps {
@@ -15,6 +15,11 @@ interface NumericSpinnerProps {
 // 左右按钮以 1 为步长；输入框允许直接键入，非法输入回退到 min。
 export const NumericSpinner: React.FC<NumericSpinnerProps> = ({ value, onChange, min = 0, placeholder, width = 84, ariaLabel }) => {
   const clamp = (n: number) => (Number.isFinite(n) && n >= min ? n : min);
+  // 输入中间态（空串、单独的负号）不能立刻钳制：受控 input 每键回写会让「-1」变成
+  // -999、「清空」变成 min，并随「保存配置」落进 config.yaml。草稿只在失焦时提交。
+  const [text, setText] = useState(String(value));
+  // 外部改动（拖拽/键盘重排会重编号优先级）时同步草稿
+  useEffect(() => { setText(String(value)); }, [value]);
   return (
     <div style={{ display: 'inline-flex', alignItems: 'stretch', border: '1px solid var(--border)', background: 'var(--surface-1)', width }}>
       <button
@@ -31,13 +36,17 @@ export const NumericSpinner: React.FC<NumericSpinnerProps> = ({ value, onChange,
         inputMode="numeric"
         pattern="-?[0-9]*"
         aria-label={ariaLabel}
-        value={Number.isFinite(value) ? value : min}
+        value={text}
         placeholder={placeholder}
-        onChange={(e) => {
-          const raw = e.target.value;
-          if (raw === '') { onChange(min); return; }
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => {
+          const raw = text.trim();
+          // 清空时保留上一个有效值，不写 min：-999 这种脏值不该由一次退格产生
+          if (raw === '') { setText(String(value)); return; }
           const n = parseInt(raw, 10);
-          onChange(clamp(n));
+          const next = Number.isFinite(n) ? clamp(n) : value;
+          setText(String(next));
+          if (next !== value) onChange(next);
         }}
         style={{ width: '100%', minInlineSize: 0, border: 'none', background: 'transparent', textAlign: 'center', fontFamily: 'var(--font-mono)', fontSize: '12px' }}
       />

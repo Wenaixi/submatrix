@@ -62,8 +62,8 @@ type Config struct {
 	// 专用于解析节点域名的策略
 	ProxyServerNameserverPolicy map[string]any `mapstructure:"proxy-server-nameserver-policy" yaml:"proxy-server-nameserver-policy" json:"proxy-server-nameserver-policy"`
 
-	CheckInterval        int     `yaml:"check-interval"`
-	CronExpression       string  `yaml:"cron-expression"`
+	CheckInterval  int    `yaml:"check-interval"`
+	CronExpression string `yaml:"cron-expression"`
 	// Timeout 已废弃（v2026-11-21 起）：组级连接超时改由每组 timeout 控制，
 	// 缺省取 config.GroupDefaultTimeout。字段保留仅为兼容旧配置与 YAML 解析，
 	// 不再参与任何超时计算；请改用每个 group 的 timeout。
@@ -97,6 +97,13 @@ type Config struct {
 	SubUrlsTimeout       int     `yaml:"sub-urls-timeout"`
 	SubUrlMaxSizeMB      int     `yaml:"sub-url-max-size-mb"`
 
+	// AllowInsecureSubURL 允许订阅拉取跳过 TLS 证书校验（默认 false）。
+	//
+	// 订阅内容含节点凭据（uuid / password / psk）与拼在查询串里的订阅令牌。
+	// 跳过校验后，公共 WiFi、企业透明代理、被劫持的 system-proxy 或
+	// fetch-proxy 都能明文读取并篡改。仅自签证书或内网自建订阅源才显式开启。
+	AllowInsecureSubURL bool `yaml:"allow-insecure-sub-url"`
+
 	// SubsParseBatch 每批次发往去重队列的节点数
 	// 生产者攒够该数量后整批发送，消费者逐批接收处理。
 	// 在两次 FreeOSMemory 之间，流水线最多同时驻留 (并发数 + chanBuf) × batchSize 个节点。
@@ -121,7 +128,7 @@ type Config struct {
 	// 注意：真正防止 OOM 的是 MemoryLimitMB；这个只是日常情况下的内存/CPU 取舍旋钮。
 	GCPercent int `yaml:"gc-percent"`
 
-	NetGuard         bool     `yaml:"net-guard"`
+	NetGuard bool `yaml:"net-guard"`
 
 	// AllowPrivateTargets 允许测活拨号到本机/内网/链路本地地址。
 	//
@@ -131,15 +138,15 @@ type Config struct {
 	// 仅当你订阅的是自建内网中转节点（如局域网里的 hysteria 中转）时才置 true。
 	AllowPrivateTargets bool `yaml:"allow-private-targets"`
 
-	SubUrlsRemote    []string `yaml:"sub-urls-remote"`
-	SubUrls          []string `yaml:"sub-urls"`
-	Groups             []GroupConfig `yaml:"groups"`
-	SuccessRate      float64  `yaml:"success-rate"`
-	MihomoAPIURL     string   `yaml:"mihomo-api-url"`
-	MihomoAPISecret  string   `yaml:"mihomo-api-secret"`
-	ListenPort       string   `yaml:"listen-port"`
-	PublicURL        string   `yaml:"public-url" json:"public_url"`
-	RenameNode       bool     `yaml:"rename-node"`
+	SubUrlsRemote   []string      `yaml:"sub-urls-remote"`
+	SubUrls         []string      `yaml:"sub-urls"`
+	Groups          []GroupConfig `yaml:"groups"`
+	SuccessRate     float64       `yaml:"success-rate"`
+	MihomoAPIURL    string        `yaml:"mihomo-api-url"`
+	MihomoAPISecret string        `yaml:"mihomo-api-secret"`
+	ListenPort      string        `yaml:"listen-port"`
+	PublicURL       string        `yaml:"public-url" json:"public_url"`
+	RenameNode      bool          `yaml:"rename-node"`
 
 	// Deprecated: 全局产物已删除，本字段不再生效（保留仅为兼容旧配置）
 	UseLastResult bool `yaml:"use-last-result"`
@@ -147,26 +154,26 @@ type Config struct {
 	// Deprecated: 全局产物已删除，本字段不再生效（保留仅为兼容旧配置）
 	UseHistoryResult bool `yaml:"use-history-result"`
 
-	OutputDir        string   `yaml:"output-dir"`
+	OutputDir string `yaml:"output-dir"`
 	// ConfigDir 运行时由 app.loadConfig 注入，值为当前配置文件所在目录。
 	// 不参与 YAML 序列化，仅供 save/method/local.go 计算默认输出路径使用。
-	ConfigDir            string   `yaml:"-"`
-	AppriseAPIServer     string   `yaml:"apprise-api-server"`
-	RecipientURL         []string `yaml:"recipient-url"`
-	NotifyTitle          string   `yaml:"notify-title"`
+	ConfigDir        string   `yaml:"-"`
+	AppriseAPIServer string   `yaml:"apprise-api-server"`
+	RecipientURL     []string `yaml:"recipient-url"`
+	NotifyTitle      string   `yaml:"notify-title"`
 	// 以下 Sub-Store 相关字段已于 2026-11-25 废弃。
 	// Sub-Store 整体移除后，格式转换改由 converter 包在本地完成。
 	// 字段保留只为兼容旧配置文件：现有 config.yaml 里这些键仍能正常解析，
 	// 不会报错，也不产生任何行为。新配置不需要写它们。
-	SubStoreUpdateCron   string   `yaml:"sub-store-update-cron"`
-	SubStoreUpdateNotify bool     `yaml:"sub-store-update-notify"`
-	SubStorePort         string   `yaml:"sub-store-port"`
-	SubStorePath         string   `yaml:"sub-store-path"`
-	SubStorePanelHidden  bool     `yaml:"sub-store-panel-hidden"`
-	SubStoreSyncCron     string   `yaml:"sub-store-sync-cron"`
-	SubStorePushService  string   `yaml:"sub-store-push-service"`
-	SubStoreProduceCron  string   `yaml:"sub-store-produce-cron"`
-	MihomoOverwriteURL   string   `yaml:"mihomo-overwrite-url"`
+	SubStoreUpdateCron   string `yaml:"sub-store-update-cron"`
+	SubStoreUpdateNotify bool   `yaml:"sub-store-update-notify"`
+	SubStorePort         string `yaml:"sub-store-port"`
+	SubStorePath         string `yaml:"sub-store-path"`
+	SubStorePanelHidden  bool   `yaml:"sub-store-panel-hidden"`
+	SubStoreSyncCron     string `yaml:"sub-store-sync-cron"`
+	SubStorePushService  string `yaml:"sub-store-push-service"`
+	SubStoreProduceCron  string `yaml:"sub-store-produce-cron"`
+	MihomoOverwriteURL   string `yaml:"mihomo-overwrite-url"`
 
 	// ISPCheck 是否开启出口 ISP 类型检测（机房/住宅/移动/商宽/教育/政府/银行等）
 	ISPCheck bool `yaml:"isp-check"`
@@ -203,12 +210,12 @@ type Config struct {
 	SuccessLimit          int32    `yaml:"success-limit"`
 	NodePrefix            string   `yaml:"node-prefix"`
 	// Suffix 全局默认的节点名后缀（组级可覆盖），与 node-prefix 对称。
-	Suffix                string   `yaml:"suffix"`
+	Suffix string `yaml:"suffix"`
 	// UnifyName 全局默认的统一命名开关（组级可覆盖）
-	UnifyName             bool     `yaml:"unify-name"`
-	NodeType              []string `yaml:"node-type"`
-	NodeLoc               []string `yaml:"node-loc"`
-	EnableWebUI           bool     `yaml:"enable-web-ui"`
+	UnifyName   bool     `yaml:"unify-name"`
+	NodeType    []string `yaml:"node-type"`
+	NodeLoc     []string `yaml:"node-loc"`
+	EnableWebUI bool     `yaml:"enable-web-ui"`
 	// APIKey 是管理凭据（机器可调用 /api，也能被脚本用作 X-API-Key）。
 	// 它同时是订阅 token 的默认值——那会让「拿到订阅链接 = 拿到管理权限」，
 	// 见 SubscriptionKey 的说明。
@@ -232,15 +239,15 @@ type Config struct {
 	// 非空时分享限速/统计仅在来源命中白名单时才信任 X-Forwarded-For，防伪造绕过。
 	TrustedProxyIPs []string `yaml:"trusted-proxy-ips"`
 
-	CallbackScript        string   `yaml:"callback-script"`
-	SystemProxy           string   `yaml:"system-proxy"`
-	GithubProxy           string   `yaml:"github-proxy"`
-	GithubProxyGroup      []string `yaml:"ghproxy-group"`
-	EnableSelfUpdate      bool     `yaml:"update"`
-	UpdateOnStartup       bool     `yaml:"update-on-startup"`
-	CronCheckUpdate       string   `yaml:"cron-check-update"`
-	Prerelease            bool     `yaml:"prerelease"`
-	UpdateTimeout         int      `yaml:"update-timeout"`
+	CallbackScript   string   `yaml:"callback-script"`
+	SystemProxy      string   `yaml:"system-proxy"`
+	GithubProxy      string   `yaml:"github-proxy"`
+	GithubProxyGroup []string `yaml:"ghproxy-group"`
+	EnableSelfUpdate bool     `yaml:"update"`
+	UpdateOnStartup  bool     `yaml:"update-on-startup"`
+	CronCheckUpdate  string   `yaml:"cron-check-update"`
+	Prerelease       bool     `yaml:"prerelease"`
+	UpdateTimeout    int      `yaml:"update-timeout"`
 
 	// Singbox 支持最新版和 iOS 兼容版
 	SingboxLatest SingBoxConfig `yaml:"singbox-latest"`
@@ -283,6 +290,9 @@ var OriginDefaultConfig = &Config{
 
 	SubUrlMaxSizeMB: 50,
 
+	// 零值即安全默认；显式写出，避免以后被当成「可以默认放开」的开关。
+	AllowInsecureSubURL: false,
+
 	NetGuard: false,
 
 	UseLastResult:    false,
@@ -297,8 +307,6 @@ var OriginDefaultConfig = &Config{
 	// Sub-Store 已于 2026-11-25 移除，端口默认留空。
 	// 保留字段仅为了兼容旧配置文件的解析，不再启动任何内置服务。
 	SubStorePort: "",
-
-
 
 	SubProcess: SubProcessConfig{
 		ResolveDomain: ResolveDomainConfig{

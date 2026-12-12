@@ -1,0 +1,207 @@
+[
+  {
+    "id": "check-core-01",
+    "verdict": "confirmed",
+    "realLine": 1051,
+    "severityAfter": "P1",
+    "reason": "源码核对无误：1047 行的 cancel() 与 1054 行的 select 在同一 goroutine 顺序执行，到达 select 时 ctx 必然已 Done；mediaChan 缓冲是 mediaConc*2（check.go:274），发送分支通常同样就绪，select 随机选中 <-ctx.Done() 时分支体为空——既不 job.Close()、不写 pc.results、不 scoreAndRecycle、不 CountSpeed。job.Client 持有的 mihomo proxy、conns、clientCtx 没有任何全局兜底关闭（run() 收尾只置 Bucket=nil，不回扫 job），泄漏持续到进程退出。长驻服务每命中一次 success-limit 就泄漏最多 speedConcurrent 个客户端及其连接，同时该节点在 all.yaml / all-raw.yaml / nodes-view.json 全部缺失，分阶段进度分母 aliveSuccess 含它、done 不含它。维持 P1。",
+    "evidence": "case <-ctx.Done():\n\t\t\t\t}\n\t\t\t}（1054-1058 的 ctx 分支体为空）\n同函数 1047: cancel()\nClose 实现（153-175）才会 job.Client.Close() 并 conns 清空，本分支未调用",
+    "fixReview": "可用但不完整。清单 fix 只补 CountSpeed + Close，而同错误模式的其它中断分支都还调用 scoreAndRecycle(..., \"untested\", ...)（856-861、866-871、893-898、906-911），漏掉会让历史池评分与复活链路与其它中断路径分叉。建议把「取消收尾」抽成一个函数（Close + CAS CountSpeed + scoreAndRecycle），由 1054、940-944 与本条一起调用；若按 03 方案把节点送回 resultChan，则必须同步 save.buildNodeViewPayload（save.go:734-741 只统计 alive/skipped/slow）与前端 STATE_META，否则新状态会静默漏计。",
+    "siblingSites": [
+      "check/check.go:1054-1057",
+      "check/check.go:940-944",
+      "check/check.go:809-814"
+    ]
+  },
+  {
+    "id": "check-core-02",
+    "verdict": "confirmed",
+    "realLine": 295,
+    "severityAfter": "P2",
+    "reason": "同文件已存在正确写法：CollectGroupAliveNodes 在 104 行按 _state 过滤（注释 96-103 明确 slow 不算可用），而 GenerateAnalysisReport 的两处遍历只看 Proxy != nil——296-301 的 localSuccess、318-334 的 globalAnalysis/subAnalysis。slow 节点由 check.go:1010-1014 带 _state=slow 送入 resultChan，skipped 节点由 proxy/group_fetch.go:99-103 打 _state=skipped 后经 check.go:775-780 直通 resultChan，两者都在 pc.results 里；save.go:517 却只把 state==alive 写进 all.yaml。因此 SubStats.Success、subs-filter.yaml 的达标清单、报告 alive_count/subs_ranking 成功率都会把慢速与协议禁用节点算成可用，与落盘产物口径分叉。只影响报告与清单，不碰产物与检测结果，降为 P2。",
+    "evidence": "localSuccess := make(map[string]int)\n\tfor _, result := range pc.results {\n\t\tif result.Proxy != nil {\n\t\t\tif subURL, ok := result.Proxy[\"sub_url\"].(string); ok {\n\t\t\t\tlocalSuccess[subURL]++",
+    "fixReview": "方向正确但覆盖面不够：清单只改 localSuccess，318-334 的 globalAnalysis/subAnalysis 仍会把 slow/skipped 计入 alive_count、地区、协议分布。应抽一个 isAliveResult(r Result) bool（_state 存在且不等于 alive 即排除，并保留 save.go:497-513 的 skipped:bool 回退以兼容历史产物与旧测试），供 104、296、318 三处共用，避免再次分叉。",
+    "siblingSites": [
+      "check/analysis_stats.go:318-334",
+      "check/analysis_stats.go:104",
+      "save/save.go:497-521",
+      "check/check.go:775-780",
+      "check/check.go:1010-1014"
+    ]
+  },
+  {
+    "id": "check-core-03",
+    "verdict": "confirmed",
+    "realLine": 928,
+    "severityAfter": "P2",
+    "reason": "核对 923-934：节点在 923-925 已被 CountAlive(true) 计入 aliveSuccess，随后转发时 ctx.Done 分支只有 job.Close()，不送 resultChan、不 scoreAndRecycle、不 CountSpeed。测活明明通过的节点因此在 all.yaml / all-raw.yaml / nodes-view.json 里全都不存在，speedDone 也永远追不上 aliveSuccess（stage 模式 Progress=min(speedDone,aliveSuccess) 卡在 100% 以下，直到 run() 末尾 Finalize 兜底）。与 01 的关键差别是本分支调用了 Close，不泄漏资源，且取消时刻丢弃多余节点本就有语义，影响收敛为「节点不可见 + 进度暂时不准」，降为 P2。当前 config.yaml 五组 check-speed 全 false，触发需开启测速（受支持配置，代码路径成立）。",
+    "evidence": "if speedON {\n\t\t\t\t\tselect {\n\t\t\t\t\tcase pc.speedChan <- job:\n\n\t\t\t\t\tcase <-ctx.Done():\n\t\t\t\t\t\tjob.Close()\n\t\t\t\t\t}",
+    "fixReview": "fix 中的 _state=\"untested\" 是前端不认识的新状态：save.buildNodeViewPayload 只对 alive/skipped/slow 累加计数（save.go:734-741），AnalysisView.tsx:467-469 与 GroupNodesPanel.tsx:8-10 的 STATE_META 也缺该键（未知状态回落到「活跃」样式），会出现 total≠alive+skipped+slow 与标签错配。要么复用既有状态并靠 _state_reason 表达中断，要么同步改 save 计数、前端 STATE_META 与筛选下拉；并与 01 的取消收尾抽成同一函数。",
+    "siblingSites": [
+      "check/check.go:940-944",
+      "check/check.go:1054-1057",
+      "save/save.go:734-741",
+      "frontend/src/views/AnalysisView.tsx:467-469"
+    ]
+  },
+  {
+    "id": "check-core-04",
+    "verdict": "confirmed",
+    "realLine": 1263,
+    "severityAfter": "P2",
+    "reason": "1263-1273 确实只挑一个最大分项扣一次 min(topVal,remain)，没有循环，remain 残余就此丢弃。可达性比清单描述更宽：不只是三旗，两旗且国家互不相同的组合同样破——例如 5 个 HK-SG、5 个 JP-US，diff=10 而最大分项只有 5，扣 5 后 sum 仍比 Total 多 5（代码注释自己举的 🇭🇰🇸🇬 HK-SG 中转就是这种形态）。后果是 CLAUDE.md 里写死的硬不变式 sum(geography_distribution)==alive_count 仍被破坏，而日志已经打了 Error，看起来像已修复，后续排障会当成无害日志放过。维持 P2。",
+    "evidence": "if remain > 0 {\n\t\t\ttopKey, topVal := \"\", 0\n\t\t\tfor k, v := range st.Countries {\n\t\t\t\tif k != \"Unknown\" && v > topVal {\n\t\t\t\t\ttopKey, topVal = k, v\n\t\t\t\t}\n\t\t\t}\n\t\t\tif topKey != \"\" {\n\t\t\t\tst.Countries[topKey] -= min(topVal, remain)\n\t\t\t}",
+    "fixReview": "循环扣减的修法正确（topKey 为空 break 也是必要的）。补两点：扣减到 0 的键应 delete，否则前端地区列表出现 0 计数的国家（函数末尾只清理 Unknown）；修正后建议把「剩余仍不为 0」的情况再打一条 Error，避免下次又静默。全局与 per_group 都走本函数（515、526），调用方无需改。",
+    "siblingSites": [
+      "check/analysis_stats.go:515",
+      "check/analysis_stats.go:526"
+    ]
+  },
+  {
+    "id": "check-core-05",
+    "verdict": "confirmed",
+    "realLine": 766,
+    "severityAfter": "P2",
+    "reason": "WriteGlobalAnalysisReport 在 472-477 明确传 speedON=true 来灌 SpeedSum/SpeedCount，而 saveDetailedAnalysis 同一份报告仍读包级 speedON：768 的 avg_speed、666 的 check_min_speed、913 的 summary 文案。包级 speedON 由 CheckGroup:322 按组覆盖，多组混合配置时只剩最后一组的值，前面组已测出的速度被整段丢弃、门槛写成 0、结论文案写「未开启下载测速」，与「全局报告=所有组全貌」自相矛盾。当前 config.yaml 五组 check-speed 全 false，暂不显现；任一时刻最后一组关闭测速而前面组开启即触发，属正常配置组合。维持 P2。",
+    "evidence": "sb.WriteString(\" }\\n\")\n\t\t\t// 输出平均速度\n\t\t\tif speedON && st.SpeedCount > 0 {\n\t\t\t\tavgSpeed := st.SpeedSum / st.SpeedCount",
+    "fixReview": "改成按数据判定（st.SpeedCount > 0）是对的，但清单只改 768：666 的 check_min_speed（写 \"0\"）与 913 的 summary（写「未开启下载测速」）是同源同因，必须一起改，否则报告内部自相矛盾。另外 check_min_speed 取的是全局 config.MinSpeed，全局报告里没有单一组门槛，建议改为按组输出（per_group 段已有结构）或在全局段省略。",
+    "siblingSites": [
+      "check/analysis_stats.go:666-673",
+      "check/analysis_stats.go:912-917"
+    ]
+  },
+  {
+    "id": "check-core-06",
+    "verdict": "confirmed",
+    "realLine": 457,
+    "severityAfter": "P2",
+    "reason": "459-462 确认零 keys 时只 Warn 后 return，不重写文件。但触发面需要收窄：只要有任一组的 CheckGroup 跑完，run() 末尾 685 行会无条件调用 GenerateAnalysisReport，用该组（可能为 0 个可用）的数据覆盖 stats/subs-analysis.yaml，所以「节点全灭但组跑通」不会残留上一轮数据。真正会残留旧报告的是「没有任何组进入 run()」——全部订阅源拉取失败、CreateClient 全失败、或 CheckGroup 走 339-378 的零节点/失败提前 return；此时 app 仍照常更新 lastCheck（app.go:597-603），前端「检测时间是最新的、数字是上一轮的」，正好是清单描述的现象。可达且实质误导，维持 P2。",
+    "evidence": "globalAliveMu.Unlock()\n\n\tif len(keys) == 0 {\n\t\tslog.Warn(\"全局报告跳过：本轮没有任何可用节点\")\n\t\treturn\n\t}",
+    "fixReview": "写空报告可用（saveDetailedAnalysis 签名匹配，且上一轮结束后 proxyutils.SubStats 已被清空（app.go:626-628），空报告不会带旧订阅排行）。补两点：1) 同时刷新 LastCheckResultStr，否则 GUI 状态栏仍显示上一轮字符串；2) 「覆盖旧报告」与项目对 all.yaml 采取的「保留上一份可用」策略相反，建议保留旧数据但在报告里写 stale 标记 + 时间，让前端能显示「本轮无可用节点」，避免把上一份好数据当垃圾覆盖——需产品口径确认后再定。",
+    "siblingSites": [
+      "check/analysis_stats.go:841",
+      "app/app.go:597-612"
+    ]
+  },
+  {
+    "id": "check-core-07",
+    "verdict": "uncertain",
+    "realLine": 43,
+    "severityAfter": "P3",
+    "reason": "事实部分成立：拦截走 net.DefaultResolver（46 行），而 mihomo 拨节点服务器走 resolver.ProxyServerHostResolver（mihomo.go:125-131 注释明确「节点专属 DNS」），两者确实不是同一解析器，48 行「解析失败 = 连接必然失败」的注释在配置 proxy-server-nameserver 时是错的。但「SSRF 拦截可被绕过」缺关键证据：需要出现「系统 DNS 解析失败/超 2 秒，而配置的 proxy-server-nameserver 能解析出内网地址」的节点域名；本仓默认配置无自定义 DNS（mihomo.go:31-35 直接 return），配公共 DNS 时 mihomo 的解析能力反而弱于系统解析器。需要一次实测复现（或指定 nameserver 的沙箱）才能定级为安全缺陷，故 uncertain，降为 P3。",
+    "evidence": "// 域名：解析后判定。这里给 2 秒上限，避免 DNS 慢导致测活整体变慢。\n\tctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)\n\tdefer cancel()\n\taddrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)\n\tif err != nil {\n\t\t// 解析失败 = 连接必然失败，放行让节点自己判死\n\t\treturn false",
+    "fixReview": "清单的 fix（解析失败即 return true）会引入更严重的回归：DNS 抖动或受限解析器下把所有正常节点判成本机而拒绝，正是 CLAUDE.md §10 记录的「整组 0 可用」事故形态。更好的做法是让拦截与真正拨号共用同一解析器（有自定义 DNS 时走 resolver.ProxyServerHostResolver / resolver.ResolveIP），并按 utils/proxy.go:88-91 的口径统一策略；若仍保留 fail-open，至少把 2 秒超时提到与组超时一致并打 Warn，避免「注释断言必然失败」的误导。",
+    "siblingSites": [
+      "utils/proxy.go:85-97（同一问题 fail-closed，策略相反）",
+      "proxy/fetch.go:683-691（2 秒 + 解析失败不登记）",
+      "check/check.go:1697-1706（CreateClient 处的同一调用）"
+    ]
+  },
+  {
+    "id": "check-core-08",
+    "verdict": "confirmed",
+    "realLine": 87,
+    "severityAfter": "P3",
+    "reason": "89-101 确认：写 CONNECT 与读响应之间用 conn.SetDeadline(now+10s)，不读 ctx，写完也不检查 ctx.Err()；连接建立后已与 ctx 脱钩，取消只能等 deadline 到期才返回。组级默认连接超时是 8000ms（config/group.go:94），代理不回包时这里比组超时还长；被 success-limit 或强制关闭取消时每个在途拨号最多再拖 10 秒。属时长与关停延迟问题，不改变检测结果正确性，降为 P3。",
+    "evidence": "_ = conn.SetDeadline(time.Now().Add(10 * time.Second))\n\tif _, err := conn.Write([]byte(connectReq)); err != nil {",
+    "fixReview": "方向对，但要补三点：ctx 无 deadline 时保留 10s 上限（清单已写）；ctx deadline 大于 10s 时应取 min，否则组 timeout 配 20s 会让这里反而更慢；仅检查 ctx.Err() 不够，取消发生在 ReadResponse 阻塞期间仍要等包或 deadline，建议用 context.AfterFunc(ctx, func(){ _ = conn.SetDeadline(time.Now()) }) 主动打断。SetDeadline(time.Time{}) 在握手后清除是对的，不要动。",
+    "siblingSites": [
+      "check/proxy_dialer.go:64-71（socks5 分支用 ctxDialer，无此问题）"
+    ]
+  },
+  {
+    "id": "check-core-09",
+    "verdict": "confirmed",
+    "realLine": 108,
+    "severityAfter": "P3",
+    "reason": "双写确认：CountAlive 每完成一个节点 Processed.Add(1)（110 行），refreshDynamic 结尾又 Processed.Store(min(mapped, realTotal))（296 行），而默认 progress-mode=auto（config.yaml.example:59）走的正是 refreshDynamic（progress.go:197-202）。于是 processed 实际等于进度换算值，会在 CountAlive 与下一次 refresh 之间来回跳、甚至变小，与「已处理 N 个」的语义不符。影响面有限：前端只用 progress（frontend/src/api/client.ts:60 只声明 processed 类型，无渲染），app/gui.go:57 的 StatusData.Processed 也无其它消费点，实际可见的只有 /api/status 字段。降为 P3。",
+    "evidence": "func (pt *ProgressTracker) CountAlive(success bool) {\n\tpt.aliveDone.Add(1)\n\tProcessed.Add(1)\n\tAliveCount.Add(1)",
+    "fixReview": "删 296 行可让 processed 恢复单语义（=已测活数），与 refreshStage 完全不写 Processed（318-381）保持一致，改动安全。但要确认外部脚本/监控没用「processed≈progress」；若确认无人消费，更省的做法是把 Processed 字段连同 gui.go 的传递一起删掉（ponytail 口径：不留零消费者的重复量）。",
+    "siblingSites": [
+      "check/progress.go:296",
+      "check/progress.go:318-381（refreshStage 只写 Progress）"
+    ]
+  },
+  {
+    "id": "check-core-10",
+    "verdict": "confirmed",
+    "realLine": 94,
+    "severityAfter": "P3",
+    "reason": "核对成立：stage 模式切阶段时 refreshStage 把 Progress 换成阶段内小数字（progress.go:318 done=speedDone、333、351），而 rateHist 里仍是上一阶段按 500ms 采样的样本（SnapshotRate:47），102 行的 winN 变负被 103 行拦掉 → rtRate=0 → 110-112 用 done/elapsed 兜底，此时 done 刚被重置到接近 0、elapsed 已累积数分钟，finalRate 极小，ETA 在切换瞬间放大到小时级或显示 --:--。仅 progress-mode=stage（非默认）触发，旧样本被 60 秒窗口挤出后自动恢复，属瞬时显示问题，降为 P3。",
+    "evidence": "winN := int64(Progress.Load()) - int64(oldest.n)\n\t\tif winSec > 0 && winN >= 0 {\n\t\t\trtRate = float64(winN) / winSec",
+    "fixReview": "清单新增的 ResetRateHistory 与已有 ResetETA（eta.go:36-40 就是 rateHist[:0]，且保留 histRate）完全重复，直接复用 ResetETA 更省；调用点在 FinishAliveStage / FinishSpeedStage 切换 currentStage 之后即可（progress.go:134-181）。注意别把 histRate 一起清掉，否则冷启动参考速率丢失。",
+    "siblingSites": [
+      "check/eta.go:110-112",
+      "check/eta.go:36-40",
+      "check/progress.go:320-354"
+    ]
+  },
+  {
+    "id": "check-core-11",
+    "verdict": "confirmed",
+    "realLine": 915,
+    "severityAfter": "P2",
+    "reason": "915-920 确实既没 pt.CountAlive(false) 也没写 _state；而同函数其它四处丢弃分支（856-861、866-871、893-898、906-911）两件事都做，属明显遗漏。checkJobLocation:2006-2035 的行为：node-loc 为空直接返回 true（不触发），非空时 GetProxyCountry 失败、country 为空或国家不在白名单都返回 false。后果：这些节点不进 pc.results，nodes-view.json / all-raw.yaml 里彻底看不到，用户无法解释「拉取 N、可用 M、其余去哪了」；aliveDone 少算使分阶段 Progress 卡在 100% 以下直到 Finalize。需配置 node-loc 才触发（当前未配），维持 P2。",
+    "evidence": "// 地区过滤\n\t\t\t\tif !job.checkJobLocation(db, ctx) {\n\t\t\t\t\tpc.scoreAndRecycle(job.Result.Proxy, \"untested\", 0, nil) // 未通过地区过滤，算作无伤丢弃，保留原分数\n\t\t\t\t\tjob.Close()\n\t\t\t\t\tcontinue\n\t\t\t\t}",
+    "fixReview": "方向对，但同 03 的坑：新增 _state=\"filtered\" 会撞上 save.buildNodeViewPayload 只统计 alive/skipped/slow（save.go:734-741）与前端 STATE_META（AnalysisView.tsx:467-469、GroupNodesPanel.tsx:8-10），需要一并更新；另外向 resultChan 发送虽不会死锁（collector 持续消费），但容量只有 max(mediaConcurrent, SuccessLimit)（check.go:603-608），建议非阻塞发送 + 计数，避免上游阻塞。CountAlive(false) 用 aliveMarked CAS 是对的（此路径尚未标记 alive）。",
+    "siblingSites": [
+      "check/check.go:891-899",
+      "check/check.go:902-912",
+      "check/check.go:856-861",
+      "check/check.go:2006-2035",
+      "save/save.go:734-741"
+    ]
+  },
+  {
+    "id": "check-core-12",
+    "verdict": "uncertain",
+    "realLine": 1901,
+    "severityAfter": "P3",
+    "reason": "机制属实：Bucket 是无同步的包级 *ratelimit.Bucket（check.go:53），404 赋值、697 置 nil，1904 读，Go 内存模型下就是数据竞争；nil 时 Bucket.Wait 会解引用空指针 panic，而 panic 发生在 net/http transport 的 goroutine 里，worker 级 recover 兜不住。但可达性未证明：697 置 nil 之前，所有非泄漏 job 都已 Close（客户端与其属主连接已关闭），唯一可能残留的是 01/03 泄漏的客户端，而它们停在「测速完成、未进媒体」时刻，没有在途 Read。缺的关键证据是一次复现或 race detector 结果，证明 countingConn.Read 与 697 的写并发。维持 P3。",
+    "evidence": "if n > 0 {\n\t\tc.readCounter.Add(uint64(n))\n\t\t// 在连接层消耗 token\n\t\tif Bucket != nil && c.networkLimit {\n\t\t\tBucket.Wait(int64(n))\n\t\t}",
+    "fixReview": "atomic.Pointer 能消竞争，但更彻底的是把 bucket 挂到 ProxyClient（每轮每组一个），从根上消掉跨组/跨轮的全局指针；若保留全局，读侧必须先 Load 到局部变量再判空（现有 Bucket != nil && Bucket.Wait 两次读指针，正是 TOCTOU 的形状）。",
+    "siblingSites": [
+      "check/check.go:404",
+      "check/check.go:697",
+      "check/check.go:995"
+    ]
+  },
+  {
+    "id": "check-core-13",
+    "verdict": "confirmed",
+    "realLine": 42,
+    "severityAfter": "P3",
+    "reason": "前半成立：url.Parse(\"http://[::1]\") 的 Host 是 \"[::1]\"，本身含冒号，44 行判定「已有端口」而不补 8080/1080，随后拨 \"[::1]\" 报 missing port in address。但后半不成立：1712-1716 的「退化成直连」只在 NewGroupProxyDialer 返回错误时发生，而 \"[::1]\" 能被 url.Parse 正常解析、dialer 非 nil，实际后果是该组节点全部拨号失败（可见报错），不是静默直连。触发需把组代理写成无端口的 IPv6 字面量，少见，维持 P3。",
+    "evidence": "scheme := strings.ToLower(d.proxyURL.Scheme)\n\tproxyAddr := d.proxyURL.Host\n\tif !strings.Contains(proxyAddr, \":\") {\n\t\tif scheme == \"socks5\" || scheme == \"socks5h\" {\n\t\t\tproxyAddr += \":1080\"",
+    "fixReview": "net.SplitHostPort + net.JoinHostPort(strings.Trim(addr, \"[]\"), port) 的修法正确，能同时覆盖 IPv6 字面量与 \"host:port\"。建议顺带在 NewGroupProxyDialer 里做一次规范化（或不合法时直接报错），让配置错误在构建期暴露，而不是到每个节点拨号时才发现。",
+    "siblingSites": [
+      "proxy/fetch.go:697-711（同一「未写端口按 scheme 补默认端口」逻辑，写法正确，可对齐）"
+    ]
+  },
+  {
+    "id": "check-core-14",
+    "verdict": "uncertain",
+    "realLine": 118,
+    "severityAfter": "P3",
+    "reason": "两点已核实：123 行把 resolver.SystemResolver 覆盖为 finalResolvers.Resolver；52-54 行的 bootstrap 赋值随后立刻被 122-123 覆盖，是纯死写（49-51 行注释自己也承认「纯属无意义的两步」）。但「与全线 0 可用事故同型」缺证据：无自定义 DNS 时 33-35 行已直接 return，事故路径被避开；自定义分支里 cfg.Default 已填 114/223/8/8（43-47），即使 nameserver 不可达也可能由 Default 兜底，是否全线失败取决于 mihomo dns.NewResolver 的回落实现——本仓无 vendor、无网络，无法静态确认。需一次「nameserver 指向不可达地址」的实测（或在 go.mod 依赖源码里核对）才能定级。降为 P3。",
+    "evidence": "// 主 DNS / 系统 DNS\n\tresolver.DefaultResolver = finalResolvers.Resolver\n\tresolver.SystemResolver = finalResolvers.Resolver",
+    "fixReview": "删除 123 行与 52-54 行的死写是低风险且有依据的改动（与本文件 19-30 行「SystemResolver 由 mihomo init 保证非 nil」的结论一致），但必须确认 127-131 行仍设置 ProxyServerHostResolver，否则 proxy-server-nameserver 直接失效。建议补一条单元测试或启动日志断言（有自定义 DNS 时打印 finalResolvers 的 Main/Default 数量），让「配置了但不可达」可观测。",
+    "siblingSites": [
+      "check/mihomo.go:52-54"
+    ]
+  },
+  {
+    "id": "check-core-15",
+    "verdict": "refuted",
+    "realLine": 414,
+    "severityAfter": "P3",
+    "reason": "触发条件在本仓库不可达：PrintProgress 在一轮检测期间不会变。配置热重载遇到 app.checking 为真会走 pendingReload 延后（app/config.go:325-329；保存路径 407-411 同样延后），applyPendingReload 只在 checking 清零后执行（app/app.go:496-500）；StartProgress 的唯一调用点 app/app.go:534 在 checkProxies 内，而 checkProxies 只被 triggerCheck 调用（app.go:453），后者用 checking.CompareAndSwap(false,true) 挡住重入（447-450）。因此 StopProgress 读到的 PrintProgress 与 Start 时一致，旧 goroutine 不会留在被覆盖的 channel 上，二次 Start 也不可能发生。代码本身的脆弱性（Stop 依赖当前配置值、Start 无条件覆盖 channel）成立，但当前无路径触发，属健壮性欠债而非缺陷。",
+    "evidence": "func StopProgress() {\n\tif !config.GlobalConfig.PrintProgress {\n\t\treturn\n\t}\n\tif progressDone != nil {",
+    "fixReview": "若作为加固仍要改，清单方向正确但可以更省：去掉 PrintProgress 判断、只判 progressDone == nil（Start 已按 PrintProgress 决定是否创建 channel），Stop 与当前配置解耦即可；另外给 StartProgress 加一个「已启动则先 Stop」的守卫，防止将来新增调用点踩重入。不需要引入任何新结构。",
+    "siblingSites": [
+      "app/app.go:514-535",
+      "app/app.go:447-450",
+      "app/config.go:325-329"
+    ]
+  }
+]

@@ -12,8 +12,8 @@ import (
 	"bufio"
 	"bytes"
 
-	"github.com/samber/lo"
 	"github.com/Wenaixi/submatrix/utils"
+	"github.com/samber/lo"
 
 	"net/url"
 
@@ -40,11 +40,30 @@ var (
 	plainURLRegex = regexp.MustCompile(`https?://[^\s"'<>\)\]]+`)
 )
 
+// fullParseMaxBytes 「整份文档一次性 unmarshal」的体积上限。
+//
+// goccy/go-yaml 解析前要建整份 token 与 AST，峰值约为原文的 100~150 倍
+// （yamlchunk.go 头顶的实测：4.4MB / 5 万节点一次性 Unmarshal 峰值 500~600MB）。
+// 订阅上限默认 50MB，若在分块解析之前先做一次整份 unmarshal，
+// 放大就发生在防护之前，分块防线等于不存在。
+//
+// 8MB 是「这条整份解析路径仍然安全」的经验上限（约 0.8~1.2GB 峰值）。
+// 超过它的正文交给分块（Clash）与行级解析；真实 sing-box 配置远小于该量级。
+const fullParseMaxBytes = 8 << 20
+
 // ParseSingBoxWithMetadata 解析带注释元数据的 Sing-Box 配置文件
 // 处理形如 #profile-title: ... 开头，主体为 JSON 的文件
 func ParseSingBoxWithMetadata(data []byte) []map[string]any {
-	// 快速特征检测：必须包含 outbounds 关键字
-	if !bytes.Contains(data, []byte("outbounds")) {
+	// 快速特征检测：必须包含 outbounds 关键字。
+	//
+	// 同时收紧体积与结构两道守卫，避免抢在分块/行级解析之前做整份 AST 放大：
+	//   - 体积：超过 fullParseMaxBytes 直接放弃，交给分块路径；
+	//   - 结构：用同包 looksStructured，而不是「首个字符必须是 '{'」——
+	//     后者会误伤 YAML 形态的 sing-box 配置（outbounds: 顶格写）。
+	// looksStructured 偏保守，误判只会退回慢路径，不会丢数据。
+	if len(data) > fullParseMaxBytes ||
+		!bytes.Contains(data, []byte("outbounds")) ||
+		!looksStructured(data) {
 		return nil
 	}
 

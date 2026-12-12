@@ -9,18 +9,38 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
   onUnauthorized = fn;
 }
 
+// 单请求超时上限。
+//
+// 没有超时的话，一个挂起的连接永不 settle：调用方的 await 不返回，
+// 「保存配置」的同步重入锁 finally 永不执行，按钮会永久停在「正在保存」。
+// 本仓接口都是小 JSON（检测进度走轮询，不在单个请求里等），15 秒足够。
+const REQUEST_TIMEOUT_MS = 15000;
+
 export async function apiRequest<T = any>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (!headers.has("Content-Type") && options.body && typeof options.body === "string") {
     headers.set("Content-Type", "application/json");
   }
 
+  // 超时用 AbortController 而不是 AbortSignal.timeout：后者在旧内核里不存在，
+  // 而这里需要的只是「到点中止」这一个语义。
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   // 同源请求会自动携带 Cookie；显式写 credentials 是为了将来改成跨域部署时不会静默失效。
-  const res = await fetch(endpoint, {
-    ...options,
-    headers,
-    credentials: "same-origin",
-  });
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      ...options,
+      headers,
+      credentials: "same-origin",
+      signal: options.signal ?? controller.signal,
+    });
+  } catch (e: any) {
+    if (e && e.name === "AbortError") throw new Error("请求超时，请稍后重试");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
   if (res.status === 401) {
     // 交给全局回调（跳转登录页），同时仍抛错让调用方可以中断自己的后续逻辑
     if (onUnauthorized) onUnauthorized();

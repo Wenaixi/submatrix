@@ -476,6 +476,12 @@ sub-urls-timeout: 10
 # 每个订阅的大小上限
 sub-url-max-size-mb: 50
 
+# 订阅拉取是否跳过 TLS 证书校验（默认 false）。
+# 订阅内容里有节点凭据和 ?token= 订阅令牌，跳过校验等于把它们交给
+# 公共 WiFi、企业透明代理或被盗用的 system-proxy。
+# 仅当订阅源是自签证书或内网自建地址时才置 true。
+allow-insecure-sub-url: false
+
 # 网络拥塞保护：检测时自动探测本机网络，仅在连不上网时才收紧测活并发，恢复后自动加回
 # 如果觉得影响检测速度，可设为 false 完全关闭，如果网络和硬件设备不好，可设为 true，同时调整其他并发参数
 net-guard: false

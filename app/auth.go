@@ -163,13 +163,22 @@ func randomUsername() (string, error) {
 // 用 crypto/rand 而非 math/rand：初始密码是唯一交付凭据，不可预测。
 func randomPassword(n int) (string, error) {
 	const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	// 拒绝采样：256 不是 62 的整数倍，直接取模会让前 8 个字符的概率高 25%。
+	// 上限 248 = 256 - 256%62，落在 [248,255] 的字节重取。
+	const limit = 256 - 256%len(charset)
 	out := make([]byte, n)
 	for i := range out {
-		b, err := randomBytes(1)
-		if err != nil {
-			return "", err
+		for {
+			b, err := randomBytes(1)
+			if err != nil {
+				return "", err
+			}
+			if int(b[0]) >= limit {
+				continue
+			}
+			out[i] = charset[int(b[0])%len(charset)]
+			break
 		}
-		out[i] = charset[int(b[0])%len(charset)]
 	}
 	return string(out), nil
 }
@@ -400,4 +409,3 @@ func (a *AuthConfig) RotateSessionSecret() (*AuthConfig, error) {
 	next.UpdatedAt = time.Now().UTC()
 	return &next, nil
 }
-

@@ -1,14 +1,34 @@
 package utils
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"time"
 
 	"github.com/goccy/go-json"
 
 	"github.com/Wenaixi/submatrix/config"
+)
+
+// 三档超时 + 总预算。
+//
+// 数值依据：GET /version 是 mihomo 的常量返回，10 秒足够；GET /providers/proxies
+// 要序列化全部 provider，15 秒；PUT 会让 mihomo 重拉整个订阅，大订阅常见 30 秒以上，
+// 给 60 秒；整次更新 180 秒封顶，超了就让剩余 provider 等下一轮，
+// 不让 app 的组循环陪着一个黑洞地址一起停摆。
+//
+// 不做成配置项：这是「防冻住」的内部保护，不是用户语义。
+// 用户可调的是 mihomo-api-url 本身；再加一个超时键只会放大配置面，
+// 而调大了只会让卡死的时间更久，没有收益。
+var (
+	versionTimeout     = 10 * time.Second
+	providersTimeout   = 15 * time.Second
+	providerPutTimeout = 60 * time.Second
+	updateSubsBudget   = 180 * time.Second
 )
 
 // 定义通用的 HTTP 客户端接口
@@ -27,9 +47,28 @@ type providersResponse struct {
 	} `json:"providers"`
 }
 
-// makeRequest 处理通用的 HTTP 请求逻辑
-func makeRequest(client httpClient, method, url string) ([]byte, error) {
-	req, err := http.NewRequest(method, url, nil)
+// newAPIClient 构造带完整超时链的客户端。
+//
+// 不用 http.DefaultClient：它的 Timeout 是 0，DefaultTransport 的
+// ResponseHeaderTimeout 也是 0，只有拨号阶段有 30 秒上界。
+// 于是「TCP 建好但对端不回响应」这种半开连接能永久挂住调用方 ——
+// 而半开比直接拒绝更常见，且不会触发任何 error 分支。
+func newAPIClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: timeout,
+			IdleConnTimeout:       30 * time.Second,
+		},
+	}
+}
+
+// makeRequest 处理通用的 HTTP 请求逻辑。
+// ctx 由调用方按「这一步允许花多久」给出，没有 context.Background() 兜底。
+func makeRequest(ctx context.Context, client httpClient, method, rawURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("创建请求失败: %w", err)
 	}
@@ -57,36 +96,49 @@ func makeRequest(client httpClient, method, url string) ([]byte, error) {
 	return body, nil
 }
 
-func UpdateSubs() {
+// UpdateSubs 通知 mihomo 重拉订阅。
+//
+// 返回值用于区分「真的更新了」与「远端没响应」：调用方（app 的组循环）
+// 目前只关心别卡住，所以忽略返回值也不影响编译，但失败不再被吞成 nil。
+func UpdateSubs() error {
 	if config.GlobalConfig.MihomoAPIURL == "" {
-		// slog.Warn("未配置 MihomoApiUrl，跳过更新")
-		return
+		return nil
 	}
 
-	version, err := getVersion(http.DefaultClient)
+	ctx, cancel := context.WithTimeout(context.Background(), updateSubsBudget)
+	defer cancel()
+
+	client := newAPIClient(providerPutTimeout)
+
+	versionCtx, versionCancel := context.WithTimeout(ctx, versionTimeout)
+	version, err := getVersion(versionCtx, client)
+	versionCancel()
 	if err != nil {
 		slog.Error("获取版本失败", "error", err)
-		return
+		return err
 	}
 
 	slog.Info("当前Mihomo版本", "version", version)
 
-	names, err := getNeedUpdateNames(http.DefaultClient)
+	namesCtx, namesCancel := context.WithTimeout(ctx, providersTimeout)
+	names, err := getNeedUpdateNames(namesCtx, client)
+	namesCancel()
 	if err != nil {
 		slog.Error("获取需要更新的订阅失败", "error", err)
-		return
+		return err
 	}
 
-	if err := updateSubs(http.DefaultClient, names); err != nil {
+	if err := updateSubs(ctx, client, names); err != nil {
 		slog.Error("更新订阅失败", "error", err)
-		return
+		return err
 	}
 	slog.Info("订阅更新完成")
+	return nil
 }
 
-func getVersion(client httpClient) (string, error) {
+func getVersion(ctx context.Context, client httpClient) (string, error) {
 	url := config.GlobalConfig.MihomoAPIURL + "/version"
-	body, err := makeRequest(client, http.MethodGet, url)
+	body, err := makeRequest(ctx, client, http.MethodGet, url)
 	if err != nil {
 		return "", err
 	}
@@ -98,9 +150,9 @@ func getVersion(client httpClient) (string, error) {
 	return version.Version, nil
 }
 
-func getNeedUpdateNames(client httpClient) ([]string, error) {
+func getNeedUpdateNames(ctx context.Context, client httpClient) ([]string, error) {
 	url := config.GlobalConfig.MihomoAPIURL + "/providers/proxies"
-	body, err := makeRequest(client, http.MethodGet, url)
+	body, err := makeRequest(ctx, client, http.MethodGet, url)
 	if err != nil {
 		return nil, err
 	}
@@ -119,15 +171,36 @@ func getNeedUpdateNames(client httpClient) ([]string, error) {
 	return names, nil
 }
 
-func updateSubs(client httpClient, names []string) error {
+func updateSubs(ctx context.Context, client httpClient, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+
+	ok := 0
+	var lastErr error
 	for _, name := range names {
+		if ctx.Err() != nil {
+			slog.Warn("订阅更新超出总预算，停止剩余 provider", "已完成", ok, "总数", len(names))
+			break
+		}
+
+		putCtx, cancel := context.WithTimeout(ctx, providerPutTimeout)
 		url := config.GlobalConfig.MihomoAPIURL + "/providers/proxies/" + name
-		if _, err := makeRequest(client, http.MethodPut, url); err != nil {
+		_, err := makeRequest(putCtx, client, http.MethodPut, url)
+		cancel()
+		if err != nil {
 			// 失败时不要继续打印「成功」：成对的「失败 + 成功」日志会误导排障
 			slog.Error("更新订阅失败", "name", name, "error", err)
+			lastErr = err
 			continue
 		}
+		ok++
 		slog.Info("成功更新订阅:", "name", name)
+	}
+
+	slog.Info("订阅更新结果", "成功", ok, "总数", len(names))
+	if ok == 0 {
+		return fmt.Errorf("%d 个 provider 全部更新失败: %w", len(names), lastErr)
 	}
 	return nil
 }

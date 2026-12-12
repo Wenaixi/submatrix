@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/metacubex/mihomo/common/convert"
 	"github.com/Wenaixi/submatrix/utils"
+	"github.com/metacubex/mihomo/common/convert"
 )
 
 var CfCdnApis = []string{
@@ -44,14 +44,23 @@ func cfCommonHeaders() map[string]string {
 	}
 }
 
-// CheckCloudflare 检测当前客户端是否可以访问 Cloudflare CDN
+// CheckCloudflare 检测当前客户端是否可以访问 Cloudflare CDN。
+//
+// 保留无 ctx 的签名：check.go 的调用点仍在使用它，改签名会连带改动消费侧。
+// 需要跟随本轮检测取消的调用方改用 CheckCloudflareCtx。
 func CheckCloudflare(httpClient *http.Client) (cloudflare bool, cfRelayLoc string, cfRelayIP string) {
+	return CheckCloudflareCtx(context.Background(), httpClient)
+}
+
+// CheckCloudflareCtx 与 CheckCloudflare 同语义，但生命周期交给调用方的 ctx：
+// 本轮检测取消时，204 预检与 trace 探测都会立即收敛，不再各自跑满固定超时。
+func CheckCloudflareCtx(ctx context.Context, httpClient *http.Client) (cloudflare bool, cfRelayLoc string, cfRelayIP string) {
 	const retries = 2
 	var ok bool
 	var err error
 
 	for i := range retries {
-		ok, err = checkCFEndpoint(httpClient, "http://cp.cloudflare.com/generate_204", 204)
+		ok, err = checkCFEndpoint(ctx, httpClient, "http://cp.cloudflare.com/generate_204", 204)
 		if ok {
 			break
 		}
@@ -65,7 +74,7 @@ func CheckCloudflare(httpClient *http.Client) (cloudflare bool, cfRelayLoc strin
 
 	if err != nil || !ok {
 		slog.Debug("Cloudflare 204 连通性预检失败", "error", err, "ok", ok)
-		cfRelayLoc, cfRelayIP = GetCFTrace(httpClient)
+		cfRelayLoc, cfRelayIP = getCFTrace(ctx, httpClient)
 
 		if cfRelayLoc != "" && cfRelayIP != "" {
 			slog.Debug("Cloudflare CDN 检测成功", "loc", cfRelayLoc, "ip", cfRelayIP)
@@ -78,10 +87,25 @@ func CheckCloudflare(httpClient *http.Client) (cloudflare bool, cfRelayLoc strin
 	return true, "", ""
 }
 
-// GetCFTrace 获取 Cloudflare Trace 的 loc 和 ip,并设置 10s 超时
+// cfTraceBudget 单次 CF trace 的总预算。
+//
+// 仍取 10s，不收紧：免费节点的首包与握手常慢到 3-5s，把预算压到 3s 会把
+// 活节点判成「CF 不可达」，在 drop-bad-cf-nodes 开启时直接丢节点——那是拿
+// 准确性换取消速度，属于另一个错误。本项修复只做「可取消」，不动时长。
+const cfTraceBudget = 10 * time.Second
+
+// GetCFTrace 获取 Cloudflare Trace 的 loc 和 ip。
+//
+// 保留无 ctx 的签名：既有测试与旧调用点仍在用它。需要节点级取消的调用方
+// 改用 getCFTrace 或 CheckCloudflareCtx。
 func GetCFTrace(httpClient *http.Client) (string, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	return getCFTrace(context.Background(), httpClient)
+}
+
+// getCFTrace 在调用方 ctx 之上叠加 cfTraceBudget：父 ctx 先取消时立即收敛。
+func getCFTrace(ctx context.Context, httpClient *http.Client) (string, string) {
+	ctx, cancel := context.WithTimeout(ctx, cfTraceBudget)
+	defer cancel() // 必须保留：竞速中落败的 goroutine 全靠它收敛
 	return FetchCFTraceFirstConcurrent(httpClient, ctx, cancel)
 }
 
@@ -102,10 +126,17 @@ func FetchCFTraceFirstConcurrent(httpClient *http.Client, ctx context.Context, c
 		ip  string
 	}
 
-	// 乱序 + 截取前1, 减轻网络负载
+	// 乱序 + 截取前 3，减轻网络负载的同时保留竞速冗余。
+	//
+	// 只取 1 路的后果不是「精度略降」，而是把 13 路并发首胜退化成单点抽签：
+	// 端点表里 api.ipbase.com、api.ip2location.io 需要 key，ifconfig.co 对机房 IP
+	// 常返 403，而 FetchCFTrace 要求 status==200 且 loc、ip 同时非空，抽中一次失败
+	// 就没有第二次机会，once/WaitGroup/首胜取消全部空转。
+	// 取 3 路仍远低于端点总数，却让并发首胜真正生效。
+	const cfTraceConcurrency = 3
 	apis := shuffle(CfCdnApis)
-	if len(apis) > 1 {
-		apis = apis[:1]
+	if len(apis) > cfTraceConcurrency {
+		apis = apis[:cfTraceConcurrency]
 	}
 
 	resultChan := make(chan result, 1)
@@ -130,9 +161,14 @@ func FetchCFTraceFirstConcurrent(httpClient *http.Client, ctx context.Context, c
 				}
 				loc, ip := FetchCFTrace(httpClient, ctx, url)
 				if loc != "" && ip != "" {
+					// 只送结果，不在这里 cancel。
+					// 旧写法在 once.Do 里紧跟 cancel()，于是 select 的两条分支
+					// （resultChan 就绪、ctx.Done 就绪）几乎同时成立，Go 随机选一条，
+					// 有一半概率把已经拿到的 loc/ip 丢掉并返回空串，节点被误判 CF 不可达。
+					// cancel 统一由 getCFTrace 的 defer 负责：select 取到结果后函数返回，
+					// defer 这时才取消，落败的 goroutine 也随之收敛。
 					once.Do(func() {
 						resultChan <- result{loc, ip}
-						cancel()
 					})
 					return
 				}
@@ -200,10 +236,12 @@ func FetchCFTrace(httpClient *http.Client, ctx context.Context, baseURL string) 
 	return loc, ip
 }
 
-// checkCFEndpoint 检查指定的 Cloudflare 端点是否可达，并返回是否成功和错误信息
-func checkCFEndpoint(httpClient *http.Client, url string, expectedStatus int) (bool, error) {
-	timeout := 3 * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+// checkCFEndpoint 检查指定的 Cloudflare 端点是否可达，并返回是否成功和错误信息。
+//
+// ctx 由调用方传入：旧实现自建 context.Background() + 3s，调用方取消后
+// 预检仍会逐个跑满 3 秒，一轮检测的收尾被这条分支拖住。
+func checkCFEndpoint(ctx context.Context, httpClient *http.Client, url string, expectedStatus int) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, "HEAD", url, nil)

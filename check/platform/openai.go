@@ -1,10 +1,27 @@
 package platform
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 )
+
+var (
+	// 包级变量而非字面量：httptest 需要替换端点才能覆盖状态码分支，
+	// 否则这些分支只能靠真实外网撞运气验证。
+	openaiCookiesURL = "https://api.openai.com/compliance/cookie_requirements"
+	openaiClientURL  = "https://ios.chat.openai.com"
+)
+
+// retryableStatus 判断状态码是否值得交给 withRetry 重试。
+//
+// 5xx 与 429 是「服务端暂时不可用」，重试有意义；4xx（含 403/451）是
+// 确定性结论，重试只会对同一堵墙多打几次请求。
+func retryableStatus(code int) bool {
+	return code == http.StatusTooManyRequests || code >= 500
+}
 
 // CheckOpenAI 检测OpenAI可用性
 //
@@ -25,7 +42,7 @@ func CheckOpenAI(httpClient *http.Client) (cookiesOK, clientOK bool, err error) 
 
 // CheckCookies 通过检查cookies判断网络访问
 func CheckCookies(httpClient *http.Client) (bool, error) {
-	req, err := http.NewRequest("GET", "https://api.openai.com/compliance/cookie_requirements", nil)
+	req, err := http.NewRequest("GET", openaiCookiesURL, nil)
 	if err != nil {
 		return false, err
 	}
@@ -37,19 +54,38 @@ func CheckCookies(httpClient *http.Client) (bool, error) {
 	}
 	defer resp.Body.Close()
 
+	// 状态码闸。
+	//
+	// 只判正文时，任何 200 页面（Cloudflare 挑战页、上游 502/503、429 限流页）
+	// 正文都不含地区关键词，会被判成「地区受支持」；与 CheckClient 的同类误判
+	// 叠加后 clientOK && cookiesOK 同时成立，check.go 直接给 Openai=true 打 GPT⁺。
+	//
+	// 为什么 403/451 不单独走正文解析：这两个状态只能给出否定结论。把它们当
+	// 可重试错误，会让 withRetry 把「明确的地区不支持」反复重试；按正文解析，
+	// 又会让「403 + 空 JSON」被判成支持。因此统一按「不支持、不重试」返回。
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if retryableStatus(resp.StatusCode) {
+			return false, fmt.Errorf("openai cookies: http status %d", resp.StatusCode)
+		}
+		// 读空响应体，让连接可复用
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4*1024))
+		return false, nil
+	}
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if err != nil {
 		return false, err
 	}
 
-	// 服务器明确返回 unsupported_country：有结论，不是错误
-	return !strings.Contains(strings.ToLower(string(body)), "unsupported_country"), nil
+	// 服务器明确返回 unsupported_countries：有结论，不是错误。
+	// 必须按键名解析 JSON，不能做子串匹配（见 cookieRequirementsSupported）。
+	return cookieRequirementsSupported(body), nil
 }
 
 // CheckClient 通过模拟客户端访问检查app可用性
 func CheckClient(httpClient *http.Client) (bool, error) {
 	// https://ios.chat.openai.com/public-api/mobile/server_status/v1
-	req, err := http.NewRequest("GET", "https://ios.chat.openai.com", nil)
+	req, err := http.NewRequest("GET", openaiClientURL, nil)
 	if err != nil {
 		return false, err
 	}
@@ -71,6 +107,15 @@ func CheckClient(httpClient *http.Client) (bool, error) {
 	}
 	defer resp.Body.Close()
 
+	// 状态码闸：同 CheckCookies。4xx/5xx 页面（挑战页、上游错误页、限流页）
+	// 正文里没有 unsupported_country/vpn，只看正文会把它们判成「客户端可用」。
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if retryableStatus(resp.StatusCode) {
+			return false, fmt.Errorf("openai client: http status %d", resp.StatusCode)
+		}
+		return false, nil
+	}
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if err != nil {
 		return false, err
@@ -79,4 +124,36 @@ func CheckClient(httpClient *http.Client) (bool, error) {
 	// 检查是否包含 "unsupported_country" 和 "vpn 关键词
 	lower := strings.ToLower(string(body))
 	return !strings.Contains(lower, "unsupported_country") && !strings.Contains(lower, "vpn"), nil
+}
+
+// cookieRequirementsSupported 判定 cookie_requirements 的响应体是否表示「该地区受支持」。
+//
+// 旧实现用 strings.Contains(body, "unsupported_country")，而这个关键词正好是
+// 键名 unsupported_countries 的前缀子串：字段一出现在 JSON 里（哪怕是空对象），
+// 就会被判成「不支持」；反过来，200 的挑战页/限流页正文里没有该词，又被判成支持。
+// 两种错都直接进入产物（GPT⁺/GPT 标签），所以改成按键名解析。
+func cookieRequirementsSupported(body []byte) bool {
+	var payload struct {
+		UnsupportedCountries map[string]json.RawMessage `json:"unsupported_countries"`
+		UnsupportedCountry   json.RawMessage            `json:"unsupported_country"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		// 不是 JSON：挑战页、错误页、代理劫持页。没有「支持」的证据，按不支持处理。
+		return false
+	}
+	if len(payload.UnsupportedCountries) > 0 {
+		return false
+	}
+	return !jsonRawTruthy(payload.UnsupportedCountry)
+}
+
+// jsonRawTruthy 判断一个 RawMessage 是否表达了「有内容」。
+// 键不存在时是 nil，显式写成 null/""/{}/[]/false 同样视为没有内容。
+func jsonRawTruthy(raw json.RawMessage) bool {
+	switch strings.TrimSpace(string(raw)) {
+	case "", "null", `""`, "{}", "[]", "false":
+		return false
+	default:
+		return true
+	}
 }

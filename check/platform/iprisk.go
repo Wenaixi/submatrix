@@ -4,15 +4,19 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 
-	"github.com/metacubex/mihomo/common/convert"
 	"github.com/Wenaixi/submatrix/utils"
+	"github.com/metacubex/mihomo/common/convert"
 )
+
+// ipRiskURL 包级变量便于测试替换端点（httptest），生产值为 scamalytics 查询页。
+var ipRiskURL = "https://scamalytics.com/ip"
 
 func CheckIPRisk(httpClient *http.Client, ip string) (string, error) {
 	// TODO: 增加 "https://www.abuseipdb.com/check/${LOCAL_IP}"
-	req, err := http.NewRequest("GET", utils.JoinURL("https://scamalytics.com/ip", ip), nil)
+	req, err := http.NewRequest("GET", utils.JoinURL(ipRiskURL, ip), nil)
 	if err != nil {
 		return "", err
 	}
@@ -23,53 +27,42 @@ func CheckIPRisk(httpClient *http.Client, ip string) (string, error) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == 200 {
-		// 读取响应内容
-		limitReader := io.LimitReader(resp.Body, 64*1024)
-		body, err := io.ReadAll(limitReader)
-		if err != nil && err != io.EOF {
-			return "", err
-		}
-		bodyStr := string(body)
-		_, after, ok := strings.Cut(bodyStr, "IP Fraud Risk API")
-		if !ok {
-			return "", fmt.Errorf("未找到IP Fraud Risk API")
-		}
-		// 从 "IP Fraud Risk API" 后的内容开始
-		contentAfterAPI := after
-		// 按行分割
-		lines := strings.Split(contentAfterAPI, "\n")
-
-		if len(lines) < 7 {
-			return "", fmt.Errorf("IP Fraud Risk API响应格式不正确")
-		}
-		var score, rist string
-		{
-			score = secondField(strings.TrimSpace(lines[4]))
-			rist = secondField(strings.TrimSpace(lines[5]))
-		}
-
-		if score != "" && rist != "" {
-			// return score + "%" + " " + rist, nil   // 如果要同时输出 rist
-			return score + "%", nil
-		}
-
+	// 非 200 必须作为失败返回：旧实现落到函数尾部的 return "", nil，
+	// 与「解析失败」共用同一个出口，等于把 403/429/5xx 报成「IP 无风险」。
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("scamalytics status %d", resp.StatusCode)
 	}
-	return "", nil
+
+	// 读取响应内容
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	bodyStr := string(body)
+	_, after, ok := strings.Cut(bodyStr, "IP Fraud Risk API")
+	if !ok {
+		return "", fmt.Errorf("未找到IP Fraud Risk API")
+	}
+
+	// 按字段名解析，不再依赖固定行号。
+	score := reFraudScore.FindStringSubmatch(after)
+	status := reFraudStatus.FindStringSubmatch(after)
+	if len(score) < 2 || len(status) < 2 {
+		excerpt := after
+		if len(excerpt) > 120 {
+			excerpt = excerpt[:120]
+		}
+		return "", fmt.Errorf("IP Fraud Risk 字段解析失败: %q", excerpt)
+	}
+	return score[1] + "%", nil
 }
 
-// secondField 取 "key: "value"," 形式里冒号后的第二段，并剥掉引号与逗号。
-//
-// 不能直接 strings.Split(s, ":")[1]：页面格式稍有变化（维护页、错误页、
-// 或字段名里没有冒号）时 Split 只返回 1 个元素，取 [1] 直接索引越界 panic。
-// 这个 panic 会发生在检测 worker 内部，配合 worker 无 recover 会让整轮检测
-// 永久挂死，所以这里必须返回空串而不是让调用方去承担越界风险。
-func secondField(s string) string {
-	parts := strings.SplitN(s, ":", 2)
-	if len(parts) < 2 {
-		return ""
-	}
-	out := strings.ReplaceAll(parts[1], "\"", "")
-	out = strings.ReplaceAll(out, ",", "")
-	return strings.TrimSpace(out)
-}
+var (
+	// reFraudScore 与 reFraudStatus 按字段名取值，不再依赖固定行号。
+	//
+	// 旧实现取 lines[4]/lines[5]：页面多一行空行、版式调整或字段顺序变化就会取错
+	// 字段；取不到时又静默返回空串，把「解析失败」伪装成「这个 IP 没有风险」。
+	// 兼容 JSON 形态（"score": "82"）与页面形态（Fraud Score: 82）。
+	reFraudScore  = regexp.MustCompile(`(?i)(?:"?fraud[ _]?score"?|"?score"?)\D{0,16}(\d{1,3})`)
+	reFraudStatus = regexp.MustCompile(`(?i)"?status"?\D{0,16}(low|medium|high)`)
+)

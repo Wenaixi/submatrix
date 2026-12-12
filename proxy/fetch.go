@@ -19,10 +19,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/metacubex/mihomo/common/convert"
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/proxy/parse"
 	"github.com/Wenaixi/submatrix/utils"
+	"github.com/metacubex/mihomo/common/convert"
 )
 
 // 日期占位符正则表达式
@@ -227,8 +227,14 @@ func classifyTransportError(err error) *fetchFailure {
 		recordErr   tls.RecordHeaderError
 	)
 	if errors.As(err, &unknownAuth) || errors.As(err, &hostnameErr) ||
-		errors.As(err, &invalidCert) || errors.As(err, &verifyErr) || errors.As(err, &recordErr) ||
-		strings.Contains(msg, "server gave http response to https client") {
+		errors.As(err, &invalidCert) || errors.As(err, &verifyErr) || errors.As(err, &recordErr) {
+		f.class = failPermanent
+		// 老用户的自签 / 内网订阅源升级后会在这里失败，提示一次可用的配置项。
+		// 只提示一次：同一次拉取会按候选 x 策略 x 重试轮次反复走到本分支。
+		warnInsecureSubURLOnce()
+		return f
+	}
+	if strings.Contains(msg, "server gave http response to https client") {
 		f.class = failPermanent
 		return f
 	}
@@ -744,6 +750,56 @@ func dialWithDNSFallback(base *net.Dialer) func(ctx context.Context, network, ad
 	}
 }
 
+// allowInsecureSubURL 读取「订阅拉取跳过证书校验」开关，默认关闭。
+func allowInsecureSubURL() bool {
+	return config.GlobalConfig != nil && config.GlobalConfig.AllowInsecureSubURL
+}
+
+var insecureSubURLWarnOnce sync.Once
+
+// warnInsecureSubURLOnce 在证书校验失败时提示一次 allow-insecure-sub-url。
+// 只提示一次：失败会在候选、策略与重试轮次之间反复发生，逐次打日志只会刷屏。
+func warnInsecureSubURLOnce() {
+	if allowInsecureSubURL() {
+		return
+	}
+	insecureSubURLWarnOnce.Do(func() {
+		slog.Warn("订阅源 TLS 证书校验失败：若该源是自签证书或内网自建地址，可显式开启 allow-insecure-sub-url",
+			"提示", "开启后该源内容可被中间人读取或篡改，仅对可信自建源使用")
+	})
+}
+
+// urlInErrText 匹配错误文本里的 http/https 地址。
+// *url.Error 的 Error() 形如 `Get "https://host/sub?token=xxx": EOF`。
+var urlInErrText = regexp.MustCompile(`https?://[^\s"'<>]+`)
+
+// redactedError 只替换 Error() 文本，Unwrap 仍指向原始错误。
+// 下游用 errors.As / errors.Is 分类错误，脱敏不能顺手把链断掉。
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+// redactErrURL 返回 Error() 已脱敏的错误，供日志与 SubStats.ErrMsg 使用。
+//
+// 运输层错误的典型文本是 `Get "https://...?token=xxx": EOF`，
+// 这段文本会被 group_fetch.go 写进 SubStats.ErrMsg，最终落进
+// stats/subs-analysis.yaml 并随 /api/analysis-report 下发到 WebUI。
+func redactErrURL(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	redacted := urlInErrText.ReplaceAllStringFunc(msg, stripQuery)
+	if redacted == msg {
+		return err
+	}
+	return &redactedError{msg: redacted, err: err}
+}
+
 // getClient 根据代理地址获取复用的 Client
 func getClient(proxyAddr string) *http.Client {
 	if v, ok := clientMapCache.Load(proxyAddr); ok {
@@ -752,7 +808,13 @@ func getClient(proxyAddr string) *http.Client {
 
 	// 创建新的 Transport
 	transport := &http.Transport{
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+		// 默认校验证书：订阅内容含节点凭据与 ?token= 订阅令牌，关闭校验等于把
+		// 这份内容交给任何能插入证书的位置（公共 WiFi、企业透明代理、被劫持的
+		// system-proxy / fetch-proxy）。allow-insecure-sub-url 仅供自签或内网源开启。
+		//
+		// getClient 按 proxyAddr 缓存 *http.Client，热重载该键不会立刻生效：
+		// 需等 ClearCache()（每轮检测结束时调用）或进程重启。
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: allowInsecureSubURL()},
 		MaxIdleConns:        100,              // 全局最大空闲连接
 		MaxIdleConnsPerHost: 20,               // 每个 Host 最大空闲连接
 		IdleConnTimeout:     90 * time.Second, // 空闲超时
@@ -970,7 +1032,7 @@ func readSubscriptionBody(resp *http.Response) ([]byte, *fetchFailure) {
 	if resp.ContentLength >= warnLimitSize {
 		slog.Warn(
 			"订阅文件较大",
-			"URL", resp.Request.URL,
+			"URL", stripQuery(resp.Request.URL.String()),
 			"size_mb", fmt.Sprintf("%.1f", float64(resp.ContentLength)/(1<<20)),
 			"warn_mb", warnLimitSize>>20,
 			"limit_mb", maxBytes>>20,
@@ -1048,7 +1110,7 @@ func readSubscriptionBody(resp *http.Response) ([]byte, *fetchFailure) {
 	if !warnedSize && size >= warnLimitSize {
 		slog.Warn(
 			"订阅文件较大",
-			"URL", resp.Request.URL,
+			"URL", stripQuery(resp.Request.URL.String()),
 			"size_mb", fmt.Sprintf("%.1f", float64(size)/(1<<20)),
 			"warn_mb", warnLimitSize>>20,
 			"limit_mb", maxBytes>>20,
@@ -1082,11 +1144,12 @@ func buildCandidateURLs(u string) ([]string, bool) {
 // 【修复 2026-12-01】原先是对整个 URL 做裸子串扫描（`strings.Contains("mm")`
 // / `"dd"` / `"yy"` / `"day"` / `"month"` 等），把大量正常 URL 误判成占位符。
 // 实测被误判的真实订阅地址：
-//   https://example.com/sub?token=abcmmdef     （token 里含 mm）
-//   https://api.example.com/s/summary-clash    （含 mm）
-//   https://example.com/today.yaml             （含 day）
-//   https://example.com/command/latest         （含 mm）
-//   https://sub.example.com/subdays/2026       （含 day）
+//
+//	https://example.com/sub?token=abcmmdef     （token 里含 mm）
+//	https://api.example.com/s/summary-clash    （含 mm）
+//	https://example.com/today.yaml             （含 day）
+//	https://example.com/command/latest         （含 mm）
+//	https://sub.example.com/subdays/2026       （含 day）
 //
 // 误判的后果不是"无害"：
 //  1. fetch.go:480 的 `if fail.fatal && !hasPlaceholder { return nil, fail.err }`

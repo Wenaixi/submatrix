@@ -55,8 +55,10 @@ export function patchGroup(list: GroupItem[], idx: number, patch: Partial<GroupI
   return next;
 }
 
-export function getGroupName(g: GroupItem): string {
-  return g.Name ?? g.name ?? '';
+// 接收 undefined/null 是刻意的：面板下标在列表被整体替换后可能越界，
+// 这时手里只有 undefined，直接读 .Name 会抛 TypeError 让整页白屏。
+export function getGroupName(g: GroupItem | undefined | null): string {
+  return g?.Name ?? g?.name ?? '';
 }
 
 export function isGroupEnabled(g: GroupItem): boolean {

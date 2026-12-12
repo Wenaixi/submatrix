@@ -1,0 +1,354 @@
+[
+  {
+    "pattern": "swallowed-error",
+    "liveOrDead": "mixed",
+    "occurrences": [
+      {
+        "file": "app/config_migrate.go",
+        "line": 68,
+        "code": "\t_ = yaml.Unmarshal(data, &view)",
+        "note": "活路径：启动迁移。YAML 解析失败被丢弃，view 保持零值，所有旧字段迁移静默不执行，配置文件不会升级且无任何日志"
+      },
+      {
+        "file": "app/config_migrate.go",
+        "line": 304,
+        "code": "\tmajor, _ = strconv.Atoi(m[1])",
+        "note": "活路径：版本号比较。解析失败得 0，与真实版本比较时静默判错"
+      },
+      {
+        "file": "app/config_migrate.go",
+        "line": 305,
+        "code": "\tminor, _ = strconv.Atoi(m[2])",
+        "note": "活路径：同上，次版本号丢弃错误"
+      },
+      {
+        "file": "app/config_migrate.go",
+        "line": 58,
+        "code": "\t\treturn nil",
+        "note": "活路径：os.ReadFile(configPath) 失败时返回 nil 掩盖，配置不存在/不可读被当成「无需迁移」正常完成"
+      },
+      {
+        "file": "check/analysis_stats.go",
+        "line": 841,
+        "code": "\t_ = method.SaveToStats([]byte(sb.String()+sbBad.String()+sbRemote), \"subs-analysis.yaml\", \"分析结果\")",
+        "note": "活路径：每组检测结束写分析报告。落盘失败（磁盘满/权限）被丢弃，前端看到「上次检测时间正常、数据全 0」"
+      },
+      {
+        "file": "check/analysis_stats.go",
+        "line": 1175,
+        "code": "\t_ = method.SaveToStats([]byte(finalSB.String()), \"subs-filter.yaml\", \"订阅统计\")",
+        "note": "活路径：全局统计落盘，错误丢弃同型"
+      },
+      {
+        "file": "proxy/proxies.go",
+        "line": 917,
+        "code": "\t\t_ = method.SaveToStats([]byte(validSB.String()), \"sub-urls.yaml\", \"订阅净化\")",
+        "note": "活路径：拉取阶段写 sub-urls.yaml，失败无感知"
+      },
+      {
+        "file": "proxy/proxies.go",
+        "line": 920,
+        "code": "\t\t_ = method.SaveToStats([]byte(validSB.String()), \"sub-urls.yaml\", \"订阅排序\")",
+        "note": "活路径：排序阶段写同一文件，错误丢弃同型"
+      },
+      {
+        "file": "check/proxy_dialer.go",
+        "line": 89,
+        "code": "\t_ = conn.SetDeadline(time.Now().Add(10 * time.Second))",
+        "note": "活路径：CONNECT 隧道拨号。设置截止时间失败被吞，随后的 ReadResponse 可能永久阻塞在该 goroutine"
+      },
+      {
+        "file": "check/proxy_dialer.go",
+        "line": 97,
+        "code": "\t_ = conn.SetDeadline(time.Time{})",
+        "note": "活路径：清除截止时间失败被吞，连接状态与假设不一致"
+      },
+      {
+        "file": "converter/script/globals.go",
+        "line": 29,
+        "code": "\t_ = e.SetGlobal(\"$arguments\", arguments)",
+        "note": "活路径：脚本引擎注入全局。同块 29-38 共 10 处 _ = e.SetGlobal/SetGlobalRaw，任一注册失败则脚本里 $arguments/ProxyUtils/yaml 等静默缺失，报错发生在用户脚本侧"
+      },
+      {
+        "file": "utils/path_android.go",
+        "line": 22,
+        "code": "\t_ = json.Unmarshal([]byte(raw), &info)",
+        "note": "死路径（文件首行 //go:build android，桌面/服务端构建不编译）：解析失败返回空 AppInfo，BundleId 为空导致存储目录回退失效"
+      },
+      {
+        "file": "utils/path_ios.go",
+        "line": 21,
+        "code": "\t_ = json.Unmarshal([]byte(raw), &info)",
+        "note": "死路径（文件首行 //go:build ios）：同型，桌面构建不参与编译"
+      }
+    ],
+    "fixAtRoot": "把写盘类调用收敛到一个返回 error 的 persistStats(name, doc) 并在生成报告/写订阅统计的调用链向上传播（check/analysis_stats.go 的 saveDetailedAnalysis 与 proxy/proxies.go 的 stats 写入共用）；配置迁移改在 migrateConfig 入口一次判定 Unmarshal 与 Atoi 失败并显式返回错误。"
+  },
+  {
+    "pattern": "ignored-caller-context",
+    "liveOrDead": "live",
+    "occurrences": [
+      {
+        "file": "app/updater.go",
+        "line": 302,
+        "code": "\tctx := context.Background()",
+        "note": "活路径：detectLatestRelease 自建无截止 ctx 调 GitHub API，网络半开时该函数无限期挂住"
+      },
+      {
+        "file": "app/updater.go",
+        "line": 361,
+        "code": "\tctx := context.Background()",
+        "note": "活路径：CheckUpdateAndRestart 复用同一无超时 ctx，更新流程整体可被卡死"
+      },
+      {
+        "file": "save/method/minio.go",
+        "line": 36,
+        "code": "\tctx := context.Background()",
+        "note": "活路径：UploadToS3 无超时，PutObject 对大文件/弱网无上限"
+      },
+      {
+        "file": "check/platform/speed.go",
+        "line": 118,
+        "code": "\tctx, cancel := context.WithTimeout(context.Background(), ctxTimeout)",
+        "note": "活路径：CheckSpeed 签名不含调用方 ctx，检测被取消时测速下载无法被取消"
+      },
+      {
+        "file": "proxy/fetch.go",
+        "line": 853,
+        "code": "\tctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)",
+        "note": "活路径：fetchOnce 自建 ctx，上层强制取消（force-close/关机）传导不到正在进行的拉取"
+      },
+      {
+        "file": "assets/maxmind_db_process.go",
+        "line": 159,
+        "code": "\tresp, err := http.DefaultClient.Do(req)",
+        "note": "活路径：GeoLite2 数据库下载走 http.DefaultClient，无 Timeout，弱网下更新协程永久挂起"
+      },
+      {
+        "file": "utils/updatesubs.go",
+        "line": 66,
+        "code": "\tversion, err := getVersion(http.DefaultClient)",
+        "note": "活路径：CLI 自更新，DefaultClient 无超时"
+      },
+      {
+        "file": "utils/updatesubs.go",
+        "line": 80,
+        "code": "\tif err := updateSubs(http.DefaultClient, names); err != nil {",
+        "note": "活路径：同型，自更新整批下载无超时"
+      }
+    ],
+    "fixAtRoot": "在 app/updater.go 的 detectLatestRelease 与 save/method/minio.go 的 UploadToS3 各建一个带超时的 ctx（如 30s/120s），并把 proxy/fetch.go 的 fetchOnce 改为接受上层 ctx；maxmind 与 updatesubs 的 DefaultClient 换成共享的带 Timeout 客户端。"
+  },
+  {
+    "pattern": "http-status-ignored",
+    "liveOrDead": "live",
+    "occurrences": [
+      {
+        "file": "check/platform/google.go",
+        "line": 82,
+        "code": "\t_ = statusCode",
+        "note": "活路径：checkGoogleEndpoint 的入参 statusCode 被显式丢弃，函数改用自己读到的 resp.StatusCode；调用方传入的期望状态码从未生效（参数为死参数，易误认为「已判状态码」）"
+      },
+      {
+        "file": "frontend/src/auth/LoginPage.tsx",
+        "line": 69,
+        "code": "      .then(r => r.json())",
+        "note": "活路径：/admin/version 直连 fetch（绕过 api/client.ts 的 res.ok 判定），401/502 时 JSON 解析失败静默落到 catch，页面只表现为版本号空白"
+      }
+    ],
+    "fixAtRoot": "checkGoogleEndpoint 去掉未用参数或真正按入参判定，调用方统一走一个 expect2xx(resp) 辅助；前端 LoginPage 的 /admin/version 改走 apiRequest，复用 client.ts 的状态码判定。"
+  },
+  {
+    "pattern": "unbounded-goroutine-or-collection",
+    "liveOrDead": "live",
+    "occurrences": [
+      {
+        "file": "app/app.go",
+        "line": 292,
+        "code": "\t\t\tgo app.triggerCheck()",
+        "note": "活路径：checkChan 消费侧对每条信号起一个新 goroutine，无 WaitGroup/errgroup，仅靠 triggerCheck 内 checking.CompareAndSwap 事后收敛；突发触发会短时堆叠 goroutine"
+      },
+      {
+        "file": "check/check.go",
+        "line": 763,
+        "code": "\t\t\t\t\tgo func(currentIdx int64) {",
+        "note": "活路径：每跨一个 gcThreshold 起一个 FreeOSMemory goroutine，无 WaitGroup，检测结束时不等待其在途"
+      }
+    ],
+    "fixAtRoot": "app/app.go 的 run 循环把 checkChan 消费改为同步调用 triggerCheck（CAS 已保证单飞），或引入 errgroup 统一等待；check/check.go 的 FreeOSMemory 改由单个后台协程按 ticker 执行，避免按节点阈值无限起协程。"
+  },
+  {
+    "pattern": "unchecked-index-or-deref",
+    "liveOrDead": "live",
+    "occurrences": [],
+    "fixAtRoot": "本次全仓扫描未发现未守卫的索引/解引用：高风险点均已加 len/nil 判定（check.go:745、flagToCode、tiktok/gemini/google_loc/youtube、iprisk.secondField、redact_list.unquoteYAMLItem、subctl 的 [2]string 定长数组）。若要防止新增代码回退，把解析取字段收敛到 iprisk.secondField 这类带守卫的 helper，禁止直接 Split 后取下标。"
+  },
+  {
+    "pattern": "duplicated-logic(group-name-validator)",
+    "liveOrDead": "live",
+    "occurrences": [
+      {
+        "file": "app/server.go",
+        "line": 1412,
+        "code": "var groupNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)",
+        "note": "活路径：HTTP 入口校验（server/gateway/share_handler/shares_api/export_api 共用）"
+      },
+      {
+        "file": "save/save.go",
+        "line": 384,
+        "code": "var groupNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)",
+        "note": "活路径：落盘入口二次校验，与 server.go 同一正则字面量各写一份"
+      },
+      {
+        "file": "frontend/src/views/groups/model.ts",
+        "line": 100,
+        "code": "const NAME_PATTERN = /^[A-Za-z0-9_-]+$/;",
+        "note": "活路径：前端预校验第三份，三处必须同时改否则前后端口径漂移"
+      },
+      {
+        "file": "app/server.go",
+        "line": 1419,
+        "code": "var windowsReservedNames = map[string]bool{",
+        "note": "活路径：Windows 保留名表（第一份）"
+      },
+      {
+        "file": "save/save.go",
+        "line": 389,
+        "code": "var windowsReservedNames = map[string]bool{",
+        "note": "活路径：同一张保留名表第二份，新增设备名时两处都要改"
+      }
+    ],
+    "fixAtRoot": "把 groupNamePattern + windowsReservedNames + validateGroupName 收敛到 utils（或 config）包的一个 ValidateGroupName，app 层与 save 层共同引用；前端改为从 /api 暴露的同一规则或共享常量生成，不再自写正则。"
+  },
+  {
+    "pattern": "duplicated-logic(cron-parser)",
+    "liveOrDead": "live",
+    "occurrences": [
+      {
+        "file": "app/app.go",
+        "line": 377,
+        "code": "\t\tapp.cron = cron.New(cron.WithParser(cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)))",
+        "note": "活路径：调度器解析器"
+      },
+      {
+        "file": "app/sub_info.go",
+        "line": 186,
+        "code": "\t\tparser := cron.NewParser(",
+        "note": "活路径：「下次检测时间」求解用的第二份解析器"
+      },
+      {
+        "file": "app/sub_info.go",
+        "line": 187,
+        "code": "\t\t\tcron.SecondOptional | cron.Minute | cron.Hour |",
+        "note": "活路径：与 app.go:377 同一组 flag 手抄一遍，新增字段时必须两处同步，否则调度与展示口径漂移"
+      }
+    ],
+    "fixAtRoot": "在 app/cron.go 定义唯一 var cronParser = cron.NewParser(cron.SecondOptional|...|cron.Descriptor)，setTimer 与 nextCronTime 都引用它。"
+  },
+  {
+    "pattern": "duplicated-logic(speed-test-switch)",
+    "liveOrDead": "live",
+    "occurrences": [
+      {
+        "file": "config/group.go",
+        "line": 197,
+        "code": "\t\tCheckSpeed:      global.SpeedTestURL != \"\",",
+        "note": "活路径：ResolveGroup 的初值"
+      },
+      {
+        "file": "config/group.go",
+        "line": 289,
+        "code": "\t\t\t\tCheckSpeed:         strings.TrimSpace(global.SpeedTestURL) != \"\",",
+        "note": "活路径：ResolveAllGroups 的 default 组初值，判定口径与 197 不同（这里 TrimSpace）"
+      },
+      {
+        "file": "config/group.go",
+        "line": 270,
+        "code": "\tif strings.TrimSpace(res.SpeedTestURL) == \"\" {",
+        "note": "活路径：组级覆盖后的兜底关闭，第三处同语义判定"
+      }
+    ],
+    "fixAtRoot": "在 config/group.go 抽出 resolveSpeed(global, group) 统一决定 SpeedTestURL 与 CheckSpeed（含空值即关闭），ResolveGroup 与 ResolveAllGroups 共用，删除第三处重复兜底。"
+  },
+  {
+    "pattern": "duplicated-logic(loopback-detection)",
+    "liveOrDead": "live",
+    "occurrences": [
+      {
+        "file": "proxy/fetch.go",
+        "line": 1152,
+        "code": "func isLoopbackLiteral(raw string) bool {",
+        "note": "活路径：判断 URL 能否交给上游代理，纯文本判定"
+      },
+      {
+        "file": "app/share_handler.go",
+        "line": 282,
+        "code": "func isLoopbackHostname(host string) bool {",
+        "note": "活路径：判断 public-url 是否回环以决定是否打启动警告；注释自认「与 proxy 包的 isLoopbackLiteral 同口径」，实现各一份"
+      }
+    ],
+    "fixAtRoot": "在 utils 提供唯一的 IsLoopbackHost(host) 与 IsLoopbackURL(raw)，proxy 与 app 两侧都调用它，删除各自实现。"
+  },
+  {
+    "pattern": "duplicated-logic(yaml-line-quoting)",
+    "liveOrDead": "live",
+    "occurrences": [
+      {
+        "file": "app/config.go",
+        "line": 157,
+        "code": "\t\t\tlines[i] = indent + \"sub-store-path:\" + afterSpaces + \"\\\"\" + val + \"\\\"\"",
+        "note": "活路径：sub-store-path 行级改写，自己拼引号"
+      },
+      {
+        "file": "app/config_migrate.go",
+        "line": 660,
+        "code": "\t\t\tlines[i] = keyIndent + \"cron-expression: \\\"\" + newCron + \"\\\"\"",
+        "note": "活路径：cron 表达式改写，另一种拼引号写法"
+      },
+      {
+        "file": "app/gui.go",
+        "line": 229,
+        "code": "\tre := regexp.MustCompile(`^(.*:)(\\d+)(\"?\\s*(?:#.*)?)$`)",
+        "note": "活路径：端口行改写，第三套「保留引号与行尾注释」正则"
+      },
+      {
+        "file": "frontend/src/views/ConfigView.tsx",
+        "line": 201,
+        "code": "function writeYamlValue(content: string, key: string, raw: string, type: string): string {",
+        "note": "活路径：前端第四套 YAML 行级读写，与后端三套各自维护 CRLF/引号规则（第 9 节记录的 CRLF 事故即源于此）"
+      }
+    ],
+    "fixAtRoot": "后端新增 app/yamlkv.go 的 setYAMLKey(content, key, value)（统一处理引号、行尾注释、CRLF），config.go / config_migrate.go / gui.go 全部改调它；前端删掉自写 writeYamlValue，改由 /api/config 结构化提交。"
+  },
+  {
+    "pattern": "duplicated-logic(flag-rune-range)",
+    "liveOrDead": "live",
+    "occurrences": [
+      {
+        "file": "proxy/rename.go",
+        "line": 92,
+        "code": "\tr1 := rune(code[0]-'A') + 0x1F1E6",
+        "note": "活路径：两位国家码转国旗 emoji，硬编码 0x1F1E6"
+      },
+      {
+        "file": "converter/processor/ops.go",
+        "line": 164,
+        "code": "\tcase r >= 0x1F1E6 && r <= 0x1F1FF: // 区域指示符（国旗字母）",
+        "note": "活路径：区域指示符范围判定第二份"
+      },
+      {
+        "file": "converter/script/proxyutils.go",
+        "line": 136,
+        "code": "\treturn r >= 0x1F1E6 && r <= 0x1F1FF",
+        "note": "活路径：脚本 API 暴露的同一判定第三份"
+      },
+      {
+        "file": "check/analysis_stats.go",
+        "line": 37,
+        "code": "\treFlag = regexp.MustCompile(`[\\x{1F1E6}-\\x{1F1FF}]{2}`)",
+        "note": "活路径：统计侧用正则表达的第四份（该文件另有多码点角标正则，口径必须与前三处同步）"
+      }
+    ],
+    "fixAtRoot": "在 utils 定义 RegionalIndicatorFirst/Last 常量与 FlagToCode/CodeToFlag 两个函数，rename、converter、analysis_stats 全部引用，禁止再写字面量 0x1F1E6。"
+  }
+]

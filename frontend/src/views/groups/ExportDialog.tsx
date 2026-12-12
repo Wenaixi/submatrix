@@ -133,7 +133,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
       // 从而让 Esc 与点击遮罩这两条关闭路径都能生效（此前是手写遮罩 + 无 Esc）。
       onCancel={(e) => { e.preventDefault(); onClose(); }}
       style={{
-        width: '100%', maxWidth: '560px', background: 'var(--card, #151b26)',
+        width: '100%', maxWidth: '560px', background: 'var(--card)',
         padding: '18px 20px 24px', border: '1px solid var(--border, #232b38)',
         // 底部 sheet 形态：贴底显示，圆角只在上面两角
         margin: 'auto 0 0 0', borderTopLeftRadius: '14px', borderTopRightRadius: '14px',
@@ -166,13 +166,13 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
                   onClick={() => setSelected(f.key)}
                   style={{
                     padding: '10px 12px', textAlign: 'left', cursor: 'pointer',
-                    background: selected === f.key ? 'var(--accent, #4f8cff)' : 'transparent',
+                    background: selected === f.key ? 'var(--btn-primary-bg)' : 'transparent',
                     border: '1px solid var(--border, #232b38)', borderRadius: '8px',
-                    color: selected === f.key ? '#fff' : 'var(--text-primary)',
+                    color: selected === f.key ? 'var(--btn-primary-fg)' : 'var(--text-primary)',
                   }}
                 >
                   <div style={{ fontSize: '13px', fontWeight: 500 }}>{f.label}</div>
-                  <div style={{ fontSize: '11px', opacity: .7, marginTop: '2px' }}>{f.key}</div>
+                  <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>{f.key}</div>
                 </button>
               ))}
             </div>
@@ -180,18 +180,19 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
             <div style={{ marginTop: '16px' }}>
               <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '6px' }}>订阅链接</div>
               <div style={{
-                padding: '10px', background: '#0e131c', border: '1px solid var(--border, #232b38)',
-                borderRadius: '8px', fontSize: '11px', wordBreak: 'break-all', color: 'var(--text-secondary)',
+                padding: '10px', background: 'var(--log-bg)', border: '1px solid var(--border, #232b38)',
+                borderRadius: '8px', fontSize: '11px', wordBreak: 'break-all', color: 'var(--text-primary)',
               }}>
                 {buildURL()}
               </div>
             </div>
 
             <div style={{ display: 'flex', gap: '8px', marginTop: '14px' }}>
-              <button onClick={handleCopy} style={{ flex: 1, padding: '9px', cursor: 'pointer', border: '1px solid var(--accent, #4f8cff)', background: 'transparent', color: 'var(--accent, #4f8cff)', borderRadius: '8px', fontSize: '13px' }}>
+              <button onClick={handleCopy} style={{ flex: 1, padding: '9px', cursor: 'pointer', border: '1px solid var(--accent)', background: 'transparent', color: 'var(--accent)', borderRadius: '8px', fontSize: '13px' }}>
                 复制链接
               </button>
-              <button onClick={handleDownload} style={{ flex: 1, padding: '9px', cursor: 'pointer', border: 'none', background: 'var(--accent, #4f8cff)', color: '#fff', borderRadius: '8px', fontSize: '13px' }}>
+              {/* 实心底配白字用中性主色：--accent 是文字色，深色主题下作实心底白字只有 3.2:1 */}
+              <button onClick={handleDownload} style={{ flex: 1, padding: '9px', cursor: 'pointer', border: 'none', background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-fg)', borderRadius: '8px', fontSize: '13px' }}>
                 下载文件
               </button>
             </div>

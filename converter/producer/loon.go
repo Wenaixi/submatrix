@@ -1,6 +1,7 @@
 package producer
 
 import (
+	"log/slog"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/converter/model"
@@ -23,9 +24,15 @@ func produceLoon(ps []model.Proxy, opts Options) ([]byte, error) {
 	}
 
 	var b strings.Builder
+	skipped := 0
 	for _, p := range ps {
 		t := strings.ToLower(p.Type())
 		if !opts.IncludeUnsupportedProxy && !supported[t] {
+			continue
+		}
+		// REALITY / 无法表达的 ss 混淆 / hysteria2 混淆：整条跳过，不写降级行。
+		if lineSkipReason(p) != "" {
+			skipped++
 			continue
 		}
 		line, ok := loonLine(p)
@@ -34,6 +41,9 @@ func produceLoon(ps []model.Proxy, opts Options) ([]byte, error) {
 		}
 		b.WriteString(line)
 		b.WriteString("\n")
+	}
+	if skipped > 0 {
+		slog.Warn("节点无法被 Loon 如实表达，已跳过", "数量", skipped)
 	}
 	return []byte(b.String()), nil
 }
@@ -50,16 +60,20 @@ func loonLine(p model.Proxy) (string, bool) {
 	switch strings.ToLower(p.Type()) {
 	case "ss":
 		parts := []string{"Shadowsocks", sanitizeLineValue(p.Server()), itoa(p.Port()), sanitizeLineValue(cipherOf(p)), sanitizeLineValue(p.GetString("password"))}
+		obfs, _ := parseSSObfs(p)
+		parts = append(parts, ssObfsParams(obfs)...)
 		parts = appendLoonCommon(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "ssr":
 		parts := []string{"ShadowsocksR", sanitizeLineValue(p.Server()), itoa(p.Port()), sanitizeLineValue(cipherOf(p)), sanitizeLineValue(p.GetString("password"))}
+		// protocol / obfs 来自外部订阅源，同样是行式结构字符的承载者：
+		// 含换行会凭空多出一条代理行，含逗号会注入额外参数。
 		if proto := p.GetString("protocol"); proto != "" {
-			parts = append(parts, "protocol="+proto)
+			parts = append(parts, "protocol="+sanitizeLineValue(proto))
 		}
 		if obfs := p.GetString("obfs"); obfs != "" {
-			parts = append(parts, "obfs="+obfs)
+			parts = append(parts, "obfs="+sanitizeLineValue(obfs))
 		}
 		return name + " = " + strings.Join(parts, ","), true
 
@@ -98,6 +112,16 @@ func loonLine(p model.Proxy) (string, bool) {
 			parts = append(parts, "over-tls=true")
 			if sni := sniOf(p); sni != "" {
 				parts = append(parts, "tls-name="+sanitizeLineValue(sni))
+			}
+		}
+		// vless 的 ws 传输此前完全没处理，vless+ws 节点被降级成裸 TCP。
+		if networkOf(p) == "ws" {
+			parts = append(parts, "transport=ws")
+			if path := pathOf(p); path != "" {
+				parts = append(parts, "path="+sanitizeLineValue(path))
+			}
+			if host := hostOf(p); host != "" {
+				parts = append(parts, "host="+sanitizeLineValue(host))
 			}
 		}
 		if flow := p.GetString("flow"); flow != "" {

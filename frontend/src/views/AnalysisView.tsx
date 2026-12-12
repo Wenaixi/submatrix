@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AnalysisReportResponse, getAnalysisReport, getNodesView, NodesViewResponse, SubRankingItem } from '../api/client';
 import { RefreshCw, Globe, ShieldCheck, Activity, Award, AlertTriangle, Copy, Clock, Zap, Database } from 'lucide-react';
 import { useToast } from '../components/Toast';
@@ -64,7 +64,11 @@ export const AnalysisView: React.FC = () => {
   // 节点总数与可用数
   const totalNodes = checkInfo?.check_count_raw || (checkInfo?.check_count ? parseInt(checkInfo.check_count) : 0);
   const aliveNodes = activeView.alive;
-  const aliveRate = totalNodes > 0 ? ((aliveNodes / totalNodes) * 100).toFixed(2) : '0.00';
+  // 选中具体组时没有该组的拉取总量（per_group_geography 只记 alive），
+  // 拿全局分母会把这组的存活率算低一到两个数量级，宁可不显示比例。
+  const aliveRate = selectedGroup
+    ? '—'
+    : (totalNodes > 0 ? ((aliveNodes / totalNodes) * 100).toFixed(2) : '0.00');
 
   // 国家分布（降序排列）
   const geoEntries = Object.entries(activeView.geography)
@@ -150,7 +154,7 @@ export const AnalysisView: React.FC = () => {
             {totalNodes.toLocaleString()}
           </div>
           <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-            总计拉取池容量 {checkInfo?.total_subs_size || '-'}
+            {selectedGroup ? '全部组口径（本组没有单独的拉取量）' : `总计拉取池容量 ${checkInfo?.total_subs_size || '-'}`}
           </div>
         </div>
 
@@ -173,10 +177,10 @@ export const AnalysisView: React.FC = () => {
             <ShieldCheck size={13} color="var(--text-secondary)" />
           </div>
           <div style={{ fontSize: '24px', fontWeight: 500, fontFamily: 'var(--font-mono)', marginTop: '4px' }}>
-            {aliveRate}%
+            {aliveRate}{aliveRate === '—' ? '' : '%'}
           </div>
           <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-            已过滤丢弃所有离线节点
+            {selectedGroup ? '该组未记录探测总量，不计算比例' : '已过滤丢弃所有离线节点'}
           </div>
         </div>
 
@@ -480,15 +484,23 @@ const NodeDetailSection: React.FC<{
   const [stateFilter, setStateFilter] = useState<'all' | 'alive' | 'skipped' | 'slow'>('all');
   const [keyword, setKeyword] = useState('');
 
+  // 请求序号：快速切换组时先发的慢响应会后到，直接 setData 会造成表头是新组、
+  // 内容仍是上一组。序号不匹配的响应（含错误提示与 loading 复位）一律丢弃。
+  const seqRef = useRef(0);
+
   const load = async (g: string) => {
+    const seq = ++seqRef.current;
     setLoading(true);
     try {
-      setData(await getNodesView(g));
+      const d = await getNodesView(g);
+      if (seq === seqRef.current) setData(d);
     } catch (e: any) {
-      showToast(`加载节点明细失败: ${e.message}`, true);
-      setData(null);
+      if (seq === seqRef.current) {
+        showToast(`加载节点明细失败: ${e.message}`, true);
+        setData(null);
+      }
     } finally {
-      setLoading(false);
+      if (seq === seqRef.current) setLoading(false);
     }
   };
 

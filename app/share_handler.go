@@ -35,9 +35,18 @@ const rateLimitPerMin = 60
 
 // ---------- 速率限制（内存 token bucket / 固定窗口） ----------
 
+// rateKey 的第二维是**固定桶名**（share / sub-verify），不是分享码。
+//
+// 【安全修复 2026-12-12】此前第二维是 URL 路径里的分享码：路由只要求 ?code=
+// 与路径里的 code 一致，于是匿名攻击者把两处填成同一个随机串即可无限新建条目
+// （不消耗 bcrypt、不受任何前置凭据限制）。每个新条目的窗口都是「刚刚」，
+// 10 分钟清理条件一条都不成立，表能被灌到 10000+ 条并稳定保持超限 ——
+// 此后所有「新 key」都被拒绝，包括正常访客的新分享码与 sub-verify 桶，
+// 全站分享下载与加密分享验证一起 429。
+// 桶名只由本包代码给出，攻击者无法影响，条目数因此收敛为「来源数 × 桶数」。
 type rateKey struct {
-	ip   string
-	code string
+	source string
+	bucket string
 }
 
 type rateEntry struct {
@@ -48,6 +57,15 @@ type rateEntry struct {
 var (
 	rateMu  sync.Mutex
 	rateMap = make(map[rateKey]*rateEntry)
+	// rateBucketCounts 记录每个桶的条目数：容量守卫按桶判定，
+	// 一个桶被打满不会饿死另一个桶（分享下载与分享码验证互不牵连）。
+	rateBucketCounts = make(map[string]int)
+)
+
+// 限流桶名。只能是固定字面量，禁止传入任何来自请求的值。
+const (
+	rateBucketShare     = "share"
+	rateBucketSubVerify = "sub-verify"
 )
 
 // allowRequest 检查请求是否在速率限制内；超限返回 false。
@@ -58,66 +76,102 @@ var (
 // 且只删除窗口超过 10 分钟的条目。攻击者在 10 分钟内用大量源 IP、对大量
 // 不同的分享码发请求时，每次都是「新建 + 窗口新鲜」，清理条件一条都不成立，
 // map 可无界增长（实测预置 10001 条后灌 5000 个新 IP → size=15002）。
-func allowRequest(ip, code string) bool {
+func allowRequest(source, bucket string) bool {
 	now := time.Now()
-	key := rateKey{ip: ip, code: code}
+	key := rateKey{source: source, bucket: bucket}
 	rateMu.Lock()
 	defer rateMu.Unlock()
 
-	// 容量保护：无论新建还是已有条目，只要表超限就清理一遍过期项。
-	if len(rateMap) > rateMapMaxEntries {
-		for k, v := range rateMap {
-			if now.Sub(v.windowStart) > 10*time.Minute {
-				delete(rateMap, k)
-			}
-		}
-		// 清理后仍然超限：拒绝新 key，避免无界增长（与 login_throttle 的失败关闭同策略）
-		if len(rateMap) > rateMapMaxEntries {
-			if _, exists := rateMap[key]; !exists {
-				return false
-			}
-		}
-	}
-
 	e, ok := rateMap[key]
-	if !ok || now.Sub(e.windowStart) >= time.Minute {
-		rateMap[key] = &rateEntry{windowStart: now, count: 1}
+	if ok {
+		if now.Sub(e.windowStart) < time.Minute {
+			e.count++
+			return e.count <= rateLimitPerMin
+		}
+		// 窗口已过：原地重置，条目数不变
+		e.windowStart = now
+		e.count = 1
 		return true
 	}
-	e.count++
-	return e.count <= rateLimitPerMin
+
+	// 容量保护只在该桶要**新建条目**时生效，已有条目永远放行 ——
+	// 否则表一满，连正在正常拉取的老访客也一起被拒。
+	if rateBucketCounts[bucket] >= rateMapMaxEntries {
+		for k, v := range rateMap {
+			if k.bucket == bucket && now.Sub(v.windowStart) > 10*time.Minute {
+				delete(rateMap, k)
+				rateBucketCounts[bucket]--
+			}
+		}
+		// 清理后仍超限：拒绝该桶的新来源，避免无界增长（与 login_throttle 的失败关闭同策略）
+		if rateBucketCounts[bucket] >= rateMapMaxEntries {
+			return false
+		}
+	}
+	rateMap[key] = &rateEntry{windowStart: now, count: 1}
+	rateBucketCounts[bucket]++
+	return true
 }
 
-// rateMapMaxEntries 是速率限制表的条目上限（防内存膨胀）。
+// rateMapMaxEntries 是**单个桶**的条目上限（防内存膨胀）。
 const rateMapMaxEntries = 10000
 
 // ---------- IP 获取（防伪造） ----------
 
-// getClientIP 优先取 X-Forwarded-For 最左值，但若为私有/回环则忽略（防伪造）；
-// 回退 RemoteAddr。
+// getClientIP 返回请求的真实来源（限流、统计、登录退避共用这一处）。
+//
+// 判据（2026-12-12 重写）：
+//  1. 来源（TCP RemoteAddr）既不是可信代理、也不是回环地址 → 一律以 RemoteAddr
+//     为准，X-Forwarded-For 整体不可信（直连部署下伪造 XFF 完全失效）。
+//  2. 来源是可信代理（trusted-proxy-ips 命中）或回环地址（隧道/本机反代回源，
+//     远端无法把 TCP 连接伪装成回环）→ 从 XFF **右往左**走，跳过全部可信 hop，
+//     取第一个非可信地址作为真实客户端。
+//     右侧条目由代理追加、不可伪造；左侧条目全由客户端自填，必须永不采信。
+//
+// 为什么回环也要采信 XFF：本项目生产形态是 Cloudflare Tunnel，cloudflared 在
+// 宿主机 127.0.0.1 回源。不采信的话全体访客都被算成 127.0.0.1 ——
+// 一个访客连输 5 次错密码，所有人一起被 429 封 5 分钟（见 login_throttle.go）。
+//
+// 【安全修复 2026-12-12】旧实现是「从右往左跳过私有候选、继续往左找」，
+// 与注释「私有/回环则忽略（防伪造）」正好相反：真实客户端是内网地址时
+// （XFF 形如 "1.2.3.4, 192.168.1.50"），真实来源被跳过，函数返回攻击者自填的
+// 1.2.3.4 —— 伪造一个公网 IP 即每次请求都是新来源，登录退避形同不设限。
 func getClientIP(c *gin.Context) string {
-	// 默认严格：不信任任何 X-Forwarded-For，限速/统计基于 TCP 连接真实来源（RemoteAddr）。
-	// 攻击者无法伪造 RemoteAddr（TCP 层），因此直连场景 XFF 伪造完全失效。
-	// 仅当配置 trusted-proxy-ips 白名单（如 Cloudflare 边缘 IP）且 RemoteAddr 命中时，
-	// 才信任 XFF 最右值（CF 追加的真实客户端 IP）。
 	remoteHost, _, err := net.SplitHostPort(c.Request.RemoteAddr)
 	if err != nil {
 		remoteHost = c.Request.RemoteAddr
 	}
+	return resolveClientIP(remoteHost, c.GetHeader("X-Forwarded-For"))
+}
 
-	if isTrustedProxy(remoteHost) {
-		xff := c.GetHeader("X-Forwarded-For")
-		if xff != "" {
-			parts := strings.Split(xff, ",")
-			for i := len(parts) - 1; i >= 0; i-- {
-				cand := strings.TrimSpace(parts[i])
-				if cand != "" && !isPrivateIP(cand) {
-					return cand
-				}
-			}
+// resolveClientIP 是 getClientIP 的纯函数内核（便于单测，无需构造请求）。
+// 规则见 getClientIP 的判据说明。
+func resolveClientIP(remoteHost, xff string) string {
+	if !isTrustedProxy(remoteHost) && !isLoopbackIP(remoteHost) {
+		return remoteHost
+	}
+	if xff == "" {
+		return remoteHost
+	}
+	parts := strings.Split(xff, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		cand := strings.TrimSpace(parts[i])
+		if cand == "" || isTrustedProxy(cand) {
+			continue
 		}
+		// 非法值不能当限流键（否则每次请求都是「新来源」），回退 TCP 来源。
+		if net.ParseIP(cand) == nil {
+			return remoteHost
+		}
+		return cand
 	}
 	return remoteHost
+}
+
+// isLoopbackIP 判断主机字面量是否为回环地址。
+func isLoopbackIP(host string) bool {
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // 可信代理 IP 白名单（配置 trusted-proxy-ips 填充）。
@@ -157,9 +211,10 @@ func getClientIP(c *gin.Context) string {
 // 原实现用三个包级变量（trustedProxies map / trustedNets 切片 / trustedProxiesEnabled bool），
 // 由 configureTrustedProxies 直接 make 新 map 再逐条插入。它在启动时写一次是安全的，
 // 但 2026-11-30 把它加进了 onConfigChange（配置热重载路径）之后就有了并发：
-//   T0  保存配置 goroutine → onConfigChange → configureTrustedProxies（正在重建 map）
-//   T1  同时到达的登录/管理请求 → getClientIP → isTrustedProxy（读同一个 map）
-//   T2  Go 运行时检测到并发 map 读写 → fatal error，**进程直接退出且无法 recover**
+//
+//	T0  保存配置 goroutine → onConfigChange → configureTrustedProxies（正在重建 map）
+//	T1  同时到达的登录/管理请求 → getClientIP → isTrustedProxy（读同一个 map）
+//	T2  Go 运行时检测到并发 map 读写 → fatal error，**进程直接退出且无法 recover**
 //
 // 改成「构建完整快照 → 一次性 Store」：读侧 Load 拿到的是一个再也不会被改动的结构，
 // 写侧永远构造新对象。这是 Go 里无锁共享配置的标准做法，且天然不会读到半新半旧的表。
@@ -271,8 +326,8 @@ func warnTrustedProxyMissing() {
 	if isLoopbackHostname(host) {
 		return
 	}
-	slog.Warn("已配置公网 public-url 但未配置 trusted-proxy-ips，限流会把所有访客算成同一来源",
-		"后果", "一个访客连输 5 次错密码，全体用户一起被封 5 分钟",
+	slog.Warn("已配置公网 public-url 但未配置 trusted-proxy-ips，来源判定将直接采信 X-Forwarded-For 最右值",
+		"后果", "反代若未追加来源，攻击者可伪造来源绕过登录退避与分享限流",
 		"建议", "在 Cloudflare 后面部署时填入 CF 边缘 IP 段，如 173.245.48.0/20、103.21.244.0/22 等")
 }
 
@@ -435,7 +490,7 @@ func (app *App) registerGroupShareRoutes(router *gin.Engine) {
 
 		// 速率限制（防刷）
 		ip := getClientIP(c)
-		if !allowRequest(ip, code) {
+		if !allowRequest(ip, rateBucketShare) {
 			c.String(http.StatusTooManyRequests, "请求过于频繁")
 			return
 		}

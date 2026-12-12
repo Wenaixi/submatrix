@@ -1,6 +1,7 @@
 package producer
 
 import (
+	"log/slog"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/converter/model"
@@ -23,9 +24,15 @@ func produceEgern(ps []model.Proxy, opts Options) ([]byte, error) {
 	}
 
 	var b strings.Builder
+	skipped := 0
 	for _, p := range ps {
 		t := strings.ToLower(p.Type())
 		if !opts.IncludeUnsupportedProxy && !supported[t] {
+			continue
+		}
+		// REALITY / 无法表达的 ss 混淆 / hysteria2 混淆：整条跳过，不写降级行。
+		if lineSkipReason(p) != "" {
+			skipped++
 			continue
 		}
 		line, ok := surgeLine(p)
@@ -34,6 +41,9 @@ func produceEgern(ps []model.Proxy, opts Options) ([]byte, error) {
 		}
 		b.WriteString(line)
 		b.WriteString("\n")
+	}
+	if skipped > 0 {
+		slog.Warn("节点无法被 Egern 如实表达，已跳过", "数量", skipped)
 	}
 	return []byte(b.String()), nil
 }

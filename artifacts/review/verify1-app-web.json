@@ -1,0 +1,169 @@
+[
+  {
+    "id": "app-web-01",
+    "verdict": "confirmed",
+    "realLine": 520,
+    "severityAfter": "P1",
+    "reason": "load() 的两处 json.Unmarshal 都只处理成功分支（524、533），失败既不记日志也不保留现场，s.shares 保持空 map。app/app.go:180-183 在 Initialize 里紧随其后调用 EnsureDefaultShares(groupNames())，只要配置里有组就 created>0 → 走 share_store.go:218-221 的 s.dirty=true; s.save()，用「只有默认分享」的列表经 atomicWriteFile 覆盖 shares.json。全仓没有 shares.json 的备份/自愈机制（对比 config.yaml 有 tryRecoverFromBackup），用户手建分享码（已发出去的订阅链接）永久消失且日志零提示。触发完全可达：文件被截断、外部编辑或跨版本写入格式不同即可。",
+    "evidence": "app/share_store.go:522-529:`if data, err := os.ReadFile(s.path); err == nil { var list []*Share; if err := json.Unmarshal(data, &list); err == nil { for _, sh := range list { s.shares[sh.ID] = sh } } }` ; app/share_store.go:218-221:`if created > 0 { s.dirty = true; s.save() }` ; app/app.go:180-183:`store := GetShareStore(); store.EnsureDefaultShares(groupNames())`",
+    "fixReview": "可用，方向正确。需要补三点：a) 改名前必须先完成 json.Unmarshal 失败判定，改名成功后再允许列表为空，否则顺序颠倒仍会覆盖；b) 同一函数的 stats 分支（533）必须一起改，否则 share_stats.json 仍会被 saveStats 覆盖；c) load 里 os.ReadFile 的非 IsNotExist 错误也应记录（权限错误与「文件不存在」目前不可区分）。另外 save() 自身对 json.MarshalIndent 失败也是静默的（488 行），建议一并加 slog.Error。rename 目标名建议带时间戳（shares.json.corrupt.<ts>），与 tryRecoverFromBackup 的口径一致。",
+    "siblingSites": [
+      "app/share_store.go:524",
+      "app/share_store.go:533",
+      "app/share_store.go:488",
+      "app/app.go:183"
+    ]
+  },
+  {
+    "id": "app-web-02",
+    "verdict": "confirmed",
+    "realLine": 1033,
+    "severityAfter": "P2",
+    "reason": "ReadLastNLines 在 server.go:1191-1199 把「单行超过 64KB」写入 scanErr（注释自承是「跳过」），于是可恢复的超长行与真正的 IO 故障在上层无法区分；getLogs 的 err 分支直接 os.Remove(logPath) 再写空文件。前端 MonitorView.tsx:31 每 2000ms 轮询 getLogs，一次命中即每 2 秒重演一次。日志写入方是 lumberjack（app/log.go:55-70），它长期持有已打开的文件句柄：Linux 上 unlink 后 slog 继续写进已删除的 inode，而 getLogs 看到的是刚建的空文件，页面长期显示空、历史日志一并消失，直到进程重启。触发门槛极低：任何一条日志 ≥64KB（slog 里带上整段响应体/配置片段）即可。降级理由：丢失的是诊断/审计数据而非用户业务数据，且不影响检测与产物，故 P1→P2；但「一条长行删掉整份日志」仍属不可接受的自动破坏行为。",
+    "evidence": "app/server.go:1028-1036:`if err != nil { slog.Warn(\"日志文件损坏，自动清理\", ...); _ = os.Remove(logPath); _ = os.WriteFile(logPath, []byte{}, 0644)` ; app/server.go:1191-1198:`if len(line) > maxLineSize { scanErr = fmt.Errorf(\"bufio.Scanner: token too long\"); ... continue }` ; frontend/src/views/MonitorView.tsx:31:`timer = setInterval(poll, 2000);`",
+    "fixReview": "fix 方向正确，但要补全：a) 删除 os.Remove 与 os.WriteFile 两步，写入侧是 lumberjack，重建空文件只会制造「日志永远为空」；b) 超长行应「跳过但不返回 error」，即只返回 (lines, nil)，真正需要区分的只有 io 错误；c) 即使确需处理损坏文件，也应 rename 保留现场且限频（每次轮询都写盘会变成写放大）；d) 建议 err 分支返回 200 + 一条提示行，避免前端重试风暴。注意 ReadLastNLines 是唯一调用点（server.go:1026），改签名无外部影响。",
+    "siblingSites": [
+      "app/server.go:1191",
+      "app/server.go:1356",
+      "app/log.go:55"
+    ]
+  },
+  {
+    "id": "app-web-03",
+    "verdict": "refuted",
+    "realLine": 753,
+    "severityAfter": "P3",
+    "reason": "按出现顺序配对的机制本身存在（collectScalarValues + idx 递增），但触发条件在本仓库不可达：sensitiveConfigKeys 里的键在 config.GroupConfig 的字段表（config/group.go:97-124）中一个都不存在，typed schema 永远只可能产生一次出现；真实 config/config.yaml 里敏感键也只有一处 api-key。手写进 groups 段的 share-password 不是结构体字段，goccy 解析后直接丢弃，而唯一的消费点是全局 config.Config.SharePassword（config/config.go:229，单值）。因此「A 组密码写进 B 组」不改变任何运行时行为，只是未知键的文本被换值，没有消费点也就没有后果。此外 app/redact_list_test.go:98-129 的 TestRestoreDuplicateScalarKeysInOrder 正是把「按序成对还原」固化为契约。",
+    "evidence": "config/group.go:97-124 字段列表（name/remark/enabled/check-alive/.../priority，无任何 sensitiveConfigKeys 键） ; config/config.go:229:`SharePassword   string `yaml:\"share-password\"`` （全局单值） ; app/redact_list_test.go:98 用例名 `TestRestoreDuplicateScalarKeysInOrder`，其 onDisk 夹具里的组级 share-password 是构造出来的假想形态",
+    "fixReview": "上游 fix 不可直接落地：一旦「同键磁盘值去重后长度>1 就返回 error」，TestRestoreDuplicateScalarKeysInOrder 立刻变红，并把目前能正常往返的多条同名标量键配置变成 400（用户什么都改不了）。这两处目前都是无消费点的未知键，用拒绝保存换一致性并不划算。若将来 schema 真引入组级密钥，正确做法是按缩进/所属组名（相邻 name 行）配对，而不是按序或直接拒绝。",
+    "siblingSites": [
+      "app/config_redact_list.go:36",
+      "app/server.go:787"
+    ]
+  },
+  {
+    "id": "app-web-04",
+    "verdict": "confirmed",
+    "realLine": 189,
+    "severityAfter": "P2",
+    "reason": "126 模板 assets/Mihomo-Rules-126.yaml 的 provider 直链是 {{ProviderURL}} 占位符（第 3/9/15/21/26 行），落盘时由 save/save.go:349 调用 groupProviderURL，而后者在 372-374 写入 config.SubscriptionToken() 的真值；全仓字面量 wenxi-admin 只存在于 app/server.go:54 常量与测试。所以 gateway.go:190 的 strings.ReplaceAll(content, \"token=wenxi-admin\", ...) 命中数恒为 0，注释承诺的「落进客户端配置里的只会是当前订阅凭据」不成立。可达路径：/group/<组>/mihomo.yaml 在白名单内（gateway.go:37）且走 174-197 的重写分支；管理员轮换 subscription-key 后、下一轮检测前，产物里仍是旧 token，客户端按直链拉 all.yaml 时被 gateway.go:56-60（只认当前 SubscriptionToken）判 401，而面板显示配置已保存。降级/维持 P2：失效期可达一整个检测周期（默认 2880 分钟），但可手动触发检测自愈。",
+    "evidence": "app/gateway.go:189-191:`if token != \"\" && token != defaultAPIKeyLiteral { content = strings.ReplaceAll(content, \"token=\"+defaultAPIKeyLiteral, \"token=\"+token) }` ; save/save.go:349:`content = strings.ReplaceAll(content, \"{{ProviderURL}}\", groupProviderURL(grp))` ; save/save.go:372-374:`if token := config.SubscriptionToken(); token != \"\" { providerURL += \"?token=\" + url.QueryEscape(token) }`",
+    "fixReview": "思路可行，但给出的正则漏三处：a) token==\"\" 时应把这个参数删掉，否则旧值继续外发；b) `token=[^&\"#\\s]+` 会命中文件里所有同名参数，而 rule-providers 里的第三方 URL 也可能带 token 参数，建议只对 provider url 行（`^\\s*url:`）替换或做结构化解析；c) 旧值若是 QueryEscape 后的形态，直接按原文匹配不到，应先 Unescape 比对。更稳的做法是让 groupProviderURL 不落 token、改由网关按当前请求注入，或对 provider url 逐条 url.Parse 后重设 query。注意 baseURL 替换（187-188）是活代码，别一起删。",
+    "siblingSites": [
+      "save/save.go:349",
+      "app/export_api.go:52",
+      "app/gateway.go:187"
+    ]
+  },
+  {
+    "id": "app-web-05",
+    "verdict": "confirmed",
+    "realLine": 63,
+    "severityAfter": "P2",
+    "reason": "限流键是 rateKey{ip, code}，而 code 完全由调用方决定：/share/:code/*filepath 只要 inputCode == code（share_handler.go:431）就放行到 allowRequest。攻击者把路径码与 ?code= 填同一个随机串，每次请求都新建一条 key，且新条目 windowStart 都是「刚刚」，68-73 的 10 分钟清理条件一条都不成立，表稳定停在 >10000；此后 76-79 对所有「不存在的 key」返回 false。受害面不止分享：share_utils.go:239 与 309 的 (ip,\"sub-verify\") 共用同一张 rateMap，于是全站新的分享拉取与加密分享验证一起 429。登录退避是独立表（login_throttle.go），不受影响，但分享/订阅分发整体不可用。恢复需攻击停止且条目自然过期（≥10 分钟），期间无任何运维手段。",
+    "evidence": "app/share_handler.go:63:`key := rateKey{ip: ip, code: code}` ; app/share_handler.go:75-79:`if len(rateMap) > rateMapMaxEntries { if _, exists := rateMap[key]; !exists { return false } }` ; app/share_handler.go:431:`if inputCode == \"\" || !equalConstantTime(inputCode, code) { ... }` ; app/share_utils.go:239:`if !allowRequest(getClientIP(c), \"sub-verify\")`",
+    "fixReview": "把调用处改成 allowRequest(ip, \"share\") 可行，但有两个未覆盖的副作用：a) 同 IP 下的所有分享码共用一个 60/min 配额，多组客户端轮询（每组 2-4 个 provider）会互相挤占，需评估阈值；b) sub-verify 与 share 仍共表，任一桶被灌满就会饿死另一桶——真实修法是按桶分表（map[bucket]map[key]）或给关键桶预留容量。另外容量守卫的「全局失败关闭」本身应改为 LRU/按 key 上限淘汰，429 建议带 Retry-After。",
+    "siblingSites": [
+      "app/share_handler.go:68",
+      "app/share_utils.go:239",
+      "app/share_utils.go:309",
+      "app/login_throttle.go:88"
+    ]
+  },
+  {
+    "id": "app-web-06",
+    "verdict": "confirmed",
+    "realLine": 162,
+    "severityAfter": "P3",
+    "reason": "Create 把存入 s.shares 的同一个 *Share 直接 return（162 行），shares_api.go:132 随后在锁外 c.JSON 序列化它；而 Toggle（384-395）与 MigrateGroupName（229-249）在写锁内改同一对象的 Enabled / GroupName。List()（108-118）与 Get()（121-130）都刻意做了 cp := *sh，Create 是唯一漏掉的，因此是「加锁写 + 无锁读」的 data race，-race 构建必报。降级理由：竞态窗口只在创建响应序列化的瞬间，后果是响应里可能带半更新的 Enabled/GroupName，不产生持久化损坏，也不改变服务端状态。",
+    "evidence": "app/share_store.go:153-162:`s.shares[code] = sh ... return sh, nil` ; app/share_store.go:113-114:`cp := *sh; out = append(out, &cp)`（List 的对照写法） ; app/shares_api.go:132:`c.JSON(http.StatusOK, gin.H{\"share\": sh, \"link\": buildShareLink(sh)})`",
+    "fixReview": "cp := *sh; return &cp, nil 可行且与 List/Get 同口径。注意 Files []string 是浅拷贝（共享底层数组），目前没有代码改写 Files，可接受；若将来支持编辑分享的文件范围，需要 append([]string(nil), sh.Files...)。另建议 Create 内部把 slog 放在 return 前，保持日志与返回值一致。",
+    "siblingSites": [
+      "app/share_store.go:108",
+      "app/share_store.go:121",
+      "app/share_store.go:201"
+    ]
+  },
+  {
+    "id": "app-web-07",
+    "verdict": "confirmed",
+    "realLine": 1614,
+    "severityAfter": "P2",
+    "reason": "toggleGroupHandler 在无锁状态原地写 config.GlobalConfig.Groups[i].Enabled = &req.Enabled（1614）。该结构是进程级共享：server.go:1111（getNodesView）、1405（getGroups）、shares_api.go:110 与 share_store.go:292（groupNames）都在无锁读，检测流程也按 config.GlobalConfig 取值；而 loadConfig 是 *config.GlobalConfig = newConfig 的整结构覆盖（config.go:60），与这些读并发即为 data race，且结构整体拷贝期间读侧可能拿到「长度来自新配置、底层数组来自旧配置」的混合切片，边界情况下会越界 panic。项目为此刻意引入 pendingReload（config.go:321-329 明确写了「检测中途重载会读到一半新一半旧」），而这里 1678 行的无条件 loadConfig 正好绕过它。可达性：行内开关是常用操作，与一轮检测重叠即触发。",
+    "evidence": "app/server.go:1612-1614:`for i := range config.GlobalConfig.Groups { if ... { config.GlobalConfig.Groups[i].Enabled = &req.Enabled } }` ; app/config.go:60:`*config.GlobalConfig = newConfig` ; app/config.go:321-323:`// 检测进行中时不要重载：loadConfig 是 ... 整结构覆盖，正在跑的那轮检测会在中途读到「一半新一半旧」的配置`",
+    "fixReview": "副本方案可行，但必须补三处，否则修不干净：a) 不要保存 &req.Enabled（指向请求栈变量），先 v := req.Enabled 再取址；b) 成功路径的 1678 行 _ = app.loadConfig() 必须改成 reloadConfigAfterSave()，否则本条最实质的「检测中整结构覆盖」仍在；c) 只复制命中那一组即可，整片复制后仍要让 marshalGroupsBlock 拿到完整列表（注意未命中的组要原样保留）。",
+    "siblingSites": [
+      "app/server.go:1520",
+      "app/server.go:1678",
+      "app/server.go:1587"
+    ]
+  },
+  {
+    "id": "app-web-08",
+    "verdict": "confirmed",
+    "realLine": 1587,
+    "severityAfter": "P2",
+    "reason": "同文件 updateConfig 用 app.reloadConfigAfterSave() 并显式返回 500（server.go:904-910），saveGroupsHandler 却在 1587 行 _ = app.loadConfig() 后照常 200 + 「分组配置已保存并生效」。两个后果：a) loadConfig 的 error 被丢弃，内存仍是旧 groups（后续检测按旧组跑、GET /api/groups 返回旧列表），而前端已按新列表渲染；b) 更实质的是绕过 reloadConfigAfterSave 的 pendingReload 分支（config.go:407-411），检测进行中保存组配置会立即整结构覆盖 global config——正是 config.go:321-329 注释要避免的情形。可达性高：保存组配置与一轮检测重叠即触发，不依赖任何稀有故障。注意 1581/1552/1531 等失败分支的 loadConfig 回滚是必要的，不能一并删。",
+    "evidence": "app/server.go:1587:`_ = app.loadConfig()`，1589-1597:`GetShareStore().SyncSharesWithGroups(groupNames(), req.Renames); c.JSON(http.StatusOK, gin.H{\"message\": \"分组配置已保存并生效\", ...})` ; app/server.go:904-910（updateConfig 的对照写法：`if err := app.reloadConfigAfterSave(); err != nil { ... 500 ... }`） ; app/config.go:407-411:`if app.checking.Load() { app.pendingReload.Store(true); return nil }`",
+    "fixReview": "改成 if err := app.reloadConfigAfterSave(); err != nil { 500 } 可行，但要注意两点：a) reloadConfigAfterSave 在检测中返回 nil 且只置 pendingReload，此时 200 文案仍不该写「已生效」，应改为「已保存，将在本轮检测结束后生效」；b) 紧随其后的 SyncSharesWithGroups(groupNames(), ...) 依赖刚重载的 groups 列表，一旦走 pendingReload，它读到的仍是旧列表，需要改为直接用 req.Groups（或先联动再重载），否则新增组的默认分享不会当场补齐。",
+    "siblingSites": [
+      "app/server.go:1678",
+      "app/server.go:1531",
+      "app/server.go:1581"
+    ]
+  },
+  {
+    "id": "app-web-09",
+    "verdict": "confirmed",
+    "realLine": 112,
+    "severityAfter": "P3",
+    "reason": "实现从右往左遍历 XFF 并跳过私网候选，返回第一个「非私网」条目——即最左的可疑值；而 96-97 行的文档注释写的是「优先取最左值，但若为私有/回环则忽略」。当可信代理（内网 nginx、隧道 origin）追加的真实客户端本身是私网地址时，XFF 形如 `1.2.3.4, 192.168.1.50`，真实来源被 isPrivateIP 跳过，函数返回攻击者自填的 1.2.3.4；登录退避（auth_api.go:36-38）、分享限流与统计全按伪造值计数。可达性有前置条件：(1) 配了 trusted-proxy-ips 且 RemoteAddr 命中，(2) 真实客户端是私网。公网访客经 CF 隧道时最右条是真实公网 IP，不会被跳过，故不成立。降级理由：攻击者必须位于内网/同隧道侧，收益是绕登录失败退避（5 次/10 分钟）与分享限流。",
+    "evidence": "app/share_handler.go:112-117:`for i := len(parts) - 1; i >= 0; i-- { cand := strings.TrimSpace(parts[i]); if cand != \"\" && !isPrivateIP(cand) { return cand } }` ; app/share_handler.go:96:`// getClientIP 优先取 X-Forwarded-For 最左值，但若为私有/回环则忽略（防伪造）` ; app/auth_api.go:36-38:`source := getClientIP(c); throttle := app.loginThrottleState(); if !throttle.allow(source, ...)`",
+    "fixReview": "上游 fix（只取最右一条并校验）会修出新 bug：多级可信代理由（CF 边缘 → 内网 nginx → 本程序）时，最右条是 nginx 看到的对端（内网 nginx 或 CF 边缘 IP），所有访客会被算成同一来源——这是 share_handler.go:125-135 注释里明确警告过的「一个访客输错 5 次密码，全员被封 5 分钟」。正确做法是从右往左跳过 isTrustedProxy(cand) 命中的 hop，返回第一个非可信代理候选，全部都是可信代理时回退 remoteHost；同时把 96-97 行注释改成与实现一致。",
+    "siblingSites": [
+      "app/share_handler.go:96",
+      "app/auth_api.go:36",
+      "app/share_utils.go:239"
+    ]
+  },
+  {
+    "id": "app-web-10",
+    "verdict": "confirmed",
+    "realLine": 118,
+    "severityAfter": "P3",
+    "reason": "createShareHandler 在 len(Groups)==0 时把 groupExists 置 true（116-121），跳过全部校验，req.Group 原样进 Share.GroupName。读取侧 serveShareFile 先用 groupNamePattern.MatchString 校验（332）、再 os.Stat(output/groups/<name>/all.yaml)（350），任何非法或不存在组名一律 403/404。接口却返回 200 与 buildShareLink 生成的「可用」链接（shares_api.go:132），用户拿到的订阅地址永远拉不到东西，且这条分享不会自愈（组名不参与后续校验）。可达：全新部署或删空所有组时手动建分享即触发，属 P3 的可用性缺陷而非安全问题（写入侧不构成穿越，因为读取侧 332 行先挡了）。",
+    "evidence": "app/shares_api.go:116-121:`if !groupExists { if len(config.GlobalConfig.Groups) == 0 { groupExists = true } }` ; app/share_handler.go:332-335:`if !groupNamePattern.MatchString(sh.GroupName) && sh.GroupName != \"\" { c.String(http.StatusForbidden, \"组名非法\") }` ; app/share_handler.go:350-353:`if _, err := os.Stat(absPath); os.IsNotExist(err) { c.String(http.StatusForbidden, \"分享不存在或已停用\") }`",
+    "fixReview": "删掉空配置放行分支正确，但建议同时补两道：a) groupNamePattern.MatchString(req.Group) 与 output/groups/<req.Group>/all.yaml 存在性校验（这样 groups 非空时也能拦住手写的非法/不存在组名）；b) 明确 400 文案「尚未配置任何分组，无法创建分享」。注意不要动 EnsureDefaultShares 的语义（默认分享只按真实组创建，不受影响）。",
+    "siblingSites": [
+      "app/shares_api.go:109",
+      "app/share_handler.go:332"
+    ]
+  },
+  {
+    "id": "app-web-11",
+    "verdict": "confirmed",
+    "realLine": 329,
+    "severityAfter": "P3",
+    "reason": "silentLoggerMiddleware 通过 router.Use 全局注册（server.go:123），判据是「带标记参数 且 hasValidInternalCredential」，后者比对 config.SubscriptionToken()（342 行）——也就是每份订阅产物里都带着的那把凭据。订阅使用者加 ?from_subs_check_pro=true&token=<订阅 token> 即可让自己的所有请求（含对 /api/* 的 401 探测、对 /group/* 的目录猜测）完全不进访问日志，事后无从还原探测路径。默认配置下更严重：subscription-key 留空时 SubscriptionToken() 直接回退 api-key（config/group.go:56-63），此时被隐去痕迹的是管理凭据持有者，而非「低权限订阅者」。维持 P3：这是取证盲区，不直接造成越权。",
+    "evidence": "app/server.go:325-333:`marked := c.Request.URL.Query().Get(QueryFromCheck) == \"true\" || strings.EqualFold(c.GetHeader(HeaderFromCheck), \"true\"); if marked && hasValidInternalCredential(c) { c.Next(); return }; gin.Logger()(c)` ; app/server.go:342:`expected := config.SubscriptionToken()` ; config/group.go:60-63:`if k := strings.TrimSpace(GlobalConfig.SubscriptionKey); k != \"\" { return k }; return strings.TrimSpace(GlobalConfig.APIKey)`",
+    "fixReview": "加「静默只对订阅路径成立」可行，建议直接白名单化：只对 /group/ 前缀（以及自身自拉实际用到的路径）生效，/api/ 与页面路由一律留痕；同时把「本次请求被静默」写一条审计日志，否则「谁在静默扫描」无从得知。另外 subscription-key 为空时应只认 X-API-Key 头，不接受 ?token=，避免把订阅链接里的凭据升级成日志豁免权。",
+    "siblingSites": [
+      "app/server.go:342",
+      "app/gateway.go:60"
+    ]
+  },
+  {
+    "id": "app-web-12",
+    "verdict": "confirmed",
+    "realLine": 172,
+    "severityAfter": "P3",
+    "reason": "charset 长度 62，而 256 = 4×62 + 8，字节值 0-7 对应字符各被抽中 5 次、其余 54 个各 4 次。最高值与理想值的概率比是 (5/256)/(1/62) ≈ 1.21（上游写的 25% 略高），最小熵每字符 log2(256/5)=5.678 bit 对 log2(62)=5.954 bit，16 位密码累计少约 4.4 bit——不是上游说的 0.02 bit/字符（那是香农熵口径，量级更小）。偏差确实与文件头「用 crypto/rand：初始密码不可预测」的设计表述不完全一致，但强度量级不变。可达性：每次生成初始密码/重置密码都走这条路径。",
+    "evidence": "app/auth.go:164-174:`const charset = \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\" ... out[i] = charset[int(b[0])%len(charset)]`",
+    "fixReview": "拒绝采样可行，实现细节要写对：limit := 256 - 256%len(charset)（即 248），循环内 if int(b[0]) >= limit { continue } 并重新取字节，而不是 continue 跳到下一字符位置（否则该位留零）。更简单的是 crypto/rand.Int(rand.Reader, big.NewInt(int64(len(charset))))。同一缺陷在 share_store.go:572 的 genShareCodeLocked 里更值得修——分享码本身就是访问凭据，同样是 8/62 的偏差；修一处时两处一起改，并加一个「字节 0-7 与 8-255 的抽取次数应等概率」的分布断言测试。",
+    "siblingSites": [
+      "app/share_store.go:572",
+      "utils/notify.go:325",
+      "proxy/fetch.go:477"
+    ]
+  }
+]

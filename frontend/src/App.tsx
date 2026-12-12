@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   GroupItem,
   TelemetryStatus,
@@ -105,6 +105,13 @@ export const App: React.FC = () => {
   const [themePref, setThemePref] = useState<ThemePreference>(() => readPreference());
 
   const [groups, setGroups] = useState<GroupItem[]>([]);
+  // 分组列表是否加载成功。失败时 groups 是空数组，界面上看不出异常，
+  // 用户一旦点保存就会把磁盘上的组全删了（GroupsView 会据此禁用保存）。
+  const [groupsError, setGroupsError] = useState('');
+  // 节点分组页是否有未保存的改动。轮询与 visibilitychange 的回调在挂载时闭包住
+  // 当时的变量，所以用 ref 保存最新值，供 loadData 判断能不能覆盖 groups。
+  const groupsDirtyRef = useRef(false);
+  const handleGroupsDirty = (value: boolean) => { groupsDirtyRef.current = value; };
   const [telemetry, setTelemetry] = useState<TelemetryStatus | null>(null);
   /**
    * 上次检测的落盘结果。
@@ -116,6 +123,8 @@ export const App: React.FC = () => {
    */
   const [lastResult, setLastResult] = useState<ReportData | null>(null);
   const [listenPort, setListenPort] = useState('8199');
+  // 主内容区域，供「跳到主内容」直接把焦点移过去（不写 hash）
+  const mainRef = useRef<HTMLElement | null>(null);
 
   // 应用主题；「自动」时跟随系统，并在系统变化时实时响应
   useEffect(() => {
@@ -133,6 +142,13 @@ export const App: React.FC = () => {
   // 监听浏览器前进/后退/Hash变化
   useEffect(() => {
     const handlePop = () => {
+      // 未知 hash（页内锚点、旧书签）保持当前标签：parseTab 对任何非
+      // analysis/monitor/config 的 hash 都返回 groups，锚点会把用户踢回分组页。
+      const p = window.location.pathname;
+      const h = window.location.hash;
+      const known = p.includes('/analysis') || h === '#analysis' || h === '#monitor'
+        || h === '#config' || h === '';
+      if (!known) return;
       setActiveTab(parseTab());
     };
     window.addEventListener('popstate', handlePop);
@@ -151,10 +167,16 @@ export const App: React.FC = () => {
   const loadData = async () => {
     try {
       const gRes = await getGroups();
-      setGroups(gRes.groups || []);
+      setGroupsError('');
+      // 有未保存的改动时不覆盖：否则用户的编辑被静默回滚、而「有未保存改动」还亮着，
+      // 点保存提交的是磁盘值却收到「已保存」；pendingRenames 也会与列表脱节，
+      // 改名记录的旧组消失后后端会当成「删旧组 + 加新组」，默认分享被剪除。
+      if (!groupsDirtyRef.current) setGroups(gRes.groups || []);
       if (gRes.listenPort) setListenPort(gRes.listenPort);
     } catch {
-      // 401 由 client.ts 的全局回调统一跳登录，这里不再单独处理
+      // 401 由 client.ts 的全局回调统一跳登录，这里不再单独处理。
+      // 其它失败必须让用户知道列表没加载到，而不是静默渲染成 0 个组。
+      setGroupsError('分组列表加载失败，请刷新页面后重试');
     }
 
     try {
@@ -246,7 +268,15 @@ export const App: React.FC = () => {
   return (
     <div style={{ display: 'flex', minHeight: '100vh', width: '100vw', background: 'var(--surface-1)' }}>
       {/* 跳转链接：键盘用户可跳过侧边栏直达主内容 */}
-      <a href="#main" className="visually-hidden skip-link">跳到主内容</a>
+      {/* 跳转链接只作兜底，实际用 focus() 平移焦点：写 hash 会触发 hashchange，
+          而标签页由 hash 反推，无障碍路径反而会把用户从设置页踢回分组页。 */}
+      <a
+        href="#main"
+        className="visually-hidden skip-link"
+        onClick={(e) => { e.preventDefault(); mainRef.current?.focus(); }}
+      >
+        跳到主内容
+      </a>
       {/* 1. 左侧纯白/全黑侧边栏 */}
       <aside style={{
         width: '260px',
@@ -348,7 +378,7 @@ export const App: React.FC = () => {
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '20px', fontSize: '13px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '7px', height: '7px', background: telemetry?.checking ? 'var(--danger)' : '#10b981', display: 'inline-block' }} />
+              <span style={{ width: '7px', height: '7px', background: telemetry?.checking ? 'var(--danger, #dc2626)' : '#10b981', display: 'inline-block' }} />
               <span style={{ color: 'var(--text-secondary)' }}>状态:</span>
               <span style={{ fontWeight: 500 }}>{telemetry?.checking ? `检测中 (${telemetry.stepName || '处理中'})` : '空闲'}</span>
             </div>
@@ -393,17 +423,25 @@ export const App: React.FC = () => {
         </header>
 
         {/* 主内容区域 */}
-        <main id="main" tabIndex={-1} style={{ padding: '24px', flex: 1 }}>
-          {activeTab === 'groups' && (
+        <main id="main" tabIndex={-1} ref={mainRef} style={{ padding: '24px', flex: 1 }}>
+          {/* 节点分组与系统设置常驻挂载，切标签只隐藏。
+              卸载会丢掉 GroupsView 的 dirty 与 pendingRenames、以及 ConfigView 的整份
+              YAML 草稿，两处都没有「撤销」入口：改名记录丢失后后端会把「A 消失、B 出现」
+              当成删旧组加新组，默认分享被剪除、已发出的直链失效，界面上看不出损失。 */}
+          <div style={{ display: activeTab === 'groups' ? 'block' : 'none' }}>
             <GroupsView
               groups={groups}
               setGroups={setGroups}
               onRefresh={loadData}
+              onDirtyChange={handleGroupsDirty}
+              groupsError={groupsError}
             />
-          )}
+          </div>
           {activeTab === 'monitor' && <MonitorView />}
           {activeTab === 'analysis' && <AnalysisView />}
-          {activeTab === 'config' && <ConfigView />}
+          <div style={{ display: activeTab === 'config' ? 'block' : 'none' }}>
+            <ConfigView />
+          </div>
         </main>
       </div>
     </div>

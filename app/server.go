@@ -242,7 +242,7 @@ func (app *App) initHTTPServer() error {
 //
 // 【修复 2026-12-04】随机生成后必须写回配置文件。
 //
-// config.yaml.example 默认 `api-key: ''`，于是首次部署走的就是随机生成分支。
+// config.yaml.example 默认 `api-key: ”`，于是首次部署走的就是随机生成分支。
 // 原实现只写内存：重启后磁盘上还是空的，再生成一个新 key。
 // 而 subscription-key 留空时 SubscriptionToken() 直接回退到 api-key，
 // 结果是**每次重启所有订阅链接集体失效**；日志又用 maskSecret 打码，
@@ -271,8 +271,21 @@ func (app *App) ensureAPIKey() {
 	// IsSubscriptionOnlyKey() 也永远不会认定它低权限——即「隔离没有生效」。
 	// 这本身是允许的（用户显式选择两者等同），但必须让用户知道自己
 	// 并没有真正把订阅泄露的影响面收窄，否则会误以为已经安全。
-	if sub := strings.TrimSpace(config.GlobalConfig.SubscriptionKey); sub != "" &&
-		sub == strings.TrimSpace(config.GlobalConfig.APIKey) {
+	sub := strings.TrimSpace(config.GlobalConfig.SubscriptionKey)
+	switch {
+	case sub == "":
+		// 【安全修复 2026-12-12】留空是最常见的形态，后果与「显式配成同一个值」
+		// 完全一样：SubscriptionToken() 回退到 api-key，而 save 层把这个值写进
+		// 每份 mihomo.yaml 的 provider 直链 —— 拿到订阅链接即拿到管理凭据
+		// （/api 全权限）。旧告警条件要求 sub != "" 且与 api-key 相等，
+		// 恰好把这一形态排除在告警之外，于是最危险的部署反而没有提示。
+		//
+		// 注意：这只是告警，不是解耦。彻底解耦需要 config 侧提供独立的订阅令牌
+		// （subscription-key 缺失时由 config 生成并持久化，而不是回退 api-key）。
+		slog.Warn("未配置 subscription-key，订阅凭据回退为 api-key：任何持有订阅链接的人都能调用 /api 修改服务器配置",
+			"影响", "订阅链接 = 管理凭据",
+			"建议", "在 WebUI 或 config.yaml 里设置独立的 subscription-key（轮换后旧链接需重新分发）")
+	case sub == strings.TrimSpace(config.GlobalConfig.APIKey):
 		slog.Warn("subscription-key 与 api-key 相同，订阅凭据与管理凭据未分离",
 			"影响", "拿到订阅链接仍可调用 /api 修改服务器配置",
 			"建议", "把 subscription-key 改成另一个随机值")
@@ -330,8 +343,36 @@ func (app *App) silentLoggerMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		gin.Logger()(c)
+		start := time.Now()
+		c.Next()
+		// 【修复 2026-12-12】不用 gin.Logger()：它把 Request.URL.RawQuery 原样
+		// 拼进日志行，而本项目的订阅/分享链接全靠 query 传凭据（?token= / ?code=）。
+		// 于是订阅 token 与分享码以明文落进日志文件与容器 stdout；叠加
+		// 「subscription-key 留空 → SubscriptionToken() 回退 api-key」时，
+		// 落进日志的就是管理凭据，而 /api/logs 恰恰由该凭据保护（自我循环暴露）。
+		fmt.Fprint(gin.DefaultWriter, formatAccessLog(c, start))
 	}
+}
+
+// accessLogSensitiveQueries 是访问日志里必须打码的 query 参数。
+var accessLogSensitiveQueries = []string{"token", "api_key", "code", "password"}
+
+// formatAccessLog 生成一行访问日志（与 gin 默认格式同形），凭据类参数已打码。
+func formatAccessLog(c *gin.Context, start time.Time) string {
+	path := c.Request.URL.Path
+	if q := c.Request.URL.Query(); len(q) > 0 {
+		for _, k := range accessLogSensitiveQueries {
+			if q.Has(k) {
+				q.Set(k, "***")
+			}
+		}
+		if enc := q.Encode(); enc != "" {
+			path += "?" + enc
+		}
+	}
+	return fmt.Sprintf("[GIN] %v | %3d | %13v | %15s | %-7s %s\n",
+		start.Format(LogTimeFormat), c.Writer.Status(), time.Since(start),
+		getClientIP(c), c.Request.Method, path)
 }
 
 // hasValidInternalCredential 判断请求是否携带了本程序的有效凭据。
@@ -753,7 +794,7 @@ func redactConfigSecrets(content string) string {
 func restoreRedactedSecrets(submitted, onDisk string) string {
 	out := submitted
 	for _, k := range sensitiveConfigKeys {
-		re := regexp.MustCompile(`(?m)^(\s*`+regexp.QuoteMeta(k)+`\s*:\s*)(.+)$`)
+		re := regexp.MustCompile(`(?m)^(\s*` + regexp.QuoteMeta(k) + `\s*:\s*)(.+)$`)
 
 		diskVals := collectScalarValues(onDisk, re)
 		if len(diskVals) == 0 {
@@ -1026,28 +1067,19 @@ func (app *App) getLogs(c *gin.Context) {
 	lines, err := ReadLastNLines(logPath, MaxLogLines)
 
 	if err != nil {
-		// 自动清理损坏日志
-		slog.Warn("日志文件损坏，自动清理", "path", logPath, "error", err)
-
-		// 删除损坏日志
-		_ = os.Remove(logPath)
-
-		// 自动重建空日志文件（避免前端报错）
-		_ = os.WriteFile(logPath, []byte{}, 0644)
-
-		// 有部分内容 → 提示放在最后
+		// 【修复 2026-12-12】读失败只上报，绝不删除。
+		//
+		// 读失败的种类里既有「文件真损坏」，也有「日志被轮转占用」「单行超长」
+		// 这类瞬时可恢复情况；而前端（MonitorView）每 2000ms 轮询一次本接口，
+		// 一旦触发就是每 2 秒删一次日志。更糟的是 Unix 上 slog 仍持有被删除
+		// inode 的 fd，后续日志全写进已 unlink 的文件 —— 界面永远显示空。
+		slog.Warn("读取日志失败，保留原文件以供排查", "path", logPath, "error", err)
+		msg := fmt.Sprintf("[日志读取失败，原文件已保留: %v]", err)
 		if len(lines) > 0 {
-			lines = append(lines,
-				fmt.Sprintf("[日志部分损坏，已自动清理: %v]", err),
-			)
-			c.JSON(http.StatusOK, gin.H{"logs": lines})
+			c.JSON(http.StatusOK, gin.H{"logs": append(lines, msg)})
 			return
 		}
-
-		// 完全不可读
-		c.JSON(http.StatusOK, gin.H{"logs": []string{
-			fmt.Sprintf("[日志文件损坏，已自动清理: %v]", err),
-		}})
+		c.JSON(http.StatusOK, gin.H{"logs": []string{msg}})
 		return
 	}
 
@@ -1189,8 +1221,12 @@ func ReadLastNLines(filePath string, n int) ([]string, error) {
 		line, err := reader.ReadString('\n')
 
 		if len(line) > maxLineSize {
-			// 超长行：跳过，不加入 ring
-			scanErr = fmt.Errorf("bufio.Scanner: token too long")
+			// 【修复 2026-12-12】超长行是可恢复情况，**不置 scanErr**。
+			//
+			// 一条日志带了整段响应体/配置片段就会超过 64KB，而调用方（getLogs）
+			// 把任何 error 都当成「文件损坏」并删除整份日志 —— 前端每 2 秒轮询，
+			// 于是每 2 秒删一次。这里只跳过该行并记一条 Debug，读取本身仍然成功。
+			slog.Debug("日志中有超长行，已跳过", "path", filePath, "bytes", len(line))
 			// 丢弃这一行剩余部分（如果没有换行）
 			for err == nil && !strings.HasSuffix(line, "\n") {
 				line, err = reader.ReadString('\n')
@@ -1473,6 +1509,15 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 		return
 	}
 
+	// 【修复 2026-12-12】空列表一律拒绝。
+	// 前端已拦截，但后端必须兜住：请求体不合法时 groups 会是 nil，后续
+	// replaceTopLevelSection 会把整个 groups 段覆盖成空 —— 所有组与全部默认
+	// 分享链接一起消失（前端兜底不能替服务端守数据）。
+	if len(req.Groups) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "至少需要保留一个分组，空的分组列表会清空全部分组配置"})
+		return
+	}
+
 	// 校验组名唯一性且非空
 	seen := make(map[string]bool)
 	for _, g := range req.Groups {
@@ -1517,7 +1562,10 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 		return
 	}
 
-	config.GlobalConfig.Groups = req.Groups
+	// 不再原地改 GlobalConfig.Groups：loadConfig 是无锁整结构覆盖，而检测流程、
+	// GET /api/groups、getNodesView 都在无锁读同一片内存 —— 原地写就是 data race，
+	// 且「内存先改、磁盘后写」期间并发读会看到尚未落盘的 Enabled。
+	// 内存态统一由 ApplyConfigAfterSave → loadConfig 从磁盘替换。
 
 	// 【前置闸门】原配置必须自身可解析，否则拒绝写入。
 	//
@@ -1584,16 +1632,36 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 		return
 	}
 
-	_ = app.loadConfig()
+	pending, rerr := app.ApplyConfigAfterSave()
+	if rerr != nil {
+		slog.Error("分组配置已写入但重载失败", "err", rerr)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "配置已写入磁盘，但重新加载失败，请重启服务: " + rerr.Error(),
+		})
+		return
+	}
 
 	// 分享联动：改名迁移 → 剔除已删组的默认分享 → 为新组补齐默认分享。
 	// 三步顺序不可换（注释见 ShareStore.SyncSharesWithGroups）。
-	// 放在配置已落盘并重载之后，确保 groups 列表是最终生效的那一份。
-	GetShareStore().SyncSharesWithGroups(groupNames(), req.Renames)
+	//
+	// 组名取自本次提交而不是 groupNames()：pending 路径下内存配置还没换，
+	// 读 groupNames() 拿到的是旧列表，新增组的默认分享就补不上。
+	names := make([]string, 0, len(req.Groups))
+	for _, g := range req.Groups {
+		if n := strings.TrimSpace(g.Name); n != "" {
+			names = append(names, n)
+		}
+	}
+	GetShareStore().SyncSharesWithGroups(names, req.Renames)
 
+	message := "分组配置已保存并生效"
+	if pending {
+		message = "分组配置已保存，本轮检测结束后生效"
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"message": "分组配置已保存并生效",
-		"groups":  config.GlobalConfig.Groups,
+		"message": message,
+		"groups":  req.Groups,
+		"pending": pending,
 	})
 }
 
@@ -1608,10 +1676,16 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 		return
 	}
 
+	// 【修复 2026-12-12】在副本上改，绝不原地改 config.GlobalConfig：
+	// 那是进程级共享结构，而 loadConfig 用 *config.GlobalConfig = newConfig
+	// 整份替换且无锁，检测流程与多个 GET 接口同时在无锁读 —— 原地写就是 data race。
+	// 内存态在写盘成功后由 ApplyConfigAfterSave → loadConfig 从磁盘整体替换。
+	groups := append([]config.GroupConfig(nil), config.GlobalConfig.Groups...)
 	found := false
-	for i := range config.GlobalConfig.Groups {
-		if config.GlobalConfig.Groups[i].Name == req.Name {
-			config.GlobalConfig.Groups[i].Enabled = &req.Enabled
+	for i := range groups {
+		if groups[i].Name == req.Name {
+			v := req.Enabled
+			groups[i].Enabled = &v
 			found = true
 			break
 		}
@@ -1647,7 +1721,7 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 
 	// 【修复 2026-12-06】与 saveGroupsHandler 同口径：只替换 groups 段，
 	// 不重排整份文件，避免 Marshal 抹掉 config.yaml 里的全部注释。
-	block, merr := marshalGroupsBlock(config.GlobalConfig.Groups)
+	block, merr := marshalGroupsBlock(groups)
 	if merr != nil {
 		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
 		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", "marshal", "error", merr)
@@ -1675,12 +1749,20 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "写回配置文件失败: " + err.Error()})
 		return
 	}
-	_ = app.loadConfig()
+	pending, rerr := app.ApplyConfigAfterSave()
+	if rerr != nil {
+		slog.Error("分组启停已写入但重载失败", "err", rerr)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "配置已写入磁盘，但重新加载失败，请重启服务: " + rerr.Error(),
+		})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "分组状态已切换",
 		"name":    req.Name,
 		"enabled": req.Enabled,
+		"pending": pending,
 	})
 }
 

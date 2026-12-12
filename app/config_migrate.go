@@ -543,18 +543,23 @@ func ensureAPIKeyPersisted(content, generatedKey string) (string, bool) {
 	foundIdx := -1
 	for i, line := range lines {
 		// 只认顶层键：api-key 必须顶格，避免误改到 isp-check-api-key-ipapi 等子键
-		if strings.HasPrefix(strings.TrimSpace(line), "api-key:") && len(line)-len(strings.TrimLeft(line, " \t")) == 0 {
+		if hasTopLevelKey(line, "api-key") {
 			foundIdx = i
 			break
 		}
 	}
 
 	if foundIdx >= 0 {
-		value := strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[foundIdx]), "api-key:")), `"'`)
+		// 【修复 2026-12-12】判空必须剥行尾注释与引号（见 topLevelScalar）。
+		// 配置写成 [api-key: # 待填]（键 + 行尾注释，YAML 解析结果是 null）时，
+		// 旧实现取到 "# 待填" 判非空、认定用户已配置直接返回；而内存里的
+		// APIKey 是空的，于是 ensureAPIKey 每次热重载/重启都生成新的随机值，
+		// 全量订阅链接与外部脚本凭证集体失效，日志又用 maskSecret 打码。
+		_, value, _ := topLevelScalar(lines[foundIdx], "api-key")
 		if value != "" {
 			return content, false // 用户已指定 api-key，保持原样
 		}
-		lines[foundIdx] = `api-key: "` + generatedKey + `"` + cr
+		lines[foundIdx] = setTopLevelScalar(lines[foundIdx], "api-key", generatedKey, cr)
 		return strings.Join(lines, "\n"), true
 	}
 
@@ -583,7 +588,8 @@ func ensureSubStorePath(content, subStorePort string) (string, bool) {
 
 	foundIdx := -1
 	for i, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "sub-store-path:") {
+		// 只认顶格键：组内同名子键不属于这一层配置。
+		if hasTopLevelKey(line, "sub-store-path") {
 			foundIdx = i
 			break
 		}
@@ -592,11 +598,12 @@ func ensureSubStorePath(content, subStorePort string) (string, bool) {
 	newPath := "/" + utils.GenerateRandomString(20)
 
 	if foundIdx >= 0 {
-		value := strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[foundIdx]), "sub-store-path:")), `"'`)
+		// 与 api-key 同口径：剥掉行尾注释后再判空，避免 [键: # 说明] 被当成已配置。
+		_, value, _ := topLevelScalar(lines[foundIdx], "sub-store-path")
 		if value != "" {
 			return content, false // 用户已指定路径，保持原样
 		}
-		lines[foundIdx] = `sub-store-path: "` + newPath + `"` + cr
+		lines[foundIdx] = setTopLevelScalar(lines[foundIdx], "sub-store-path", newPath, cr)
 		return strings.Join(lines, "\n"), true
 	}
 
@@ -621,20 +628,25 @@ func ensureSpeedTestURL(content string) (string, bool) {
 
 	foundIdx := -1
 	for i, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "speed-test-url:") {
+		// 只认顶格键：组内同名子键不属于这一层配置，误改会把该行挪到顶层。
+		if hasTopLevelKey(line, "speed-test-url") {
 			foundIdx = i
 			break
 		}
 	}
 
 	if foundIdx >= 0 {
-		// 有该键：只在完全没有写值（如 `speed-test-url:` 后面空着）时才补，
-		// 写成 `""` 或具体地址都视为用户意图，保持原样。
-		value := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[foundIdx]), "speed-test-url:"))
-		if value != "" {
+		// 有该键：剥掉行尾注释后「什么都没写」才补。
+		// 写成 '' / "" 或具体地址都视为用户意图，保持原样。
+		//
+		// 【修复 2026-12-12】此前不剥注释：写成 [speed-test-url: # 关闭测速] 时
+		// 取到 "# 关闭测速" 判非空而跳过，而 YAML 侧该键解析成 null →
+		// SpeedTestURL 为空 → config/group.go 的 CheckSpeed 让所有组静默关掉测速。
+		raw, _, _ := topLevelScalar(lines[foundIdx], "speed-test-url")
+		if raw != "" {
 			return content, false
 		}
-		lines[foundIdx] = `speed-test-url: "random"` + cr
+		lines[foundIdx] = setTopLevelScalar(lines[foundIdx], "speed-test-url", "random", cr)
 		return strings.Join(lines, "\n"), true
 	}
 
@@ -643,6 +655,60 @@ func ensureSpeedTestURL(content string) (string, bool) {
 		content += "\n"
 	}
 	return content + `speed-test-url: "random"` + cr + "\n", true
+}
+
+// stripInlineComment 剥掉 YAML 行尾注释（「空白 + #」之后的部分）。
+//
+// 引号内的 # 属于值，不剥；URL 片段（.../t.bin#frag）不以空白开头，
+// 也不会被当成注释截断 —— 判据是「空白 + #」而不是裸 #。
+func stripInlineComment(s string) string {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
+			return strings.TrimRight(s[:i], " \t")
+		}
+	}
+	return s
+}
+
+// hasTopLevelKey 判断该行是否是顶格（零缩进）的 key: 行。
+func hasTopLevelKey(line, key string) bool {
+	body := strings.TrimSuffix(line, "\r")
+	if len(body)-len(strings.TrimLeft(body, " \t")) != 0 {
+		return false
+	}
+	return strings.HasPrefix(body, key+":")
+}
+
+// topLevelScalar 取顶格键 key 的标量部分。
+//
+// raw 是剥掉行尾注释后的原始文本（含引号）：raw 为空表示「键后什么都没写」，
+// 这是「用户留空待填」的判据；raw 非空而 value 为空则形如 ” 或 ""（显式空值）。
+// indent 是原行缩进，重写时必须保留，否则键会被挪到顶层破坏 YAML 结构。
+func topLevelScalar(line, key string) (raw, value, indent string) {
+	body := strings.TrimSuffix(line, "\r")
+	indent = body[:len(body)-len(strings.TrimLeft(body, " \t"))]
+	rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(body), key+":"))
+	raw = strings.TrimSpace(stripInlineComment(rest))
+	return raw, strings.Trim(raw, "\"'"), indent
+}
+
+// setTopLevelScalar 用「原缩进 + key: "val"」重写整行，并保留行尾 \r。
+// 原行尾注释一并丢弃：值已被替换，旧注释描述的是旧值。
+func setTopLevelScalar(line, key, val, cr string) string {
+	indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+	return indent + key + ": \"" + val + "\"" + cr
 }
 
 // rewriteCronExpression 在原始 YAML 文本中替换 cron-expression 的值

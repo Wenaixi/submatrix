@@ -1,0 +1,213 @@
+[
+  {
+    "id": "app-core-01",
+    "verdict": "confirmed",
+    "realLine": 24,
+    "severityAfter": "P2",
+    "reason": "固定 tmp 名与缺 fsync 都成立（atomicfile.go:24/26-40），且 app 包内没有任何写盘互斥（grep sync.Mutex 只命中 configModMu/debounceTimerMu/timerMu/updateMu/themeMu/authMu/loginThrottle/share_*，全部与 config.yaml 写无关）。并发写者真实存在：updateConfig(server.go:895)、saveGroupsHandler(1580)、toggleGroupHandler(1672)、persistGeneratedAPIKey(306，由 onConfigChange→ensureAPIKey 在热重载里触发)、migrateConfig(config_migrate.go:272)、tryRecoverFromBackup(config.go:106)。两个写者同时 O_TRUNC 同一 tmp 且写入长度不同时，较短的一次胜出、较长者的尾部残留 → rename 发布的是混合内容。降级理由：三处保存 handler 写盘前都调 backupConfigFile，loadConfig 的 tryRecoverFromBackup(config.go:47-58) 能自愈解析失败，常见后果是「其中一次保存被静默回滚 + 500」，而不是长期损坏；且需并发才触发。",
+    "evidence": "atomicfile.go:23-40（固定 base+\".tmp\"、无 Sync）；app 包 grep 无写盘锁；server.go:889-899、1575-1585、1667-1677 三处均为 backup→writeFileAtomic 且无锁；gin 默认并发处理请求；config.go:52-58 备份自愈路径。",
+    "fixReview": "CreateTemp + Sync 方向正确，且不破坏既有 TestWriteFileAtomicReplacesContent（fixes_regression_test.go:247-267 只断言 `path+\".tmp\"` 不存在，通配名仍满足）。但三点不足：① 只解决「同一临时文件」，没解决「读-改-写丢更新」——两个保存各自持整份内容，rename 只保证整体是其中一份，仍会静默丢一次保存；真正的根治是给 read→write 全程一把 app.configWriteMu（或写前比对 mtime 做乐观并发）。② backupConfigFile 仍是非原子的固定时间戳名，且 62-65 行先 Glob 删除旧备份，并发时可能删掉别人刚写的备份，应与写锁共用或同样改用唯一名。③ 未 fsync 目录，断电下 rename 元数据可能未落盘（次要）。",
+    "siblingSites": [
+      "app/server.go:306 persistGeneratedAPIKey（热重载路径也会写盘，与用户保存并发）",
+      "app/server.go:889-899 / 1575-1585 / 1667-1677 三个保存 handler",
+      "app/config.go:106 tryRecoverFromBackup 的写回",
+      "app/config_migrate.go:272 migrateConfig 写回",
+      "app/atomicfile.go:62-68 backupConfigFile（删旧备份 + 非原子写备份）",
+      "app/auth.go:91 同一固定后缀模式（不同路径，但同缺陷）"
+    ]
+  },
+  {
+    "id": "app-core-02",
+    "verdict": "confirmed",
+    "realLine": 413,
+    "severityAfter": "P2",
+    "reason": "reloadConfigAfterSave 直接调 onConfigChange，未取 reloading CAS（reloading 全仓只有 tryReloadByModTime:316 使用）。上游的触发描述有一处不准但结论成立：saveGroupsHandler 与 toggleGroupHandler 并不走这条路，而是直接 `_ = app.loadConfig()`（server.go:1587、1678，失败分支还有 1531/1552/1564/1581/1629/1640/1652/1661/1673），绕得更彻底——既不抢 CAS，也不重配定时器。竞态双方明确：toggleGroupHandler 在 1614 行就地写 config.GlobalConfig.Groups[i].Enabled，与 loadConfig 的 `*config.GlobalConfig = newConfig`（config.go:60）并发；检测线程 checkProxies（app.go:538 ResolveAllGroups）与 /api/status 等 handler 无锁读同一结构体 → 数据竞争 + 丢更新 + 撕裂读。降级理由：需两个请求真正并发（两个标签页、或保存与轮询/inotify 撞车），后果限于内存态，磁盘每次都是完整覆盖。",
+    "evidence": "config.go:397-415（无 CAS 的 onConfigChange）；config.go:316-319（唯一 CAS 点）；server.go:1587、1678（直接 loadConfig）；server.go:1614（就地改 Enabled）；config.go:60（整结构赋值）；app 包无配置读锁。",
+    "fixReview": "CAS 方案方向对但有副作用：保存已经落盘成功，被拒时 server.go:904-909 会返回 500 且文案是「请重启服务」，用户看到的是假失败 + 误导建议。建议 CAS 失败时改为 pendingReload.Store(true) 并返回成功（由轮询/检测收尾应用）。另外两点必须补：① 修复只覆盖 /api/config，saveGroups/toggle 的 `_ = app.loadConfig()` 必须收口到同一入口，否则另两个洞照旧；② reloading 被 tryReloadByModTime 持有并卡在 waitForIdle(10s) 时，保存请求会被阻塞/拒绝长达 10 秒，接口需要考虑超时与重试提示。",
+    "siblingSites": [
+      "app/server.go:1587 saveGroupsHandler 直接 loadConfig",
+      "app/server.go:1678 toggleGroupHandler 直接 loadConfig",
+      "app/server.go:1531/1552/1564/1581/1629/1640/1652/1661/1673 失败回滚中的无锁 loadConfig",
+      "app/config.go:404 reloadConfigAfterSave 的 ctx==nil 分支同样不取 CAS"
+    ]
+  },
+  {
+    "id": "app-core-03",
+    "verdict": "confirmed",
+    "realLine": 107,
+    "severityAfter": "P2",
+    "reason": "snippet 与源码一致：cmd==nil 分支（96）与 cmd.Start 失败分支（99-100）都只日志，随后无条件走到 107 行 os.Exit(1)。getSelfCommand 在 os.Executable() 失败时返回 nil（113-117），同样不会阻止退出。后果是「内存超限那一刻进程消失且没有替代进程」，与该定时监控「超限自动重启」的目的相反。降级理由：需要显式设置 SUB_CHECK_MEM_LIMIT 且重启命令构造/启动失败（容器有 restart 策略兜住；裸机才完全停机），触发条件叠加后概率低，属条件性可用性缺陷。",
+    "evidence": "app/monitor/memory.go:80-109（两条失败分支均无 return）；memory.go:112-121（getSelfCommand 返回 nil）；无任何 supervisor 兜底代码。",
+    "fixReview": "「Start 成功后才退出、失败则 return」是唯一合理方向，但 return 之后 30 秒 ticker 会再次命中同一条件反复尝试并重复打日志；建议先 Warn 一次后退出该 goroutine（或指数退避），并明确注释「此时已放弃自动重启，需外部 supervisor」。另外 os.Exit 前应把当前用量与限制写入一次日志（已有 Warn，够用）。",
+    "siblingSites": [
+      "app/monitor/memory.go:95-104（cmd==nil 分支）",
+      "app/monitor/memory.go:99-103（Start 失败分支）",
+      "app/updater.go:167-179（同样把「重启」当必然成功的第二例，见 app-core-04）"
+    ]
+  },
+  {
+    "id": "app-core-04",
+    "verdict": "confirmed",
+    "realLine": 178,
+    "severityAfter": "P2",
+    "reason": "顺序确实是先 Shutdown（169）再 restartSelf（178），返回值被丢弃；Shutdown 已停掉 httpServer、ticker、cron、watcher，restartSelf 失败后函数直接返回，5 个调用点随后 `return`（updater.go:420/438/447/465/474），进程既不退出也不重启，日志里只有「更新成功」。降级理由：需开启自动更新且 syscall.Exec / cmd.Start 失败（仅在 Linux 分支返回 error；Windows 两个分支内部 os.Exit(0)，成功路径根本不返回），触发面窄，但后果是永久停机且无诊断。",
+    "evidence": "app/updater.go:167-179；app/updater.go:182-191（syscall.Exec 是唯一会返回 error 的分支）；app/app.go:690-772 Shutdown 已关掉 httpServer；5 处调用点均无条件 return。",
+    "fixReview": "只加日志不够，顺序才是根因：应当把 restartSelf 放到 Shutdown 之前（Linux syscall.Exec 成功即替换进程、不返回；失败返回 error 时不关服务），失败再降级为「保留进程 + 明确报错」。注意 Windows 分支内部 os.Exit(0)，改造时要先分平台，否则「Shutdown 之后再重启」的语义在 Windows 上依赖 exit 的时机。若要保留「先关再起」，则失败时必须 os.Exit(1) 交给 supervisor，不能静默留下半死进程。",
+    "siblingSites": [
+      "app/updater.go:420/438/447/465/474（5 处调用点均不处理返回）",
+      "app/updater.go:182-191 restartSelf",
+      "app/updater.go:194-234 两个 Windows 分支（内部 os.Exit(0)，错误无法回传）"
+    ]
+  },
+  {
+    "id": "app-core-05",
+    "verdict": "confirmed",
+    "realLine": 359,
+    "severityAfter": "P3",
+    "reason": "竞态双方明确：(a) 热重载/保存路径里的 setTimer goroutine（config.go:413→onConfigChange→setTimer），(b) Shutdown（app.go:720 置 shuttingDown → 727、765 两次 stopTimerLocked → Run 的 defer 259 再 stop 一次）。359 的 Load 与 362 stopTimerLocked、365 重建 done 不在同一临界区：setTimer 读完 false 就被调度挂起、Shutdown 全部跑完，恢复后依旧新建 done 并让 useIntervalTimer 拉起 ticker，退出流程里多一个活跃定时器。降级理由：main.go:38 Run 返回后进程即结束，Run 的 defer 与 Shutdown 的第二次 stopTimerLocked 已兜住绝大多数交错（双 close panic 已被修掉），残余影响只是退出窗口里多一个 goroutine 或一次多余 triggerCheck，无持久后果。",
+    "evidence": "app/app.go:350-366（判空在锁外，done 重建在 364-366）；app/app.go:411-414（useIntervalTimer 的 done==nil 兜底）；app/app.go:717-733、754-765；app/app.go:257-265（Run defer）；main.go:38。",
+    "fixReview": "把判空与 done 重建放进同一临界区方向正确，但实现顺序有坑：setTimer 已经先调用 stopTimerLocked()，而它自己会拿 timerMu；不能把 stop 与判空/重建包进同一把不可重入的 sync.Mutex（会自锁）。可行写法是 stopTimerLocked() → Lock → if shuttingDown {Unlock; return} → done=make(...) → Unlock。改完 useIntervalTimer 的 done==nil 兜底仍应保留作二层防护；另外要同步更新 lifecycle_fix_20261204_test.go 里「入口判空」相关的用例说明。",
+    "siblingSites": [
+      "app/app.go:411-414 useIntervalTimer 的 done 判空",
+      "app/app.go:720 Shutdown 置位",
+      "app/app.go:727/765 stopTimerLocked 调用",
+      "app/app.go:259 Run 的 defer 清理"
+    ]
+  },
+  {
+    "id": "app-core-06",
+    "verdict": "confirmed",
+    "realLine": 496,
+    "severityAfter": "P3",
+    "reason": "双方明确：(a) triggerCheck 收尾 496 行 Store(false) 之后进入 applyPendingReload → tryReloadByModTime（此时 checking 已为 false，325 的 waitForIdle 直接返回 true）→ onConfigChange → loadConfig 的 `*config.GlobalConfig = newConfig`；(b) 同一窗口内由 checkChan goroutine（app.go:290-294）或被放行的手动触发 CAS 成功，进入 checkProxies 的 538 ResolveAllGroups 等无锁读。窗口长度等于 applyPendingReload 全程（stat + loadConfig + ensureAPIKey + configureTrustedProxies + 可能 setTimer）。降级理由：需 pendingReload 已置位（检测期间有过保存）且手动点击/定时恰好落在这几毫秒到几十毫秒内，后果是单轮检测读到半新半旧配置，不损坏磁盘、不丢配置。",
+    "evidence": "app/app.go:445-451（CAS + defer）、496（提前清零）、500（applyPendingReload）；app/app.go:290-294（checkChan 起 goroutine）；config.go:369-383、407-411；config.go:60。",
+    "fixReview": "新增 reloadPending 标志可行，但同时引入「谁清 boolean」的第二套状态机，容易和 pendingReload 混淆。更小的改法二选一：① 收尾段与 checkProxies 入口共用一把 app.configApplyMu；② 把 checking 归零挪到 applyPendingReload 之后，并给 tryReloadByModTime 增加 force 参数让 applyPendingReload 跳过 waitForIdle。任选其一，别两套语义并存。",
+    "siblingSites": [
+      "app/app.go:447-451 triggerCheck 的 CAS 与 defer",
+      "app/config.go:325-329（checking 判断）",
+      "app/app.go:435-442 TriggerCheck → checkChan"
+    ]
+  },
+  {
+    "id": "app-core-07",
+    "verdict": "confirmed",
+    "realLine": 633,
+    "severityAfter": "P3",
+    "reason": "633 行只做 TrimSpace(TrimPrefix(...))，`speed-test-url: # 留空关闭测速` 得到的 value 是 `# 留空关闭测速`，非空 → 635 行直接 return 未改；而 YAML 里该键的实际值是 null，config/group.go 的 CheckSpeed = SpeedTestURL != \"\" 使测速继续静默关闭，正是这段迁移要消灭的现象。降级理由：仅影响用户手写成「键 + 行尾注释」的形态，且后果是可感知但非破坏性的功能关闭。",
+    "evidence": "app/config_migrate.go:615-646（633 未剥注释）；config/group.go 的 CheckSpeed 判空；speed_url_migrate_test.go:14-56 只覆盖「缺键 / 空值 / 引号空 / 具体值」，无「只有注释」用例。",
+    "fixReview": "剥注释与引号再判空方向正确，但有两点漏改：① 同文件 ensureSubStorePath（595-598）是同一段逻辑的复制品，同样把注释当值，且后果更重（sub-store-path 留空 → 每次启动随机 → 已发出的订阅链接全部失效），只改 ensureSpeedTestURL 属漏改同源分支；建议抽一个 extractTopLevelScalar(path line) 助手两处共用。② 633 用的是 TrimSpace 后前缀匹配，组级缩进的 speed-test-url 也会被当顶层键命中，修复时应限定缩进为 0。",
+    "siblingSites": [
+      "app/config_migrate.go:595-598 ensureSubStorePath（同源缺陷）",
+      "app/config_migrate.go:573-607",
+      "app/config_migrate.go:648-666 rewriteCronExpression（同为行级文本改写）"
+    ]
+  },
+  {
+    "id": "app-core-08",
+    "verdict": "confirmed",
+    "realLine": 126,
+    "severityAfter": "P2",
+    "reason": "restoreListSecrets 用「提交项顺序 ↔ diskItems 下标」对齐（121 行 idx=0，126-135 递增），占位符本身不含位置信息，因此任何删除/插入都会让后面的项拿到错位的磁盘凭据。上游说的「重排」需修正：纯重排两个占位符不会改变文本（占位符同质，还原结果与磁盘顺序一致），真正出错的是「删掉首项」「在中间插入新项」「改写一项的同时移动位置」——此时第 2 项会被填成第 1 项的 ntfy/tg 凭据，通知被静默发到别处。降级保持 P2：凭据本身是用户自己的通知地址，泄露面有限，但属静默数据正确性缺陷。",
+    "evidence": "app/config_redact_list.go:115-139（位置推进）；:96-106（脱敏写入同质占位符）；redact_list_test.go 只覆盖「两项都保持占位符」的顺序场景；server.go:859 的 YAML 预检能拦非法标量，但拦不住「合法但错位」的值。",
+    "fixReview": "序号占位符（***REDACTED#2***）方向正确，但必须三处同步：redactListSecrets 写号、restoreListSecrets 按号取、以及任何按 `== redactedPlaceholder` 精确比较的地方（server.go:772 是标量路径的精确比较，若列表占位符形态改变要一并核对）。缺号/越界行为上游给的是「保留原值或拒绝保存」——保留原值等于把 `***REDACTED***` 写进磁盘，而 /api/groups 路径不过 YAML 预检，建议直接报错拒绝。",
+    "siblingSites": [
+      "app/server.go:753-784 restoreRedactedSecrets 的标量键同样按出现顺序对齐（多个组各自的 proxy / share-password 删除后同样会串位）",
+      "app/server.go:787-806 collectScalarValues"
+    ]
+  },
+  {
+    "id": "app-core-09",
+    "verdict": "confirmed",
+    "realLine": 428,
+    "severityAfter": "P3",
+    "reason": "确实吞错：onConfigChange 无返回值，428-431 只 slog 就 return；而 mtime 已在 tryReloadByModTime:312 被提前消费，之后同一次修改不会被 3 秒轮询重试；applyPendingReload 还会因返回值 true 清掉 pendingReload（380-382），变更彻底丢失。降级理由：loadConfig 内部有 tryRecoverFromBackup（config.go:47-58），备份可用时会自愈并返回 nil；真正丢变更需要「解析失败且无可用备份」，而用户再改一次文件就刷新 mtime 触发重试，不构成永久丢失，也不会让运行中的进程崩掉（只有重启时才暴露）。",
+    "evidence": "app/config.go:428-431；config.go:312（mtime 提前消费）；config.go:369-383；config.go:47-58（自愈路径）。",
+    "fixReview": "让 onConfigChange 返回 error 并透传可行，但「失败时 lastConfigMod 置零」会带来新问题：坏文件保持不动时，3 秒 tick 会无限重试、反复跑 tryRecoverFromBackup 并刷日志。应加最小退避（例如失败时置 lastConfigMod = now，或记录失败次数并指数放慢），或只在文件内容 hash 变化时才重试。",
+    "siblingSites": [
+      "app/config.go:312 tryReloadByModTime 的 mtime 消费",
+      "app/config.go:380-382 applyPendingReload 依赖返回值",
+      "app/config.go:404 reloadConfigAfterSave 的 ctx==nil 分支同样只 return 错误（这条是对的）"
+    ]
+  },
+  {
+    "id": "app-core-10",
+    "verdict": "confirmed",
+    "realLine": 179,
+    "severityAfter": "P2",
+    "reason": "gui.go:179 是裸 os.WriteFile，直接截断覆盖 config.yaml：没有 backupConfigFile、没有 rename、没有 YAML 预检；与 server 三个保存 handler（backup + writeFileAtomic + 预检）口径完全不同。中断/磁盘满会留下半截配置，而 backupConfigFile 只在 server 侧调用，此时 .bak 不存在，loadConfig 的 tryRecoverFromBackup 无备份可救。触发面：GUI 端口冲突流程调用 SetPorts（141-156），且 GUI 与 Web 端可同时保存。",
+    "evidence": "app/gui.go:141-156、166-183；server.go:889-899 对照；config.go:77-85（无 .bak 时直接放弃恢复）。",
+    "fixReview": "补 backup + writeFileAtomic 正确但不完整：① updatePortsInYAMLContent 是行级替换，可能写出非法 YAML，写前应像 server 侧一样用 yaml.Unmarshal 预检；② SetPorts 在 145-146 已先改内存，写失败只 Warn，内存与磁盘不一致（下次启动又冲突），应回滚内存；③ 写锁应与 01 的 app.configWriteMu 共用，否则仍会与 /api/config 并发撞同一 .tmp。",
+    "siblingSites": [
+      "app/gui.go:145-155（先改内存后落盘）",
+      "app/gui.go:185-206 updatePortsInYAMLContent",
+      "app/server.go:889-899/1575-1585/1667-1677（正确口径的对照）"
+    ]
+  },
+  {
+    "id": "app-core-11",
+    "verdict": "confirmed",
+    "realLine": 200,
+    "severityAfter": "P3",
+    "reason": "手写匹配与调度器语法确实不一致：200 行 strings.Fields 切 5/6 字段，expandCronField 只认数字（Atoi 失败静默跳过），因此 `0 2 * * MON`、`mon`、`7`（周日）以及 `CRON_TZ=... 0 2 * * *`（Fields 长度不对）都会落到空集合 → intIn 永不命中 → 232 的循环跑到 366 天后 return false。调度本身不受影响（setTimer:377 用带 SecondOptional 的 robfig 解析器），受影响的是 nextRunTime 的「下次检测时间」日志与 subscription-userinfo 的 expire/next_update。降级理由：纯展示/元数据错误。",
+    "evidence": "app/sub_info.go:200-283；sub_info.go:303-362 expandCronField（Atoi 失败即跳）；app/app.go:377（调度器解析器）；nextRunTime app.go:332-338 失败后回退间隔。",
+    "fixReview": "直接用 parser.Parse + sched.Next 彻底解，方向正确；但删 expandCronField/nextIn/intIn 前要确认无其他调用点（当前仅 nextCronTime 使用），否则会编译失败。注意行为差异：robfig 把 dow=7 也当周日，手写实现 maxVal=6 会拒掉 7，换实现后是改善，但需在注释里写明，免得以后有人「修回去」。",
+    "siblingSites": [
+      "app/sub_info.go:174-198（描述符分支已经改用 parser，可作模板）",
+      "app/sub_info.go:303-362 expandCronField",
+      "app/app.go:332-347 nextRunTime（消费方）"
+    ]
+  },
+  {
+    "id": "app-core-12",
+    "verdict": "confirmed",
+    "realLine": 286,
+    "severityAfter": "P3",
+    "reason": "expandCronField 按书写顺序 append（313-360），nextIn 只做「第一个大于 cur」的线性扫描。手算验证：secs=[50,10]、当前 12:00:55 → nextIn 无值 → 跳 12:01:00 → nextIn(0) 取 50 → 得 12:01:50，而正确值是 12:01:10，漏掉同一分钟内更早的匹配秒。分/时/日/月走 intIn 判存在性，不受顺序影响，所以只有 6 字段表达式的秒列表会中招。降级理由：纯展示时间算错（下次检测时间 / subscription expire）。",
+    "evidence": "app/sub_info.go:286-293 nextIn；:312-360 无排序去重；:270-277 消费逻辑。",
+    "fixReview": "slices.Sort + slices.Compact 幂等且正确（sub_info.go:6 已 import slices），'*'/'?' 的早退分支（304-310）本来就是升序，无需处理。唯一注意：修复后 nextIn 的假设才算成立，应在 nextIn 注释里写明「入参必须升序」，否则以后有人直接传裸切片又会退化。",
+    "siblingSites": [
+      "app/sub_info.go:212-223（各字段展开调用）",
+      "app/sub_info.go:270-277（秒不匹配时的跳转）"
+    ]
+  },
+  {
+    "id": "app-core-13",
+    "verdict": "confirmed",
+    "realLine": 201,
+    "severityAfter": "P2",
+    "reason": "`start %s %s` 未加引号，cmd.exe 的 start 会把首个带空格的 token 当窗口标题，安装路径含空格（如 D:\\Program Files\\... 或 D:\\My Tools\\）时新进程起不来；Start 成功后还直接 os.Exit(0)（213），新进程立刻失败也无人知晓。同文件 restartSelfWindowsSilent:221 用 `exec.Command(exe, args)` 把 Join 后的整串当作单个参数传入，参数被压成一整条——这是漏改的同源分支。降级保持 P2：Windows + 路径含空格相当常见，后果是更新后不重启。",
+    "evidence": "app/updater.go:194-215（start 拼串 + os.Exit(0)）；:218-234（silent 分支参数拼接错误）；originExePath 来自 os.Executable（403）。",
+    "fixReview": "改成 exec.Command(exe, os.Args[1:]...) + SysProcAttr{CreationFlags: CREATE_NEW_CONSOLE} 更彻底，但必须同时改 silent 分支（221），否则「静默更新」这条路径仍然坏。另需与 app-core-04 联动：Start 失败时不要 os.Exit(0)，也不能被 updateSuccess 丢弃错误。",
+    "siblingSites": [
+      "app/updater.go:218-234 restartSelfWindowsSilent",
+      "app/updater.go:207-213 Start 失败与 os.Exit(0)",
+      "app/updater.go:167-179 updateSuccess（错误被丢弃）"
+    ]
+  },
+  {
+    "id": "app-core-14",
+    "verdict": "confirmed",
+    "realLine": 40,
+    "severityAfter": "P3",
+    "reason": "条件确实只判非空：`strings.ToLower(os.Getenv(\"SUB_CHECK_MEM_MONITOR\")) != \"\"`，于是 0/false/off 都会启动每 30 秒一条约 25 个字段的 Info 日志。属于日志噪音与误导运维的配置语义缺陷，无功能后果。",
+    "evidence": "app/monitor/memory.go:39-77；对照 :20-29（LIMIT 分支用 FromHumanSize 且显式判 0）。",
+    "fixReview": "建议改成白名单（1/true/on/yes 才开）而不是黑名单拒绝 0/false/off：黑名单会漏 no/disable/n。同时必须 TrimSpace（\" \" 目前也会开启）。注意与 SUB_CHECK_MEM_LIMIT 的口径统一，否则两个环境变量一个白名单一个黑名单，更易误用。",
+    "siblingSites": [
+      "app/monitor/memory.go:20-29（LIMIT 分支的取值口径）"
+    ]
+  },
+  {
+    "id": "app-core-15",
+    "verdict": "confirmed",
+    "realLine": 151,
+    "severityAfter": "P3",
+    "reason": "calcNextResetTime 直接用 config.GlobalConfig.CheckInterval，而调度实际用 app.interval：app.go:208-216（<=0→2880、<=60→60）与 config.go:453-462 都做了归一。check-interval: 30 时订阅头写「30 分钟后重置」，实际 60 分钟；check-interval: 0 时写兜底或 0，实际 2880 分钟。降级理由：仅 subscription-userinfo 元数据错误，调度与检测均按归一值正常执行。",
+    "evidence": "app/sub_info.go:144-157；app/app.go:208-216；app/config.go:453-462。",
+    "fixReview": "抽 normalizeCheckInterval 正确，但要一次替换三处（sub_info.go:151、app.go:208、config.go:454），否则口径仍会漂移。另外注意 calcNextResetTime 以 check.CheckEndTime 为基准、nextRunTime 以 now 为基准，这是两个不同语义（「上次结束 + 间隔」vs「此刻 + 间隔」），统一归一化只是第一步，注释里要写明差异，避免以后被当成 bug 改错。",
+    "siblingSites": [
+      "app/app.go:208-216（Initialize 内联归一）",
+      "app/config.go:453-462（onConfigChange 内联归一）",
+      "app/sub_info.go:144-157 calcNextResetTime"
+    ]
+  }
+]

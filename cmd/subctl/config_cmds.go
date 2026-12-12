@@ -70,7 +70,9 @@ var validateCmd = &cli.Command{
 		for _, p := range problems {
 			fmt.Println("  -", p)
 		}
-		return nil
+		// 退出码 2 与「配置读不出来」（返回 error，走 main 的 1）区分开，
+		// 让 CI / 容器脚本能分辨「语法坏了」与「内容不合格」。
+		return cli.Exit(fmt.Sprintf("校验失败：%d 个问题", len(problems)), 2)
 	},
 }
 
@@ -295,7 +297,7 @@ func setPath(root reflect.Value, path string, raw string) (reflect.Value, error)
 	//   *bool  → `cannot unmarshal bool into Go value of type *bool`，直接报错
 	//   *string 且字段原本为空 → 静默写入 null 并打印「已写入 … = null」，**假成功**
 	// 结果 subctl 声称的「无头精确改配置」对组级开关全部不可用，
-    // 而组配置恰恰是这台工具最主要的用途。
+	// 而组配置恰恰是这台工具最主要的用途。
 	if target.Kind() == reflect.Ptr {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || trimmed == "null" || trimmed == "~" {

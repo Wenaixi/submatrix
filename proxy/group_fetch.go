@@ -2,8 +2,9 @@ package proxies
 
 import (
 	"fmt"
-	neturl "net/url"
 	"log/slog"
+	neturl "net/url"
+	"regexp"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -69,7 +70,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			statKey := stripQuery(fetchURL)
 			SubStatsMutex.Lock()
 			st := SubStats[statKey]
-			st.ErrMsg = err.Error()
+			st.ErrMsg = redactErrURL(err).Error()
 			SubStats[statKey] = st
 			SubStatsMutex.Unlock()
 			continue
@@ -136,7 +137,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 
 	if len(all) == 0 {
 		if lastErr != nil {
-			return nil, rawCount, fmt.Errorf("组 %s 全部 URL 拉取失败: %w", grp.Name, lastErr)
+			return nil, rawCount, fmt.Errorf("组 %s 全部 URL 拉取失败: %w", grp.Name, redactErrURL(lastErr))
 		}
 		return nil, rawCount, fmt.Errorf("组 %s 未获取到任何节点", grp.Name)
 	}
@@ -170,12 +171,16 @@ func expandGroupRelativeURL(raw string) (string, error) {
 		return "", fmt.Errorf("URL 为空")
 	}
 
-	// 绝对地址：拒绝 127.0.0.1 / localhost 等本机地址（避免组间引用写成回环）
+	// 绝对地址：拒绝 127.0.0.1 / localhost 等本机地址（避免组间引用写成回环）。
+	//
+	// 本机判定必须用纯文本 isLoopbackLiteral：utils.IsLocalURL 在 DNS 解析失败时
+	// 保守返回 true，一次 DNS 抖动就会把公网组 URL 误判成本机并直接拒掉，
+	// 而且每次展开还要同步做一次最长 5 秒的 DNS 查询。
 	if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
-		if utils.IsLocalURL(u) {
+		if isLoopbackLiteral(u) {
 			return "", fmt.Errorf("组 URL 不允许指向本机地址: %s（相对路径请写成 /group/<name>/all.yaml）", u)
 		}
-		return u, nil
+		return expandAbsoluteGroupURL(u)
 	}
 
 	// 相对路径：必须以 / 开头
@@ -186,34 +191,123 @@ func expandGroupRelativeURL(raw string) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(config.GlobalConfig.PublicURL), "/")
 	// 显式配置了 public-url 却指向本机，仍视为误配并拒绝，
 	// 避免把「想配公网域名却填了 127.0.0.1」的配置静默跑通。
-	if base != "" && utils.IsLocalURL(base) {
+	if base != "" && isLoopbackLiteral(base) {
 		return "", fmt.Errorf("public-url 指向本机地址，无法用于组间引用: %s", base)
 	}
 	if base == "" {
 		base = config.LocalBaseURL()
 	}
 
-	// 拼接 token（订阅鉴权），与网关 UnifiedAuthMiddleware 的 ?token= 通道对齐。
-	// 必须走 url.Parse + RawQuery：直接字符串拼接时，若组 URL 自带 #fragment
-	// （如 /group/free/all.yaml#free），token 会被拼到 # 之后，永不随请求发送，
-	// 组间引用会静默 401。
-	full := base + u
-	// 组间引用同样是「拉订阅」，用订阅凭据而非管理凭据。
-	// 见 config.SubscriptionToken 的说明：token 会随产物外泄，
-	// 它绝不能同时具备 /api 的写权限。
-	if token := config.SubscriptionToken(); token != "" {
-		parsed, err := neturl.Parse(full)
-		if err != nil {
-			return "", fmt.Errorf("组 URL 解析失败: %w", err)
-		}
-		if parsed.Query().Get("token") == "" {
-			q := parsed.Query()
-			q.Set("token", token)
-			parsed.RawQuery = q.Encode()
-		}
-		full = parsed.String()
+	// 相对路径一定指向本程序自己，直接拼订阅 token（与绝对地址共用同一出口）。
+	// 组间引用同样是「拉订阅」，用订阅凭据而非管理凭据：
+	// token 会随产物外泄，它绝不能同时具备 /api 的写权限。
+	return appendSubscriptionToken(base + u)
+}
+
+// expandAbsoluteGroupURL 处理绝对地址：本程序自己的订阅产物补 token，第三方源原样返回。
+//
+// 相对路径会补 ?token=，绝对地址原先直接 return，两条分支行为相反：
+// 聚合组按文档写公网入口（https://<域名>/group/<组>/all.yaml）时请求不带凭据，
+// 网关 fail-closed 判 401，整组 0 节点，且没有任何提示。
+//
+// 但也绝不能「凡绝对地址就拼 token」——那等于把订阅令牌发给第三方订阅源。
+// 因此只对「路径就是本程序 /group/<组>/<产物>.yaml」且「主机与 public-url
+// 或本机监听地址一致」的地址拼；同源判不出来时明确报错，而不是静默 401。
+func expandAbsoluteGroupURL(u string) (string, error) {
+	if !isGroupArtifactURL(u) {
+		return u, nil
 	}
-	return full, nil
+	if !sameOriginAsSelf(u) {
+		return "", fmt.Errorf(
+			"组 URL 是本程序的订阅产物路径，但主机与该入口不同源，无法附加订阅凭据"+
+				"（直接拉取会 401，整组 0 节点）：%s\n"+
+				"请改写成相对路径 /group/<name>/all.yaml（推荐，自动带 token），"+
+				"或把 public-url 配成本程序的实际入口域名（当前: %s）",
+			u, configuredPublicURL())
+	}
+	return appendSubscriptionToken(u)
+}
+
+// groupArtifactPath 匹配本程序产出的订阅产物路径：/group/<组名>/<产物>.yaml。
+var groupArtifactPath = regexp.MustCompile(`^/group/[A-Za-z0-9_-]+/(all|all-raw|mihomo|history)\.yaml$`)
+
+func isGroupArtifactURL(raw string) bool {
+	parsed, err := neturl.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return groupArtifactPath.MatchString(parsed.Path)
+}
+
+// configuredPublicURL 仅用于错误文案：未配置时要说清楚「未配置」。
+func configuredPublicURL() string {
+	if config.GlobalConfig == nil {
+		return "未配置"
+	}
+	if p := strings.TrimSpace(config.GlobalConfig.PublicURL); p != "" {
+		return p
+	}
+	return "未配置"
+}
+
+// sameOriginAsSelf 判断绝对地址是否指向本程序自己的入口（主机 + 有效端口一致）。
+// 只对同源地址附加订阅 token：第三方订阅源拿到 token 等于把凭据送出去。
+func sameOriginAsSelf(raw string) bool {
+	parsed, err := neturl.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	origins := []string{config.LocalBaseURL()}
+	if config.GlobalConfig != nil {
+		if p := strings.TrimSpace(config.GlobalConfig.PublicURL); p != "" {
+			origins = append(origins, p)
+		}
+	}
+	for _, o := range origins {
+		op, err := neturl.Parse(o)
+		if err != nil || op.Host == "" {
+			continue
+		}
+		if strings.EqualFold(op.Hostname(), parsed.Hostname()) && effectivePort(op) == effectivePort(parsed) {
+			return true
+		}
+	}
+	return false
+}
+
+// effectivePort 取 URL 的有效端口，缺省按 scheme 归一（http 80 / https 443）。
+func effectivePort(u *neturl.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	}
+	return ""
+}
+
+// appendSubscriptionToken 把订阅 token 拼进查询串，保留 fragment，已带 token 时不覆盖。
+//
+// 必须走 url.Parse + RawQuery：直接字符串拼接时，若 URL 自带 #fragment
+// （如 /group/free/all.yaml#free），token 会被拼到 # 之后，永不随请求发送。
+func appendSubscriptionToken(full string) (string, error) {
+	token := config.SubscriptionToken()
+	if token == "" {
+		return full, nil
+	}
+	parsed, err := neturl.Parse(full)
+	if err != nil {
+		return "", fmt.Errorf("组 URL 解析失败: %w", err)
+	}
+	if parsed.Query().Get("token") == "" {
+		q := parsed.Query()
+		q.Set("token", token)
+		parsed.RawQuery = q.Encode()
+	}
+	return parsed.String(), nil
 }
 
 // stripQuery 去掉 URL 的查询参数（?token=xxx 等），用于落盘前脱敏。

@@ -156,13 +156,71 @@ func normalizeWsFields(m map[string]any) {
 		wsOpts["path"] = pathV
 	}
 	if hasHead {
-		wsOpts["headers"] = headV
+		wsOpts["headers"] = mergeWsHeaders(wsOpts["headers"], headV)
 	}
 
 	m["ws-opts"] = wsOpts
 	if _, ok := m["network"]; !ok {
 		m["network"] = "ws"
 	}
+}
+
+// mergeWsHeaders 把 ws-headers 归一成 mihomo 要求的 map 形态。
+//
+// ws-headers 的唯一生产者是 convert.go 的行式解析（Surge / Quantumult X 的
+// `ws-headers=Host:cdn.example.com`），写入的是字符串。原先不做类型判断
+// 直接搬进 ws-opts.headers，产物 YAML 出现 headers: "Host: a.com" 时该 proxy
+// 反序列化报 cannot unmarshal !!str into map[string]string，
+// provider 型订阅会整份加载失败，而不只是丢一个节点。
+//
+// 另一条后果：utils.GenerateProxyKey 依赖 headers 的 map 形态取 Host，
+// 字符串形态下 Host 不进指纹，同 IP 不同 CDN host 的节点会被误判重复。
+func mergeWsHeaders(existing, incoming any) any {
+	var add map[string]any
+	switch v := incoming.(type) {
+	case string:
+		add = parseWsHeaderString(v)
+	case map[string]any:
+		add = v
+	default:
+		// 其它形态无从解析，原样保留，让下游的报错可见
+		return incoming
+	}
+
+	base, ok := existing.(map[string]any)
+	if !ok || len(base) == 0 {
+		return add
+	}
+	// 已有 map 只补/覆盖，不整块替换：上游可能已经给了别的 header。
+	for k, v := range add {
+		base[k] = v
+	}
+	return base
+}
+
+// parseWsHeaderString 解析 Surge / Quantumult X 的 ws-headers 字符串。
+//
+// 形态：`Host:cdn.example.com`、`Host:a.com|X-Real-IP:1.2.3.4`。
+// 以 '|' 分组、每组按第一个 ':' 切成 key/value（漏掉分组会把后续 header 一起
+// 吞进 Host 值）；整组没有 ':' 时按 Host 处理，兼容历史写法。
+func parseWsHeaderString(s string) map[string]any {
+	headers := make(map[string]any, 2)
+	for _, part := range strings.Split(s, "|") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, ":")
+		if !ok {
+			headers["Host"] = part
+			continue
+		}
+		if k = strings.TrimSpace(k); k == "" {
+			continue
+		}
+		headers[k] = strings.TrimSpace(v)
+	}
+	return headers
 }
 
 // FixupProxyLink 修复非标准链接头

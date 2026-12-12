@@ -15,6 +15,10 @@ interface GroupsViewProps {
   groups: GroupItem[];
   setGroups: React.Dispatch<React.SetStateAction<GroupItem[]>>;
   onRefresh: () => void;
+  /** 上报「有未保存改动」，App 据此避免整份覆盖 groups */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** 分组列表加载失败时的提示；非空表示列表可能不是磁盘真实状态，禁止保存 */
+  groupsError?: string;
 }
 
 /**
@@ -57,7 +61,7 @@ function parsePlatforms(yaml: string): string[] {
   return out;
 }
 
-export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRefresh }) => {
+export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRefresh, onDirtyChange, groupsError }) => {
   const { showToast } = useToast();
   const [saving, setSaving] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
@@ -95,6 +99,12 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
 
   const markDirty = () => setDirty((n) => n + 1);
 
+  // 把「有未保存改动」上报给 App：App 的 loadData 会在页面切回前台、保存后刷新时
+  // 整体替换 groups，覆盖会让这里的编辑静默回到磁盘值，而 dirty 标记还亮着。
+  useEffect(() => {
+    onDirtyChange?.(dirty > 0);
+  }, [dirty]);
+
   // 改名清单：旧组名 → 新组名。
   //
   // 只在「抽屉里确认改名」这一刻捕获，而不是保存时靠比对前后列表来推断。
@@ -104,6 +114,16 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   // 用旧组名做 key 而非下标：删组会让下标移位，组名在改名之前是稳定的。
   // 链式改名 A→B→C 时把 A 的值更新成 C，保持「起点 → 终点」一对。
   const pendingRenames = useRef<Map<string, string>>(new Map());
+
+  /**
+   * 面板打开时记下目标组名。
+   *
+   * 下标不足以标识「同一组」：groups 会被 App.loadData 整份替换，靠前的组被删掉后
+   * 同一个下标就指向了另一组，此时抽屉里点「保存本组」会把 A 的草稿写进 B。
+   * 组名在删除与重排下保持稳定，用它判身份。
+   */
+  const openName = useRef({ detail: '', nodes: '', shares: '' });
+  const findByName = (name: string) => (name ? groups.findIndex((g) => getGroupName(g) === name) : -1);
 
   // 保存重入锁。saving 是异步 state，第一次点击后到重新渲染前按钮仍可点，
   // 光靠 disabled 拦不住连点导致的并发保存。ref 是同步的，判定立即生效。
@@ -143,7 +163,11 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     try {
       await toggleGroup(name, checked);
     } catch (err) {
-      setGroups((prev) => patchGroup(prev, idx, { enabled: !checked }));
+      // 按组名回滚，不用闭包里的下标：等待期间用户可能拖拽重排或删掉靠前的组，
+      // 下标已经移位，按它回滚会把相邻的另一组改回原状，随后「保存配置」写进磁盘。
+      setGroups((prev) => prev.map((g) => (
+        getGroupName(g) === name ? patchGroup([g], 0, { enabled: !checked })[0] : g
+      )));
       // 回滚字段的同时也要撤销这次改动记下的 dirty，否则磁盘状态没变
       // 界面却一直显示「有未保存改动」，用户会反复点保存却什么也不会发生。
       // 用函数式更新并夹到 0，避免与其它并发改动叠加后减成负数。
@@ -229,13 +253,22 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   };
 
   const handleApplyDetail = (next: GroupItem) => {
-    if (detailIdx === null) return;
-    const prevName = getGroupName(groups[detailIdx]);
+    const prevName = openName.current.detail;
+    if (detailIdx === null || !prevName) return;
     const nextName = getGroupName(next);
+    // 组已经不在了（外部刷新把它删掉或换掉）：绝不能按下标写到占位的那一组上
+    if (findByName(prevName) < 0) {
+      setDetailIdx(null);
+      showToast('该分组已不存在，草稿已丢弃', true);
+      return;
+    }
     if (prevName !== nextName) recordRename(prevName, nextName);
     setGroups((prev) => {
+      // 用组名二次定位：这里拿到的 prev 可能已不是渲染时那个数组
+      const i = prev.findIndex((g) => getGroupName(g) === prevName);
+      if (i < 0) return prev;
       const copy = [...prev];
-      copy[detailIdx] = next;
+      copy[i] = next;
       return copy;
     });
     setDetailIdx(null);
@@ -250,6 +283,13 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     // 只靠按钮 disabled 不够——saving 是异步 state，第一次点击后到重新渲染之前
     // 按钮仍可点，连点会并发发出两次保存，重复写盘并重复触发刷新。
     if (savingRef.current) return;
+
+    // 空列表保存会把 config.yaml 的 groups 清空，后端随后按空列表剪除默认分享，
+    // 已发出的 /share/<code> 全部失效，而分享码是随机生成、无法恢复。这里挡死。
+    if (groups.length === 0) {
+      showToast('至少保留一个分组：空列表保存会删掉全部组的默认分享链接', true);
+      return;
+    }
 
     // 提交前本地校验，避免必然的 400。
     for (let i = 0; i < groups.length; i++) {
@@ -286,10 +326,33 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     }
   };
 
-  const detailGroup = detailIdx !== null ? groups[detailIdx] : null;
-  const nodesName = nodesIdx !== null ? getGroupName(groups[nodesIdx]) : '';
+  // 渲染期夹取：groups 变短的那一帧 effect 还没跑，越界读数会立刻抛错白屏。
+  const clampIdx = (i: number | null) => (i === null || i < 0 || i >= groups.length ? null : i);
+  const dIdx = clampIdx(detailIdx);
+  const nIdx = clampIdx(nodesIdx);
+  const sIdx = clampIdx(sharesIdx);
+
+  // 面板身份以组名为准：下标只是「打开着」的标记，顺序一变它就不再指向同一组。
+  const detailPos = dIdx !== null ? findByName(openName.current.detail) : -1;
+  const nodesPos = nIdx !== null ? findByName(openName.current.nodes) : -1;
+  const sharesPos = sIdx !== null ? findByName(openName.current.shares) : -1;
+  const detailGroup = detailPos >= 0 ? groups[detailPos] : null;
+  const nodesGroup = nodesPos >= 0 ? groups[nodesPos] : undefined;
+  const nodesName = getGroupName(nodesGroup);
   // 面板始终挂载，关闭时用空组名，避免组被删后下标悬空导致面板显示陈旧组名
-  const sharesName = sharesIdx !== null ? getGroupName(groups[sharesIdx]) : '';
+  const sharesName = getGroupName(sharesPos >= 0 ? groups[sharesPos] : undefined);
+
+  // 夹取只保证这一帧不崩，state 仍悬空；这里把 state 真正对齐。
+  // 组已不在列表里（被外部删掉/改名）就关闭面板，由用户重新打开。
+  useEffect(() => {
+    const alive = (name: string) => name !== '' && groups.some((g) => getGroupName(g) === name);
+    if (detailIdx !== null && !alive(openName.current.detail)) {
+      setDetailIdx(null);
+      showToast('分组列表已变化，请重新打开详情', true);
+    }
+    if (nodesIdx !== null && !alive(openName.current.nodes)) setNodesIdx(null);
+    if (sharesIdx !== null && !alive(openName.current.shares)) setSharesIdx(null);
+  }, [groups]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -301,15 +364,17 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         <div>
           <h2 style={{ fontSize: '18px', fontWeight: 500, color: 'var(--text-primary)' }}>节点分组</h2>
           <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-            管理节点分组与测活改名规则，分流或聚合订阅。
-            {dirty > 0 && <span style={{ color: 'var(--accent, #2563eb)', marginLeft: '8px' }}>有未保存改动</span>}
+            {groupsError
+              ? <span style={{ color: 'var(--danger, #dc2626)' }}>{groupsError}，保存已禁用，避免覆盖磁盘配置</span>
+              : '管理节点分组与测活改名规则，分流或聚合订阅。'}
+            {!groupsError && dirty > 0 && <span style={{ color: 'var(--accent)', marginLeft: '8px' }}>有未保存改动</span>}
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <button className="btn-ghost" onClick={() => { setGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: true })[0])); markDirty(); }}>全部启用</button>
           <button className="btn-ghost" onClick={() => { setGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: false })[0])); markDirty(); }}>全部停用</button>
           <button onClick={handleAdd}><Plus size={14} aria-hidden="true" /> 新增分组</button>
-          <button onClick={handleSave} className="btn-primary" disabled={saving}>
+          <button onClick={handleSave} className="btn-primary" disabled={saving || !!groupsError}>
             <Save size={14} aria-hidden="true" /> {saving ? '正在保存...' : '保存配置'}
           </button>
         </div>
@@ -322,9 +387,13 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         onToggleEnabled={handleToggleEnabled}
         onToggleCheckAlive={handleToggleCheckAlive}
         onPriorityChange={handlePriorityChange}
-        onOpenDetail={(i) => setDetailIdx(i)}
-        onOpenNodes={(i) => setNodesIdx(nodesIdx === i ? null : i)}
-        onOpenShares={(i) => setSharesIdx(i)}
+        onOpenDetail={(i) => { openName.current.detail = getGroupName(groups[i]); setDetailIdx(i); }}
+        onOpenNodes={(i) => {
+          const closing = nodesIdx === i;
+          openName.current.nodes = closing ? '' : getGroupName(groups[i]);
+          setNodesIdx(closing ? null : i);
+        }}
+        onOpenShares={(i) => { openName.current.shares = getGroupName(groups[i]); setSharesIdx(i); }}
         onDelete={handleDelete}
         onMove={handleMove}
         onDragStart={setDragIdx}
@@ -333,7 +402,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         onDragEnd={() => { setDragIdx(null); setOverIdx(null); }}
       />
 
-      {nodesIdx !== null && (
+      {nIdx !== null && nodesName && (
         <div style={{ border: '1px solid var(--border)', background: 'var(--surface-2)', padding: '12px 16px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '13px' }}>节点明细：{nodesName}</span>
@@ -346,12 +415,13 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       {/* 抽屉始终挂载：原生 dialog 的模态状态由浏览器持有，
           卸载节点会让 close() 无处调用而残留遮罩。 */}
       <GroupDetailDrawer
-        open={detailIdx !== null}
+        open={detailPos >= 0}
         groups={groups}
-        selfIdx={detailIdx ?? 0}
+        selfIdx={detailPos >= 0 ? detailPos : 0}
         onClose={() => setDetailIdx(null)}
         onApply={handleApplyDetail}
-        onDelete={() => detailIdx !== null && handleDelete(detailIdx)}
+        // 删除同样按组名定位，避免删掉占位的那一组
+        onDelete={() => { const i = findByName(openName.current.detail); if (i >= 0) handleDelete(i); }}
         platforms={platforms}
       />
 
@@ -365,7 +435,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
 
       {/* 分享面板：始终挂载，避免 dialog 卸载后遮罩残留 */}
       <GroupSharesPanel
-        open={sharesIdx !== null}
+        open={sIdx !== null && !!sharesName}
         groupName={sharesName}
         onClose={() => setSharesIdx(null)}
       />

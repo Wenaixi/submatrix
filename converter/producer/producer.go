@@ -12,7 +12,7 @@ import (
 )
 
 // Options 控制输出细节，对应官方 produceOpts。
-type Options struct {	// DeleteUnderscoreFields 输出时删除所有 _ 前缀的内部字段。
+type Options struct { // DeleteUnderscoreFields 输出时删除所有 _ 前缀的内部字段。
 	DeleteUnderscoreFields bool
 	// IncludeUnsupportedProxy 是否包含目标平台不支持的协议。
 	IncludeUnsupportedProxy bool
@@ -126,6 +126,7 @@ func Targets() []string {
 // 名字虽在 `=` 左边，但逗号在行式格式里同样是结构字符：
 //   - Loon / Surge / Egern 的解析器按 `,` 切分整行（名称部分也不例外）
 //   - QX 的名字走 `tag=` 参数，是真正的值位置
+//
 // 实测 `name = "1.2.3.4,evil=true:8388"` 会产出
 // `1.2.3.4,evil＝true:8388 = ss, ...`，逗号之后被当成额外参数。
 // 与 sanitizeLineValue 同口径：先 `%`→`%25` 再 `,`→`%2C`，保证单射可逆。
@@ -160,15 +161,18 @@ func sanitizeLineName(name string) string {
 //
 // 【修复 2026-12-01】必须先转义 `%` 本身，否则会与 `%2C` 碰撞：
 // 原实现只把 `,` 换成 `%2C`，于是
-//     password = "abc,def"      → "abc%2Cdef"
-//     password = "abc%2Cdef"    → "abc%2Cdef"   ← 完全相同！
+//
+//	password = "abc,def"      → "abc%2Cdef"
+//	password = "abc%2Cdef"    → "abc%2Cdef"   ← 完全相同！
+//
 // 客户端解码第一个得到 "abc,def"（正确），解码第二个也得到 "abc,def"，
 // 也就是说**原本密码里就含字面 %2C 的节点被改成了另一个密码，直接连不上**。
 //
 // 先做 `%` → `%25`（这就是标准 URL 编码对 % 的处理），再替换逗号，
 // 保证映射是单射、可逆：
-//     "abc,def"    → "abc%2Cdef"   （解码回 abc,def）
-//     "abc%2Cdef"  → "abc%252Cdef" （解码回 abc%2Cdef）
+//
+//	"abc,def"    → "abc%2Cdef"   （解码回 abc,def）
+//	"abc%2Cdef"  → "abc%252Cdef" （解码回 abc%2Cdef）
 func sanitizeLineValue(v string) string {
 	if v == "" {
 		return v
@@ -182,4 +186,82 @@ func sanitizeLineValue(v string) string {
 		"\t", "%09", // tab 在部分客户端被当作参数分隔符，一并转义
 	)
 	return replacer.Replace(v)
+}
+
+// hasReality 报告节点是否携带 REALITY 凭证（解析层落成 reality-opts）。
+func hasReality(p model.Proxy) bool {
+	if strings.EqualFold(p.GetString("security"), "reality") {
+		return true
+	}
+	ro, ok := p.Get("reality-opts").(map[string]any)
+	if !ok {
+		return false
+	}
+	pbk, _ := ro["public-key"].(string)
+	sid, _ := ro["short-id"].(string)
+	return pbk != "" || sid != ""
+}
+
+// ssObfs 是 shadowsocks 混淆插件在行式格式里的映射结果。
+type ssObfs struct {
+	mode string
+	host string
+}
+
+// parseSSObfs 解析 mihomo 的 plugin / plugin-opts。
+//
+// 只有 simple-obfs 有行式等价字段（obfs=<mode> + obfs-host=<host>）。
+// v2ray-plugin 是 websocket + TLS 的独立插件，四种行式格式都没有等价表示法，
+// 把 mode=websocket 硬塞成 obfs=ws 写的是另一个协议，节点照样连不上。
+// 因此：插件无从表达时返回 ok=false，由调用方整条跳过并计数。
+func parseSSObfs(p model.Proxy) (ssObfs, bool) {
+	plugin := strings.ToLower(p.GetString("plugin"))
+	if plugin == "" {
+		return ssObfs{}, true
+	}
+	if plugin != "obfs" && plugin != "simple-obfs" {
+		return ssObfs{}, false
+	}
+	opts, _ := p.Get("plugin-opts").(map[string]any)
+	mode := "http"
+	if opts != nil {
+		if m, _ := opts["mode"].(string); m != "" {
+			mode = strings.ToLower(m)
+		}
+	}
+	if mode != "http" && mode != "tls" {
+		return ssObfs{}, false
+	}
+	host, _ := opts["host"].(string)
+	return ssObfs{mode: mode, host: host}, true
+}
+
+// ssObfsParams 把混淆解析结果转成行式参数。
+func ssObfsParams(o ssObfs) []string {
+	params := []string{"obfs=" + sanitizeLineValue(o.mode)}
+	if o.host != "" {
+		params = append(params, "obfs-host="+sanitizeLineValue(o.host))
+	}
+	return params
+}
+
+// lineSkipReason 返回「该行式客户端无法如实表达该节点」的原因；空串表示可以写。
+//
+// 三种情况都只能整条跳过，不能降级写成别的行——降级行的语法完全合法，
+// 客户端拿到的是一条连不上的节点，日志里也不会有任何线索：
+//   - REALITY：surge/loon/qx/egern 没有 REALITY 字段。写成普通 vless+tls 后
+//     客户端按普通 TLS 握手，服务端 REALITY 端口必然拒绝。
+//   - v2ray-plugin / 未知混淆 mode：没有等价字段。
+//   - hysteria2 的 salamander 混淆：这四种格式没有对应键，写成无混淆行同样必然失败。
+func lineSkipReason(p model.Proxy) string {
+	if hasReality(p) {
+		return "REALITY"
+	}
+	if _, ok := parseSSObfs(p); !ok {
+		return "ss 插件混淆"
+	}
+	if strings.EqualFold(p.Type(), "hysteria2") && p.GetString("obfs") != "" {
+		return "hysteria2 混淆"
+	}
+	return ""
 }

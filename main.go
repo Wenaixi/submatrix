@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/Wenaixi/submatrix/app"
+	"github.com/Wenaixi/submatrix/utils"
 )
 
 // 命令行参数
@@ -18,6 +19,11 @@ var (
 func main() {
 	// 解析命令行参数
 	flag.Parse()
+
+	// 清理「同一程序 + 同一配置」的旧实例。
+	// 必须在这里而不是 init()：判据要看 -f 指定的配置文件路径，
+	// 而 init() 早于 flag.Parse，那里永远只能拿到空串。
+	utils.PurgeStaleInstances(*flagConfigPath)
 
 	// 初始化应用
 	fullVersion := Version + "-" + CurrentCommit

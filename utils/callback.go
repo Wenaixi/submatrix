@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -8,15 +10,36 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/Wenaixi/submatrix/config"
 )
 
-// ExecuteCallback 执行回调脚本
-func ExecuteCallback(successCount int) {
+// CallbackTimeout 是回调脚本的执行上限。
+//
+// 5 分钟的依据：回调脚本在实践里负责推送通知、触发外部重载，
+// 属「该在秒级完成」的动作；5 分钟覆盖冷启动 + 慢网络，
+// 又不至于让 ExecuteCallback 把整轮检测的收尾无限期挂住。
+//
+// 不做成配置项：真正的用户语义是 callback-script 指向哪个脚本，
+// 超时只是防挂死的保险；加一个可调键等于允许把保险调没，得不偿失。
+// 声明为变量只为让测试缩短它。
+var CallbackTimeout = 5 * time.Minute
+
+// callbackWaitDelay 是「超时后还等多久让管道收尾」。
+//
+// 这是本条最容易漏掉的一环：exec.CommandContext 到点只杀直接子进程，
+// 孙进程持有的 stdout/stderr 管道不关，CombinedOutput 会继续等管道 —— 表现为「改了还是卡」。
+var callbackWaitDelay = 5 * time.Second
+
+// ExecuteCallback 执行回调脚本。
+//
+// 返回 error 而不是静默失败：脚本超时/失败是「本轮结果没有投递出去」，
+// 调用方即使忽略返回值，也能在日志里看到与非零退出对应的原因。
+func ExecuteCallback(successCount int) error {
 	callbackScript := config.GlobalConfig.CallbackScript
 	if callbackScript == "" {
-		return
+		return nil
 	}
 
 	// 【安全修复 2026-11-10】回调脚本白名单限制：只允许执行 output/ 目录下的脚本。
@@ -26,12 +49,12 @@ func ExecuteCallback(successCount int) {
 	absScript, err := filepath.Abs(callbackScript)
 	if err != nil {
 		slog.Error(fmt.Sprintf("回调脚本路径解析失败: %s", callbackScript))
-		return
+		return err
 	}
 	absRoot, err := filepath.Abs(allowedRoot)
 	if err != nil {
 		slog.Error(fmt.Sprintf("回调脚本允许根解析失败: %s", allowedRoot))
-		return
+		return err
 	}
 	// 要求脚本真实路径必须位于 allowedRoot 之内（前缀判断 + 边界分隔符，防 /output-evil 绕过）
 	//
@@ -42,7 +65,7 @@ func ExecuteCallback(successCount int) {
 	realScript, err := filepath.EvalSymlinks(absScript)
 	if err != nil {
 		slog.Error(fmt.Sprintf("回调脚本路径解析失败(软链): %s", callbackScript))
-		return
+		return err
 	}
 	realRoot, err := filepath.EvalSymlinks(absRoot)
 	if err != nil {
@@ -51,7 +74,7 @@ func ExecuteCallback(successCount int) {
 	}
 	if realScript != realRoot && !strings.HasPrefix(realScript, realRoot+string(filepath.Separator)) {
 		slog.Error(fmt.Sprintf("回调脚本不在允许目录(输出目录)内，已拒绝执行: %s", callbackScript))
-		return
+		return fmt.Errorf("回调脚本不在允许目录内: %s", callbackScript)
 	}
 
 	slog.Info("执行回调脚本", "path", realScript)
@@ -60,7 +83,7 @@ func ExecuteCallback(successCount int) {
 	// 与执行路径保持一致：统一用 realScript，避免「检查一个文件、执行另一个」。
 	if _, err := os.Stat(realScript); os.IsNotExist(err) {
 		slog.Error(fmt.Sprintf("回调脚本不存在: %s", realScript))
-		return
+		return err
 	}
 
 	// 在非Windows系统上检查并设置执行权限
@@ -84,49 +107,59 @@ func ExecuteCallback(successCount int) {
 		}
 	}
 
-	// 根据操作系统类型选择不同的执行方式
-	//
 	// 【安全修复 2026-11-30】所有分支一律执行 realScript（EvalSymlinks 解析后
 	// 的**真实**路径），而不是 absScript / absPath / 原始配置串。
 	//
 	// 此前这里有个 TOCTOU 窗口：函数开头（:42-55）用 realScript 通过白名单校验，
 	// 而执行用的是词法路径 absScript（filepath.Abs 只做字符串绝对化，不解析软链）。
 	// 于是在「校验通过」与「exec 执行」之间，把 output/x.bat 换成一个指向
-	// 任意程序的软链，exec 就会跑到白名单之外去。注释里那句
-	// 「白名单校验在函数开头已用 absScript 完成」与事实不符——校验用的是 realScript。
-	//
+	// 任意程序的软链，exec 就会跑到白名单之外去。
 	// 改为检查与执行同路径后，这个窗口自然消失。
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		// Windows 系统
-		switch ext := strings.ToLower(filepath.Ext(realScript)); ext {
-		case ".bat", ".cmd":
-			cmd = exec.Command("cmd", "/C", realScript)
+	ctx, cancel := context.WithTimeout(context.Background(), CallbackTimeout)
+	defer cancel()
 
-		case ".ps1":
-			// 使用 -ExecutionPolicy Bypass 绕过执行策略限制
-			cmd = exec.Command("powershell", "-ExecutionPolicy", "Bypass", "-File", realScript)
+	cmd := buildCallbackCmd(ctx, realScript)
 
-		default:
-			cmd = exec.Command(realScript)
-		}
-
-		// 设置工作目录为脚本真实所在目录
-		cmd.Dir = filepath.Dir(realScript)
-	} else {
-		// Unix/Linux/MacOS 系统
-		cmd = exec.Command(realScript)
-		cmd.Dir = filepath.Dir(realScript)
-	}
+	// 设置工作目录为脚本真实所在目录
+	cmd.Dir = filepath.Dir(realScript)
 
 	// 设置环境变量，传递成功节点数量
 	cmd.Env = append(os.Environ(), fmt.Sprintf("SUCCESS_COUNT=%d", successCount))
 
-	// 执行命令
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		slog.Error(fmt.Sprintf("执行回调脚本失败: %v, 输出: %s", err, string(output)))
-		return
+	// 合并 stdout/stderr（等价于原 CombinedOutput），由 runWithProcessTree 负责进程树处置
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	cmd.WaitDelay = callbackWaitDelay
+
+	if err := runWithProcessTree(ctx, cmd); err != nil {
+		slog.Error(fmt.Sprintf("执行回调脚本失败: %v, 输出: %s", err, output.String()))
+		return fmt.Errorf("回调脚本执行失败: %w", err)
 	}
 	slog.Info("回调脚本执行成功")
+	return nil
+}
+
+// buildCallbackCmd 按操作系统与扩展名构造命令。
+//
+// 四个分支收敛到这里，是为了让「用 CommandContext」只有一处可漏：
+// 原先四分支各自 exec.Command，加超时时很容易只改一半。
+func buildCallbackCmd(ctx context.Context, script string) *exec.Cmd {
+	if runtime.GOOS != "windows" {
+		// Unix/Linux/MacOS 系统
+		return exec.CommandContext(ctx, script)
+	}
+
+	// Windows 系统
+	switch ext := strings.ToLower(filepath.Ext(script)); ext {
+	case ".bat", ".cmd":
+		return exec.CommandContext(ctx, "cmd", "/C", script)
+
+	case ".ps1":
+		// 使用 -ExecutionPolicy Bypass 绕过执行策略限制
+		return exec.CommandContext(ctx, "powershell", "-ExecutionPolicy", "Bypass", "-File", script)
+
+	default:
+		return exec.CommandContext(ctx, script)
+	}
 }

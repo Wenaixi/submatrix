@@ -5,14 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/rand/v2"
-	"regexp"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -375,6 +375,43 @@ func groupProviderURL(grp config.ResolvedGroupConfig) string {
 	return providerURL
 }
 
+// replaceProviderToken 把内容里本组 provider 直链的 token 换成给定值。
+// token 为空时移除整个查询串，避免留下 token= 空值。
+func replaceProviderToken(content, groupName, token string) (string, bool) {
+	suffix := "/group/" + groupName + "/all.yaml"
+	re := regexp.MustCompile(regexp.QuoteMeta(suffix) + `\?token=[^"'\s]*`)
+	replacement := suffix
+	if token != "" {
+		replacement += "?token=" + url.QueryEscape(token)
+	}
+	out := re.ReplaceAllString(content, replacement)
+	return out, out != content
+}
+
+// refreshProviderToken 把磁盘上 mihomo.yaml 里本组 provider 直链的 token 换成当前订阅凭据。
+//
+// 【修复 2026-12-12】零可用轮次会跳过 mihomo.yaml 的重写（保护上一份可用订阅），
+// 而 mihomo.yaml 是唯一内嵌 provider token 的产物：管理员轮换 api-key /
+// subscription-key 后，磁盘上那份仍带着旧 token，客户端拉 provider 恒 401，
+// 直到出现一轮有 alive 节点的检测才自愈。
+//
+// 这里刻意**不**复用 writeGroupYAML：那会重新渲染规则模板，
+// 模板拉取或解析失败时走降级分支写裸节点列表，29 个策略组与全部分流规则静默消失，
+// 比留着旧 token 更糟。纯文本替换只动 provider 直链的查询串。
+func refreshProviderToken(path, groupName string) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	out, changed := replaceProviderToken(string(raw), groupName, config.SubscriptionToken())
+	if !changed {
+		return
+	}
+	if writeGroupFile(path, []byte(out)) {
+		slog.Info("已刷新 mihomo.yaml 的 provider token", "path", path)
+	}
+}
+
 // validGroupName 是组名白名单的最后一道防线。
 //
 // app 层入口（gateway / server / share_handler）已有同样的正则校验，
@@ -556,6 +593,8 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	}
 	if skipPrimaryArtifacts && allYamlExists {
 		slog.Warn("已有 all.yaml 且本轮无可用节点，保留其磁盘现状不覆盖", "组", grp.Name)
+		// 节点列表保持不变，但 provider 直链里的订阅凭据必须是当前值。
+		refreshProviderToken(filepath.Join(groupDir, "mihomo.yaml"), grp.Name)
 	} else {
 		if writeGroupYAML(grp, proxiesList) {
 			slog.Info("组产物已落盘", "组", grp.Name, "节点", len(proxiesList), "历史", len(historyPool))
@@ -694,24 +733,24 @@ func stripInternalState(n map[string]any) map[string]any {
 // 刻意不导出完整节点 map：里面有密码/UUID/私钥等凭据，
 // 前端展示只需要状态、名称、协议、地区、速度这些无敏感信息。
 type nodeViewItem struct {
-	Name     string `json:"name"`
-	RawName  string `json:"raw_name,omitempty"` // 重命名前的原始名（机场自己的命名，含 |标签 后缀）
-	Type     string `json:"type"`
-	State    string `json:"state"`              // alive | skipped | slow
-	Reason   string `json:"reason,omitempty"`   // 软禁用原因（可恢复的提示）
-	SERVER   string `json:"server,omitempty"`   // 服务器地址（不是凭据）
-	Port     any    `json:"port,omitempty"`
-	Speed    int    `json:"speed,omitempty"`    // KB/s，仅测过速的有值
-	Network  string `json:"network,omitempty"`
+	Name    string `json:"name"`
+	RawName string `json:"raw_name,omitempty"` // 重命名前的原始名（机场自己的命名，含 |标签 后缀）
+	Type    string `json:"type"`
+	State   string `json:"state"`            // alive | skipped | slow
+	Reason  string `json:"reason,omitempty"` // 软禁用原因（可恢复的提示）
+	SERVER  string `json:"server,omitempty"` // 服务器地址（不是凭据）
+	Port    any    `json:"port,omitempty"`
+	Speed   int    `json:"speed,omitempty"` // KB/s，仅测过速的有值
+	Network string `json:"network,omitempty"`
 }
 
 type nodeViewPayload struct {
-	Group    string         `json:"group"`
-	Total    int            `json:"total"`
-	Alive    int            `json:"alive"`
-	Skipped  int            `json:"skipped"`
-	Slow     int            `json:"slow"`
-	Nodes    []nodeViewItem `json:"nodes"`
+	Group   string         `json:"group"`
+	Total   int            `json:"total"`
+	Alive   int            `json:"alive"`
+	Skipped int            `json:"skipped"`
+	Slow    int            `json:"slow"`
+	Nodes   []nodeViewItem `json:"nodes"`
 }
 
 // buildNodeViewPayload 从全量节点 map 提炼出前端展示用的小结构。
@@ -740,13 +779,13 @@ func buildNodeViewPayload(groupName string, nodes []map[string]any, speeds []int
 			payload.Slow++
 		}
 		item := nodeViewItem{
-			State:    state,
-			Reason:   toStringField(n["_state_reason"]),
-			Name:     toStringField(n["name"]),
-			RawName:  toStringField(n["raw_name"]),
-			Type:     toStringField(n["type"]),
-			SERVER:   toStringField(n["server"]),
-			Network:  toStringField(n["network"]),
+			State:   state,
+			Reason:  toStringField(n["_state_reason"]),
+			Name:    toStringField(n["name"]),
+			RawName: toStringField(n["raw_name"]),
+			Type:    toStringField(n["type"]),
+			SERVER:  toStringField(n["server"]),
+			Network: toStringField(n["network"]),
 		}
 		item.Port = n["port"]
 		// 速度来自 check 层的 Result.Speed，经独立切片传入。

@@ -19,6 +19,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   const [position, setPosition] = useState<'top' | 'bottom'>('top');
   const [align, setAlign] = useState<'center' | 'left' | 'right'>('center');
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const tipRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<any>(null);
 
   // 视口边界碰撞检测，确保浮层不被屏幕边缘裁切
@@ -74,8 +75,12 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
     updatePosition();
     setVisible(true);
   };
-  const blurHide = () => {
+  // 浮层里有可聚焦的「关闭说明」按钮，Tab 从触发按钮移进浮层时先触发 blur。
+  // 无条件收起会把浮层卸载掉，焦点只能退回 body，键盘用户每按一次 Tab 就丢位置；
+  // 焦点落在浮层内部时不收起。
+  const blurHide = (e: React.FocusEvent) => {
     clearTimeout(timerRef.current);
+    if (e.relatedTarget && tipRef.current?.contains(e.relatedTarget as Node)) return;
     setVisible(false);
   };
 
@@ -130,6 +135,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
 
       {visible && (
         <div
+          ref={tipRef}
           id={tooltipId}
           role="tooltip"
           onMouseEnter={() => clearTimeout(timerRef.current)}
@@ -162,6 +168,8 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
             </span>
             <button
               type="button"
+              // 按下鼠标会先抢走焦点触发上面的 blurHide，这里拦住，让点击正常生效
+              onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => { e.stopPropagation(); setVisible(false); }}
               aria-label={`关闭说明：${title}`}
               style={{ background: 'transparent', border: 'none', padding: '1px', cursor: 'pointer', color: 'var(--text-secondary)' }}

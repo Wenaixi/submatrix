@@ -1,0 +1,164 @@
+[
+  {
+    "id": "glue-01",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 41,
+    "challenged": "降级方向正确（不回 P1），但一审的理由低估了后果。除「停机退化到 10s 后 SIGKILL」之外还有更硬的一条：会静默发布残缺订阅。SIGTERM→forceClose→CheckGroup 中止并返回部分 results，而 save.SaveGroup 的守卫只挡 countAlive==0（save/save.go:455、:640-658），部分可用（实测语义如 3/200）时照旧原子覆盖 all.yaml。因此本条第后果同时命中「服务无法停机」与「对外数据被残缺覆盖」，P2 是下限；不回到 P1 的唯一理由是下一轮检测成功即自愈，且不触碰凭据与配置文本。",
+    "evidence": "utils/signal.go:35（一条 signal.Notify 同时订阅 SIGINT/SIGTERM）、:44-50（两者无差别 forceClose+continue）、:56-68（close(stop) 与 5s AfterFunc 只在未 continue 时执行）；app/app.go:243（注入 &app.checking）、:556（每轮开头清 ForceClose）、:563-566（只 break 不退出）、:589（无条件 SaveGroup）、:612（中止轮仍写全局报告）、:615/:620（通知与回调仍执行）；save/save.go:455、:640-658；check/check.go:523-538、:1926-1936。",
+    "fixPlan": "【一次改到位的三处，5s/500ms 语义不变】\n① utils/signal.go:44 —— 把「首次中断只停检测」限定为 SIGINT，SIGTERM 仍然置 forceClose 但继续走退出分支：\n  if checking.Load() { forceClose.Store(true); if sig == syscall.SIGINT && ctrlCOccurred.CompareAndSwap(false,true) { slog.Warn(...); continue } }\n② utils/signal.go:52-68 —— 退出分支重排为「先 close(stop) → 再武装 5s 定时器（用 atomic exitArmed 保证只武装一次）→ 最后 go ShutdownHook()」。5s 上界与 os.Exit(0) 位置不变，只是不再被 hook 阻塞；app.Run 收到 stop 后照旧走 Shutdown（app.go:297-298），500ms sleep 不动。\n③ app/app.go:589 —— 中止轮不发布残缺产物：CheckGroup 返回后 `if check.ForceClose.Load() { slog.Warn(\"检测被中止，本组保留上次产物\",\"组\",grp.Name); continue }`，同时给 :612 的 WriteGlobalAnalysisReport 加同一判据（中止轮不覆盖 stats/subs-analysis.yaml）。\n配套：app.Shutdown 包一层 sync.Once（hook 与 app.Run 会并发调用，:745 的 5s Shutdown 与 :768 的 500ms sleep 各只跑一次）。\n注意：不建议给 SIGTERM 另加「宽限定时器」（一审 fixReview 的第 1 点）——releaseMemory 的 30s 在 triggerCheck 路径上，不在 Shutdown 内，重排后的 5s 定时器已能保证 <10s 退出（docker 默认宽限），多加一层只会制造第二套上界。"
+  },
+  {
+    "id": "glue-02",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 53,
+    "challenged": "推翻一审的 P3，升回 P2——本条后果正属「服务无法停机」类别，一审的降级理由只在理想磁盘下成立。①hook 执行期间 5s 兜底定时器根本未武装（顺序：hook→close(stop)→AfterFunc），保险对最需要它的那段代码零保护；②信号 goroutine 阻塞在 hook 内，缓冲=1 的 ctrlCSigChan 收不到后续中断，第二次 SIGTERM/SIGINT 永久失效；③一审称「Shutdown 内阻塞点都有上界」，但 GetShareStore().Flush() 与 watcher.Close() 是磁盘调用，而本仓主部署形态是 Docker + Windows 宿主 bind mount（CLAUDE.md §13），挂载点 IO 悬挂即无界。",
+    "evidence": "utils/signal.go:34（chan 缓冲=1）、:52-68（同步 hook 先于 close(stop)/AfterFunc）；app/app.go:232-240（hook 内 Shutdown 成功即 os.Exit(0)，成功路径完全绕开 stop 通道与定时器）、:297-298（app.Run 也在 <-stopCh 后调 Shutdown → 与 hook 并发）、:694（Flush）、:737-745（watcher.Close + 5s ctx）、:768（500ms sleep）。",
+    "fixPlan": "采用 glue-01 的②（先 close(stop)、幂等武装 5s 定时器、再 go ShutdownHook()）；同步给 app.Shutdown 包 sync.Once 消除 hook 与 app.Run 的重复 Shutdown；把 os.Exit(0) 只留在 5s 定时器里，hook 内不再 os.Exit，避免与 app.Run 的 defer 清理并发（app.go:253-272）。"
+  },
+  {
+    "id": "glue-03",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 32,
+    "challenged": "维持 P2。一审把「Ctrl+C 完全管不住」改成「可经 ShutdownHook 逃出」是正确的，但危害类别不变：app/app.go:593 在组循环内同步调用，一次半开连接即让后续组、全局报告、通知、回调全部不执行；且 app.go:566 的 ForceClose 判据在调用之前，卡在 UpdateSubs 内部时它完全无效。",
+    "evidence": "utils/updatesubs.go:32（http.NewRequest 无 ctx）、:66/:74/:80（三处 http.DefaultClient，Timeout=0）、:124（未 PathEscape）；app/app.go:593（组循环内同步调用，注释明写「让组产物即时对外可用」）、:566（循环顶部检查，进不到调用体内）；标准库 DefaultTransport 的 ResponseHeaderTimeout 为 0，仅 DialContext 30s。",
+    "fixPlan": "【具体数值】GET /version 10s；GET /providers/proxies 15s；PUT /providers/proxies/<name> 60s（mihomo 重拉整个 provider，大订阅常见 30s+）；整次 UpdateSubs 总预算 180s，超预算即停止剩余 provider 并 slog.Warn。\n【实现】makeRequest 增加 ctx 入参（被 getVersion/getNeedUpdateNames/updateSubs 三处共用，一处改全覆盖），调用方各传 WithTimeout；不要用 context.Background()，把 app 的 shuttingDown ctx 传进来，停机可取消。\n【客户端】抽 newAPIClient(d time.Duration) → &http.Client{Timeout: d, Transport: &http.Transport{DialContext: 10s, TLSHandshakeTimeout: 10s, ResponseHeaderTimeout: d, IdleConnTimeout: 30s}}，替换三处 http.DefaultClient。\n【同源漏改】:124 的 name 必须 url.PathEscape（含空格/# 的 provider 名当前构造出的 URL 本身就是错的）；但先确认 mihomo 的 provider 名是否按路径分段（含 / 表示目录层级），若是则逐段 Escape。"
+  },
+  {
+    "id": "glue-04",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 126,
+    "challenged": "维持 P2。一审对逃生路径的修正是对的（第二次 Ctrl+C 能退出，但子进程变孤儿）。补充一个一审没提的关键点：只把 exec.Command 换成 CommandContext 仍然会卡住——超时只杀直接子进程，孙进程持有继承的 stdout/stderr 管道，CombinedOutput→Wait 会继续等管道关闭。所以本条必须连同 WaitDelay 与进程树处置一起改，否则「改完了还是卡」。",
+    "evidence": "utils/callback.go:16（入口无 ctx）、:104/:108/:111/:118（四分支裸 exec.Command）、:123-131（Env+CombinedOutput 无超时）；app/app.go:617-620（检测流程末尾同步调用，位于 WriteGlobalAnalysisReport 与 SendNotify 之后）；utils/callback.go 无 cmd.WaitDelay、无 SysProcAttr。",
+    "fixPlan": "【具体数值】新增配置 callback-timeout，默认 300s，允许 0=不限，建议上限钳到 3600s。\n【统一入口】四个分支（:104 cmd /C、:108 powershell -File、:111 直接执行、:118 unix）收敛为 buildCmd(ctx, realScript, ext) *exec.Cmd，只在这里用 exec.CommandContext。\n【必须加 cmd.WaitDelay = 5*time.Second】这是「换了 CommandContext 还是卡死」的最常见原因：Context 超时只杀直接子进程，孙进程仍持有继承来的 stdout/stderr 管道，CombinedOutput→Wait 会一直阻塞到管道关闭。WaitDelay 到点强制关管道并返回。\n【Windows 进程树】首选 Job Object：CreateJobObject + SetInformationJobObject(JobObjectExtendedLimitInformation{LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}) + AssignProcessToJobObject(job, cmd.Process)；超时或本进程退出时 CloseHandle(job) 即杀全树（含 cmd.exe→powershell→孙进程）。轻量替代是超时后 exec.Command(\"taskkill\",\"/T\",\"/F\",\"/PID\",pid)，但直接子进程已被 CommandContext 杀掉时 PID 可能失效，故 taskkill 只能作为 Job Object 失败后的兜底，且要在 ctx.Done 时先 taskkill 再放行 Wait。\n【Unix】cmd.SysProcAttr={Setpgid:true}，超时时 syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) 杀整个进程组，避免 sh→子脚本残留。"
+  },
+  {
+    "id": "glue-05",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 77,
+    "challenged": "维持 P2（后果属「内嵌/内置资源损坏」，不得低于 P2）。采信一审对「镜像升级导致尾部残留」的纠正：解压只在文件不存在时触发，升级根本不重新解压。但一审的修法仍不完整——真正的根因是「存在即信任」，只改写入端无法让现网已损坏的部署自愈（这正是本条的长期性来源）。",
+    "evidence": "assets/maxmind_db_process.go:44（仅 os.Stat 判存在即跳过）、:67（MkdirAll）、:77（O_CREATE|O_WRONLY，无 O_TRUNC/临时文件）、:87（io.Copy 无大小校验）、:54-63（openDBWithArch 失败即返回）；check/check.go:411-415（降级为 geoDB=nil 仅 Debug 日志）。",
+    "fixPlan": "①写临时文件 target+'.tmp'（O_CREATE|O_TRUNC|O_WRONLY）+ defer os.Remove(tmp) + io.Copy 成功后 Close→os.Rename；②在 OpenMaxMindDB 的 openDBWithArch 失败分支里删除目标文件并重试一次解压（这才是「永不重建」的根治）；③加解压后大小下限断言（如 <1MB 视为失败），比版本校验便宜；④Windows 上 Rename 覆盖需目标未被占用，失败时回退 Remove→Rename。"
+  },
+  {
+    "id": "glue-06",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 43,
+    "challenged": "维持 P2（后果属「CI 长期放行坏构建」，不得低于 P2）。本仓已有两次「镜像跑旧前端」的真实事故（CLAUDE.md §7/§20），workflow 至今只有 checkout→buildx→push，一个 Gate 都没有。注意执行顺序：-06 的 go vet 步骤必须排在 -08（utils/utils 空包）之后，否则 CI 立刻因无关原因变红而被回滚。",
+    "evidence": ".github/workflows/docker.yml 全文 54 行（checkout/qemu/buildx/login/metadata/build-push，无 setup-node、无 npm build、无 go vet/test、无 dist 同步守卫）；Dockerfile:15（COPY . . 早于 :26 的 go build，embed 直接吃磁盘上的 dist）；webui/embed.go:9。",
+    "fixPlan": "拆成独立步骤依次落地：actions/setup-node@v4（锁 node 20 与 lockfile）→ cd frontend && npm ci && npm run build → git diff --exit-code webui/static/dist → go vet ./... → go test ./utils/ ./cmd/...。先避开两个既有红灯（app.TestShareAllowedFiles 与 utils/utils 空包）：前者单独开任务修，后者先按 -08 删除。"
+  },
+  {
+    "id": "glue-07",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 2,
+    "challenged": "维持 P3。一审对「管道掩盖失败」的纠正成立（:14 的分号后还有一次无条件 go mod download，失败会让该层真失败），所以不属「静默放行」。补充一个一审没说的准确定性：GOTOOLCHAIN=auto + 浮动 tag 让**同一 commit 在不同时间构建出的二进制可能不同**（工具链补丁版本由构建期决定），这是可重现性问题而非坏产物，仍不足以升到 P2。",
+    "evidence": "Dockerfile:2（golang:1.24-bookworm）、:10（ENV GOTOOLCHAIN=auto）、:14（go mod download -x | tail -20; GOTOOLCHAIN=auto go mod download）、:26-29（CGO_ENABLED=1 go build）；go.mod 要求 go 1.27.0。",
+    "fixPlan": "基础镜像改 golang:1.27-bookworm 并固定 digest；GOTOOLCHAIN 由 auto 改 local 以禁止构建期漂移；删掉 :14 的 `| tail -20`（现在只会让错误更难读）。"
+  },
+  {
+    "id": "glue-08",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 1,
+    "challenged": "维持 P3，但我要驳回「按后果类别应当升到 P2」的直觉：它本身不让坏代码上生产（Dockerfile 只 go build . ，不解析 ./...），真正放行坏构建的是 -06。不过它与 -06 是硬性次序依赖——一旦 CI 里加了 go vet ./...，这个空包会让 Gate 立刻变红，属必须先清的前置障碍。",
+    "evidence": "utils/utils/ 仅 memlimit_other.go（//go:build !windows，package utils）；全仓 grep submatrix/utils/utils 零命中；真实现为 utils/memlimit_linux.go、utils/memlimit_windows.go、utils/memlimit_other.go。",
+    "fixPlan": "删除整个 utils/utils/ 目录（零引用），删前用 git grep -n utils/utils 与 go list ./... 双向确认；必须在 -06 加 go vet ./... 之前完成。"
+  },
+  {
+    "id": "glue-09",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 145,
+    "challenged": "维持 P3，并用定量数据否掉一审原报告的「内存放大到数十 GB」——那是超线性放大的假设，实测结构不支持。量级估算：M ≈ N × (L + 96~150B)。其中 L 为该节点指纹字节长度；三/四份 map（dedup.go:201 的 seen、:495/:154/:798 三处调用点的 map）共享同一份 key 字符串，因为 NodeKey 把结果缓存进节点 map 的 _dk（dedup.go:180-189），底层数组只分配一次，放大只发生在 16B 字符串头与 swiss 表槽位（≈17B/槽 ÷ 0.875 载）。代入实测规模：15,000 节点 × 120B ≈ 3.3MB；× 1KB ≈ 16MB；× 4KB ≈ 60MB；40,000 × 4KB ≈ 150MB。真正的上界由抓取层钉死：proxy/fetch.go:105-112 的单 URL 体积上限（默认 50MB，可配 sub-url-max-size-mb）+ :951-1034 的 readSubscriptionBody——所以 dedup 的净增量 ≈ 1.0~1.3× 已驻留的输入体积，不可能到 GB 级。附带观察（不属本条）：若真要防 OOM，杠杆是抓取体积上限，而不是给 key 截断。",
+    "evidence": "utils/dedup.go:26-28（server 原样 ToLower 无上限）、:145-152（path 经 cleanPath 只切 ? 之后）、:237-242、:255-278（凭据值无上限）、:180-189（_dk 缓存 → 四层去重共享同一份字符串）、:197-215（seen map）、:220（cleanDomain 的 128 上限，对照）；proxy/fetch.go:75/78/105-112（20MB 警告、50MB 兜底上限）、:951-1034；proxy 侧 NodeKey 调用点 convert.go:495、stream.go:154、proxies.go:798。",
+    "fixPlan": "不要按字节截断（会切坏 rune 且让不同长 path 碰撞后误合并节点，属正确性回归）。改为超长字段换定长摘要：len>256 时写入 sha256 前 8 字节 + 原长度，保留区分度且内存恒定；同源一并处理 writeStringWithPrefix 的 uuid/password/psk/token/private-key。此改动与 -06 的 Gate 同批落地，用 dedup_extreme_test.go 补一条「超长 path 不碰撞、内存不随长度线性增长」的断言。"
+  },
+  {
+    "id": "glue-10",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P2",
+    "realLine": 123,
+    "challenged": "维持 P2（后果属「配置数据丢失」，不得低于 P2）。采信一审「可由 .bak 人工回滚」的限定，但要点明长期成本：每次 subctl 写操作都会在配置目录新增一份 .bak.<时间戳>，且「未显式写即继承默认值」的信息一旦被落成显式值，回滚后仍需人工逐条删 40+ 个键才能恢复原语义。",
+    "evidence": "cmd/subctl/main.go:50-61（默认值打底）、:69-72（注释自认未根治）、:73-97（Marshal + .bak + tmp + rename）、:81（备份名带时间戳，无清理）；cmd/subctl/config_cmds.go:119-127（set）、:186（groups toggle）；app/config_migrate.go 的 renameKeyLine/hasKeyAtIndent 是现成行级范式。",
+    "fixPlan": "新增 setKeyValueLine 做行级改键（不复用 renameKeyLine，它只改键名不改值）：①标量行保留行尾注释；②嵌套路径必须限定在同一 YAML 块内定位（app/config_migrate_test.go 已固化这条教训）；③支持切片追加/删除；④保留 CRLF 的 \\r；⑤键不存在时报错并提示手工添加，绝不退回整份 Marshal。.bak 加保留上限（如最近 5 份）。"
+  },
+  {
+    "id": "glue-11",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 66,
+    "challenged": "维持 P3。一审的触发面限定正确（Docker 20.10+ 默认 cgroupns=private，根路径就是容器限额），我再补一条让它彻底停在 P3 的量级理由：即使 GOMEMLIMIT 被设成宿主内存的 75% 而发生 cgroup OOM，SIGKILL 发生在 SaveGroup 之前，磁盘上已发布的 all.yaml 保持上一轮完整版本（save/save.go:787-799 原子写），损失只是本轮算力。这与 -01「中止轮仍保存残缺结果」有本质区别——所以本条不命中「数据丢失」类别。",
+    "evidence": "utils/memlimit.go:20-44（优先级链）、:28-38（Docker 分支）、:40-42（宿主回退）、:51-62（isRunningInDocker 只看 /.dockerenv 与 /proc/1/cgroup）、:66-88（只读两个 cgroup 根路径 + v1 哨兵值），:12-19 注释本就承认「未设 --memory 时退化为宿主物理内存」；消费点 proxy/proxies.go:230-236（ratio=0.75）。",
+    "fixPlan": "读 /proc/self/cgroup 取相对路径再拼（v2: /sys/fs/cgroup<rel>/memory.max；v1: /sys/fs/cgroup/memory<rel>/memory.limit_in_bytes）；注意 cgroup v2 下 rel 常为 \"/\"，此时读根本来就是对的，不要误判失败；systemd slice 形态下 rel 才是有效线索。行为变更（读不到时返回 0 而非回退宿主）需同步改注释与单测，否则会被当成回归。"
+  },
+  {
+    "id": "glue-12",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 1,
+    "challenged": "维持 P3。构建矩阵冲突是真的，但本仓没有任何移动端发布目标（Wails 桌面与 Docker 是仅有的两条产物线），所以属潜伏地雷而非线上故障。一审「漏改同源」的提醒正确：只改 path.go 的一半没用。",
+    "evidence": "utils/path.go:1（//go:build !setup）、:12/:21；utils/path_ios.go:1（ios）、:26/:39；utils/path_android.go:1（android）、:27/:49；utils/path_setup.go:1（setup）、:14。",
+    "fixPlan": "path.go → //go:build !setup && !ios && !android；path_ios.go → ios && !setup；path_android.go → android && !setup。回归不能靠 go vet ./...（移动端需 gomobile/CGO），加一条显式 tag 矩阵的 go build -o /dev/null 检查（GOOS=ios/android、另加 -tags setup）。"
+  },
+  {
+    "id": "glue-13",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 11,
+    "challenged": "维持 P3。采信一审两处事实纠正（横幅是纯文本、ANSI 直出面更宽）。补充判定：本条最省的做法不是「让彩色输出走 getStdout」，而是删掉 getStdout 与 go-colorable 依赖——为一处零调用函数养一个依赖，比修它更贵。",
+    "evidence": "stdout_unix.go:10、stdout_windows.go:11（全仓仅两处定义、零调用）；init.go:59（唯一带颜色的行）、:40（tint 直写 os.Stdout）、:61-66（纯文本横幅）；check/progress.go:458-474、proxy/proxies.go:129-149、app/updater.go 亦直接输出 ANSI。",
+    "fixPlan": "删除 stdout_unix.go / stdout_windows.go 与 go-colorable 依赖（go mod tidy 验证），或者启动时在 Windows 上调 SetConsoleMode(ENABLE_VIRTUAL_TERMINAL_PROCESSING)；不要只改 init.go:59 一处，那治不了 progress/updater 的 ANSI。"
+  },
+  {
+    "id": "glue-14",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 9,
+    "challenged": "维持 P3。采信一审对「两个 login.html 是副本」的纠正（一个是 gin 模板、一个是 Vite 入口）。但一审的 fixReview 漏了最关键的一步：emptyOutDir 只影响下次构建，HEAD 里已提交的孤儿 chunk 仍会被 embed，必须在同一次提交里删除，否则本条永远不关闭。",
+    "evidence": "webui/embed.go:9（static/* 递归嵌入）；app/server.go:138-139（/static 直出）；webui/static/dist/index.html 只引用当前代 chunk；git 跟踪的三个孤儿 chunk（AuthShell.B7BQkxpW.js / ThemeSwitch.CDL22XNW.js / auth.CdD6U3YN.js）在工作区已删未提交。",
+    "fixPlan": "同一次提交做三件事：①git rm 三个孤儿 chunk；②frontend 构建配置开 emptyOutDir:true 并核对 rollupOptions.input 的多入口（index/login/setup/share），避免清空后少产物；③CI 守卫按引用图扫描（grep 所有 dist/**/*.js 与 templates/*.html 的引用），不能只看 index.html。"
+  },
+  {
+    "id": "glue-15",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 122,
+    "challenged": "维持 P3（误导性日志，无数据破坏）。一审「只统计全失败仍会打印完成」的补充成立，修法应是日志直接给「成功 N/M」，而不是只在 0 成功时返回 error。",
+    "evidence": "utils/updatesubs.go:122-133（逐条 continue + 结尾无条件 return nil）、:80-84（汇总层打印「订阅更新完成」）、:124（name 未 PathEscape）、:45-50（非 200 返回错误）；对照 :66-78（前两步出错会 return，说明正确做法一直清楚）。",
+    "fixPlan": "统计 ok/total 后输出「成功 N/M 个 provider」；全部失败时返回 error 让上层打印失败；name 走 url.PathEscape（但先确认 mihomo 是否把 provider 名按 / 分段）。注意不要与 :67-70/:75-78 的早退分支重复打日志。"
+  },
+  {
+    "id": "glue-16",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 65,
+    "challenged": "【新增，第一轮漏掉】subctl validate 是这套无头运维链路里唯一的配置闸门，但它**永远返回 exit 0**：发现问题只打印，然后 return nil，main.go:35-38 只在这个 err 非空时才 exit 1。任何 `subctl validate && docker restart` 或 CI 前置校验都会恒通过，坏配置（空 listen-port、空 api-key、组无 URL、组名重复）被放行后服务起不来或行为静默改变。后果属「长期放行坏配置/坏构建」类别，不低于 P2。",
+    "evidence": "cmd/subctl/config_cmds.go:65-73（problems>0 时只 fmt.Printf 并 return nil）、:33-56（四类问题检测齐全）；cmd/subctl/main.go:35-38（仅 err!=nil 才 os.Exit(1)）。也就是说校验逻辑对而退出码恒为成功。",
+    "fixPlan": "6 行改动：problems 非空时 `return cli.Exit(fmt.Sprintf(\"校验失败：%d 个问题\", len(problems)), 2)`（urfave/cli v2 的 cli.Exit 会带退出码），并补一条单测断言 exit code=2；同时给 `validate` 加 --strict 以区分「警告」与「错误」，避免已有的宽松用法被打断。"
+  },
+  {
+    "id": "glue-17",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 190,
+    "challenged": "【新增，第一轮漏掉】GeoLite2 在线更新是「先撤走线上库、再往正式路径下载」，且下载端无超时、无大小上限、无校验。后果属「内嵌/内置资源损坏」：进程在下载窗口内被杀（容器重建、OOM、Ctrl+C）就留下'文件存在但内容截断'的 mmdb，而 OpenMaxMindDB:44 只要文件存在就跳过解压，于是地区识别与报告地区分布永久为空，只能人工删文件。此外 downloadFile 用 http.Get（无超时），对端半开时会挂住更新 goroutine，而线上库此刻已经被 rename 走。",
+    "evidence": "assets/maxmind_db_process.go:190-195（先 os.Rename(dbPath→.bak)）、:199-207（3 次重试直接下载到 dbPath）、:209-215（仅 !success 分支回退）、:230-252（http.Get 无 Timeout、无 Content-Length 校验、os.Create 直接截断目标）、:44（存在即信任）；更新由 app/cron.go:154 定时触发。",
+    "fixPlan": "①下载到 dbPath+\".tmp\" 并校验（Content-Length 与实际字节数一致 + 解压/OpenBytes 试读成功 + 大小下限），成功后再 os.Rename 替换，全程不移动线上库；②http.Client{Timeout: 300s}，并对 body 用 io.LimitReader（如 200MB）；③删除 :190-195 的「先挪走」，仅在替换成功后清理 .bak；④失败/中断时 defer os.Remove(tmp)；⑤OpenMaxMindDB 在打开失败时删文件并重试一次解压，让现网已损坏的部署自愈。"
+  },
+  {
+    "id": "glue-18",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P2",
+    "realLine": 54,
+    "challenged": "【新增，第一轮漏掉】init() 在**任何参数解析之前**无条件执行 killExistProcess()，把本机所有同名进程 tasklist/pgrep 出来逐个 Kill（Windows 上是 TerminateProcess，被杀进程没有任何清理机会）。而 main.go:15 提供 -f 指定配置文件，说明多实例是受支持场景；于是「用另一份配置启动第二个实例」会静默干掉正在跑的主实例：在途检测结果、HTTP 服务、分享统计全部瞬间消失，日志只留一句「旧subs-check-pro进程已终结」。这属「服务被非预期终止 + 在途数据丢失」类别，P2。",
+    "evidence": "init.go:54-56（init 内调用，早于 flag.Parse）、:132-171（os.Executable→tasklist/pgrep→proc.Kill，只排除自身 PID，无配置/环境变量开关，日志文案仍是旧项目名 subs-check-pro）；main.go:15（-f 支持自定义配置路径，即多实例）；main.go:20（flag.Parse 在 init 之后，无法关闭该行为）。",
+    "fixPlan": "把「终结旧实例」从 init() 移到 Initialize() 之后的显式路径，并加三重收窄：①仅当环境变量 SUBMATRIX_KILL_EXIST=1（或配置项）时才启用，默认关闭；②只杀「可执行路径 + 配置文件路径」都相同的进程（拿不到就跳过），不复用名字匹配；③被杀前先 os.FindProcess→先发 SIGTERM 并等待（Windows 用 GenerateConsoleCtrlEvent 或 taskkill 不带 /F），确保对端走 ShutdownHook 而不是 TerminateProcess；日志同步改名并打印对端 PID 与配置路径。"
+  }
+]

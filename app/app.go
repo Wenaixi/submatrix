@@ -27,6 +27,14 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
+// cronParser 是调度侧与「下次触发时间」计算共用的唯一解析器。
+//
+// SecondOptional：5 字段与 6 字段（带秒）都接受；Descriptor：@daily / @every 等写法。
+// 两边共用同一个实例，避免手写匹配器与调度器对同一表达式给出不同答案。
+var cronParser = cron.NewParser(
+	cron.SecondOptional | cron.Minute | cron.Hour |
+		cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+
 // App 结构体用于管理应用程序状态
 type App struct {
 	ctx        context.Context
@@ -42,6 +50,11 @@ type App struct {
 	// inotify 事件与轮询 tick 共用它，只有 mtime 真正前进才触发 onConfigChange。
 	lastConfigMod time.Time
 	configModMu   sync.Mutex
+	// configWriteMu 串行化 config.yaml 的「读-改-写」整段。
+	// 与 configModMu 分工：那把锁只保护 mtime 比较，这把锁保护文件内容。
+	// 所有写盘路径必须整段持有它（见 withConfigWrite），否则两个写者各持
+	// 整份内容、rename 再原子也只能保住其中一份。
+	configWriteMu sync.Mutex
 	// reloading 保证同一时刻只有一轮 onConfigChange 在执行。
 	// 与 configModMu 分离：锁只保护 mtime 比较，副作用（SubStore 重启等秒级操作）
 	// 在锁外执行，避免堵死轮询 tick。
@@ -74,7 +87,11 @@ type App struct {
 	// 并拉起新 ticker —— 进程正在退出却又起了个定时 goroutine。
 	// setTimer 入口读它，为真则直接返回。
 	shuttingDown atomic.Bool
-	cron *cron.Cron // crontab调度器（代理检测定时任务）
+	// shutdownOnce 收口退出路径：信号、WebUI、更新器都可能触发 Shutdown。
+	// 关闭动作不幂等（cron 停两次、watcher 关两次、done 二次 close 都会出问题），
+	// 因此整段关闭流程只允许执行一次。
+	shutdownOnce sync.Once
+	cron         *cron.Cron // crontab调度器（代理检测定时任务）
 	// updateCron 版本更新定时任务调度器，独立存储以便 SetupUpdateTasks 重调时先停止旧实例，
 	// 避免每次配置变更触发重建时 goroutine 持续累积。
 	updateCron *cron.Cron
@@ -257,12 +274,12 @@ func (app *App) Run() {
 		// 【修复 2026-12-04】ticker/cron 的读取必须在 timerMu 内，理由同 Shutdown：
 		// setTimer 在热重载 goroutine 里会把它们置 nil，无锁读就是 C-38 那类数据竞争。
 		app.stopTimerLocked()
-		app.timerMu.Lock()
-		if app.cron != nil {
-			app.cron.Stop()
-			app.cron = nil
+		// cron 的取出与停止分开：Stop 要等在跑的 job 退出，不能持锁做。
+		if old := app.takeCron(); old != nil {
+			old.Stop()
 		}
-		app.timerMu.Unlock()
+		// ponytail: updateCron 的读写仍未收口（写入点在 cron.go），
+		// 需在那边一并包进 updateMu —— 见交接清单 app-core-18。
 		if app.updateCron != nil {
 			app.updateCron.Stop()
 		}
@@ -354,41 +371,51 @@ func (app *App) setTimer() {
 	// 【修复 2026-12-04】关闭 done 的动作抽到 stopTimerLocked，与 Shutdown 共用，
 	// 修掉「关闭时正好热重载 → 双 close panic」。
 	//
-	// 已进入关闭流程则不再拉起新定时器。否则 Shutdown 置 nil 之后，
-	// 防抖/轮询回调晚一步触发就会把 ticker 重新建起来。
-	if app.shuttingDown.Load() {
-		return
+	// 停旧 cron 放在锁外：cron.Stop 要等在跑的 job 退出，不能持 timerMu 做。
+	// app.cron 的读与置 nil 在 takeCron 内完成，与 Shutdown/Run 的读取同锁。
+	if old := app.takeCron(); old != nil {
+		old.Stop()
 	}
 	app.stopTimerLocked()
-	// 重建 done：本函数要接着拉起新的定时器，需要一个全新的未关闭通道。
+
+	// 【修复 2026-12-12】shuttingDown 的判断必须在 timerMu 内，与 done 的重建同临界区。
+	//
+	// 原先判空在锁外：setTimer 刚通过判断，Shutdown 在另一 goroutine 立即
+	// shuttingDown.Store(true) + stopTimerLocked（done 置 nil）并返回，
+	// 随后 setTimer 继续 make 出新的 done，走到 useIntervalTimer 建 ticker ——
+	// 进程已在退出流程，却多了一个没人会停的定时 goroutine，到点仍触发检测。
 	app.timerMu.Lock()
+	if app.shuttingDown.Load() {
+		app.timerMu.Unlock()
+		return
+	}
+	// 重建 done：本函数要接着拉起新的定时器，需要一个全新的未关闭通道。
 	app.done = make(chan struct{})
 	app.timerMu.Unlock()
-
-	// 停止现有cron
-	if app.cron != nil {
-		app.cron.Stop()
-		app.cron = nil
-	}
 
 	// 检查是否设置了cron表达式
 	if config.GlobalConfig.CronExpression != "" {
 		slog.Info("设置 cron 定时计划", "cron", config.GlobalConfig.CronExpression)
-		app.cron = cron.New(cron.WithParser(cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)))
-		_, err := app.cron.AddFunc(config.GlobalConfig.CronExpression, func() {
+		c := cron.New(cron.WithParser(cronParser))
+		if _, err := c.AddFunc(config.GlobalConfig.CronExpression, func() {
 			app.triggerCheck()
-		})
-		if err != nil {
-			app.cron.Stop()
+		}); err != nil {
+			c.Stop()
 			slog.Error("cron 表达式 '" + config.GlobalConfig.CronExpression + "' 解析失败: " + err.Error() + "，将使用检测间隔时间")
 			// 使用间隔时间
 			app.useIntervalTimer()
-		} else {
-			app.cron.Start()
-			for _, entry := range app.cron.Entries() {
-				if entry.Valid() && !entry.Next.IsZero() {
-					slog.Warn("激活 cron 检测任务", "next", app.formatNextRunTime(entry.Next, app.cron.Location()))
-				}
+			return
+		}
+		// 发布与启动在 setCron 内完成：锁内 Start 只起一个 goroutine，微秒级；
+		// 而 Stop 要等在跑的 job，所以它走 takeCron 在锁外做。
+		// 已进入关闭流程时 setCron 返回 false —— 此时不得启动，否则没人会停它。
+		if !app.setCron(c) {
+			slog.Debug("应用已进入关闭流程，跳过 cron 启动")
+			return
+		}
+		for _, entry := range c.Entries() {
+			if entry.Valid() && !entry.Next.IsZero() {
+				slog.Warn("激活 cron 检测任务", "next", app.formatNextRunTime(entry.Next, c.Location()))
 			}
 		}
 	} else {
@@ -448,7 +475,25 @@ func (app *App) triggerCheck() {
 		slog.Warn("已有检测正在进行，跳过本次检测")
 		return
 	}
-	defer app.checking.Store(false)
+	// checking 的唯一释放点在函数末尾（applyPendingReload 之后）。
+	//
+	// 【修复 2026-12-12】此处原有一个 defer app.checking.Store(false)，
+	// 而函数尾部已经显式归零 —— 于是返回时无条件再归零一次。若这期间
+	// 另一个 goroutine 的 triggerCheck 已经 CAS 成功并在跑（checkChan 每收
+	// 一个信号就 go triggerCheck()，ticker 与 cron 也会直接触发），
+	// 它持有的锁会被这第二次归零抹掉，之后任何触发都能再进来，
+	// 形成两到三路并发检测：同时写 groups/<名>/*.yaml 与 globalAliveNodes，
+	// 产物互相覆盖、统计翻倍，releaseMemory 还会把 resolver.DefaultResolver
+	// 置 nil 而另一路正在 dial。
+	//
+	// released 只用来兜 panic 路径：没有它的话一次 panic 会让 checking
+	// 永久为真，后续所有检测都被 CAS 拒绝（表现为「服务再也不检测」）。
+	released := false
+	defer func() {
+		if !released {
+			app.checking.Store(false)
+		}
+	}()
 
 	if err := app.checkProxies(); err != nil {
 		check.CurrentStepName.Store("检测失败")
@@ -478,26 +523,36 @@ func (app *App) triggerCheck() {
 	// resolver.DefaultResolver（cleanupMihomo 会把它置 nil），产生数据竞争。
 	releaseMemory()
 
-	// 【修复 2026-11-30】先把 checking 清零，再应用配置变更。
-	//
-	// 原顺序是 releaseMemory() → applyPendingReload()，而 checking 的归零
-	// 只由函数开头的 defer 在**返回时**完成 —— 也就是说 applyPendingReload 跑的那一刻
-	// checking 必然是 true。于是 onConfigChange 里的
-	//   `if app.checking.Load() && !app.waitForIdle(10*time.Second) { pendingReload=true; return false }`
-	// 永远走这一支：每轮固定空等 10 秒，pendingReload 被置回 true 且再也不会被清
-	// （只有 applyPendingReload 成功时才清，而它在 checking=true 时永不成功）。
-	// 结果：延后应用机制整条失效（靠 3 秒轮询兜底才生效），且日志会说
-	// 「检测仍在进行」——那一刻检测其实已经结束了，日志与事实相反。
-	//
-	// 这里在 releaseMemory 之后、applyPendingReload 之前显式清零：
-	// 既满足原注释「不要提前放行下一次检测」（releaseMemory 已完成，不存在
-	// resolver 并发窗口），也让 applyPendingReload 看到正确的空闲状态。
-	// 开头那个 defer 保留不动，它变成幂等的二次保险。
-	app.checking.Store(false)
-
 	// 本轮检测已彻底结束（内存也回收完），此时才应用检测期间累计的配置变更，
 	// 保证下一轮检测跑在完整的新配置上。
+	//
+	// 【修复 2026-12-12】应用配置必须在 checking 仍为 true 时进行，跑完才归零。
+	//
+	// checking 同时承担两个语义：「检测互斥」与「现在允许覆盖 GlobalConfig」。
+	// 原顺序是「先 Store(false) → 再 applyPendingReload()」，从归零到
+	// applyPendingReload 结束之间 checking 为假，于是这段窗口里任何触发
+	// （手动按钮 / ticker / cron）都能 CAS 成功，新一轮检测会在
+	// applyPendingReload 执行 `*config.GlobalConfig = newConfig` 的同时
+	// 读同一结构体 —— 正是这段代码想避免的「半新半旧配置」，且是无锁数据竞争。
+	//
+	// 反过来做需要 applyPendingReload 能在 checking 为真时也应用变更，
+	// 因此它改走 reloadByModTime(true)（跳过 waitForIdle 的强制路径）。
 	app.applyPendingReload()
+	app.checking.Store(false)
+	released = true
+}
+
+// checkAborted 报告本轮检测是否已被要求中止。
+//
+// 两个来源都要认：check.ForceClose（WebUI「强制关闭」按钮）与
+// app.ctx.Err()（进程关闭路径会先 cancel 再等检测退出）。
+// 中止的一轮不得产出正式产物：组循环跳过 save.SaveGroup，
+// 收尾跳过 WriteGlobalAnalysisReport。
+func (app *App) checkAborted() bool {
+	if check.ForceClose.Load() {
+		return true
+	}
+	return app.ctx != nil && app.ctx.Err() != nil
 }
 
 // checkProxies 执行代理检测
@@ -574,6 +629,13 @@ func (app *App) checkProxies() error {
 			continue
 		}
 
+		// 中止轮不落盘：CheckGroup 被取消时会带着残缺 results 返回，
+		// 若照常 save.SaveGroup，客户端拉到的 all.yaml 就是半成品。
+		if app.checkAborted() {
+			slog.Warn("检测已中止，跳过本组落盘，保留上一轮正式产物", "组", grp.Name)
+			break
+		}
+
 		activeGroups++
 		totalResults += len(results)
 		// CheckGroup 内部会把 ProxyCount 重置为「本组节点数」，
@@ -609,7 +671,13 @@ func (app *App) checkProxies() error {
 	// totalPulled 是本轮所有组「拉取节点数」之和，作为全局报告的分母：
 	// 若不传，报告会用包级 Progress（最后一组的值），导致前端
 	// 「存活率 = 全局可用数 / 单组测活数」出现 988% 这类不可能的数字。
-	check.WriteGlobalAnalysisReport(totalPulled)
+	// 中止轮不重写全局报告：那会把「没跑完的一轮」写成正式统计，
+	// 而报告里没有任何字段能表达「这一轮是被中止的」。
+	if app.checkAborted() {
+		slog.Warn("检测已中止，跳过全局报告落盘，保留上一轮报告")
+	} else {
+		check.WriteGlobalAnalysisReport(totalPulled)
+	}
 
 	check.CurrentStepName.Store("发送通知")
 	utils.SendNotifyCheckResult(totalResults, check.CheckTrafficTotal)
@@ -688,6 +756,17 @@ func cleanupMihomo() {
 
 // Shutdown 尝试优雅关闭所有子服务与资源
 func (app *App) Shutdown() error {
+	var err error
+	app.shutdownOnce.Do(func() {
+		err = app.shutdownOnceBody()
+	})
+	// 第二个调用者阻塞到第一遍结束（sync.Once 语义），拿到的 nil 表示
+	// 「关闭已完成」，不是失败；handler hook 超时后再调也不会进第二遍。
+	return err
+}
+
+// shutdownOnceBody 是 Shutdown 的实际关闭流程，由 shutdownOnce 保证只执行一次。
+func (app *App) shutdownOnceBody() error {
 	slog.Debug("开始关闭应用...")
 
 	// 退出前刷分享统计落盘（防丢统计）
@@ -725,12 +804,11 @@ func (app *App) Shutdown() error {
 	// setTimer 在热重载 goroutine 里会把它们置 nil，这里无锁读同一字段
 	// 就是 §36.7 的 C-38 那类数据竞争（race detector 会报 WARNING: DATA RACE）。
 	app.stopTimerLocked()
-	app.timerMu.Lock()
-	if app.cron != nil {
-		app.cron.Stop()
-		app.cron = nil
+	if old := app.takeCron(); old != nil {
+		old.Stop()
 	}
-	app.timerMu.Unlock()
+	// ponytail: updateCron 的读写仍未收口（写入点在 cron.go），
+	// 需在那边一并包进 updateMu —— 见交接清单 app-core-18。
 	if app.updateCron != nil {
 		app.updateCron.Stop()
 	}
@@ -769,6 +847,38 @@ func (app *App) Shutdown() error {
 
 	slog.Info("应用已关闭")
 	return lastErr
+}
+
+// takeCron 取出并清空 cron 字段，整个动作在 timerMu 内完成。
+//
+// 取出与停止分开是刻意的：cron.Stop 会等待正在执行的 job 结束，
+// 持 timerMu 做就等于把热重载/关闭路径堵在锁上。
+// 返回 nil 表示没有在跑的调度器（或已被别的 goroutine 取走）。
+func (app *App) takeCron() *cron.Cron {
+	app.timerMu.Lock()
+	defer app.timerMu.Unlock()
+	c := app.cron
+	app.cron = nil
+	return c
+}
+
+// setCron 发布并启动新的 cron 实例，整个动作在 timerMu 内完成。
+//
+// 与 takeCron 配对：app.cron 的所有读写都经由这两个助手，
+// 锁才真正两侧都对上（此前 setTimer 裸写、Shutdown/Run 持锁读，互斥不成立）。
+//
+// 已进入关闭流程时返回 false 且不发布 —— 调用方必须据此放弃启动，
+// 否则会留下一个「创建后无人停」的调度器，在退出窗口里继续触发检测。
+func (app *App) setCron(c *cron.Cron) bool {
+	app.timerMu.Lock()
+	defer app.timerMu.Unlock()
+	if app.shuttingDown.Load() {
+		return false
+	}
+	// 锁内 Start：只起一个 goroutine，微秒级，不会把锁堵住。
+	c.Start()
+	app.cron = c
+	return true
 }
 
 // stopTimerLocked 停止定时器并关闭 done 通道，整个动作在 timerMu 内完成。

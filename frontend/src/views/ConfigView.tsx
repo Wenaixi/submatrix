@@ -180,6 +180,15 @@ export function toCron(s: ScheduleState): string {
 // WEEKDAY_LABELS 供下拉使用，序号与控件约定一致（1 = 周一）
 export const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
+// cron 是否可被后端解析：字段数只允许 5 或 6，且每段只含数字与 cron 符号。
+// 抽成模块函数，让「自定义表达式」的草稿校验与提交校验共用同一口径。
+function isValidCron(expr: string): boolean {
+  const parts = expr.trim().split(/\s+/).filter(Boolean);
+  if (parts.length !== 5 && parts.length !== 6) return false;
+  const fieldChars = /^[\d*/?\-,\s]+$/;
+  return parts.every(p => fieldChars.test(p));
+}
+
 // 从 YAML 文本中读取某个顶层标量的当前值（只处理简单 key: value 行）
 // 注意：配置文件在 Windows 下是 CRLF 行尾，split('\n') 后每行末尾残留 \r。
 // 正则里 . 不匹配 \r，若用 (.*)$ 会整行匹配失败（表现为所有输入框读不到值），
@@ -190,7 +199,16 @@ function readYamlValue(content: string, key: string): string {
     // 顶层键（不能有前导空格），形如 key: value 或 key: "value"
     const m = line.match(/^([A-Za-z0-9_-]+):\s*(.*?)\s*\r?$/);
     if (m && m[1] === key) {
-      return m[2].replace(/^["']|["']$/g, '').replace(/\s+#.*$/, '').trim();
+      const v = m[2];
+      // 与 writeYamlValue 的转义成对：写入时把 \ 转成 \\、" 转成 \" 并加双引号，
+      // 读取时就必须只还原这两种。此前只剥外层引号、不还原转义，输入框每击键
+      // 「读已转义值 → 再转义写回」，反斜杠数量翻倍，api-key 会被静默改写。
+      // 其余 \n / \t / \uXXXX 保持原样，否则在进阶编辑器里手写的合法转义会被回写。
+      if (/^".*"$/.test(v)) return v.slice(1, -1).replace(/\\(["\\])/g, '$1');
+      // 单引号串里的 # 是内容的一部分，不能当注释剥掉
+      if (/^'.*'$/.test(v)) return v.slice(1, -1).replace(/''/g, "'");
+      // 只有未加引号的值才可能带行尾注释
+      return v.replace(/\s+#.*$/, '').trim();
     }
   }
   return '';
@@ -236,6 +254,11 @@ export const ConfigView: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [dirty, setDirty] = useState(false);
+  // 自定义表达式与间隔的本地草稿（null 表示「跟 YAML 同步」）。
+  // 直接把输入框绑到 YAML 会让每次击键都「写 YAML → 读回 → trim 掉尾随空格」，
+  // 逐字键入 0 2 * * * 只能得到 02；草稿期间完全不写盘，失焦才提交。
+  const [exprDraft, setExprDraft] = useState<string | null>(null);
+  const [intervalText, setIntervalText] = useState<string | null>(null);
 
   const loadConfig = async () => {
     setLoading(true);
@@ -247,6 +270,8 @@ export const ConfigView: React.FC = () => {
       setDirty(false);
       // 重新载入时让「检测调度」回到按 YAML 反推，清掉用户手选的模式覆盖
       setPinnedMode(null);
+      setExprDraft(null);
+      setIntervalText(null);
     } catch (e: any) {
       showToast(`加载配置失败: ${e.message}`, true);
     } finally {
@@ -337,14 +362,25 @@ export const ConfigView: React.FC = () => {
     setDirty(true);
   };
 
-  // 自定义表达式是否可被后端解析：字段数只允许 5 或 6，且每段只含数字与 cron 符号。
-  const exprValid = (() => {
-    if (schedule.mode !== 'custom') return true;
-    const parts = schedule.expr.trim().split(/\s+/).filter(Boolean);
-    if (parts.length !== 5 && parts.length !== 6) return false;
-    const fieldChars = /^[\d*/?\-,\s]+$/;
-    return parts.every(p => fieldChars.test(p));
-  })();
+  // 自定义模式显示草稿；没有草稿时显示 YAML 里的原文
+  const exprText = schedule.mode === 'custom' ? (exprDraft ?? schedule.expr) : '';
+  const exprValid = schedule.mode !== 'custom' || isValidCron(exprText);
+
+  // 失焦才提交草稿：一次只改 cron-expression 这一行，其余行逐字节不动。
+  const commitExprDraft = () => {
+    if (exprDraft === null || schedule.mode !== 'custom') return;
+    const v = exprDraft.trim();
+    if (!v) {
+      // 空串不写盘：写 cron='' 会顺手切到间隔模式，等于替用户改了调度方式
+      setExprDraft(null);
+      showToast('表达式留空不会启用定时调度，已保留原来的值', true);
+      return;
+    }
+    if (!isValidCron(v)) return; // 保留草稿，界面已显示格式错误
+    setYamlContent(prev => writeYamlValue(prev, 'cron-expression', v, 'text'));
+    setDirty(true);
+    setExprDraft(null);
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -408,9 +444,17 @@ export const ConfigView: React.FC = () => {
               return (
                 <div key={item.key} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '2px', fontSize: '13px', color: 'var(--text-primary)' }}>
-                    <label htmlFor={fieldId(item.key)} style={{ cursor: 'default' }}>
-                      {item.label}
-                    </label>
+                    {/* label 的 for 只对 input/select/textarea 生效，指向 button 时关联无效，
+                        读屏只剩「已开启」三个字、认不出是哪个配置项；布尔项改用 aria-labelledby。 */}
+                    {item.type === 'boolean' ? (
+                      <span id={`${fieldId(item.key)}-label`} style={{ cursor: 'default' }}>
+                        {item.label}
+                      </span>
+                    ) : (
+                      <label htmlFor={fieldId(item.key)} style={{ cursor: 'default' }}>
+                        {item.label}
+                      </label>
+                    )}
                     {item.unit && <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>({item.unit})</span>}
                     <InfoTooltip title={item.label} text={item.text} hint={item.hint} />
                   </div>
@@ -418,6 +462,7 @@ export const ConfigView: React.FC = () => {
                   {item.type === 'boolean' ? (
                     <button
                       id={fieldId(item.key)}
+                      aria-labelledby={`${fieldId(item.key)}-label`}
                       aria-pressed={raw === 'true'}
                       onClick={() => updateQuick(item, raw === 'true' ? 'false' : 'true')}
                       style={{
@@ -425,8 +470,10 @@ export const ConfigView: React.FC = () => {
                         padding: '5px 14px',
                         fontSize: '12px',
                         border: '1px solid var(--border)',
-                        background: raw === 'true' ? 'var(--accent, #2563eb)' : 'var(--surface-1)',
-                        color: raw === 'true' ? '#fff' : 'var(--text-secondary)',
+                        // 实心底配白字必须用中性主色：--accent 在深色主题是亮蓝，
+                        // 作实心底时白字只有 3.2:1；--btn-primary-* 两套主题都是 21:1。
+                        background: raw === 'true' ? 'var(--btn-primary-bg)' : 'var(--surface-1)',
+                        color: raw === 'true' ? 'var(--btn-primary-fg)' : 'var(--text-secondary)',
                         cursor: 'pointer'
                       }}
                     >
@@ -520,9 +567,13 @@ export const ConfigView: React.FC = () => {
                           // 此刻 schedule.expr 还是空串，写进去会把已配好的 cron 清掉。
                           if (mode === 'custom') {
                             setPinnedMode('custom');
+                            setIntervalText(null);
                             return;
                           }
                           setPinnedMode(mode);
+                          // 切走时丢掉自定义草稿，内容以 YAML 为准，避免旧草稿盖回来
+                          setExprDraft(null);
+                          setIntervalText(null);
                           applySchedule({ ...schedule, mode });
                         }}
                         style={{
@@ -604,12 +655,23 @@ export const ConfigView: React.FC = () => {
                 {schedule.mode === 'interval' && (
                   <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}>
                     <span style={{ color: 'var(--text-secondary)' }}>每隔</span>
+                    {/* 不用原生 number 钳制：受控 input 每键回写会把「120」变成 60 → 602 */}
                     <input
-                      type="number" min={MIN_INTERVAL_MINUTES} step={30}
-                      value={schedule.intervalMinutes}
-                      onChange={(e) => {
-                        const v = parseInt(e.target.value, 10);
-                        applySchedule({ ...schedule, intervalMinutes: Number.isNaN(v) ? MIN_INTERVAL_MINUTES : Math.max(MIN_INTERVAL_MINUTES, v) });
+                      type="text" inputMode="numeric" pattern="[0-9]*"
+                      value={intervalText ?? String(schedule.intervalMinutes)}
+                      onChange={(e) => setIntervalText(e.target.value)}
+                      onBlur={() => {
+                        const raw = (intervalText ?? '').trim();
+                        setIntervalText(null);
+                        if (raw === '') return; // 清空保留当前生效值
+                        const v = parseInt(raw, 10);
+                        if (Number.isNaN(v)) return;
+                        if (v < MIN_INTERVAL_MINUTES) {
+                          showToast(`检测间隔最小 ${MIN_INTERVAL_MINUTES} 分钟，已按 ${MIN_INTERVAL_MINUTES} 分钟设置`, true);
+                          applySchedule({ ...schedule, intervalMinutes: MIN_INTERVAL_MINUTES });
+                          return;
+                        }
+                        applySchedule({ ...schedule, intervalMinutes: v });
                       }}
                       style={{ width: '96px', padding: '5px 8px', fontSize: '13px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', background: 'var(--surface-1)', color: 'var(--text-primary)' }}
                     />
@@ -623,10 +685,11 @@ export const ConfigView: React.FC = () => {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                     <input
                       type="text"
-                      value={schedule.expr}
+                      value={exprText}
                       aria-label="自定义 cron 表达式"
                       aria-invalid={!exprValid}
-                      onChange={(e) => applySchedule({ ...schedule, expr: e.target.value })}
+                      onChange={(e) => setExprDraft(e.target.value)}
+                      onBlur={commitExprDraft}
                       placeholder="0 2 * * *"
                       style={{
                         padding: '7px 10px', fontSize: '13px', fontFamily: 'var(--font-mono)',

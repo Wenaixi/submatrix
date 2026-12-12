@@ -30,10 +30,18 @@ func CheckTikTok(httpClient *http.Client) (string, error) {
 	}
 
 	// 使用正则匹配 "region":"XX"
-	re := regexp.MustCompile(`"region"\s*:\s*"([A-Z]{2})"`)
-	matches := re.FindSubmatch(body)
-	if len(matches) >= 2 {
-		return string(matches[1]), nil
+	return parseTikTokRegion(body), nil
+}
+
+// reTikTokRegion 提取 "region":"XX"。
+//
+// 提到包级只编译一次：旧实现每次 CheckTikTok 都 MustCompile，逐节点重复编译
+// 同一串正则；命名与 reYoutubeGL / rePoliciesCountry 对齐。
+var reTikTokRegion = regexp.MustCompile(`"region"\s*:\s*"([A-Z]{2})"`)
+
+func parseTikTokRegion(body []byte) string {
+	if m := reTikTokRegion.FindSubmatch(body); len(m) >= 2 {
+		return string(m[1])
 	}
-	return "", nil
+	return ""
 }

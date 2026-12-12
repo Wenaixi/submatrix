@@ -3,16 +3,14 @@ package app
 import (
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/gin-gonic/gin"
-	"github.com/goccy/go-yaml"
-	"github.com/robfig/cron/v3"
 	"github.com/Wenaixi/submatrix/check"
 	"github.com/Wenaixi/submatrix/config"
+	"github.com/gin-gonic/gin"
+	"github.com/goccy/go-yaml"
 )
 
 // reportFallback 从分析报告中提取的兜底数据
@@ -160,210 +158,33 @@ func calcNextResetTime(now time.Time) time.Time {
 	return time.Unix(expireUnix, 0)
 }
 
-// nextCronTime 从 from 时刻起，向前搜索 cron 表达式的下一次触发时间。
+// nextCronTime 从 from 时刻起，求 cron 表达式的下一次触发时间。
 //
-// 支持标准 5 字段（min hour dom month dow）与带秒的 6 字段（sec min hour dom month dow）。
-// 6 字段时秒字段精确参与匹配，与调度器 SecondOptional 解析器的行为保持一致。
+// 直接复用调度器同一个解析器（app.go 的 cronParser）：它接受标准 5 字段、
+// 带秒的 6 字段、英文月份/星期名（JAN / MON）、CRON_TZ= 前缀，以及
+// @daily / @every 这类描述符。
 //
-// dom 与 dow 的组合逻辑遵循主流 cron 实现：
-//   - 两者均受限（非 *）：任一匹配即可（OR 语义）
-//   - 仅一方受限：该方必须匹配
-//   - 均为 *：每天均匹配
+// 【修复 2026-12-12】此前这里是一套手写匹配器，只认数字语法：
+//   - JAN / MON 之类非数字 token 被 strconv.Atoi 丢弃 → 对应集合为空 → 恒不匹配；
+//   - 秒集合按书写顺序使用且不排序，像 [45,15] 这样的列表会算错下一次触发。
 //
-// 搜索上限为 366 天，超限时返回 from 与 false。
+// 表现是调度照常（robfig 自己按位图正确执行），只有「下次检测时间」日志与
+// /sub-info 的 expire、next_update 算错 —— 两边口径必须共用同一个解析器。
+//
+// 注意：robfig 把 dow=7 也当周日，旧手写实现会拒掉 7。这是修好而不是回归，
+// 不要「修回去」。
+//
+// 解析失败或求不出下一次时返回 from 与 false。
 func nextCronTime(expr string, from time.Time) (time.Time, bool) {
-	// 【修复 2026-11-30】支持 robfig/cron 的描述符写法（@every / @hourly / @daily 等）。
-	//
-	// 调度器（app.go 的 setTimer）用的是带 cron.Descriptor 的解析器，
-	// 所以 `@every 2h` / `@daily` / `@hourly` 都能正常调度；
-	// 但本函数原先只按 strings.Fields 切 5/6 字段，描述符一律落到 default 返回 false。
-	// 后果：检测按时跑，但「下次检测时间」日志与 /sub-info 的 subscription-userinfo
-	// 里的 expire 都按 CheckInterval 算（默认 2880 分钟=两天后），客户端显示的
-	// 到期与重置时间全是错的。
-	//
-	// 直接复用同一个库求下一次触发时刻，避免手写匹配器与调度器口径漂移。
-	if strings.HasPrefix(strings.TrimSpace(expr), "@") {
-		parser := cron.NewParser(
-			cron.SecondOptional | cron.Minute | cron.Hour |
-				cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
-		sched, err := parser.Parse(expr)
-		if err != nil {
-			return from, false
-		}
-		next := sched.Next(from)
-		if next.IsZero() {
-			return from, false
-		}
-		return next, true
-	}
-
-	parts := strings.Fields(expr)
-
-	var secF, minF, hourF, domF, monthF, dowF string
-	switch len(parts) {
-	case 5: // min hour dom month dow
-		secF, minF, hourF, domF, monthF, dowF = "", parts[0], parts[1], parts[2], parts[3], parts[4]
-	case 6: // sec min hour dom month dow
-		secF, minF, hourF, domF, monthF, dowF = parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]
-	default:
+	sched, err := cronParser.Parse(strings.TrimSpace(expr))
+	if err != nil {
 		return from, false
 	}
-
-	mins := expandCronField(minF, 0, 59)
-	hours := expandCronField(hourF, 0, 23)
-	doms := expandCronField(domF, 1, 31)
-	months := expandCronField(monthF, 1, 12)
-	dows := expandCronField(dowF, 0, 6)
-	// 秒字段缺省时只在第 0 秒触发，与调度器默认行为一致
-	var secs []int
-	if secF != "" {
-		secs = expandCronField(secF, 0, 59)
-	} else {
-		secs = []int{0}
+	next := sched.Next(from)
+	if next.IsZero() {
+		return from, false
 	}
-
-	domWild := domF == "*" || domF == "?"
-	dowWild := dowF == "*" || dowF == "?"
-
-	// 从下一秒开始搜索（截断到整秒），避免匹配"当前"这一秒
-	t := from.Truncate(time.Second).Add(time.Second)
-	deadline := from.Add(366 * 24 * time.Hour)
-
-	for t.Before(deadline) {
-		// 月份不匹配：跳到下个月 1 日 00:00:00
-		if !intIn(int(t.Month()), months) {
-			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, t.Location())
-			continue
-		}
-
-		// 日期匹配（dom / dow 组合逻辑）
-		var dayOK bool
-		switch {
-		case domWild && dowWild:
-			dayOK = true
-		case domWild: // 仅 dow 受限
-			dayOK = intIn(int(t.Weekday()), dows)
-		case dowWild: // 仅 dom 受限
-			dayOK = intIn(t.Day(), doms)
-		default: // 两者均受限，任一满足即可（OR）
-			dayOK = intIn(t.Day(), doms) || intIn(int(t.Weekday()), dows)
-		}
-		if !dayOK {
-			// 跳到次日 00:00:00，避免在同一天反复判断小时/分钟/秒
-			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, t.Location())
-			continue
-		}
-
-		// 小时不匹配：跳到下一小时整点
-		if !intIn(t.Hour(), hours) {
-			t = t.Truncate(time.Hour).Add(time.Hour)
-			continue
-		}
-
-		// 分钟不匹配：跳到下一分钟整分
-		if !intIn(t.Minute(), mins) {
-			t = t.Truncate(time.Minute).Add(time.Minute)
-			continue
-		}
-
-		// 秒不匹配：在当天当前分钟之后找下一个匹配的秒；找不到就跳到下一分钟
-		if !intIn(t.Second(), secs) {
-			if ns, ok := nextIn(secs, t.Second()); ok {
-				t = t.Truncate(time.Minute).Add(time.Duration(ns) * time.Second)
-			} else {
-				t = t.Truncate(time.Minute).Add(time.Minute)
-			}
-			continue
-		}
-
-		return t, true
-	}
-
-	return from, false
-}
-
-// nextIn 在有序集合里找第一个大于 cur 的值。
-func nextIn(values []int, cur int) (int, bool) {
-	for _, v := range values {
-		if v > cur {
-			return v, true
-		}
-	}
-	return 0, false
-}
-
-// expandCronField 将单个 cron 字段展开为有效整数集合。
-//
-// 支持的语法（可通过逗号组合）：
-//   - *     / ?   → [minVal, maxVal] 全集
-//   - n           → [n]
-//   - a-b         → [a, a+1, ..., b]
-//   - */step      → [minVal, minVal+step, ...]，步长 step
-//   - a-b/step    → [a, a+step, ...]，上限 b
-func expandCronField(field string, minVal, maxVal int) []int {
-	if field == "*" || field == "?" {
-		all := make([]int, maxVal-minVal+1)
-		for i := range all {
-			all[i] = minVal + i
-		}
-		return all
-	}
-
-	var result []int
-	for part := range strings.SplitSeq(field, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-
-		if before, after, ok := strings.Cut(part, "/"); ok {
-			// 步进：*/step 或 a-b/step
-			step, err := strconv.Atoi(after)
-			if err != nil || step <= 0 {
-				continue
-			}
-			rangeStr := before
-			start, end := minVal, maxVal
-			if rangeStr != "*" && rangeStr != "?" {
-				if before, after, ok := strings.Cut(rangeStr, "-"); ok {
-					a, e1 := strconv.Atoi(before)
-					b, e2 := strconv.Atoi(after)
-					if e1 == nil && e2 == nil {
-						start, end = a, b
-					}
-				} else if n, err := strconv.Atoi(rangeStr); err == nil {
-					start = n
-				}
-			}
-			for v := start; v <= end; v += step {
-				result = append(result, v)
-			}
-			continue
-		}
-
-		if before, after, ok := strings.Cut(part, "-"); ok {
-			// 范围：a-b
-			a, e1 := strconv.Atoi(before)
-			b, e2 := strconv.Atoi(after)
-			if e1 == nil && e2 == nil {
-				for v := a; v <= b; v++ {
-					result = append(result, v)
-				}
-			}
-			continue
-		}
-
-		// 纯数字
-		if n, err := strconv.Atoi(part); err == nil {
-			result = append(result, n)
-		}
-	}
-	return result
-}
-
-// intIn 判断 v 是否存在于 list 中。
-func intIn(v int, list []int) bool {
-	return slices.Contains(list, v)
+	return next, true
 }
 
 // loadReportFallback 读取最新分析报告，提取流量与结束时间。

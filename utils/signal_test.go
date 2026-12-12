@@ -1,0 +1,167 @@
+package utils
+
+import (
+	"os"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// resetSignalState 复位退出路径的进程级状态，并接管「强退」与超时，
+// 让「hook 阻塞」「5s 兜底」这些行为能在测试里观测而不真的结束测试进程。
+func resetSignalState(t *testing.T) (exited chan int) {
+	t.Helper()
+	origTimeout := exitTimeout
+	origExit := exitFunc
+	origHook := ShutdownHook
+	origBefore := BeforeExitHook
+
+	exitTimeout = 50 * time.Millisecond
+	exited = make(chan int, 4)
+	exitFunc = func(code int) { exited <- code }
+	ShutdownHook = nil
+	BeforeExitHook = nil
+	resetExitFlags()
+
+	t.Cleanup(func() {
+		exitTimeout = origTimeout
+		exitFunc = origExit
+		ShutdownHook = origHook
+		BeforeExitHook = origBefore
+		resetExitFlags()
+	})
+	return exited
+}
+
+// resetExitFlags 清空进程级一次性与「已武装」标记，让每个用例从干净状态开始。
+func resetExitFlags() {
+	ctrlCOccurred.Store(false)
+	exitArmed.Store(false)
+	shutdownOnce = sync.Once{}
+	stopOnce = sync.Once{}
+}
+
+func waitCond(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("等待超时: %s", what)
+}
+
+// 对应 glue-02：hook 同步执行时，close(stop) 与 5s 兜底定时器都排在它之后，
+// hook 一阻塞，进程既不能优雅退出也不会强退。
+func TestShutdownClosesStopAndArmsTimerBeforeBlockingHook(t *testing.T) {
+	exited := resetSignalState(t)
+
+	hookEntered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	ShutdownHook = func() {
+		once.Do(func() { close(hookEntered) })
+		<-release
+	}
+	defer close(release)
+
+	sigs := make(chan os.Signal, 4)
+	stop := make(chan struct{})
+	var forceClose, checking atomic.Bool
+	go handleInterrupts(sigs, stop, &forceClose, &checking)
+
+	sigs <- syscall.SIGTERM
+
+	select {
+	case <-hookEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ShutdownHook 未被调用")
+	}
+	select {
+	case <-stop:
+	case <-time.After(2 * time.Second):
+		t.Fatal("hook 阻塞时 stop 未关闭：app.Run 永远等不到退出信号")
+	}
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("兜底强退定时器未武装：hook 阻塞时进程会永久卡住")
+	}
+}
+
+// 对应 glue-01：SIGTERM 来自 docker stop / systemd，语义是「现在退出」，
+// 不应该被「检测中」分支吞掉。
+func TestSigtermExitsEvenWhileChecking(t *testing.T) {
+	resetSignalState(t)
+
+	sigs := make(chan os.Signal, 4)
+	stop := make(chan struct{})
+	var forceClose, checking atomic.Bool
+	checking.Store(true)
+	go handleInterrupts(sigs, stop, &forceClose, &checking)
+
+	sigs <- syscall.SIGTERM
+
+	select {
+	case <-stop:
+	case <-time.After(2 * time.Second):
+		t.Fatal("检测中收到 SIGTERM 只置标志不退出：容器停机退化为 SIGKILL")
+	}
+	if !forceClose.Load() {
+		t.Fatal("SIGTERM 应同时置强制关闭标志，让在跑的检测收尾")
+	}
+}
+
+// Ctrl+C 的「第一次只停检测」语义必须保留：第一次不关 stop，第二次立即退出。
+func TestSigintFirstStopsCheckSecondExits(t *testing.T) {
+	resetSignalState(t)
+
+	sigs := make(chan os.Signal, 4)
+	stop := make(chan struct{})
+	var forceClose, checking atomic.Bool
+	checking.Store(true)
+	go handleInterrupts(sigs, stop, &forceClose, &checking)
+
+	sigs <- syscall.SIGINT
+	waitCond(t, "第一次 Ctrl+C 应置强制关闭标志", forceClose.Load)
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-stop:
+		t.Fatal("第一次 Ctrl+C 不应关闭 stop：应等本轮结果收集完")
+	default:
+	}
+
+	sigs <- syscall.SIGINT
+	select {
+	case <-stop:
+	case <-time.After(2 * time.Second):
+		t.Fatal("第二次 Ctrl+C 应立即退出")
+	}
+}
+
+// 退出路径要幂等：多次中断只调一次 hook（hook 与 app.Run 会并发 shut down）。
+func TestShutdownHookRunsAtMostOnce(t *testing.T) {
+	resetSignalState(t)
+
+	var calls atomic.Int32
+	ShutdownHook = func() { calls.Add(1) }
+
+	sigs := make(chan os.Signal, 4)
+	stop := make(chan struct{})
+	var forceClose, checking atomic.Bool
+	go handleInterrupts(sigs, stop, &forceClose, &checking)
+
+	sigs <- syscall.SIGTERM
+	sigs <- syscall.SIGTERM
+	sigs <- syscall.SIGINT
+
+	waitCond(t, "ShutdownHook 应被调用一次", func() bool { return calls.Load() >= 1 })
+	time.Sleep(100 * time.Millisecond)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("ShutdownHook 应只调用一次，实际 %d 次", got)
+	}
+}

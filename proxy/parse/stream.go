@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/Wenaixi/submatrix/utils"
 	"github.com/goccy/go-yaml"
 	"github.com/metacubex/mihomo/common/convert"
-	"github.com/Wenaixi/submatrix/utils"
 )
 
 // ParseSubscriptionDataStream 流式解析订阅数据，避免在单次调用内构造完整的
@@ -80,9 +80,13 @@ func ParseSubscriptionDataStream(
 	// 含别名的 Clash 订阅在实践中罕见，放弃后由上层行级解析兜底，不会丢节点。
 	var generic any
 	hasAlias := hasYamlAlias(data)
-	if !looksStructured(data) || hasAlias {
+	tooLarge := len(data) > fullParseMaxBytes
+	if !looksStructured(data) || hasAlias || tooLarge {
 		if hasAlias {
 			slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", subURL)
+		} else if tooLarge {
+			// 与 convert.go / parse.go 同口径：超大正文交给分块与行级解析。
+			slog.Warn("订阅体积超过整份解析上限，跳过整体解析", "订阅", subURL, "size", len(data))
 		}
 		generic = nil
 	} else if err := yaml.Unmarshal(data, &generic); err != nil {

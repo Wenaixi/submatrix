@@ -8,9 +8,9 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/Wenaixi/submatrix/utils"
 	"github.com/goccy/go-yaml"
 	"github.com/metacubex/mihomo/common/convert"
-	"github.com/Wenaixi/submatrix/utils"
 )
 
 // 协议映射表：Key 为常见的缩写或别名，Value 为标准协议头
@@ -66,6 +66,10 @@ func ParseSubscriptionData(data []byte, subURL string) ([]map[string]any, error)
 	var generic any
 	if hasYamlAlias(data) {
 		slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", subURL)
+	} else if len(data) > fullParseMaxBytes {
+		// 与 convert.go / stream.go 同口径：超大正文不做整份 unmarshal，
+		// 否则分块防护之前先来一次 100~150 倍放大。
+		slog.Warn("订阅体积超过整份解析上限，跳过整体解析", "订阅", subURL, "size", len(data))
 	} else if err := yaml.Unmarshal(data, &generic); err == nil {
 		switch val := generic.(type) {
 		case map[string]any:

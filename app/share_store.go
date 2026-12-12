@@ -44,30 +44,37 @@ type IPHit struct {
 
 // ShareStats 分享项的拉取统计。
 type ShareStats struct {
-	ShareID   string           `json:"share_id"`
-	TotalHits int              `json:"total_hits"`
-	UniqueIPs int              `json:"unique_ips"`
-	LastHit   time.Time        `json:"last_hit"`
-	PerFile   map[string]int   `json:"per_file"`
-	IPHistory []IPHit          `json:"ip_history"` // 环形，上限 maxIPHistory
+	ShareID   string              `json:"share_id"`
+	TotalHits int                 `json:"total_hits"`
+	UniqueIPs int                 `json:"unique_ips"`
+	LastHit   time.Time           `json:"last_hit"`
+	PerFile   map[string]int      `json:"per_file"`
+	IPHistory []IPHit             `json:"ip_history"` // 环形，上限 maxIPHistory
 	seenIPs   map[string]struct{} // 内存态：唯一 IP 集合
 }
 
 // 常量
 const (
-	shareCodeLen   = 12
-	maxIPHistory   = 500
-	shareFileMax   = 4096 // 码生成最大尝试次数，防随机失败死循环
+	shareCodeLen = 12
+	maxIPHistory = 500
+	shareFileMax = 4096 // 码生成最大尝试次数，防随机失败死循环
 )
 
 // ShareStore 管理分享项与统计的内存态 + 落盘。
 type ShareStore struct {
-	mu     sync.RWMutex
-	shares map[string]*Share    // id → share
-	stats  map[string]*ShareStats
-	path   string // shares.json 路径
+	mu        sync.RWMutex
+	shares    map[string]*Share // id → share
+	stats     map[string]*ShareStats
+	path      string // shares.json 路径
 	statsPath string // share_stats.json 路径
-	dirty  bool
+	dirty     bool
+	// loadFailed 表示磁盘上的分享数据没能读进来（JSON 损坏、跨版本格式变化、
+	// 权限不足等）。置位后所有写盘路径一律拒绝，运行在只读降级状态。
+	//
+	// 为什么必须在**写侧**拦：load 静默失败本身不覆盖文件，真正动手的是后续
+	// 任意一次 save（启动时的 EnsureDefaultShares、保存组配置时的
+	// SyncSharesWithGroups、Flush）。只修 load 会让将来新增的写路径重演同一覆盖。
+	loadFailed bool
 }
 
 // shareStore 全局单例（进程内唯一）。
@@ -136,6 +143,9 @@ func (s *ShareStore) Create(group, note string, expiresAt time.Time, files []str
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.loadFailed {
+		return nil, fmt.Errorf("分享数据载入失败，当前为只读降级，无法创建分享（请先修复 shares.json）")
+	}
 	code, err := s.genShareCodeLocked()
 	if err != nil {
 		return nil, err
@@ -159,7 +169,12 @@ func (s *ShareStore) Create(group, note string, expiresAt time.Time, files []str
 	s.dirty = true
 	s.save() // 持锁态调用（save 已改为无锁内部版）
 	slog.Info("分享已创建", "id", code, "组", group)
-	return sh, nil
+	// 返回值必须是值拷贝：map 里那份会被 Toggle / MigrateGroupName 在写锁下改，
+	// 而调用方（shares_api.go）是在锁外序列化的。List/Get 早就这么做了，
+	// 只有 Create 漏掉 —— 创建响应与并发停用/改名同时发生就是 data race。
+	cp := *sh
+	cp.Files = append([]string(nil), sh.Files...)
+	return &cp, nil
 }
 
 // ---------- 默认分享（每组一条永久链接） ----------
@@ -187,6 +202,12 @@ func (s *ShareStore) hasDefaultFor(group string) bool {
 func (s *ShareStore) EnsureDefaultShares(groups []string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.loadFailed {
+		// 载入失败时连默认分享都不补：补出来的链接写完也存不下，
+		// 却会让面板显示一批重启后就消失的分享。
+		slog.Error("分享数据载入失败，跳过默认分享补齐（只读降级）")
+		return 0
+	}
 	created := 0
 	for _, g := range groups {
 		g = strings.TrimSpace(g)
@@ -256,11 +277,22 @@ func (s *ShareStore) MigrateGroupName(oldName, newName string) bool {
 func (s *ShareStore) PruneDefaults(groups []string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.loadFailed {
+		slog.Error("分享数据载入失败，跳过默认分享清理（只读降级）")
+		return 0
+	}
 	keep := make(map[string]bool, len(groups))
 	for _, g := range groups {
 		if g = strings.TrimSpace(g); g != "" {
 			keep[g] = true
 		}
+	}
+	if len(keep) == 0 {
+		// 【修复 2026-12-12】空列表绝不能当成「所有组都被删了」：
+		// 请求体不合法、调用方传错参数、配置尚未加载都会走到这里，
+		// 一 prune 就是把全部默认分享（已发出去的订阅链接）删干净。
+		slog.Warn("分组列表为空，跳过默认分享清理，避免误删全部分享")
+		return 0
 	}
 	removed := 0
 	for id, sh := range s.shares {
@@ -341,10 +373,10 @@ func (s *ShareStore) SyncSharesWithGroups(groups []string, renames []GroupRename
 // validRename 校验一条改名是否可信，返回空串表示可信，否则返回拒绝原因。
 //
 // 两条判据都来自「改名」的定义：
-//   1. 旧组必须已经从配置里消失。若旧组仍然存在，那它就不是改名——
-//      要么是前端算错了，要么是有人构造了伪造清单想把它的默认分享劫走。
-//      放行的后果：老链接开始返回另一个组的内容，跨组数据泄漏。
-//   2. 新组必须真的在配置里。改名到一个不存在的组，只会把分享挂成孤儿。
+//  1. 旧组必须已经从配置里消失。若旧组仍然存在，那它就不是改名——
+//     要么是前端算错了，要么是有人构造了伪造清单想把它的默认分享劫走。
+//     放行的后果：老链接开始返回另一个组的内容，跨组数据泄漏。
+//  2. 新组必须真的在配置里。改名到一个不存在的组，只会把分享挂成孤儿。
 func validRename(r GroupRename, live map[string]bool) string {
 	oldN := strings.TrimSpace(r.Old)
 	newN := strings.TrimSpace(r.New)
@@ -481,6 +513,10 @@ func (s *ShareStore) save() {
 	if !s.dirty {
 		return
 	}
+	if s.loadFailed {
+		slog.Error("分享数据载入失败，拒绝用内存状态覆盖 shares.json（只读降级）", "path", s.path)
+		return
+	}
 	list := make([]*Share, 0, len(s.shares))
 	for _, sh := range s.shares {
 		list = append(list, sh)
@@ -496,6 +532,10 @@ func (s *ShareStore) save() {
 
 // saveStats 落盘 share_stats.json（独立频控，由 Flush 调用）。
 func (s *ShareStore) saveStats() {
+	if s.loadFailed {
+		slog.Error("分享统计载入失败，拒绝用内存状态覆盖 share_stats.json（只读降级）", "path", s.statsPath)
+		return
+	}
 	list := make([]*ShareStats, 0, len(s.stats))
 	for _, st := range s.stats {
 		list = append(list, st)
@@ -521,16 +561,23 @@ func (s *ShareStore) load() {
 	// 加载分享项
 	if data, err := os.ReadFile(s.path); err == nil {
 		var list []*Share
-		if err := json.Unmarshal(data, &list); err == nil {
+		if uerr := json.Unmarshal(data, &list); uerr != nil {
+			s.markLoadFailed(s.path, uerr)
+		} else {
 			for _, sh := range list {
 				s.shares[sh.ID] = sh
 			}
 		}
+	} else if !os.IsNotExist(err) {
+		// 文件存在但读不出来（权限、占用）：同样视为载入失败，不得当成「空的」。
+		s.markLoadFailed(s.path, err)
 	}
 	// 加载统计
 	if data, err := os.ReadFile(s.statsPath); err == nil {
 		var list []*ShareStats
-		if err := json.Unmarshal(data, &list); err == nil {
+		if uerr := json.Unmarshal(data, &list); uerr != nil {
+			s.markLoadFailed(s.statsPath, uerr)
+		} else {
 			for _, st := range list {
 				ips := make(map[string]struct{})
 				for _, h := range st.IPHistory {
@@ -543,9 +590,26 @@ func (s *ShareStore) load() {
 				s.stats[st.ShareID] = st
 			}
 		}
+	} else if !os.IsNotExist(err) {
+		s.markLoadFailed(s.statsPath, err)
 	}
 }
 
+// markLoadFailed 记录「载入失败」并把原文件改名保留现场。
+//
+// 顺序要紧：先置位 loadFailed（此后任何写盘都会被拒），再改名留现场，
+// 最后才允许内存里的列表为空 —— 反过来做就是「用空列表覆盖磁盘」。
+func (s *ShareStore) markLoadFailed(path string, cause error) {
+	s.loadFailed = true
+	backup := fmt.Sprintf("%s.corrupt.%d", path, time.Now().Unix())
+	if err := os.Rename(path, backup); err != nil {
+		slog.Error("分享数据载入失败，且原文件改名失败：本次运行只读降级，不覆盖磁盘",
+			"path", path, "err", cause, "改名错误", err)
+		return
+	}
+	slog.Error("分享数据载入失败：已把原文件改名保留现场，本次运行只读降级（不再写盘）",
+		"path", path, "备份", backup, "err", cause)
+}
 
 // ---------- 工具 ----------
 

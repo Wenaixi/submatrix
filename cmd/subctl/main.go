@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -11,7 +12,33 @@ import (
 )
 
 func main() {
-	app := &cli.App{
+	if code := runCLI(os.Args); code != 0 {
+		os.Exit(code)
+	}
+}
+
+// runCLI 返回进程退出码。
+//
+// 为什么不能只靠 main() 里的 os.Exit(1)：
+// cli 在命令返回 cli.ExitCoder 时会自己走 HandleExitCoder → OsExiter 直接退出，
+// 那条路径不经过 main 的 err 判断；而测试接管了 OsExiter，走的是这里。
+// 两处都取一次退出码，才能保证「命令说失败」这件事在两种路径下都成立。
+func runCLI(args []string) int {
+	app := newApp()
+	if err := app.Run(args); err != nil {
+		var exitCoder cli.ExitCoder
+		if errors.As(err, &exitCoder) {
+			fmt.Fprintln(os.Stderr, "错误:", err)
+			return exitCoder.ExitCode()
+		}
+		fmt.Fprintln(os.Stderr, "错误:", err)
+		return 1
+	}
+	return 0
+}
+
+func newApp() *cli.App {
+	return &cli.App{
 		Name:        "subctl",
 		Usage:       "SubMatrix 无头配置与操作 CLI",
 		Description: "精确读取、校验、修改 SubMatrix 的 config.yaml，并触发组订阅落盘。",
@@ -31,11 +58,6 @@ func main() {
 			presetsCmd,
 		},
 	}
-
-	if err := app.Run(os.Args); err != nil {
-		fmt.Fprintln(os.Stderr, "错误:", err)
-		os.Exit(1)
-	}
 }
 
 // loadConfig 读取并解析配置文件为 *config.Config
@@ -43,7 +65,7 @@ func main() {
 // 【修复 2026-11-30】必须先拷一份默认值再 Unmarshal，与 app/config.go:48 同口径。
 //
 // 此前这里直接反序列化到零值 config.Config{}，而 saveConfig 又整份 yaml.Marshal
-// 覆盖原文件。后果：用户执行一次 `subctl set listen-port :9000`，
+// 覆盖原文件。后果：用户执行一次 subctl set listen-port :9000，
 // 文件里**没有显式写**的字段全部变成 Go 零值 —— concurrent: 0、timeout: 0、
 // download-timeout: 0、gc-threshold: 0 等等，行为静默改变。
 // 实测把 648 行 / 304 条注释的示例配置改成 253 行 / 0 条注释、40+ 个零值键。

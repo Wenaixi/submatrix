@@ -1,0 +1,186 @@
+[
+  {
+    "id": "front-ui-01",
+    "verdict": "confirmed",
+    "realLine": 290,
+    "severityAfter": "P1",
+    "reason": "getGroupName 无可选链（model.ts:59 直接读 g.Name），groups[nodesIdx] 为 undefined 时必抛 TypeError；仓库内无任何 ErrorBoundary（grep 零命中），App 根树整体卸载，页面全白且只能刷新。行号与 snippet 完全一致。",
+    "evidence": "GroupsView.tsx:289-292 三行均无边界判断；App.tsx:151-158 loadData 用 setGroups 整体替换、216-219 visibilitychange 直接调 loadData、398-401 传 groups={groups} onRefresh={loadData}；model.ts:58-60；handleDelete 的 realign（218-225）只覆盖本地删除，覆盖不到「外部刷新后列表变短」这条路径。",
+    "fixReview": "上游修复能止住崩溃（groups[i] ? … : ''），但不完整：① detailIdx 同样会越界，GroupDetailDrawer:153 虽用 groupsRef.current[selfIdx] ?? {Name:''} 兜住不崩，但抽屉初始化以 selfIdx 数值为 key（151-152），外部刷新后 selfIdx 数值没变、组已换人，抽屉继续展示旧表单，此时点「保存本组」会写回错误位置；② 下标身份本身不稳，列表变短但未越界时会静默指向相邻组并显示它的节点。彻底修法是三处面板都改存组名、渲染时按名查；最低限度也要在 groups 长度变化时清空 nodesIdx/sharesIdx/detailIdx。",
+    "siblingSites": [
+      "frontend/src/views/groups/GroupsView.tsx:292",
+      "frontend/src/views/groups/GroupsView.tsx:351",
+      "frontend/src/views/groups/GroupsView.tsx:233",
+      "frontend/src/views/groups/GroupDetailDrawer.tsx:151"
+    ]
+  },
+  {
+    "id": "front-ui-02",
+    "verdict": "confirmed",
+    "realLine": 136,
+    "severityAfter": "P1",
+    "reason": "var(--card, #151b26) 恒等于深藏青底，而标题（:144）与未选中格式名（:171）用 var(--text-primary)，浅色主题为 #09090b，对比约 1.1:1 —— 导出面板的 8 个格式名在默认主题（readPreference 无值时返回 auto，浅色系统即浅色）下不可辨认，选格式这个核心动作等于不可用。",
+    "evidence": "index.css :root(7-32) 与深色(112-133) 只定义 surface/border/text/btn/log/font；auth.css 无任何 --xxx 定义；全仓 grep --card|--accent 的定义只落在 webui/static/css/admin.css:36/39/104/107，而该文件已无任何页面引用（webui/templates/*.html 只链 app.css+auth.css，Go 侧 server.go:39/417 与 share_utils.go:120 用的是 templates/*.html），CLAUDE.md:257「share.html:11 引用 admin.css」已过期。",
+    "fixReview": "方向对，但漏了配对与同源：① 选中态改 var(--btn-primary-bg) 后，浅色是 #000、深色是 #fff，而选中文字硬编码 #fff（:171），深色主题会白底白字，必须同步改成 var(--btn-primary-fg)；② 链接框改 var(--surface-1) 后，11px 文字的 --text-secondary=#71717a 在 #fafafa 上约 4.4:1，仍不到 AA，建议用 --text-primary；③ 若走「补定义 --accent」这条路，会同时改变 ConfigView:428、ExportDialog:169/191/194、GroupSharesPanel:285、GroupsView:305 五处现在靠 #4f8cff/#2563eb 回退的地方，需逐一复核对对比度（ConfigView:428 是 #fff 文字压 #2563eb，换成亮色底会掉到 4.5:1 以下）。",
+    "siblingSites": [
+      "frontend/src/views/groups/ExportDialog.tsx:169",
+      "frontend/src/views/groups/ExportDialog.tsx:191",
+      "frontend/src/views/groups/ExportDialog.tsx:194",
+      "frontend/src/views/ConfigView.tsx:428",
+      "frontend/src/views/groups/GroupSharesPanel.tsx:285",
+      "frontend/src/views/groups/GroupsView.tsx:305"
+    ]
+  },
+  {
+    "id": "front-ui-03",
+    "verdict": "confirmed",
+    "realLine": 67,
+    "severityAfter": "P2",
+    "reason": "totalNodes 取全局 check_info.check_count_raw，aliveNodes 在选组时取 per_group_geography[group].alive —— 分子是组内去重数、分母是全库拉取量，比例必然错一到两个数量级。属展示层算错数据，不崩不丢数据，用户还能用同排另两张卡对照。",
+    "evidence": "AnalysisView.tsx:52-67（activeView 选组分支）与 144-181（三张卡：探测节点总数用 totalNodes、可用节点总数用 aliveNodes、节点有效存活率用 aliveRate）；CLAUDE.md 第 17 节明确「各组 alive 之和 > 全局去重 alive_count」，两个量本就不同口径。",
+    "fixReview": "selectedGroup ? '—' : ratio 可行且最省。但同一排的「探测节点总数」在选组时仍是全局值、「可用节点总数」是组内值，两卡口径仍不一致；彻底一点应在选组时把两张卡的副标题标明口径，或让后端在 per_group 里补该组的拉取总量。aliveRate 现被当字符串渲染，'—' 不会破类型。",
+    "siblingSites": [
+      "frontend/src/views/AnalysisView.tsx:150",
+      "frontend/src/views/AnalysisView.tsx:163"
+    ]
+  },
+  {
+    "id": "front-ui-04",
+    "verdict": "confirmed",
+    "realLine": 77,
+    "severityAfter": "P2",
+    "reason": "浮层是触发按钮的后续兄弟节点，内部有可聚焦的关闭按钮（163-170）；Tab 离开按钮时 focusout 触发无条件 setVisible(false)，浮层在焦点落入之前被卸载，焦点退回 body。InfoTooltip 在仓库有 20 处使用点，键盘每过一次说明按钮就丢一次焦点位置。",
+    "evidence": "InfoTooltip.tsx:77-80（blurHide 无条件收起）、131-170（浮层与其关闭按钮）、111（aria-describedby 仅 visible 时挂载）；grep InfoTooltip = 20 处（ConfigView 3、GroupDetailDrawer 17）；index.css 的 focus-visible 兜底不能解决「焦点落点被删」。",
+    "fixReview": "方案必要但上游没写全：必须给浮层 div 加 ref={tipRef} 才能 contains 判断。另外 role=tooltip 内放可聚焦按钮本身不合 ARIA 语义（tooltip 不应交互），更稳的形态是 disclosure/popover：按钮加 aria-expanded，面板与触发按钮同容器，blur 收拢范围取整个容器；或直接去掉浮层里的关闭按钮（Esc 与 blur 已能关）。还有一层未覆盖：说明文本只在展开时进无障碍树，若要求读屏随时可取，应把 text 常驻在视觉隐藏的 aria-describedby 目标里。",
+    "siblingSites": [
+      "frontend/src/views/ConfigView.tsx:415",
+      "frontend/src/views/ConfigView.tsx:481",
+      "frontend/src/views/groups/GroupDetailDrawer.tsx:394"
+    ]
+  },
+  {
+    "id": "front-ui-05",
+    "verdict": "confirmed",
+    "realLine": 351,
+    "severityAfter": "P3",
+    "reason": "var(--danger) 无回退且变量未定义，background shorthand 在计算值阶段失效 → 取初始值 transparent，7px 方块检测时不可见。但同一处 353 行的状态文本仍显示「检测中 (步骤)」，丢失的是冗余色点，不是唯一信号。",
+    "evidence": "App.tsx:351-353；index.css 无 --danger；全仓其余 6 处 --danger 全部带 #dc2626 回退（ConfigView:633/637、ExportDialog:155、GroupDetailDrawer:43/82/629/637、GroupSharesPanel:318、GroupsTable:104），只有这一处裸用。",
+    "fixReview": "var(--danger, #dc2626) 一行即正确。但同行空闲色 #10b981 在白底约 2.1:1，作为状态指示（非文本）也低于 3:1，建议一并换 #059669；若选择「在 :root 定义 --danger」，必须同时给深色主题值（#dc2626 在黑底约 3.6:1，做文本不够），否则修一处引入另一处。",
+    "siblingSites": []
+  },
+  {
+    "id": "front-ui-06",
+    "verdict": "confirmed",
+    "realLine": 31,
+    "severityAfter": "P3",
+    "reason": "poll 内两次串行 await、无 inflight 标记，setInterval 每 2 秒无条件再起一轮，超过 2 秒就叠加，旧响应可覆盖新日志。触发前提是接口耗时超过 2s（本机/局域网基本不会），后果是日志抖动与重复请求，无数据损坏。",
+    "evidence": "MonitorView.tsx:15-39；33 行的 visibilitychange 也直接调 poll，会叠加同一风险；对比 App.tsx:189-212 的轮询只发单请求，风险更小。",
+    "fixReview": "inflight 方案可用（effect 只跑一次，标志位生命周期正确）。更稳的是把固定 2s 改成「上一轮结束后 setTimeout」的串行节奏：inflight 丢 tick 会让日志刷新在慢接口时反而变慢。catch 静默保持原样即可。",
+    "siblingSites": [
+      "frontend/src/views/MonitorView.tsx:33"
+    ]
+  },
+  {
+    "id": "front-ui-07",
+    "verdict": "confirmed",
+    "realLine": 486,
+    "severityAfter": "P2",
+    "reason": "load 无请求序号也无 cancelled 标记，快速切组时旧响应覆盖新组，表格内容与标题/下拉/计数错配 —— 用户会拿 A 组的节点判断 B 组质量，属错误数据展示。同仓已有三种现成守卫写法，说明这是遗漏而非取舍。",
+    "evidence": "AnalysisView.tsx:483-495；对比守卫：ExportDialog.tsx:34/58-70（reqSeqRef）、GroupSharesPanel.tsx:30/58（reqSeq）、GroupNodesPanel.tsx:22-30（cancelled 标志）。",
+    "fixReview": "方案正确，漏一处：catch 里的 showToast 没被 seq 守卫，旧请求失败仍会弹一条与当前组无关的错误提示；应把 toast 也放进 if (seq === seqRef.current)。",
+    "siblingSites": [
+      "frontend/src/views/groups/GroupNodesPanel.tsx:22",
+      "frontend/src/views/groups/ExportDialog.tsx:58",
+      "frontend/src/views/groups/GroupSharesPanel.tsx:58"
+    ]
+  },
+  {
+    "id": "front-ui-08",
+    "verdict": "confirmed",
+    "realLine": 146,
+    "severityAfter": "P3",
+    "reason": "乐观更新与失败回滚都用闭包 idx，等待期间重排/删除会让回滚命中另一组。但窗口只有一次单字段请求的往返，且需要「请求失败」与「重排/删除」同时发生；未点保存前刷新即自愈，只有随后保存才会持久化错位。",
+    "evidence": "GroupsView.tsx:138-153；handleDrop(165-182)/handleMove(185-195)/handleDelete(205-229) 都会重建数组；App.loadData 整体替换 groups 同样造成错位；toggleGroup 是即时落库接口（CLAUDE.md 第 12 节）。",
+    "fixReview": "按组名回滚的方案完整，patchGroup([g],0,…)[0] 与现有签名一致；前端保存前已校验组名不重（model.ts:108），按名匹配不会误伤同名组。补一句注释说明只回滚一次即可；若担心等待期间被改名，可用 name+idx 双条件匹配。",
+    "siblingSites": []
+  },
+  {
+    "id": "front-ui-09",
+    "verdict": "refuted",
+    "realLine": 22,
+    "severityAfter": "none",
+    "reason": ".auth-page 用的是 min-height:100vh（不是 height）且高度 auto 的 flex 容器：内容比视口高时容器随内容一起长高，overflow:hidden 没有可裁的部分；html/body 也没有 overflow:hidden 或 height:100%，文档照常滚动。所以「内容超出视口却既不滚动也看不到底部按钮」不成立。",
+    "evidence": "auth.css:10-23（min-height:100vh、padding、display:flex、overflow:hidden）；index.css:135-152 body 只有 box-sizing/背景/字体，无高度与溢出规则；index.css 全文件 overflow 只命中 .visually-hidden(373)、dialog(401/424)、.table-wrapper(452)；webui/templates/login.html 与 share.html 无内联样式；auth.css:385 的 max-width:760px 媒体查询已处理窄屏堆叠。说明：本沙箱内 chrome --headless 启动即失败（exit 1/2、无输出），未能做像素级实测，结论基于 CSS 盒模型规范推导。",
+    "fixReview": "不是缺陷，无需改。即使改成 overflow-x:hidden/overflow-y:auto 也不解决任何现存问题（容器本来就不裁切），反而会在内容确实溢出时多出一层内滚动区域。真正值得看的是 385 行断点之上、760px-960px 之间的双栏挤压，不属本条。",
+    "siblingSites": [
+      "frontend/src/auth/auth.css:12"
+    ]
+  },
+  {
+    "id": "front-ui-10",
+    "verdict": "confirmed",
+    "realLine": 338,
+    "severityAfter": "P3",
+    "reason": "--accent 未定义使 outline: 1px solid var(--accent) 成为计算值无效声明 → outline 取初始 none；该选择器 (0,2,1) 在级联上压过 index.css:342 的 :where(...) 兜底 (0,1,0)，兜底不会回填。影响被部分抵消：该 input 有 onFocus select()，聚焦时整段文字被选中，有可见变化；但选中态不是焦点指示（可被清除、值为空时无反馈）。",
+    "evidence": "auth.css:337-340；SharePage.tsx:201-208（readOnly + onFocus select）；index.css:342-345（:where 兜底）；webui/templates/share.html:10-11 同时链 app.css 与 auth.css，故上游 why 里「三页只加载 auth.css，没有 3px 兜底」的说法不成立 —— 兜底存在，只是输在特异性上，结论仍成立。",
+    "fixReview": "改 var(--text-primary) 正确（浅 #09090b / 深 #fff，两主题都远高于 3:1）。建议与 .auth-field > input:focus(148-151) 统一：那里是 outline:none + border-color:var(--border-black)，同样只靠边框；两条规则最好共用一套写法，避免下次又出现一半有环一半没环。",
+    "siblingSites": [
+      "frontend/src/auth/auth.css:148"
+    ]
+  },
+  {
+    "id": "front-ui-11",
+    "verdict": "confirmed",
+    "realLine": 420,
+    "severityAfter": "P3",
+    "reason": "label 的 for 只对 labelable 元素生效，button 不在其中，关联无效；按钮的可访问名只剩自身文本「已开启/已关闭」，读屏无法知道是哪个配置项。但实际只有 1 个布尔项（enable-web-ui），上游「三个布尔项」不实，视觉标签又紧邻，影响面比描述小。",
+    "evidence": "ConfigView.tsx:410-434（label htmlFor 指向 button id）；QUICK_GROUPS 里 type:'boolean' 全文件仅 1 处（ConfigView.tsx:39）；全仓其余 6 处 htmlFor 都指向 input（LoginPage/SetupPage/SharePage/GroupSharesPanel）。",
+    "fixReview": "span + aria-label 可行。更省且不会与可见文本走样的是：label 换成 span 并带 id，按钮用 aria-labelledby={labelId}，可访问名直接用可见文案。按钮已有 aria-pressed，读屏会念「启用 WebUI，已开启，切换按钮」，语义正确。",
+    "siblingSites": []
+  },
+  {
+    "id": "front-ui-12",
+    "verdict": "confirmed",
+    "realLine": 264,
+    "severityAfter": "P2",
+    "reason": "渲染循环只由卸载时 cancelAnimationFrame 终止，index.css 的 reduced-motion 块只压 CSS transition/animation，对 rAF 完全无效；组件内无 matchMedia。前庭敏感用户无法关闭 380px 高的持续运动。",
+    "evidence": "WorldMap.tsx:237-267（脉冲与飞光点逐帧重绘）、283（height:380px）；index.css:519-526（reduced-motion 只覆盖 CSS）；AnalysisView.tsx:239 为唯一挂载点；WorldMap.tsx 内 grep matchMedia/prefers-reduced-motion 零命中。",
+    "fixReview": "方向对但会引入新故障：resize()(60-69) 每次设置 canvas.width 都会清空画布，缩成单帧后 RO 回调只剩 resize 不重绘 → 容器尺寸一变地图就空白，需在 resize 后补一次 if (reduce) render()。另外 matchMedia 只算一次，用户中途改系统设置不会跟随，应在 effect 里挂 change 监听。最省的降级不是完全不画，而是 reduce 时把 pulse/飞光点固定成静态光圈，保留一张完整静态图。",
+    "siblingSites": []
+  },
+  {
+    "id": "front-ui-13",
+    "verdict": "confirmed",
+    "realLine": 38,
+    "severityAfter": "P3",
+    "reason": "受控输入每次按键立刻回写：'-' 让 parseInt 得 NaN，clamp(NaN) 返回 min=-999，负号既进不去、后续再敲数字也被夹回 -999。优先级 min 传 -999（允许负值），手输这条路等于坏了，只能点减号按钮一格一格走。",
+    "evidence": "NumericSpinner.tsx:16-41（clamp 17、输入 36-41）；GroupsTable.tsx:92（min={-999}）。",
+    "fixReview": "上游的本地 text 方案可行，但要点没写全：① 受控 value 目前是 Number.isFinite(value)?value:min(34)，改本地缓冲后 input 的 value 必须换成 text；② onBlur 用 setText(String(value)) 会抹掉 007 这类等价写法，可接受；③ onChange 里仍立刻 onChange(clamp(n))，边打字边改优先级是既有行为，本条不动。等价的最省修法是：raw 为 '-' 或 '' 时不回写，等 blur 再补 min。",
+    "siblingSites": []
+  },
+  {
+    "id": "front-ui-14",
+    "verdict": "confirmed",
+    "realLine": 70,
+    "severityAfter": "P3",
+    "reason": "dragstart 只设了 effectAllowed、从未调用 dataTransfer.setData，Firefox 因此不建立拖放会话，拖动无效、onDrop 不执行。已有键盘上移/下移按钮（120-125）作为等价路径，不阻塞排序功能。",
+    "evidence": "GroupsTable.tsx:62-75（draggable + onDragStart 66-71，无 setData）；替代路径 120-125 与 GroupsView.tsx:185-195（handleMove 与拖拽共用重编号出口）。",
+    "fixReview": "加 setData('text/plain', String(idx)) 即可，注意别放进 input/button 早退分支。另：拖拽失败当前没有任何提示，用户只看到行高亮，可在表注里写明「也可用操作列上下移」，成本一行。confidence medium 只针对 Firefox 平台行为，代码事实（缺 setData）已确认。",
+    "siblingSites": []
+  },
+  {
+    "id": "front-ui-15",
+    "verdict": "confirmed",
+    "realLine": 8,
+    "severityAfter": "P3",
+    "reason": "--success 未定义且无回退，color 落到继承值（--text-primary），活跃行没有独立绿色标识；只有 warning 带 #d97706 回退保住橙色。属状态语义弱化，功能与数据都不受影响。",
+    "evidence": "GroupNodesPanel.tsx:7-11；AnalysisView.tsx:466-470 逐字重复同一张表；全仓 --success 只出现在这两处，另有 webui/static/css/admin.css:45/111（未加载）。",
+    "fixReview": "补定义方向对，但给的色值会引入新的对比度问题：--success #16a34a 在白底约 3.3:1、--warning #d97706 约 3.2:1，而这两个变量在这张表里是 12px 文本色，低于 AA 4.5:1，浅色应改 #15803d(约 5.0:1) / #b45309(约 5.0:1)；深色 #4ade80/#fbbf24/#f87171 在黑底约 12/10/6.4:1，没问题。另外两张 STATE_META 逐字重复，应抽出共享常量二选一，否则下次改色还会漏一处。",
+    "siblingSites": [
+      "frontend/src/views/AnalysisView.tsx:467",
+      "frontend/src/views/groups/GroupNodesPanel.tsx:9",
+      "frontend/src/views/ConfigView.tsx:372",
+      "frontend/src/views/groups/GroupSharesPanel.tsx:318"
+    ]
+  }
+]

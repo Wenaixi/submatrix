@@ -1,0 +1,155 @@
+[
+  {
+    "id": "front-views-01",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P1",
+    "challenged": "维持 P1。verify1 的补充方向（dirty 应由 App 掌握）成立，但它的修复建议「拆成 refreshTelemetry/refreshGroups、groups 只在挂载与保存后刷新」会牺牲跨标签同步：另一个标签页改了配置，本页永远看不到。正确语义是「有未保存改动才拒绝覆盖」，不是一刀切关闭 groups 刷新。",
+    "evidence": "App.tsx:216-218 onVisible 无条件调 loadData；App.tsx:153-154 `setGroups(gRes.groups || [])` 整份替换；App.tsx:156-158 getGroups 失败被空 catch 吞掉（失败时保留旧值，不触发本缺陷但会掩盖问题）；GroupsView.tsx:69/106 dirty 与 pendingRenames 均为子组件本地状态，props 被覆盖时不重置；GroupsView.tsx:278 保存成功仍提示「配置已保存并立即生效」。",
+    "realLine": 217,
+    "fixPlan": "GroupsView 增加 onDirtyChange 回调把 dirty 同步到 App（保存成功与 toggle 回滚处都要报），App 用 ref 保存最新值；onVisible 改为 `if (dirtyRef.current) refreshTelemetry(); else loadData();`，只刷 telemetry（含 listenPort 可选）；onRefresh（保存后）保留整份刷新，因为此时磁盘与内存一致。若坚持整份刷新，必须在覆盖前按组名集合比对并同步清理 pendingRenames 中已失效的条目，否则改名记录与列表脱节（见 02）。"
+  },
+  {
+    "id": "front-views-02",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P1",
+    "challenged": "上调 P2→P1。verify1 只评估了 ConfigView 分支，并以「丢失可感知」降级；但同一处条件渲染还卸载 GroupsView，而它丢的是 useRef 里的 pendingRenames，组名改动已经写进 App state，界面上看不出任何损失，比 ConfigView 分支更隐蔽。下一次任意保存都会让后端把「A 已消失、B 在配置里」当成删旧组+加新组：PruneDefaults 删掉 A 的默认分享（连 stats 一起），EnsureDefaultShares 为 B 生成新分享码，已发出的 /share/<code> 变成 403 且不可恢复。这正是 MigrateGroupName 注释里明确要防的「链接码换了，老链接死掉」。",
+    "evidence": "App.tsx:146-149 switchTab 无拦截；App.tsx:397/406 两个视图都是条件渲染（切标签即卸载）；GroupsView.tsx:106 pendingRenames 为 useRef，:235-240 改名时只写 ref 不写后端；:268-271 保存时用 liveNames 过滤，:275 saveGroups(groups, renames)；share_store.go:319-338 先按 renames 迁移再 PruneDefaults；:256-280 PruneDefaults 对 `!sh.Default || keep[sh.GroupName]` 跳过，其余 `delete(s.shares,id)` 并 `delete(s.stats,id)`；:187-223 EnsureDefaultShares 用 genShareCodeLocked 生成新码；share_handler.go:379-390 未知/停用码统一 403。",
+    "realLine": 147,
+    "fixPlan": "(1) App 用 configDirty/groupsDirty 双标记，switchTab 与 handlePop（含 hashchange/popstate）统一走 confirmSwitch()；(2) GroupsView 在卸载前把 pendingRenames 提升到 App 层（或写入 sessionStorage 草稿），保证「改名 → 切标签 → 回来 → 保存」仍能携带 old→new；(3) 后端 SyncSharesWithGroups 加一道保险：若 renames 为空且 groups 与上一次成功保存的组名集合相比少了组，仍按「可能是改名」暂缓 prune，改为记录待确认（或要求前端显式 submit 空 renames 表示确认删除）；(4) 前端把「本组已改名但尚未保存」也用 dirty 之外的徽章标出来，避免看起来毫无未保存状态。"
+  },
+  {
+    "id": "front-views-03",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "challenged": "维持 P2。verify1 的 exprDraft 方向对，但补丁清单会让缺陷继续存在：它写「setExprDraft(v) 后再 applySchedule」，那仍然每键写 YAML，'02' 照样落盘。必须做到「草稿期间完全不写 YAML」，而不是「先存草稿再写」。",
+    "evidence": "ConfigView.tsx:622-629 输入框 value={schedule.expr}、onChange 直接 applySchedule；:328-338 applySchedule 内 `toCron(next).trim()` 后 writeYamlValue；:173-174 custom 分支同样 trim；:187-197 readYamlValue 末尾 `.trim()`；:307-323 schedule 由 YAML 反推（pinnedMode 只固定模式不固定文本）。三处 trim 叠加导致尾随空格在「写→读→渲染」之间必被抹掉，逐字键入只能得到 '02'。",
+    "realLine": 330,
+    "fixPlan": "自定义模式改成纯草稿：(1) `const [exprDraft,setExprDraft]=useState('')`，input value 在 custom 下取 exprDraft，onChange 只 setExprDraft；(2) onBlur 才提交：校验 5/6 字段通过后一次 writeYamlValue，未通过则保留草稿并显示错误、不写盘；(3) 删掉 toCron custom 分支与 applySchedule 的两处 trim（写 YAML 时如需 trim 只在提交点做一次）；(4) loadConfig()、从其它模式切回 custom、以及「重载」时重置 exprDraft 为 readYamlValue 的原文；(5) exprValid 改读 exprDraft；(6) 草稿被清空时不要顺手写 cron='' 并切间隔，应保持上一次合法值并提示「留空即不启用 cron」。不破坏手写 YAML 的关键：只在用户 blur 且内容变化时改那一个键，其余行（缩进、注释、CRLF、6 字段与 */2 写法）逐字节不动。"
+  },
+  {
+    "id": "front-views-04",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "challenged": "维持 P2。verify1 指出「时/分/号三框一并改属过度修改」是对的，我进一步收窄：只改间隔框，且提交时用 toast 明说被钳制，否则用户仍然不知道为什么 30 变成 60。",
+    "evidence": "ConfigView.tsx:607-615 受控 input，value={schedule.intervalMinutes}，onChange 立即 Math.max(60,v) 并 applySchedule；:110 parseSchedule 反推时也 Math.max；:646-649 预览行会显示被钳制后的值。键入 120 得 60→602，键入 30 得 60→600。",
+    "realLine": 612,
+    "fixPlan": "草稿 + 失焦提交：`const [intervalText,setIntervalText]=useState(String(intervalMinutes))`；input 改 type=\"text\" inputMode=\"numeric\" pattern=\"[0-9]*\"（去掉与受控值互打架的原生 min），value 用 intervalText，onChange 只 setIntervalText；onBlur 解析，NaN 回落到 60，<60 时钳到 60 并 showToast('检测间隔最小 60 分钟，已按 60 保存')；在 loadConfig 与从其它调度方式切回 interval 时重置草稿。不要动 565-596 的时/分/号三个框（区间宽裕，允许任意中间前缀，改了只会引入三份草稿的失同步风险）。"
+  },
+  {
+    "id": "front-views-05",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "challenged": "维持 P2。verify1 正确指出 [groups.length] 判据不够（删一个加一个长度不变会静默指向另一组），但它的补丁仍是「下标 + ref 记名」的混合体。更彻底也更好写的是让面板以组名为身份；另外还有一个它没提的连带问题：越界时 nodesName 变空串，GroupNodesPanel 仍会请求 /api/nodes-view?group=，后端在无 group 参数时返回全组合并数据，面板标题为空却显示所有组的节点。",
+    "evidence": "GroupsView.tsx:290/292 getGroupName(groups[nodesIdx]) 直接读，model.ts:58-60 传 undefined 抛 TypeError，全仓无 ErrorBoundary（main.tsx 只 render）；:205-229 realign 只覆盖本页删除，拖拽重排与外部刷新都不重对齐；:336-344 面板在 nodesIdx!==null 时挂载，groupName 可能为 ''；CLAUDE.md §18 明确「无 group 时合并各组 nodes」。可达：另一标签页删组/CLI 改配置后切回触发 App.tsx:217 loadData；或组列表变短。",
+    "realLine": 290,
+    "fixPlan": "把两个面板的身份从下标改成组名：打开时记 `nodesNameRef.current = getGroupName(groups[i])`；渲染时 `const nodesGroup = groups.find(g => getGroupName(g) === nodesNameRef.current)`，找不到就关闭面板（这是「组已被外部删除」的正确语义）。渲染守卫：`nodesIdx !== null && nodesGroup ? <面板/> : null`，绝不在空组名下挂载 GroupNodesPanel，避免拉全量聚合数据。删除路径同样按名定位下标（见新增 16）。若保留下标，至少改成 `groups[nodesIdx] ? ... : ''` 并用 effect 在组名不匹配时关闭。"
+  },
+  {
+    "id": "front-views-06",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P2",
+    "challenged": "维持 P2（未降）：单组存活率错两个数量级会直接改变「留哪个组」的决策，不是无害的显示瑕疵。但它无写入、无数据丢失，且根因在后端缺 per_group_geography.total，属需要后端配合的排期项，不是前端一行能修完的。",
+    "evidence": "AnalysisView.tsx:52-57 选组时 alive 取 perGroup[selectedGroup].alive；:65 totalNodes 恒为全局 check_count_raw；:67 两者相除；:150/163 同屏另两张卡片一个全局一个组内；check/analysis_stats.go 每组段只有 alive/geography_distribution/protocol_distribution。",
+    "realLine": 67,
+    "fixPlan": "短期：selectedGroup 非空时存活率显示 '—' 并加一行「单组存活率需要组内探测总数，后端尚未提供」，同时把 150 行「探测节点总数」改为跟随当前视图（选组时显示该组 total，暂无则显示 '—'），避免同屏两套口径。根治：WriteGlobalAnalysisReport 为每组补 total（CollectGroupAliveNodes 目前只累计可用节点，需要按组同时累计探测数），前端用 alive/total。"
+  },
+  {
+    "id": "front-views-07",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "challenged": "上调 P3→P2。verify1 以「需要用户主动输入反斜杠或引号」降级，但它低估了后果：写入的值与输入不一致，保存后 api-key 被改写，服务端凭据随之变化，所有已发出的带 token 分享直链与程序化接口立刻 401，而界面看不出错在哪——属于「设置项被静默写坏 + 已发链接失效」，按规则不得低于 P2。",
+    "evidence": "ConfigView.tsx:210-212 写入时对 text 先转义 `\\\\`→`\\\\\\\\`、`\"`→`\\\"` 再加双引号；:187-197 读取只剥外层引号与 ` #` 注释、不还原转义；:300 readYamlValue 的结果直接作为输入框受控值（:296-304 quickValues），因此每击键「读已转义值→再转义写回」；:288 updateQuick 每键写盘到 yamlContent。",
+    "realLine": 193,
+    "fixPlan": "优先用「草稿」而不是「对称反转义」：每个 text 项保留本地草稿，input 绑草稿，onChange 不写 YAML，onBlur 且值变化时才 writeYamlValue 一次——这样输入框不再回读自己转义后的产物，问题从根上消失。若必须回读，则：只在未加引号时才剥 ` #` 注释（`\"a # b\"` 现在会被截断）；双引号串只还原 `\\\\` 与 `\\\"`，保留 `\\n`/`\\t`/`\\uXXXX` 原样，否则用户在进阶编辑器里手写的合法转义会在下一次写回时变成真实换行/制表符，YAML 结构被破坏。写入侧的转义本身是对的，不要动。"
+  },
+  {
+    "id": "front-views-08",
+    "finalVerdict": "drop",
+    "severityFinal": "P3",
+    "challenged": "refuted 成立，维持 drop。已确认 MaxLogLines=100（server.go:37/1026）与 lumberjack MaxSize=10MB/MaxBackups=3（log.go:55-58），2 秒周期内不可能出现「日志上千行→一轮超过 2 秒」。但 verify1 的措辞需要更正：ReadLastNLines 不是「读尾部」，而是逐行读整个日志文件（上限 10MB）再用环形缓冲取最后 100 行，只是耗时为毫秒级，结论不变。补充核查：全仓只有两处轮询——MonitorView.tsx:31（2s，status+logs）与 App.tsx:195（3s，仅 status），两者都读内存原子量或日志尾部，同周期无在途保护不构成独立缺陷；真正的根因是 apiRequest 没有超时，另立新增 17。",
+    "evidence": "MonitorView.tsx:17-31 poll 无 inflight、串行 await；server.go:37 `MaxLogLines = 100`、:1026 ReadLastNLines(logPath, MaxLogLines)、:1174-1226 环形缓冲实现（整文件顺序读到 EOF）；log.go:55-58 MaxSize 10/MaxBackups 3；App.tsx:195-212 的 3 秒轮询只调 getStatus。",
+    "realLine": 17,
+    "fixPlan": "不按原结论修（不需要为「慢日志」加守卫）。如果为了与同仓范式一致而补，成本极低：`const inflight=useRef(false)`，poll 开头 `if (inflight.current||document.hidden) return; inflight.current=true;`，finally 复位，getStatus/getLogs 用 Promise.all 并行；visibilitychange 分支复用同一个 poll（不要绕过 inflight）。超时与堆积的根治见 17。"
+  },
+  {
+    "id": "front-views-09",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "challenged": "维持 P3，并认可 verify1 对后果的更正：data 是整体替换，不存在「表头新组、表体旧组」，真实后果是「下拉显示新组、内容仍是上一组快照」的短暂陈旧。补充一条同源风险：catch 里的 showToast 也必须判序号，否则已切走的旧组请求失败会给新组弹错误提示。",
+    "evidence": "AnalysisView.tsx:483-495 load 直接 setData(await getNodesView(g))，无序号无卸载标记；同仓 GroupNodesPanel.tsx:22-30 用 cancelled、ExportDialog.tsx:57-71 用 reqSeq；AnalysisView.tsx:12-26 顶层 loadData 同样无守卫（仅手动刷新，无轮询，风险更低）。",
+    "realLine": 486,
+    "fixPlan": "加 `const seq = useRef(0)`；load 开头 `const id = ++seq.current`，成功后 `if (id !== seq.current) return; setData(d)`；catch 与 finally 同样先判序号再 showToast/setLoading；selectedGroup 变化时在同一序号判定块里 setPage(0)，避免慢响应落地后带着旧页码。不必加卸载标记（React 18 下卸载后 setState 无副作用）。"
+  },
+  {
+    "id": "front-views-10",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "challenged": "维持 P3，但范围必须按验证结果收窄：不是「此后永远」，GroupSharesPanel.tsx:38-47 在每次打开/换组时都 setStatsDetail({})，关掉面板再开即可恢复。真正的缺陷是「失败被完全吞掉 + 本次打开期间无重试入口 + 界面显示成『暂无拉取记录』这一确定结论」。虽然属于请求失败静默，但数据可自愈，不升 P2。",
+    "evidence": "GroupSharesPanel.tsx:118-132 `if (statsDetail[s.id]) return;` 把键存在当已成功；catch 写 `[]`（truthy）且不提示；:38-47 打开/换组清空缓存；:57-73 load 已有 reqSeq+toast 范式可对齐。",
+    "realLine": 125,
+    "fixPlan": "最小改动：把 setStatsDetail 移进 try，catch 只 showToast('加载拉取统计失败: '+e.message, true)，键不写入，125 的判据自然恢复正确；如需重试前清旧空数组再 delete 键。失败后 expanded 保持展开没问题，配合提示即可。"
+  },
+  {
+    "id": "front-views-11",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "challenged": "上调 P3→P2。verify1 只看了「负数输不进去」，漏了 `raw === ''` 分支：清空输入框会立刻把 min(-999) 写进 groups，用户随后点「保存配置」就落进 config.yaml。这不是 UI 能正常产生的值（设计 min=-999 却又禁止键入负号），属于设置项被静默写坏；同时它还让「清空后重填」这个最普通的编辑手势彻底不可用。",
+    "evidence": "NumericSpinner.tsx:36-41 `if (raw === '') { onChange(min); return; }` 与 `onChange(clamp(n))`；clamp 对 NaN 返回 min（:17）；GroupsTable.tsx:92 传 min={-999}；GroupsView.tsx:160-163 onChange 即 patchGroup + markDirty，随保存落盘；:165-195 拖拽/键盘重排会把全部 priority 重编号。",
+    "realLine": 38,
+    "fixPlan": "草稿 + 失焦提交：本地 text state，onChange 只 setText，onBlur 解析后 clamp 并回写；空串时保留上一个有效值（不要写 min），并给 aria-label 说明范围。values 被外部改动（拖拽重编号）时用 effect 同步 text。另一处需要一并决策：min={-999} 是否合理——若优先级本应非负，直接把 GroupsTable 的 min 改成 0，并让空值回落到上一个有效值，`-999` 这种脏值就不该可达。"
+  },
+  {
+    "id": "front-views-12",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "challenged": "维持 P2。verify1 的「未知 hash 保持当前标签」方向正确，但最小且更彻底的是让跳转链接根本不写 hash：既然 main 已有 tabIndex={-1}，preventDefault + focus() 就能完成无障碍跳转，不必再在 parseTab 里维护锚点白名单。",
+    "evidence": "App.tsx:249 skip-link href=\"#main\" 且是 DOM 第一个可聚焦元素；:93-100 parseTab 对非 analysis/monitor/config 的 hash 一律返回 'groups'；:134-144 hashchange/popstate 共用该兜底；:396 main 已有 tabIndex={-1}；:406 ConfigView 条件渲染，误切即卸载。",
+    "realLine": 249,
+    "fixPlan": "两件一起做：(1) `<a href=\"#main\" onClick={e => { e.preventDefault(); mainRef.current?.focus(); }}>`（mainRef 指向 main），不产生 hashchange；(2) parseTab 的兜底改为「未知 hash 保持当前标签」：`setActiveTab(prev => { if (!h) return 'groups'; return mapHash(h) ?? prev; })`，这样旧书签、页内锚点都不会误切。仍要配合 02 的未保存拦截，因为浏览器前进/后退无法被 preventDefault。"
+  },
+  {
+    "id": "front-views-13",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "challenged": "维持 P3：明文 http + 非 localhost 是本项目默认部署形态（:8199），但后果仅为「点了没反应」，不影响数据。修复应照抄 GroupSharesPanel.copy 的既有范式，而不是新造一套；顺带把 AnalysisView.copyUrl 缺的 .catch 补上，才算同源修完。",
+    "evidence": "MonitorView.tsx:76-81 只有 `if (navigator.clipboard)` 分支，无 else、无 catch；GroupSharesPanel.tsx:145-160 有 execCommand 兜底 + catch；ExportDialog.tsx:92-100 同；AnalysisView.tsx:28-40 有 else 但 writeText 无 catch。",
+    "realLine": 78,
+    "fixPlan": "抽一个 copyText(text): Promise<boolean> 工具（clipboard 判空 → writeText → catch；否则隐藏 input + execCommand，并判返回值真假），MonitorView/GroupSharesPanel/ExportDialog/AnalysisView 四处统一调用，失败统一 toast。不要在各处重复实现兜底。"
+  },
+  {
+    "id": "front-views-14",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "challenged": "维持 P3：`||` 吞 0 只影响检测刚开始或本轮 0 可用时的瞬时显示，且同屏有「检测中」提示；改 `??` 即可。不要顺手改 126 行——那里没有回退链，0 与 0 等价，改了反而让「分母为 0」的守卫语义变模糊。",
+    "evidence": "MonitorView.tsx:110 `status?.proxyCount || status?.lastCheck?.total || 0`；:116 `status?.available || status?.lastCheck?.available || 0`；App.tsx:361-371 对同两个字段用 `??`，两处口径不一致。",
+    "realLine": 110,
+    "fixPlan": "两处改 `??`：`status?.proxyCount ?? status?.lastCheck?.total ?? 0`、`status?.available ?? status?.lastCheck?.available ?? 0`。顺手统一 AnalysisView.tsx:65 的 `check_count_raw || ...` 为 `??`，避免「0 被当成缺失」。"
+  },
+  {
+    "id": "front-views-15",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P1",
+    "challenged": "第一轮漏项（新增）。空 groups 数组可以直接保存：前端没有「至少保留一个组」的约束，后端完整性守卫只遍历已有组（0 次循环直接放行）。写入后 SyncSharesWithGroups 用空列表调 PruneDefaults，把**所有默认分享连 stats 一起删除**，EnsureDefaultShares(空) 不补任何东西；config.yaml 里组全没了，已发出的 /share/<code> 全部 403，且分享码是随机生成、不会复用。server.go:1492-1497 的注释自己就把「groups 被覆盖成空壳」标为高危，这条正是同一类漏洞的缺口。",
+    "evidence": "GroupsView.tsx:248-262 保存前只校验每组组名与 URL，不校验数组非空；:275 saveGroups(groups, renames)；App.tsx:151-158 getGroups 失败被空 catch 吞掉，首次挂载失败时 groups 保持 []，界面无错误态；server.go:1476-1511 逐组校验，空数组零次迭代通过；:1550 marshalGroupsBlock([]) 产出 `groups: []`（config_migrate.go:1034-1051）；:1592 SyncSharesWithGroups(groupNames(), renames)；share_store.go:256-280 空 keep → 删除全部 Default；:187-223 空列表不补；share_handler.go:379-390 删除后 403。",
+    "realLine": 248,
+    "fixPlan": "三层，缺一不可：(1) 前端 handleSave 开头 `if (groups.length === 0) { showToast('至少保留一个分组', true); return; }`；(2) 后端 saveGroupsHandler 在循环后加 `if len(req.Groups) == 0 && len(config.GlobalConfig.Groups) > 0 { 400 '拒绝把分组清空' }`（显式确认删除可另走专用接口）；(3) SyncSharesWithGroups 加语义防护：groups 为空时不执行 PruneDefaults（空列表多半是调用方数据异常，不是「用户删光了」，删光应显式确认）；(4) App.loadData 的 getGroups 失败要把 groupsError 传到 GroupsView，失败时禁用保存并显示「分组列表加载失败，请刷新」，不要静默渲染成 0 个组。"
+  },
+  {
+    "id": "front-views-16",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "challenged": "第一轮漏项（新增）：读路径做了越界判空，写路径仍按下标。抽屉只在 open/selfIdx 变化时初始化草稿（initKeyRef 刻意不依赖 groups），所以后台 groups 被 App.tsx:217 loadData 整份替换后，selfIdx 这个数字的含义已经变了，handleApplyDetail 仍按 detailIdx 写回——会把 A 组的草稿写到当前占位组上。改名场景下不触发重名预校验，会直接落盘，等于静默替换掉另一个组的整份配置。",
+    "evidence": "GroupDetailDrawer.tsx:141-163 initKeyRef 只在 open/selfIdx 变化时初始化，groups 变化不重取草稿；GroupsView.tsx:231-242 `copy[detailIdx] = next` 按陈旧下标写回；:205-229 realign 只覆盖本页删除，外部刷新与拖拽重排不重对齐；App.tsx:216-218 切标签回来即 loadData 覆盖 groups；:268-271 保存前的重名校验以当前 groups 为准，改名草稿不重名时会通过。",
+    "realLine": 236,
+    "fixPlan": "把抽屉与删除都改成按组名定位：(1) 打开时记录 `detailNameRef.current = getGroupName(groups[idx])`；onApply 时 `const i = groups.findIndex(g => getGroupName(g) === detailNameRef.current)`，找不到就提示「该分组已不存在」并关闭，找不到绝不按下标写；(2) handleApplyDetail 内部再用名字复核一次，避免父组件下标漂移；(3) effect 里校验 `groups[detailIdx]` 的组名是否仍等于打开时的名字，不一致立即关闭（外部刷新/拖拽重排都会命中）；(4) handleDelete 同样按名定位，不要直接传 detailIdx。"
+  },
+  {
+    "id": "front-views-17",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "challenged": "第一轮漏项（新增，与 08 同源但不同因）：apiRequest 没有超时也没有 AbortSignal，任何一个挂起的连接都不会 settle。GroupsView 的 savingRef 是同步重入锁，await 永不返回 → finally 永不执行 → 「保存配置」此后永久失效且无任何提示（按钮停在「正在保存...」并 disabled），只能刷新页面。这是「请求失败被静默」与「数据无法保存」的叠加，不是 08 讨论的日志速度问题。",
+    "evidence": "client.ts:12-23 fetch 只带 headers/credentials，无 signal/timeout；GroupsView.tsx:248-252 savingRef 作为重入锁；:274-286 `await saveGroups(...)` + finally 复位（挂起时 finally 不执行）；MonitorView.tsx:17-31 与 App.tsx:195-212 的轮询同样无在途保护，挂起期间每 2s/3s 继续叠新请求；:33 visibilitychange 直调 poll。",
+    "realLine": 19,
+    "fixPlan": "在 apiRequest 统一加超时：`const signal = options.signal ?? (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(15000) : undefined)`，不支持时用 AbortController + setTimeout 兜底；fetch 抛 AbortError 时转成 `new Error('请求超时，请重试')`，保存路径的 finally 自然复位 savingRef，用户可立即重试。轮询侧加 `inflightRef`（3 行），避免挂起期间堆积。注意：本项目所有接口都是 JSON、无流式响应，统一 15s 超时不会误伤（检测进度走轮询，不在单请求里等）。"
+  }
+]

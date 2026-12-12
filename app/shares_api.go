@@ -67,7 +67,8 @@ func buildShareLink(sh *Share) string {
 // buildShareSubscriptionLink 构造可直接填进客户端的订阅直链。
 //
 // 指向该分享的主产物 all.yaml，并内嵌分享码：
-//   /share/<id>/all.yaml?code=<id>
+//
+//	/share/<id>/all.yaml?code=<id>
 //
 // 为什么内嵌码而不是依赖 Cookie：分享链接会被粘贴到手机、路由器、
 // 另一台电脑的客户端里，那些环境根本没有本浏览器的会话 Cookie。
@@ -113,11 +114,13 @@ func (app *App) createShareHandler(c *gin.Context) {
 			break
 		}
 	}
-	if !groupExists {
-		// 默认组（无 groups 配置时）也允许分享
-		if len(config.GlobalConfig.Groups) == 0 {
-			groupExists = true
-		}
+	if len(config.GlobalConfig.Groups) == 0 {
+		// 【修复 2026-12-12】修复前这里把 groupExists 置真，等于跳过全部校验：
+		// 任意组名都能建出一条分享，而读取侧要求组名合法且
+		// output/groups/<name>/all.yaml 存在 —— 那条链接永远 403/404，
+		// 且默认分享不可删，用户只能停用，永远留在列表里。
+		c.JSON(http.StatusBadRequest, gin.H{"error": "尚未配置任何分组，无法创建分享"})
+		return
 	}
 	if !groupExists {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "组不存在: " + req.Group})

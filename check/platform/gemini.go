@@ -38,6 +38,15 @@ var (
 	reXgpeRd = regexp.MustCompile(`\[45631641,null,(true|false),null,null,null,\\?"XgpeRd\\?"\]`)
 )
 
+// ErrGeminiRegionBlocked 明确的地区封锁（451 Unavailable For Legal Reasons）。
+//
+// 与 ErrGeminiBotDetected 区分开：前者是确定性地区结论，调用方可以按
+// CheckGeminiByCountry 降级；后者是风控拦截，不代表地区封锁。
+var ErrGeminiRegionBlocked = errors.New("gemini: region blocked (451)")
+
+// geminiURL 包级变量便于测试替换端点（httptest）。
+var geminiURL = "https://gemini.google.com/"
+
 // ErrGeminiBotDetected IP 被 Google 风控，不代表地区不可访问
 var ErrGeminiBotDetected = errors.New("gemini: bot detection triggered (/sorry/)")
 
@@ -88,7 +97,7 @@ func CheckGemini(client *http.Client) (GeminiStatus, error) {
 		return nil
 	}
 
-	req, err := http.NewRequest("GET", "https://gemini.google.com/", nil)
+	req, err := http.NewRequest("GET", geminiURL, nil)
 	if err != nil {
 		return GeminiStatus{}, err
 	}
@@ -111,7 +120,15 @@ func CheckGemini(client *http.Client) (GeminiStatus, error) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		// 非 200 且非 sorry，视为地区不可访问（如 403/451）
+		// 451（Unavailable For Legal Reasons）是确定性地区封锁，给出可识别的
+		// 哨兵错误，调用方才能按 CheckGeminiByCountry 降级；403 等可能是风控
+		// 或上游故障，不该当地区结论，保持普通错误。
+		//
+		// 注意：check.go 目前只对 ErrGeminiBotDetected 有专门分支，未识别本哨兵
+		// 前其行为与普通错误一致（不设结果），不会产生错误标签。
+		if resp.StatusCode == http.StatusUnavailableForLegalReasons {
+			return GeminiStatus{}, ErrGeminiRegionBlocked
+		}
 		return GeminiStatus{}, fmt.Errorf("gemini: unexpected status %d", resp.StatusCode)
 	}
 

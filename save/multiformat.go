@@ -2,6 +2,7 @@ package save
 
 import (
 	"log/slog"
+	"os"
 	"path/filepath"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -64,10 +65,18 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 	for _, t := range multiFormatTargets {
 		data, err := producer.Produce(ps, t.target, opts)
 		if err != nil {
+			// 转换失败（外部故障/模板问题）时保留旧文件：删掉一份可能仍可用的配置
+			// 比留一份旧配置更糟。真正需要清理的是下面「本轮该平台没有节点」的分支。
 			slog.Warn("生成客户端配置失败", "组", grp.Name, "格式", t.desc, "err", err)
 			continue
 		}
 		if len(data) == 0 {
+			// 【修复 2026-12-12】本轮 alive 非空、但该平台白名单全空（整组 tuic 对 Surge）。
+			// 原实现只 continue：上一轮的 surge.conf 继续把已淘汰节点分发给客户端，
+			// 而 all.yaml 已是新内容，同一组目录里两套互相矛盾的节点列表。
+			// 删除是更诚实的信号（客户端拿到 404，能看出「该平台本轮没有可用节点」）。
+			_ = os.Remove(filepath.Join(dir, t.file))
+			slog.Warn("本轮无该平台可用的节点，已移除旧产物", "组", grp.Name, "格式", t.desc, "文件", t.file)
 			continue
 		}
 		// 【修复 2026-12-04】改走原子写（DO-03）。

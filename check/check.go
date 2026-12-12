@@ -21,16 +21,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/juju/ratelimit"
-	"github.com/metacubex/mihomo/adapter"
-	"github.com/metacubex/mihomo/constant"
-	"github.com/oschwald/maxminddb-golang/v2"
-	"github.com/samber/lo"
 	"github.com/Wenaixi/submatrix/assets"
 	"github.com/Wenaixi/submatrix/check/platform"
 	"github.com/Wenaixi/submatrix/config"
 	proxyutils "github.com/Wenaixi/submatrix/proxy"
 	"github.com/Wenaixi/submatrix/utils"
+	"github.com/juju/ratelimit"
+	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/constant"
+	"github.com/oschwald/maxminddb-golang/v2"
+	"github.com/samber/lo"
 )
 
 // reportSettleDelay 是生成检测报告前的固定收敛等待。
@@ -50,14 +50,14 @@ var (
 	Successlimited atomic.Bool
 	ProcessResults atomic.Bool
 
-	Bucket *ratelimit.Bucket
+	Bucket atomic.Pointer[ratelimit.Bucket]
 
 	CheckStartTime    time.Time
 	CheckEndTime      time.Time
 	CheckDuration     time.Duration
 	CheckTrafficTotal string
-	Fetching atomic.Bool // 拉取订阅阶段
-	Checking atomic.Bool // 检测阶段
+	Fetching          atomic.Bool // 拉取订阅阶段
+	Checking          atomic.Bool // 检测阶段
 )
 
 // 存储测速和流媒体检测开关状态
@@ -634,7 +634,7 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	CurrentStepName.Store("处理结果")
 
 	// 确保进度显示到 100%
-	pc.pt.Finalize()
+	pc.pt.Finalize() // probe
 
 	if pc.grp.SuccessLimit > 0 && pc.available.Load() >= pc.grp.SuccessLimit {
 		slog.Info(fmt.Sprintf("达到成功节点数量限制 %d, 收集结果完成。", pc.grp.SuccessLimit))

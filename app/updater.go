@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
-	"github.com/creativeprojects/go-selfupdate"
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/utils"
+	"github.com/creativeprojects/go-selfupdate"
 )
 
 // 自更新的发布来源。
@@ -35,10 +35,10 @@ const (
 )
 
 var (
-	originExePath string                                                    // exe路径,避免linux syscall路径错误
+	originExePath string                                                            // exe路径,避免linux syscall路径错误
 	repo          = selfupdate.NewRepositorySlug(releaseRepoOwner, releaseRepoName) // 更新仓库
-	arch          = getArch()                                               // 架构映射
-	isSysProxy    atomic.Bool                                                // 系统代理是否可用
+	arch          = getArch()                                                       // 架构映射
+	isSysProxy    atomic.Bool                                                       // 系统代理是否可用
 )
 
 // lastNotify 记录「上次提示过哪个版本、什么时候」。
@@ -163,19 +163,39 @@ func detectSuccessNotify(currentVersion string, latest *selfupdate.Release) {
 	lastNotify.mu.Unlock()
 }
 
-// updateSuccess 更新成功处理
+// updateSuccess 更新成功处理。
+//
+// 【修复 2026-12-12】按平台分开处理，因为「重启失败」在两边该做什么不同。
+//
+// 非 Windows：restartSelf 走 syscall.Exec，成功即不返回。所以必须先重启、
+// 失败时让服务保持运行。原实现是「先 Shutdown 再 restartSelf」，而 Shutdown
+// 已经关掉 httpServer 与 ticker/cron/watcher —— 之后 restartSelf 失败就没有
+// 任何可回退的运行态：进程既不退出也不重启，表现为「面板连不上、检测不再运行」，
+// 且 restartSelf 的返回值被丢弃，日志里连重启失败都看不到。
+//
+// Windows：分支内部成功后 os.Exit(0) 永不返回，两个进程会抢同一端口，
+// 因此仍保持「先 Shutdown 再 restartSelf」；但 Start 失败必须以非零码退出，
+// 交给 supervisor 拉起，不能静默留下半死进程。
 func (app *App) updateSuccess(current string, latest string, silentUpdate bool) {
-	slog.Info("更新成功，清理进程后重启...")
-	err := app.Shutdown()
-	if err != nil {
-		slog.Error("自动更新进程关闭应用失败", "err", err)
-	}
+	slog.Info("更新成功，准备重启...")
 
 	// 发送更新成功通知
 	utils.SendNotifySelfUpdate(current, latest)
 
-	// 重启应用
-	restartSelf(silentUpdate)
+	if runtime.GOOS == "windows" {
+		if err := app.Shutdown(); err != nil {
+			slog.Error("自动更新进程关闭应用失败", "err", err)
+		}
+		if err := restartSelf(silentUpdate); err != nil {
+			slog.Error("自动更新后重启失败，服务已停止，需要手动启动", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if err := restartSelf(silentUpdate); err != nil {
+		slog.Error("自动更新后重启失败，服务保持运行，请手动重启", "err", err)
+	}
 }
 
 // restartSelf 跨平台自启
@@ -190,25 +210,38 @@ func restartSelf(silentUpdate bool) error {
 	return syscall.Exec(exe, os.Args, os.Environ())
 }
 
-// Windows 平台重启方案,需要按任意键,能够正常接收ctrl+c信号
-func restartSelfWindows(exe string) error {
-	args := strings.Join(os.Args[1:], " ")
-
-	// 使用当前窗口并接收ctrl+c信号
-	// command := fmt.Sprintf(`ping -n 1 127.0.0.1 >nul && %s %s`, exe, args)
-
-	// 打开新控制台
-	command := fmt.Sprintf(`start %s %s`, exe, args)
-	cmd := exec.Command("cmd.exe", "/c", command)
-
+// selfRestartCommand 构造「重新启动本程序」的命令。
+//
+// 【修复 2026-12-12】每个启动参数都要作为独立参数传：此前 Windows 分支把
+// strings.Join(os.Args[1:], " ") 的结果当成单个参数交给子进程，重启后所有
+// 启动参数被压成一条，行为直接变形。
+func selfRestartCommand(exe string) *exec.Cmd {
+	cmd := exec.Command(exe, os.Args[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), "SUBS_CHECK_RESTARTED=1")
+	return cmd
+}
+
+// Windows 平台重启方案。
+//
+// 【修复 2026-12-12】不再经 cmd.exe 拼 start 命令：
+//   - exe 与参数原样拼接时，含空格的安装路径（C:\Program Files\...）会被
+//     start 当成窗口标题，cmd 报「找不到文件」，而 cmd.exe 自己启动成功，
+//     于是代码接着 os.Exit(0)：老进程退出、新进程没起来，错误随窗口关闭丢失；
+//   - 参数不转义同时构成 shell 注入面（os.Args 由启动方控制）。
+//
+// 代价：不再新开控制台窗口，子进程继承当前控制台。若确实需要新窗口，
+// 应在独立的 //go:build windows 文件里设
+// SysProcAttr{CreationFlags: CREATE_NEW_CONSOLE}，不能写进本文件 ——
+// 本文件没有 build tag，Windows 专属常量会让 Linux 编译失败。
+func restartSelfWindows(exe string) error {
+	cmd := selfRestartCommand(exe)
 
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("启动重启脚本失败: %w", err)
+		return fmt.Errorf("启动新进程失败: %w", err)
 	}
 
-	slog.Warn("\033[32m🚀 已在新窗口重启...\033[0m")
+	slog.Warn("\033[32m🚀 已重启新进程...\033[0m")
 
 	os.Exit(0)
 	return nil
@@ -216,15 +249,10 @@ func restartSelfWindows(exe string) error {
 
 // Windows 平台重启方案,会在当前窗口,但无法接收ctrl+c信号
 func restartSelfWindowsSilent(exe string) error {
-	args := strings.Join(os.Args[1:], " ")
-
-	cmd := exec.Command(exe, args)
-
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), "SUBS_CHECK_RESTARTED=1")
+	cmd := selfRestartCommand(exe)
 
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("启动重启脚本失败: %w", err)
+		return fmt.Errorf("启动新进程失败: %w", err)
 	}
 
 	slog.Info("\033[32m🚀 即将重启...\033[0m")

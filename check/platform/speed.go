@@ -18,6 +18,11 @@ import (
 
 var testURLs []string
 
+// minPartialSpeedBytes 中途断开时仍按已读字节计速的最低门槛。
+// 低于这个量级，耗时误差（duration 有 0.1s 下限）会主导结果，
+// 算出来的速度是噪声，不如判失败。
+const minPartialSpeedBytes = 128 << 10
+
 func init() {
 	// fastSpeedTestURLs 由测试聚合脚本生成，可能为空（脚本未产出数据时会写成空数组）。
 	// 此时回退到静态的 SpeedTestURLs，保证 "random" 语义在任何情况下都有可用 URL。
@@ -86,9 +91,19 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, getNetBytes f
 		}
 	}()
 
-	// 确定测速 URL，根据配置使用随机下载测速链接
+	// 确定测速 URL：只有配置值恰为 "random" 才走内置随机池。
+	//
+	// 旧实现用 strings.Contains 判子串：任何自定义测速地址只要含 "random"
+	// 字样（如 https://cdn.example.com/random/10MB.bin）都会被静默替换成内置
+	// 地址，用户不知道自己实际测的是哪个源，速度判据随之失真。
+	// 等值判定并忽略大小写，兼顾 "Random"/"RANDOM" 的历史写法。
 	url := strings.TrimSpace(speedURL)
-	if strings.Contains(url, "random") && len(testURLs) > 0 {
+	if strings.EqualFold(url, "random") {
+		if len(testURLs) == 0 {
+			// 随机池为空时保持「跳过测速」语义，不能把字面量 random 当 URL 发出去
+			slog.Warn("测速随机池为空，跳过测速")
+			return 0, 0, nil
+		}
 		url = testURLs[rand.IntN(len(testURLs))]
 	}
 	if url == "" {
@@ -161,10 +176,17 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, getNetBytes f
 	// copiedBytes，以便在 getNetBytes 失败时兜底
 	copiedBytes, err := io.Copy(io.Discard, limitedReader)
 
-	// 如果错误是“超时”或“EOF”，这是测速的正常结束状态，不应视为 Failure
-	// 使用 errors.Is 处理嵌套错误。因为网络超时抛出的错误通常是被包装过的
-	if err != nil && err != io.EOF && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
-		return 0, 0, err
+	// 如果错误是“超时”或“EOF”，这是测速的正常结束状态，不应视为 Failure。
+	// 使用 errors.Is 处理嵌套错误：网络超时抛出的错误通常是被包装过的。
+	//
+	// 另外：中途连接重置（ECONNRESET / unexpected EOF）时 io.Copy 也会返回错误，
+	// 但已经读到的字节是真实的。旧实现整体丢弃，让「速率很高但连接被断」的快节点
+	// 被判 speed_fail/slow 丢掉。改为按已读字节计速，只有「一点都没读到」才算失败。
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		if copiedBytes < minPartialSpeedBytes {
+			return 0, 0, err
+		}
+		slog.Debug("测速中途断开，按已读字节计速", "readErr", err, "bytes", copiedBytes)
 	}
 
 	// 计算耗时

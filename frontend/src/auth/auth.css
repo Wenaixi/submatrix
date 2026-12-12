@@ -335,8 +335,10 @@ html[data-theme='dark'] .auth-mark {
 }
 
 .share-sub-row input:focus {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+  /* 此前引用 --accent（当时全仓未定义），var() 失效使整条 outline 计算成 none，
+     键盘聚焦这个只读地址框毫无指示。--text-primary 深浅主题都有实值。 */
+  outline: 2px solid var(--text-primary);
+  outline-offset: -2px;
 }
 
 .share-files {

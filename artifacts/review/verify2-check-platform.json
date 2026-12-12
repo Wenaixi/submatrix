@@ -1,0 +1,155 @@
+[
+  {
+    "id": "check-platform-01",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 131,
+    "challenged": "机制、行号、片段全部复核一致，维持 P2。补充/反驳三处：(1) 可达性比第一轮说的窄：现网 config/config.yaml 没有顶层 media-check（grep 无命中），五组 media-check 均为 null → 解析回落到全局 false（config/group.go:199/229），加上 drop-bad-cf-nodes 未配置=false，于是 job.NeedCF 恒 false（check.go:805-806），现网根本不执行 CheckCloudflare。第一轮写的“免费源里预检失败的节点占多数，路径可达”只在开启流媒体检测后成立（config.yaml.example:332 默认 true，WebUI 新建组也继承 global），这不是降级理由，但触发前置必须写明。(2) 第一轮 fixReview 判断“删掉 cancel 不会挂”正确；可补充风险：若同批修 02 保留 3 个端点，winner 之后落败的 goroutine 全靠 GetCFTrace:84 的 defer cancel 收敛，绝不能把这个 defer 一起删，否则 select 已返回、无人 cancel，落败请求各撑满 10s。(3) 与 02 叠加后，“保住已拿到的 loc/ip”只解决一半问题：输赢概率是 P(抽中端点成功)×P(select 取 resultChan)，两者相乘才是正确判定率。",
+    "evidence": "cloudflare.go:131-138\n\t\t\tloc, ip := FetchCFTrace(httpClient, ctx, url)\n\t\t\tif loc != \"\" && ip != \"\" {\n\t\t\t\tonce.Do(func() {\n\t\t\t\t\tresultChan <- result{loc, ip}\n\t\t\t\t\tcancel()\n\t\t\t\t})\n\t\t\t\treturn\n\t\t\t}\n\ncloudflare.go:154-159\n\tselect {\n\tcase r := <-resultChan:\n\t\treturn r.loc, r.ip\n\tcase <-ctx.Done():\n\t\treturn \"\", \"\"\n\t}",
+    "fixPlan": "cloudflare.go:133-136 改为 once.Do 内只做 resultChan <- result{loc, ip}，删掉其中的 cancel()；cancel 统一由 GetCFTrace:84 的 defer cancel() 负责（该 defer 必须保留）。签名不动，cloudflare_test.go:40/54 无需改。与 02 同批提交，顺序：先本条后 02。"
+  },
+  {
+    "id": "check-platform-02",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 105,
+    "challenged": "推翻第一轮的 P3。它把“截到 1 条”认定为作者注释里的明示取舍、只算精度损失，这不成立，三点反驳：(1) 这不是“减负”，是把 13 路并发首胜退化成单点抽签——once/WaitGroup/close/首胜 cancel 全部空转，02 的实际作用是给 01 的竞速丢弃再乘一个“抽中谁”的随机因子；(2) 端点表（cloudflare.go:18-32）里 api.ipbase.com、api.ip2location.io 需要 key，ifconfig.co 对机房 IP 常返 403，而 FetchCFTrace 要求 status==200（181）且 loc 与 ip 同时非空（132），一次抽不中就没有第二次机会；(3) 后果是产物级而非精度级：IsCfAccessible=false 会让 openai/x/copilot 三个分支直接 break（check.go:1268/1273/1291），GPT⁺/X/CP 标签集体消失；DropBadCfNodes=true 时活节点按故障丢弃（check.go:904-911，含 scoreAndRecycle 扣分）。受众=按角标挑节点的用户，以及开启 CF 过滤的部署（丢的是真活节点）。与 01 合并看是 P1 级。",
+    "evidence": "cloudflare.go:105-109\n\t// 乱序 + 截取前1, 减轻网络负载\n\tapis := shuffle(CfCdnApis)\n\tif len(apis) > 1 {\n\t\tapis = apis[:1]\n\t}\n\ncloudflare.go:119\n\tconst retries = 1\n\ncloudflare.go:181-183（成功门槛，没有重试机会）\n\tif resp.StatusCode != http.StatusOK {\n\t\treturn \"\", \"\"\n\t}",
+    "fixPlan": "cloudflare.go:106-109 改为：先从 CfCdnApis 取“自身即 CF 边缘且无需 key”的子集（建议 https://www.cloudflare.com、https://api.ipify.org、https://api.ip.sb、https://realip.cc、https://api.myip.com、https://4.ipw.cn），从子集 shuffle 后取前 3；同时把 105 行的注释“截取前1”改成“截取前3”。必须先落 01，否则另两条 goroutine 会在 winner cancel 后立刻退出，并发依旧白做。cloudflare_test.go 只调 FetchCFTrace/GetCFTrace，不受影响。"
+  },
+  {
+    "id": "check-platform-03",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 68,
+    "challenged": "确认行号、片段与“不读状态码”的机制，维持 P2；但第一轮 fixReview 的关键前提是错的，必须纠正：它说“CheckCookies 的地区结论本来就寄居在 403/451 响应体里”，仓内没有任何样本支持这一点（grep unsupported_countr 只命中 openai.go 的注释与代码），属于用猜测去否决修法。可证的只有：两个函数对任何 200 页面都返回 true——Cloudflare 挑战页、上游 502/503、429 限流页正文都不含这两个关键词，于是 clientOK&&cookiesOK 极易同时成立，check.go:1285-1288 直接给 Openai=true 并打 GPT⁺。这是产物级的假解锁标签，不是“标签不够准”。另：03 与 05 是同一函数的正反面（一个缺状态码闸、一个正文判定错），分开改会互相打架，必须一次改完。可达性：受 media-check 门控（现网未开，example 默认开，platforms 默认含 openai，config.go:259-264），开启即命中。",
+    "evidence": "openai.go:68-81\n\tresp, err := httpClient.Do(req)\n\tif err != nil {\n\t\treturn false, err\n\t}\n\tdefer resp.Body.Close()\n\n\tbody, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))\n\tif err != nil {\n\t\treturn false, err\n\t}\n\n\t// 检查是否包含 \"unsupported_country\" 和 \"vpn 关键词\n\tlower := strings.ToLower(string(body))\n\treturn !strings.Contains(lower, \"unsupported_country\") && !strings.Contains(lower, \"vpn\"), nil\n\nopenai.go:45-46（同一缺陷的另一处出口）\n\t// 服务器明确返回 unsupported_country：有结论，不是错误\n\treturn !strings.Contains(strings.ToLower(string(body)), \"unsupported_country\"), nil",
+    "fixPlan": "两处都要动，且共用一个小工具：新增 platform/status.go 里 func guardStatus(resp *http.Response) (bool, error)：2xx → 继续；403/451 → 返回 needBody=true 交由正文语义；其余（429/5xx/3xx 残余）→ 返回 error 交给 withRetry。openai.go:74 与 openai.go:40 之后各插一道闸。CheckClient 用“2xx 才判关键词”，CheckCookies 用“2xx 或 403/451 才判关键词，其余返回 error”。照抄 copilot.go:25-36 的范式（先 statusCode 再判最终 URL）。写完补两个 httptest 用例：403 挑战页 → client/cookies 均 false；502 → 返回可重试 error。"
+  },
+  {
+    "id": "check-platform-04",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 89,
+    "challenged": "B 项复核：第一轮推翻“随机池为空”的依据经我独立核对成立，且比它说的更强——testURLs 的唯一写点是 speed.go:21-29 的 init；fastSpeedTestURLs（speed_var.go:6）是 24 条编译期字面量且无 build tag，SpeedTestURLs（speed_urls.go:4）是字面量表，两者不可能同时为空；全仓 testURLs 只有 19/25/27/91/92 五处引用，无测试或构建标签能改写生产侧取值。所以“字面量 random 被当 URL 发出”确为不可达，推翻正确。前半（Contains 误伤）确认，但补充一条第一轮没算的：现网 check-speed: false 且 min-speed: 0（config.yaml 各组），CheckSpeed 整条不执行，本条在现网休眠；现网 speed-test-url 值恰为 random（config.yaml:155），走的正是正常路径。影响面=自定义测速地址里带 random 字样的用户（组配置无校验，WebUI 可填任意 URL），后果是用用户不知道的地址测速、速度判据失真。维持 P3。",
+    "evidence": "speed.go:89-97\n\t// 确定测速 URL，根据配置使用随机下载测速链接\n\turl := strings.TrimSpace(speedURL)\n\tif strings.Contains(url, \"random\") && len(testURLs) > 0 {\n\t\turl = testURLs[rand.IntN(len(testURLs))]\n\t}\n\tif url == \"\" {\n\t\tslog.Debug(\"测速 URL 为空，跳过测速\", \"downloadMB\", downloadMB)\n\t\treturn 0, 0, nil\n\t}\n\nspeed.go:21-29（推翻依据，testURLs 唯一写点）\n\tif len(fastSpeedTestURLs) > 0 {\n\t\ttestURLs = fastSpeedTestURLs\n\t} else {\n\t\ttestURLs = SpeedTestURLs\n\t}",
+    "fixPlan": "speed.go:91 改为 if strings.EqualFold(url, \"random\") { url = testURLs[rand.IntN(len(testURLs))] }；不要保留第一轮 fix 里的 if len(testURLs)==0{return 0,0,nil}（不可达死代码，会误导后来者），最多改成 slog.Warn 一行。首尾 TrimSpace 已有，不要重复。CHANGELOG 标注行为变更：历史“值含 random 即随机”的配置会改走直链。speed_test.go:32 用例传入的仍是裸 random，语义等价，无需改。"
+  },
+  {
+    "id": "check-platform-05",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P2",
+    "realLine": 40,
+    "challenged": "推翻第一轮的 P3（保留它“证据不足（uncertain）”这个判断，但不接受据此定 P3）。证据侧我复核后同样拿不到样本：本会话出网受限，抓取 api.openai.com/compliance/cookie_requirements 直接失败，仓内也没有任何响应体（check/platform/test_output 内无抓包）。但不确定不等于低危——两种键名都导向坏结局，且都是产物级：若键名是 unsupported_countries，Contains 恒真 → cookiesOK 恒 false → clientOK&&cookiesOK 永不成立 → GPT⁺ 标签在全网不可达（判定链整体失效，被当成“精度问题”掩盖了几个月）；若键名是单数，任何 200 页面（挑战页/错误页/限流页）都判 true，与 03 同源。也就是说第一轮描述的“只影响一个可选标签”不成立。受众=所有看 GPT⁺ 判断节点是否真能跑 ChatGPT 客户端的用户。",
+    "evidence": "openai.go:45-46\n\t// 服务器明确返回 unsupported_country：有结论，不是错误\n\treturn !strings.Contains(strings.ToLower(string(body)), \"unsupported_country\"), nil",
+    "fixPlan": "别在字符串上继续猜：openai.go:26-47 改为 json.Unmarshal(body, &struct{ UnsupportedCountries map[string]json.RawMessage `json:\"unsupported_countries\"` })，键存在且 len>0 → 不支持；键不存在或空对象 → 支持；status 非 2xx 或非 403/451 → 返回 error 交给 withRetry（与 03 的 guardStatus 同批）。补两条用固定响应体的单测（受支持/不支持各一），signat 不变以免波及 check.go:1279。上线前仍需抓一次真实响应确认键名，但改法与键名无关。"
+  },
+  {
+    "id": "check-platform-06",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 27,
+    "challenged": "机制确认，P3 维持（收尾延迟，不改判活结论；取消后不再派发新 job 见 check.go:855）。反驳第一轮 fixReview 的一句建议：它写“另一处调用点 cloudflare.go:54 传 context.Background() 即可保持原行为”，这正是 07 的缺陷本身——两个调用点必须都受调用方 ctx 控制，否则留下“一个受控一个不受控”的半截状态，比现在更难排查。另：本条与 07 应同批落地，60 行的 checkCFEndpoint 加 ctx 首参后 54 行才能传。可达性同受 NeedCF 门控（现网休眠，见 01）。",
+    "evidence": "google.go:27-33\nfunc CheckAliveWithFallback(httpClient *http.Client, ctx context.Context) (bool, error) {\n\tok1, err1 := CheckGstatic(httpClient, ctx)\n\tif err1 == nil && ok1 {\n\t\treturn true, nil\n\t}\n\t// 回退 Cloudflare 端点（cp.cloudflare.com 国内可达）\n\tok2, err2 := checkCFEndpoint(httpClient, \"http://cp.cloudflare.com/generate_204\", 204)\n\ncloudflare.go:204-207\nfunc checkCFEndpoint(httpClient *http.Client, url string, expectedStatus int) (bool, error) {\n\ttimeout := 3 * time.Second\n\tctx, cancel := context.WithTimeout(context.Background(), timeout)",
+    "fixPlan": "cloudflare.go:204 签名改为 checkCFEndpoint(ctx context.Context, httpClient *http.Client, url string, expectedStatus int)，体内 WithTimeout(ctx, 3*time.Second)；调用点 google.go:33 传调用方 ctx，cloudflare.go:54 传 CheckCloudflare 的 ctx（由 07 引入）。与 07 同一提交，同步改 cloudflare_test.go:54-60。"
+  },
+  {
+    "id": "check-platform-07",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P2",
+    "realLine": 81,
+    "challenged": "行号、机制、后果确认，P2 维持（尾部延迟放大，不是错误结论）。纠正第一轮两点：(1) 顺序反了——它建议“降到 3s 的同时放开 02 的端点截断”，实际必须先 02 后 07：单端点 + 3s 会让慢 trace 直接变大面积假阴性，等于用错误判定换延迟，而 3 并发能把这段延迟补回来；(2) 签名变更实际波及 cloudflare_test.go:46（GetCFTrace(httpClient)）与 :60（CheckCloudflare(client)）两处，第一轮只列了 :46。补：本条还决定 06 能否落地（54 行要拿 ctx）。可达性同受 NeedCF 门控，现网休眠。",
+    "evidence": "cloudflare.go:81-86\n// GetCFTrace 获取 Cloudflare Trace 的 loc 和 ip,并设置 10s 超时\nfunc GetCFTrace(httpClient *http.Client) (string, string) {\n\tctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)\n\tdefer cancel()\n\treturn FetchCFTraceFirstConcurrent(httpClient, ctx, cancel)\n}",
+    "fixPlan": "cloudflare.go:82 改为 func GetCFTrace(ctx context.Context, httpClient *http.Client) (string, string)，体内 WithTimeout(ctx, 3*time.Second) 但保留 defer cancel()；CheckCloudflare:48 加 ctx 首参并在其内把 68 行改成 GetCFTrace(ctx, httpClient)；check.go:903 传本轮 ctx。cloudflare_test.go:46 与 :60 同步改。提交顺序 01 → 02 → 07 → 06。"
+  },
+  {
+    "id": "check-platform-08",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 108,
+    "challenged": "确认：后果是“结论缺失”而非“结论错误”（GM 标签少一个，不会造假），P3 维持。第一轮反对“不能只加哨兵”成立，我补两点把它钉死：a) 只有 451 是干净的法律信号，403 是 Google/Cloudflare 风控与地区封锁的混合体，所以只对 451 引入哨兵、403 维持 fmt.Errorf；b) 新增哨兵必须在 check.go:1368 的 switch 里登记 case 并走 CheckGeminiByCountry，否则加了没人消费。可达性：gemini 在默认 platforms 内（config.go:259-264），开启 media-check 即触发，现网休眠。",
+    "evidence": "gemini.go:108-116\n\t// bot 检测：被重定向到 /sorry/ 后停止，最终落在非 200 页面\n\tif botDetected {\n\t\treturn GeminiStatus{}, ErrGeminiBotDetected\n\t}\n\n\tif resp.StatusCode != http.StatusOK {\n\t\t// 非 200 且非 sorry，视为地区不可访问（如 403/451）\n\t\treturn GeminiStatus{}, fmt.Errorf(\"gemini: unexpected status %d\", resp.StatusCode)\n\t}",
+    "fixPlan": "gemini.go:42 后新增 var ErrGeminiRegionBlocked = errors.New(\"gemini: region blocked (451)\")；113-116 改为：status==451 → return GeminiStatus{}, ErrGeminiRegionBlocked；status==403 → 保持 fmt.Errorf（并改注释，删掉“如 403/451”的错误说法）。check.go:1372 的 case 之后新增 case errors.Is(err, platform.ErrGeminiRegionBlocked): 与 bot 分支共用 CheckGeminiByCountry 降级。"
+  },
+  {
+    "id": "check-platform-09",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 18,
+    "challenged": "推翻第一轮的 P3。它降级的理由是“影响是一个可选标签，不丢节点、不崩溃”，这与本次核实口径冲突：NF 是产物级标签（check.go:1557-1560 直接 append \"NF\" 进节点名），受众=按角标挑节点的用户和直接消费 all.yaml 的客户端，错误决策=把无版权节点当解锁节点用、机场按此定价。机制上第一轮还漏了更硬的一点：mediaClient 在 check.go:1223-1226 现场构造，不设 CheckRedirect；而 Netflix 对无版权地区最常见的响应恰恰是“不重定向、直接在 /title/81280792 返 200 的地区提示页”，这种情况下第一轮 fix 里的 resp.Request.URL 校验也照样判 true——所以它给的最小改动只能挡住一半，不能作为“已够用”的降级依据。",
+    "evidence": "netflix.go:14-23\n\tresp, err := httpClient.Do(req)\n\tif err != nil {\n\t\treturn false, err\n\t}\n\tdefer resp.Body.Close()\n\n\tif resp.StatusCode == 200 {\n\t\treturn true, nil\n\t}\n\treturn false, nil\n\ncheck.go:1223-1226（不设 CheckRedirect，默认跟随）\n\tmediaClient := &http.Client{\n\t\tTransport: job.Client.Transport,\n\t\tTimeout:   time.Duration(mediaTimeout) * time.Second,\n\t}",
+    "fixPlan": "netflix.go:20-23 改成三判据：status==200 且 strings.Contains(resp.Request.URL.Path, \"/title/81280792\") 且正文（io.LimitReader 64KB，必须真读，读完顺便让连接可复用）不含 \"Not available in your region\" / \"Not available in your country\"。把“status + 最终 URL + 正文特征”抽成 platform 包内公共函数 verdictForRegion(resp, urlMarker, bodyMarkers)，供 09/10/03 复用。补一个 httptest 用例：200 + 提示页正文 → 必须判 false。"
+  },
+  {
+    "id": "check-platform-10",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 51,
+    "challenged": "推翻第一轮的 P3。它自己在 reason 里写出了“YouTube 被风控/限流被报成在该地区可访问”，这正是“产物出现假标签”，按本次口径不是 P3；它同时证明了原 fix 零效果（返回 \"\" 后 1348 的兜底照样写 GoogleCountry），两件事合起来说明这条必须改消费点、不能延后。我补一层第一轮没抓到的：当页面命中 \"Premium is not available in your country\" 但没解析出 GL 时，CheckYoutube 返回 \"⁻\"（youtube.go:84），调用方 TrimSuffix 得 region=\"\"、ytNoPremium=true，仍走同一条 GoogleCountry 兜底，最后在 1355 无条件补 ⁻ ——「YouTube 明确说不支持」被洗成「YT-<Google 地区>⁻」，否定证据变成肯定结论。受众=按 YT 角标/地区选节点的用户；产物名与报告地区分布同时被污染。",
+    "evidence": "youtube.go:51-64\n\tif resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusMovedPermanently {\n\t\tloc := resp.Header.Get(\"Location\")\n\t\tif strings.Contains(loc, \"google.cn\") || strings.Contains(loc, \"sorry\") {\n\t\t\treturn \"CN\", nil\n\t\t}\n\t}\n\n\t// INNERTUBE_CONTEXT_GL 在页面前 256KB 内，超出无需读取\n\tbody, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024))\n\nyoutube.go:83-84\n\tif strings.Contains(bodyStr, \"Premium is not available in your country\") {\n\t\treturn region + \"⁻\", nil\n\ncheck.go:1348-1356（消费点，真正的修法在这）\n\t\tcase job.GoogleCountry != \"\" && ytRaw != \"CN\":\n\t\t\tjob.Result.Youtube = job.GoogleCountry\n\t\t}\n\t\tif job.Result.Youtube != \"\" && ytNoPremium {\n\t\t\tjob.Result.Youtube += \"⁻\"\n\t\t}",
+    "fixPlan": "三处：a) youtube.go 在 status>=400 时返回哨兵 \"UNAVAILABLE\"（在读 body 之前，别落进兜底），并把 \"⁻\" 语义改成独立哨兵 \"NOPREMIUM\"；b) check.go:1338 的 switch 新增 case ytRaw == \"UNAVAILABLE\": 与 case ytRegion == \"CN\": 同路径（不设结果）；新增 case ytRaw == \"NOPREMIUM\": 只在 GoogleCountry 有效时写 job.Result.Youtube = job.GoogleCountry + \"⁻\"，不允许普通空串走这条；c) 1348 的兜底收紧为“仅 ytRaw==\"\" 一种情况”，把 60 行注释的 256KB 与 61 行 LimitReader 128KB 对齐（提到 256KB）。补用例：429 响应 → Result.Youtube 为空。"
+  },
+  {
+    "id": "check-platform-11",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 162,
+    "challenged": "确认，P2 维持，并把第一轮的性质描述再压实：这不是“体验问题”而是主产物假阴性——check.go:997 的 success 判据与 1005-1017 的 _state=slow 只把节点送进 all-raw，all.yaml 里直接没有它，且 scoreAndRecycle 已按 speed_fail 扣过分。第一轮关于 totalBytes 的判断正确（181-187 优先取 job.Client.BytesRead，含失败那次已读字节，所以 fix 后速度不会被低估），保留。可达性：现网 check-speed:false + min-speed:0 → 休眠；开启测速即命中，且 isRetryable（1958-1976）把 ECONNRESET/EPIPE/UnexpectedEOF 列为“需重试的常见故障”，本身就是发生率证据。",
+    "evidence": "speed.go:162-168\n\tcopiedBytes, err := io.Copy(io.Discard, limitedReader)\n\n\t// 如果错误是“超时”或“EOF”，这是测速的正常结束状态，不应视为 Failure\n\tif err != nil && err != io.EOF && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {\n\t\treturn 0, 0, err\n\t}\n\ncheck.go:997\n\t\t\t\tsuccess := err == nil && speed >= pc.grp.MinSpeed",
+    "fixPlan": "speed.go:166 的条件尾部追加上 && copiedBytes == 0，即“一点都没读到才算失败”；把 err != io.EOF 改成 !errors.Is(err, io.EOF)；err != nil 但 copiedBytes>0 时用 slog.Debug(\"测速中途断开，按已读字节计速\", \"readErr\", err, \"bytes\", copiedBytes) 落一条日志便于观测；同时给“已读字节过少”设下限（limit/10 或 1MB），不足下限仍判失败，避免几 KB 就算出高速度。补用例：模拟 io.Copy 返回 ECONNRESET 且 copiedBytes>0 → 应返回 speed>0、err==nil。"
+  },
+  {
+    "id": "check-platform-12",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P2",
+    "realLine": 41,
+    "challenged": "推翻第一轮的 P3。它写“只影响一个可选标签，与未命中低风险不可区分”，低估了两处：a) 行号 4/5 硬编码一旦页面多/少一行，secondField 会把相邻表格行的值当成风险分（scamalytics 页是行文本），而 check.go:1604-1607 只要非空就 append 进节点名——这是**假风险分数标签**（张冠李戴），不是缺标签；b) 57-58 的 else 把非 200 也吞成 (\"\", nil)，与 52-55 的空值分支合并成“静默成功”，使 check.go:1417-1419 的失败日志永远不触发，等于把解析失败伪装成“该节点无风险”。按“产物出现假标签就不是 P3”的口径，应升 P2；不上 P1 是因为它不改变节点可用性判定。受众=按 IP 风险分筛节点的用户。可达性：iprisk 在默认 platforms 首位（config.go:259-261），开启 media-check 即跑。",
+    "evidence": "iprisk.go:41-58\n\t\tlines := strings.Split(contentAfterAPI, \"\\n\")\n\n\t\tif len(lines) < 7 {\n\t\t\treturn \"\", fmt.Errorf(\"IP Fraud Risk API响应格式不正确\")\n\t\t}\n\t\tvar score, rist string\n\t\t{\n\t\t\tscore = secondField(strings.TrimSpace(lines[4]))\n\t\t\trist = secondField(strings.TrimSpace(lines[5]))\n\t\t}\n\n\t\tif score != \"\" && rist != \"\" {\n\t\t\treturn score + \"%\", nil\n\t\t}\n\n\t}\n\treturn \"\", nil",
+    "fixPlan": "三处：a) 46-55 改为按标签取数，不再依赖行号：正则 Fraud Score[^0-9]*(\\d+) 与 Status[^a-zA-Z]*(low|medium|high)，任一取不到 → return \"\", fmt.Errorf(\"IP Fraud Risk 字段解析失败: %q\", contentAfterAPI[:120])；b) 26 行的 if resp.StatusCode == 200 加 else 分支 return \"\", fmt.Errorf(\"scamalytics status %d\", resp.StatusCode)，别落进 58 行的静默出口；c) 保留 secondField（它对越界已防御，可继续给其它调用点用）。补用例：把一份错位页面（多一行空行）喂进解析，必须返回 error 而不是某个数字。"
+  },
+  {
+    "id": "check-platform-13",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 32,
+    "challenged": "确认，P3 维持，但要给量级防过度修：regexp.MustCompile 单次约几微秒，而每个节点至少一次 HTTPS 往返（几十毫秒），所以这条是“代码整洁/一致性”，不是性能瓶颈——不要为它上 sync.Once 懒加载（那是拿锁换编译，同量级）。同包对照（youtube.go:11、google_loc.go:13、gemini.go:33/37/38）都在包级，本处确实是唯一例外。可达性：tiktok 不在默认 platforms（config.go:259-264），需用户显式加入且开 media-check。",
+    "evidence": "tiktok.go:32-37\n\t// 使用正则匹配 \"region\":\"XX\"\n\tre := regexp.MustCompile(`\"region\"\\s*:\\s*\"([A-Z]{2})\"`)\n\tmatches := re.FindSubmatch(body)\n\tif len(matches) >= 2 {\n\t\treturn string(matches[1]), nil\n\t}",
+    "fixPlan": "tiktok.go:8 后新增 var reTikTokRegion = regexp.MustCompile(`\"region\"\\s*:\\s*\"([A-Z]{2})\"`)，33-34 改为 reTikTokRegion.FindSubmatch(body)；命名对齐 reYoutubeGL / rePoliciesCountry。"
+  },
+  {
+    "id": "check-platform-14",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 10,
+    "challenged": "确认零调用与契约矛盾（全仓 CheckGoogle( 只命中定义处；生产走 CheckAliveWithFallback，check.go:1198）。补一条边界以免误删：CheckGstatic（google.go:17-19）有唯一生产调用链，删除 CheckGoogle 时不能连带删它。定级 P3 成立——它是死代码，唯一风险是“将来有人接回它”这个假设。",
+    "evidence": "google.go:10-15\nfunc CheckGoogle(httpClient *http.Client, ctx context.Context) (bool, error) {\n\tif success, err := checkGoogleEndpoint(httpClient, ctx, \"https://gstatic.com/generate_204\", 204); err == nil && success {\n\t\treturn checkGoogleEndpoint(httpClient, ctx, \"https://www.google.com/generate_204\", 204)\n\t}\n\treturn false, nil\n}",
+    "fixPlan": "直接删除 google.go:10-15 整段（零调用，删最省事）；若因历史原因保留，则 11 行改为 if success, err := ...; err != nil { return false, err } else if !success { return false, nil }，让契约与 CheckAliveWithFallback 一致。"
+  },
+  {
+    "id": "check-platform-N1",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 1271,
+    "challenged": "新补（第一轮漏，类别=判定结果直接造假）。第一轮只在 01 的 reason 里顺带提到“IsCfAccessible 为 false 会跳过 openai/x/copilot”，从未质疑 x 分支本身：check.go:1268-1271 在 CF 闸通过后直接 job.Result.X = true，全仓没有任何对 x.com / api.x.com 的请求（grep 只命中 1268/1271 与 1554/1555）。也就是说 X 标签等价于 IsCfAccessible 的别名，而 IsCfAccessible 在 01+02 下是掷骰子。产物名带 \"X\"（1553-1556），用户按 X 角标判断节点能否上 Twitter/X。这是“未探测就出结论”，不是“判定不准”。",
+    "evidence": "check.go:1266-1271\n\tswitch plat {\n\tcase \"x\":\n\t\tif job.NeedCF && !job.IsCfAccessible {\n\t\t\tbreak\n\t\t}\n\t\tjob.Result.X = true\n\ncheck.go:1553-1556（消费点）\n\t\tcase \"x\":\n\t\t\tif res.X && !strings.Contains(name, \"⁻¹\") && !strings.Contains(name, \"🏴‍☠️\") {\n\t\t\t\ttags = append(tags, \"X\")\n\t\t\t}",
+    "fixPlan": "在 check.go:1268 的 case 里做一次真探测取代直赋：withRetry(ctx, func() error { var e error; ok, e = platform.CheckX(mediaClient); return e })，新建 platform/x.go 里 GET https://x.com/ 或 https://api.x.com/1.1/guest/activate.json，status 2xx 且（若走主页）最终 URL 不含 /i/flow/login 以外的地区拦截页才置 true；探测开销=每节点一次请求，与 openai/copilot 同级。若产品决定保留启发式，必须在 1271 行加注释写明“X 由 CF 可达性推导，非实测”，并同步改文档与标签说明，不能让产物默默输出未探测结论。"
+  },
+  {
+    "id": "check-platform-N2",
+    "finalVerdict": "fix-now",
+    "severityFinal": "P2",
+    "realLine": 1341,
+    "challenged": "新补（第一轮漏，类别=判定结果直接造假）。与 10 不同：10 是“YouTube 没结论时的兜底”，本条是“YouTube 已有明确结论却被另一服务覆盖”。check.go:1341-1345 在 ytRegion 与 GoogleCountry 不一致时把 job.Result.Youtube 写成 GoogleCountry，而 1343-1344 的日志文案是“以Google策略页为准”——日志与代码一致，可与 1333 行注释以及 CheckYoutube 的设计意图（以 YouTube 自身为准）相反。后果：YT-XX 里的 XX 来自 policies.google.com 而不是 YouTube，两个服务对同一节点给出不同地区时，产物显示的是没被 YouTube 验证过的那个。受众=按 YT 地区标签选节点/看地区分布报表的人。",
+    "evidence": "check.go:1338-1352\n\t\tswitch {\n\t\tcase ytRegion == \"CN\":\n\t\tcase ytRegion != \"\" && job.GoogleCountry != \"\" && ytRegion != job.GoogleCountry:\n\t\t\tslog.Debug(\"YouTube地区与Google策略页不一致，以Google策略页为准\",\n\t\t\t\t\"youtube\", ytRegion, \"google_policy\", job.GoogleCountry)\n\t\t\tjob.Result.Youtube = job.GoogleCountry\n\t\tcase ytRegion != \"\":\n\t\t\tjob.Result.Youtube = ytRegion",
+    "fixPlan": "二选一并让注释与代码一致：(A) 以 YouTube 为准（推荐，探测对象是 YouTube）：1345 改为 job.Result.Youtube = ytRegion，日志文案改成“两者不一致，以YouTube自身检测为准”，保留两个值便于排查；(B) 若确实要 Google 兜底，把 1333 行注释与 CheckYoutube 文档改成同一口径，并在 1343 日志里写明理由。两种情况都要补一条表驱动单测覆盖三种组合（一致/不一致/一方为空）。"
+  },
+  {
+    "id": "check-platform-N3",
+    "finalVerdict": "fix-later",
+    "severityFinal": "P3",
+    "realLine": 209,
+    "challenged": "新补（第一轮漏，类别=判定结果直接造假，与 02 同源但机制不同）：CF 204 预检用 HEAD 方法（cloudflare.go:209），而不少 CDN/中间设备/代理对 HEAD 直接返 405 或 403；checkCFEndpoint 的 switch（224-234）只把 expectedStatus 视为成功，405 落 default 判失败、403 还专门以“代理访问自身”的名义剔除（228-230 的日志语义也不对，403 不必然是“访问自身”）。结果是 CF 明明可达的节点被判不可达，后果链与 02 完全相同（skip openai/x/copilot、drop-bad-cf-nodes 丢节点）。定 P3 而非 P2 的理由：命中概率低于 02 的抽签失败，且修法一行，可与 02 同批顺带处理。",
+    "evidence": "cloudflare.go:209（HEAD 方法）\n\treq, err := http.NewRequestWithContext(ctx, \"HEAD\", url, nil)\n\ncloudflare.go:224-234\n\tswitch resp.StatusCode {\n\tcase expectedStatus:\n\t\tslog.Debug(\"正常访问 CF 204\")\n\t\treturn true, nil\n\tcase 403:\n\t\tslog.Debug(\"CF 代理访问自身返回 403，剔除\")\n\t\treturn false, nil\n\tdefault:\n\t\tslog.Debug(\"CF 返回非预期状态码\", \"code\", resp.StatusCode)\n\t\treturn false, nil\n\t}",
+    "fixPlan": "cloudflare.go:209-233 改为：先 GET（不带 body 读取，读完直接 Close 以复用连接），若 status 在 405/501 或 403 时用 GET 重试一次再判；把 403 分支的日志改成“CF 返回 403（可能是挑战页或访问自身）”，不要断言成因。与 02 同一提交，cloudflare_test.go 里没有 checkCFEndpoint 的直接用例，无需改测试。"
+  }
+]

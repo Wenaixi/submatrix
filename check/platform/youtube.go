@@ -20,6 +20,13 @@ var cnSignals = []string{
 	`youtube.com/unsupported_browser`,
 }
 
+// youtubeURL 与 youtubeBodyLimit 抽成变量/常量，便于 httptest 覆盖状态码分支。
+var youtubeURL = "https://www.youtube.com/premium"
+
+// youtubeBodyLimit 读取上限。INNERTUBE_CONTEXT_GL 声明在页面前 256KB 内，
+// 旧实现在注释写 256KB、实际只读 128KB，两者不一致；以注释描述的真实布局为准。
+const youtubeBodyLimit = 256 * 1024
+
 // CheckYoutube 检测 YouTube 可访问性及所在地区
 //
 // 返回值：
@@ -29,7 +36,7 @@ var cnSignals = []string{
 //   - ""     → 不可达或无法解析地区
 func CheckYoutube(httpClient *http.Client) (string, error) {
 	// 创建请求
-	req, err := http.NewRequest("GET", "https://www.youtube.com/premium", nil)
+	req, err := http.NewRequest("GET", youtubeURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -57,8 +64,19 @@ func CheckYoutube(httpClient *http.Client) (string, error) {
 		}
 	}
 
+	// 4xx/5xx（429 限流页、403 挑战页、5xx 错误页）不是 YouTube 页面，
+	// 正文里既没有地区特征也没有 CN 信号。旧实现照常解析，等于拿错误页当
+	// 「可访问但解析不出地区」，再被调用方用 Google 地区兜底顶上一个未经
+	// YouTube 验证的地区。这里直接判「无结论」。
+	//
+	// 注意：要让「429/403 不再触发 Google 地区兜底」真正生效，check.go 的
+	// case 分支还需同步收紧（见交接清单）；平台侧先保证不产生假地区。
+	if resp.StatusCode >= 400 {
+		return "", nil
+	}
+
 	// INNERTUBE_CONTEXT_GL 在页面前 256KB 内，超出无需读取
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, youtubeBodyLimit))
 	if err != nil && err != io.EOF {
 		return "", err
 	}

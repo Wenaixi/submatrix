@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
-	"github.com/goccy/go-yaml"
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/utils"
+	"github.com/fsnotify/fsnotify"
+	"github.com/goccy/go-yaml"
 )
 
 // initConfigPath 初始化配置文件路径
@@ -80,19 +80,28 @@ func (app *App) tryRecoverFromBackup(parseErr error) (bool, string) {
 		return false, ""
 	}
 
-	// 按文件名倒序取最新一份（备份名带 yyyyMMdd-HHmmss，字典序即时间序）
-	sort.Strings(matches)
-	bakPath := matches[len(matches)-1]
+	// 从新到旧逐份尝试（备份名带时间戳，字典序即时间序）。
+	// 保留 2 份的用意就在这里：最新一份万一被外部因素破坏，还能退到上一份。
+	sort.Sort(sort.Reverse(sort.StringSlice(matches)))
 
-	raw, err := os.ReadFile(bakPath)
-	if err != nil {
-		return false, ""
+	var bakPath string
+	var raw []byte
+	for _, candidate := range matches {
+		content, readErr := os.ReadFile(candidate)
+		if readErr != nil {
+			continue
+		}
+		// 备份必须自己也能解析，才值得用来恢复
+		probe := *config.OriginDefaultConfig
+		if parseErr := yaml.Unmarshal(content, &probe); parseErr != nil {
+			slog.Error("备份文件无法解析，尝试更早的一份", "backup", candidate, "err", parseErr)
+			continue
+		}
+		bakPath, raw = candidate, content
+		break
 	}
-
-	// 备份必须自己也能解析，才值得用来恢复
-	probe := *config.OriginDefaultConfig
-	if err := yaml.Unmarshal(raw, &probe); err != nil {
-		slog.Error("备份文件同样无法解析，放弃自动恢复", "backup", bakPath, "err", err)
+	if bakPath == "" {
+		slog.Error("没有可用的配置备份，放弃自动恢复")
 		return false, ""
 	}
 
@@ -298,6 +307,16 @@ func (app *App) pollConfigFile(ctx context.Context) {
 // 据此决定是否可以清掉 pendingReload。抢到 reloading 却中途放弃时返回 false，
 // 让调用方保持 pending，下一轮再试。
 func (app *App) tryReloadByModTime() bool {
+	return app.reloadByModTime(false)
+}
+
+// reloadByModTime 是 tryReloadByModTime 的实际实现。
+//
+// force 为真时跳过「检测进行中就先等空闲」这一步。调用方是
+// applyPendingReload：它在 triggerCheck 收尾阶段运行，而 checking 这时
+// 必然为真（checking 的唯一释放点在 applyPendingReload 之后，见 app-core-17）。
+// 不跳过的结果是每轮固定空等 10 秒后放弃，延后应用机制整条失效。
+func (app *App) reloadByModTime(force bool) bool {
 	app.configModMu.Lock()
 	info, err := os.Stat(app.configPath)
 	if err != nil {
@@ -322,7 +341,7 @@ func (app *App) tryReloadByModTime() bool {
 	// 逐字段整结构覆盖，正在跑的那轮检测会在中途读到「一半新一半旧」的配置
 	// （例如 URLs 已换成新订阅，超时还是旧值），且没有锁保护。
 	// 变更为「等检测空闲后再应用」，若超时未空闲则记入 pending 由下一轮 tick 重试。
-	if app.checking.Load() && !app.waitForIdle(10*time.Second) {
+	if !force && app.checking.Load() && !app.waitForIdle(10*time.Second) {
 		slog.Info("检测仍在进行，配置变更将在本轮检测结束后应用")
 		app.pendingReload.Store(true)
 		return false
@@ -338,8 +357,9 @@ func (app *App) tryReloadByModTime() bool {
 	}
 
 	slog.Info("配置文件发生变化，正在重新加载", "mtime", info.ModTime().Format("15:04:05"))
-	app.onConfigChange()
-	return true
+	// 【修复 2026-12-12】把重载结果透传出去：解析失败时返回 false，
+	// 调用方（applyPendingReload）才不会清掉 pendingReload 把这次变更丢掉。
+	return app.onConfigChange() == nil
 }
 
 // waitForIdle 等待当前检测结束，返回是否在超时前进入空闲。
@@ -377,45 +397,74 @@ func (app *App) applyPendingReload() {
 	app.lastConfigMod = time.Time{}
 	app.configModMu.Unlock()
 
-	if app.tryReloadByModTime() {
+	// 强制路径：此刻 checking 仍为真（它要等这里跑完才归零），
+	// 走非强制分支会空等 10 秒后放弃，延后应用永远不生效。
+	if app.reloadByModTime(true) {
 		app.pendingReload.Store(false)
 	}
 }
 
-// onConfigChange 配置文件变化时的统一响应逻辑，由 inotify 事件或轮询共同调用。
-// reloadConfigAfterSave 在「用户主动保存配置」之后立即重载并生效。
+// ApplyConfigAfterSave 是「配置已成功落盘」之后的重载统一入口。
 //
-// 与文件监听路径（tryReloadByModTime）的区别：
-//   - 监听路径会因「检测进行中」把变更推迟到 pendingReload，用户看到的是
-//     「保存成功但没生效」；主动保存是用户的显式意图，应当立刻应用。
-//   - 主动保存时内存里本来就是用户刚提交的内容，直接走 onConfigChange
-//     让定时器、调度等副作用一并重配，与文件变更路径保持同一出口。
+// 与文件监听路径（reloadByModTime）的关系：监听路径在检测进行中一律延后，
+// 用户看到的是「保存成功但没生效」；本入口是用户的显式保存动作，
+// 空闲时立刻应用，检测进行中则同样记 pending、等本轮结束应用。
 //
-// 检测进行中时仍不覆盖内存配置（loadConfig 是无锁整结构覆盖），
-// 但也不再静默推迟：把 pendingReload 置位，等本轮结束由 applyPendingReload 应用，
-// 同时向调用方返回成功——配置已经落盘，语义上确实是保存成功了。
-func (app *App) reloadConfigAfterSave() error {
+// 调用约定（server.go 侧按此实现）：
+//   - err != nil：内存态没跟上磁盘（加载/解析失败），HTTP 应返回 500，
+//     文案「配置已写入但重载失败」，不要报成功。
+//   - pending 为 true：配置已保存，但延后到本轮检测结束才生效。HTTP 仍应
+//     返回 200，并带上 pending 标记，文案用
+//     「配置已保存，本轮检测结束后生效」。这不是失败，也不能提示重启服务
+//     —— 配置已经落盘，那句提示是假信息。
+//   - pending 为 false 且 err 为 nil：已立即生效。
+//
+// 为什么抢 reloading 的 CAS：与轮询/inotify 重载互斥。loadConfig 做的是
+// 整结构覆盖（*config.GlobalConfig = newConfig）且无锁，两处并发执行会让
+// 检测线程、share handler、updater 读到撕裂的配置，并重复执行
+// setTimer/ensureAPIKey/configureTrustedProxies 这些副作用。
+// 抢不到不算失败：配置已落盘，交给正在跑的那一轮或 pending 机制应用。
+func (app *App) ApplyConfigAfterSave() (bool, error) {
 	// 未走完整生命周期（测试直接构造的 App）时只重载配置内容，不重配定时器：
 	// onConfigChange 会调用 app.setTimer()，那里依赖 app.ctx，而零值 App 没有 ctx。
 	if app.ctx == nil {
 		app.configModMu.Lock()
 		app.lastConfigMod = time.Time{}
 		app.configModMu.Unlock()
-		return app.loadConfig()
+		return false, app.loadConfig()
 	}
+
+	if !app.reloading.CompareAndSwap(false, true) {
+		app.pendingReload.Store(true)
+		slog.Info("另一轮配置重载正在进行，本次变更已落盘并标记为待应用")
+		return true, nil
+	}
+	defer app.reloading.Store(false)
 
 	if app.checking.Load() {
 		app.pendingReload.Store(true)
 		slog.Info("检测进行中，配置已落盘并标记为待应用，将在本轮检测结束后生效")
-		return nil
+		return true, nil
 	}
 
-	app.onConfigChange()
-	return nil
+	return false, app.onConfigChange()
+}
+
+// reloadConfigAfterSave 保留给 server.go 现有调用点，语义等同
+// ApplyConfigAfterSave 但丢弃 pending 标记。
+//
+// 交接后应删除本函数：调用点必须改用 ApplyConfigAfterSave 的两个返回值，
+// 否则「配置已保存但延后生效」会被渲染成「已保存并生效」（假成功）。
+func (app *App) reloadConfigAfterSave() error {
+	_, err := app.ApplyConfigAfterSave()
+	return err
 }
 
 // onConfigChange 是配置变更的统一出口：重载配置并重配受影响的定时任务。
-func (app *App) onConfigChange() {
+//
+// 返回 error 表示本次变更没有被应用（加载或解析失败）。调用方据此决定
+// 是否保留 pendingReload 等下一轮重试 —— 吞掉错误会让那次变更永久丢失。
+func (app *App) onConfigChange() error {
 	oldCronExpr := config.GlobalConfig.CronExpression
 	// 【修复 2026-11-30】interval 有并发读写，读取也要在锁内。
 	app.timerMu.Lock()
@@ -427,7 +476,7 @@ func (app *App) onConfigChange() {
 
 	if err := app.loadConfig(); err != nil {
 		slog.Error("重新加载配置文件失败", "error", err)
-		return
+		return fmt.Errorf("重新加载配置文件失败: %w", err)
 	}
 
 	// 热重载后补一次 ensureAPIKey，与启动路径口径一致。
@@ -473,4 +522,5 @@ func (app *App) onConfigChange() {
 		app.UpdateSelfUpdateCron()
 	}
 
+	return nil
 }
