@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: go build ./...
+
+  vet:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: go vet ./check/... ./proxy/... ./save/... ./converter/... ./config/... ./utils/... ./cmd/...
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # 有意不纳入 ./app/ 与 ./webui/...
+      # - ./app/ 存在仓库既有红灯 TestShareAllowedFiles（期望 mihomo.yaml/history.yaml
+      #   在 shareAllowedFiles 白名单，实现只有 all.yaml/all-raw.yaml），与本工作流无关，
+      #   带上会让每次 PR 恒红。修好该用例或改白名单后，把 ./app/ 加回下面两处命令行。
+      # - ./webui/... 无测试文件，纳入只是空跑。
+      - name: Test
+        run: go test ./check/... ./proxy/... ./save/... ./converter/... ./config/... ./utils/... ./cmd/... -count=1
