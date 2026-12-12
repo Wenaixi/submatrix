@@ -53,13 +53,12 @@ WebUI 集成了配置编辑、订阅分享、订阅管理、检测结果分析�
 
 ```bash
 docker run -d \
-  --name subs-check-pro \
-  -p 8299:8299 \
+  --name submatrix \
   -p 8199:8199 \
   -v ./config:/app/config \
   -v ./output:/app/output \
   --restart always \
-  ghcr.io/sinspired/subs-check-pro:latest
+  wenxiloveyou/submatrix:latest
 ```
 
 - 配置示例：

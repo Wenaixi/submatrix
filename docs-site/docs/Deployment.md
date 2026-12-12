@@ -35,51 +35,49 @@ go run . -f ./config/config.yaml
 > 注意：
 >
 > - 限制内存请使用 `--memory="500m"`。
-> - 可通过环境变量 `API_KEY` 设置 Web 控制面板的 API Key。
+> - **只需要映射 8199**。镜像 `EXPOSE` 只有 8199；`8299` 是已移除的内置 Sub-Store 端口
+>   （2026-11-25 起不再监听），映射它没有任何作用。多格式订阅改由每组产物目录直接提供，
+>   不需要额外端口。
 
 ```bash
 # 基础运行
 docker run -d \
-  --name subs-check-pro \
-  -p 8299:8299 \
+  --name submatrix \
   -p 8199:8199 \
   -v ./config:/app/config \
   -v ./output:/app/output \
   --restart always \
-  ghcr.io/sinspired/subs-check-pro:latest
+  wenxiloveyou/submatrix:latest
 
-# 使用代理运行
+# 使用代理运行（容器内的 127.0.0.1 是容器自己，代理要写宿主机地址）
 docker run -d \
-  --name subs-check-pro \
-  -p 8299:8299 \
+  --name submatrix \
   -p 8199:8199 \
-  -e HTTP_PROXY=http://192.168.1.1:7890 \
-  -e HTTPS_PROXY=http://192.168.1.1:7890 \
+  -e HTTP_PROXY=http://host.docker.internal:7890 \
+  -e HTTPS_PROXY=http://host.docker.internal:7890 \
   -v ./config:/app/config \
   -v ./output:/app/output \
   --restart always \
-  ghcr.io/sinspired/subs-check-pro:latest
+  wenxiloveyou/submatrix:latest
 ```
 
 ## 📜 Docker Compose
 
 ```yaml
-version: "3"
 services:
-  subs-check-pro:
-    image: ghcr.io/sinspired/subs-check-pro:latest
-    container_name: subs-check-pro
+  submatrix:
+    image: wenxiloveyou/submatrix:latest
+    container_name: submatrix
     volumes:
       - ./config:/app/config
       - ./output:/app/output
     ports:
-      - "8299:8299"
+      # 只暴露 8199。8299 是已移除的 Sub-Store 端口，写在这里没有作用。
       - "8199:8199"
     environment:
       - TZ=Asia/Shanghai
-      # - HTTP_PROXY=http://192.168.1.1:7890
-      # - HTTPS_PROXY=http://192.168.1.1:7890
-      # - API_KEY=subs-check-pro
+      # - HTTP_PROXY=http://host.docker.internal:7890
+      # - HTTPS_PROXY=http://host.docker.internal:7890
     restart: always
     network_mode: bridge
 ```
