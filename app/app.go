@@ -371,6 +371,18 @@ func (app *App) setTimer() {
 	// 【修复 2026-12-04】关闭 done 的动作抽到 stopTimerLocked，与 Shutdown 共用，
 	// 修掉「关闭时正好热重载 → 双 close panic」。
 	//
+	// 【修复 2026-12-13】shuttingDown 判断提到最前面，早于任何状态改动。
+	//
+	// 此前它排在 stopTimerLocked() 之后：那个调用会关闭并置空 done 通道，
+	// 于是「关闭流程中进入 setTimer」虽然随后正确 return 了，done 已被破坏 ——
+	// 缓冲里残留的关闭信号、以及下次重建前的空窗期都失去同步点。
+	//
+	// 判断放在 stopTimerLocked 之前后，关闭流程中的 setTimer 是纯粹的
+	// 无副作用提前返回：不取 cron、不碰 done、不碰 ticker。
+	if app.shuttingDown.Load() {
+		return
+	}
+
 	// 停旧 cron 放在锁外：cron.Stop 要等在跑的 job 退出，不能持 timerMu 做。
 	// app.cron 的读与置 nil 在 takeCron 内完成，与 Shutdown/Run 的读取同锁。
 	if old := app.takeCron(); old != nil {
@@ -378,13 +390,13 @@ func (app *App) setTimer() {
 	}
 	app.stopTimerLocked()
 
-	// 【修复 2026-12-12】shuttingDown 的判断必须在 timerMu 内，与 done 的重建同临界区。
+	app.timerMu.Lock()
+	// 【修复 2026-12-12】判空必须在 timerMu 内，与 done 的重建同临界区。
 	//
-	// 原先判空在锁外：setTimer 刚通过判断，Shutdown 在另一 goroutine 立即
+	// 否则 setTimer 刚通过判断，Shutdown 在另一 goroutine 立即
 	// shuttingDown.Store(true) + stopTimerLocked（done 置 nil）并返回，
 	// 随后 setTimer 继续 make 出新的 done，走到 useIntervalTimer 建 ticker ——
 	// 进程已在退出流程，却多了一个没人会停的定时 goroutine，到点仍触发检测。
-	app.timerMu.Lock()
 	if app.shuttingDown.Load() {
 		app.timerMu.Unlock()
 		return
