@@ -255,6 +255,11 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
   const segments = [];
   let platformTags = null; // 惰性：只有遇到 platform 块才需要
 
+  // 与后端一致：角标块只在上一块**真的产出过国家文本**时才生效。
+  // 国家取不到值时它不产生任何文本，右侧角标随之失效，避免输出
+  // 一个不带国旗的孤立 HK²。
+  let prevCountryProduced = false;
+
   const join = (seg) => {
     const v = String(seg === undefined || seg === null ? '' : seg).trim();
     if (v) segments.push(v);
@@ -265,11 +270,16 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
     const text = typeof b === 'string' ? '' : (b.text || '');
 
     switch (type) {
-      case 'country':
-        join(countryDisplay(input.country));
-        break;
+      case 'country': {
+        const display = String(countryDisplay(input.country) || '').trim();
+        join(display);
+        prevCountryProduced = display !== '';
+        continue;
+      }
       case 'countryTag':
-        join(input.countryCodeTag);
+        if (prevCountryProduced) {
+          join(input.countryCodeTag);
+        }
         break;
       case 'groupName':
         join(input.groupName);
@@ -312,6 +322,9 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
       default:
         break;
     }
+    // 与后端 check/check.go 同步：记录上一个块类型，供角标块判断是否紧邻国家。
+    // 除 country 之外的所有块都让「刚产出过国家」失效：角标只允许紧贴国家。
+    prevCountryProduced = false;
   }
   return segments.join(sep);
 }

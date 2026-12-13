@@ -290,7 +290,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const probeCount = checkAlive
     ? [checkSpeed, mediaCheck, ispCheck, dropOnFail].filter(Boolean).length
     : 0;
-  const namingCount = effectiveBlocks.length > 0 ? 1 : 0;
+  // 徽标反映「用户是否真的配置过块」：effectiveBlocks 有默认回退恒非空，
+  // 用它的长度永远是 1，没有信息量。真正的事实来源是 nameBlocks（草稿里
+  // 用户显式配置的列表，未配置时为空）。
+  const namingCount = nameBlocks.length > 0 ? 1 : 0;
 
   // 写块列表：只有用户真的操作过才落配置
   const setBlocks = (next: EditorBlock[]) => {
@@ -476,15 +479,6 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   }>
                     <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.MediaCheckTimeout ?? draft.media_check_timeout ?? ''} onChange={(e) => { const v = e.target.value.trim(); set({ media_check_timeout: v === '' ? null : (parseInt(v, 10) || 0) }); }} placeholder="继承全局" />
                   </Field>
-                  <Field label="测速流量上限（MB）" tip={
-                    <InfoTooltip
-                      title="测速流量上限 (Download MB)"
-                      text="单节点测速最多下载多少 MB，防止流量被耗尽。"
-                      hint="留空继承全局；免费机场建议 1-10。"
-                    />
-                  }>
-                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.DownloadMB ?? draft.download_mb ?? ''} onChange={(e) => { const v = e.target.value.trim(); set({ download_mb: v === '' ? null : (parseInt(v, 10) || 0) }); }} placeholder="继承全局" />
-                  </Field>
                   <SwitchField
                     label="带宽测速"
                     tip={<InfoTooltip title="带宽测速 (Check Speed)" text="实测节点下载速度，把慢的挑出来。" hint="节点不多时开着更好；几千个节点建议关掉，否则耗时很久。" />}
@@ -526,7 +520,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   <Field label="单节点测速流量上限（MB）" tip={
                     <InfoTooltip title="单节点测速流量上限 (Download MB)" text="每个节点测速时最多下多少流量，够了就停，别白白耗带宽。" hint="默认 20MB；机场流量紧张可调到 10MB。" />
                   }>
-                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.DownloadMB ?? draft.download_mb ?? ''} onChange={(e) => set({ download_mb: parseInt(e.target.value, 10) || 0 })} />
+                    {/* 三态：留空写 null（继承全局），填值（含 0）才生效。
+                        此前空值一律写 0，把「继承全局」静默压成显式 0，
+                        与同区其它三态字段（min_speed 等）口径不一致。 */}
+                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.DownloadMB ?? draft.download_mb ?? ''} onChange={(e) => { const v = e.target.value.trim(); set({ download_mb: v === '' ? null : (parseInt(v, 10) || 0) }); }} placeholder="继承全局" />
                   </Field>
                   <Field label="单组最大保留节点数（0 表示不限）" tip={
                     <InfoTooltip title="单组最大保留节点数量 (Success Limit)" text="这组最终最多导出多少个节点，超出的按质量从低到高砍掉。" hint="留空或 0 不限制；节点太多客户端会卡，填 50 到 100 比较合适。" />

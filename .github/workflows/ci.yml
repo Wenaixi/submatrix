@@ -55,4 +55,4 @@ jobs:
       #
       # ./webui/... 仍不纳入：无测试文件，纳入只是空跑。
       - name: Test
-        run: go test ./app/ ./check/... ./proxy/... ./save/... ./converter/... ./config/... ./utils/... ./cmd/... -count=1
+        run: go test ./app/ ./assets/ ./check/... ./proxy/... ./save/... ./converter/... ./config/... ./utils/... ./cmd/... -count=1

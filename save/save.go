@@ -206,7 +206,7 @@ func deduplicateByProxyKey(proxies []map[string]any) []map[string]any {
 		}
 	}
 
-// 在历史节点物理去重后，再进行一次名称唯一性处理
+	// 在历史节点物理去重后，再进行一次名称唯一性处理
 	utils.RenameDuplicateNodes(result)
 
 	return result
@@ -230,21 +230,40 @@ func resolveIndexPlaceholders(nodes []map[string]any, separator string) {
 	if separator == "" {
 		separator = config.DefaultNameSeparator
 	}
+	// 分组键必须用「去掉占位符后的完整名字」，而不是含占位符的原始串。
+	//
+	// 原实现拿含占位符的串做键，于是 `mtf\x00index\x00|机房` 与
+	// `mtf\x00index\x00|住宅` 成了两个不同的键，各自从 1 重新计数 ——
+	// 同一组里出现两个 `mtf-1`（一个带机房、一个带住宅）。
+	//
+	// 序号的语义是「整组第几个节点」，理应跨 ISP/平台等可变标签连续编号：
+	// 第 1 个是机房节点就是 mtf-1|机房，第 2 个是住宅节点就是 mtf-2|住宅。
+	// 用去占位符后的名字做键，配合下面的 map 分组，正好实现这一点。
 	seen := make(map[string]int)
 	for _, n := range nodes {
 		name, _ := n["name"].(string)
 		if !strings.Contains(name, config.NameIndexPlaceholder) {
 			continue
 		}
+		// 分组键只取「占位符之前的部分」，也就是序号所依附的那个基名。
+		//
+		// 不能只把占位符删掉了事：`mtf\x00index\x00|机房` 与
+		// `mtf\x00index\x00|住宅` 删掉占位符后仍是 `mtf|机房` / `mtf|住宅`
+		// 两个不同的键，各自从 1 重来，同组照样出现两个 mtf-1。
+		//
+		// 序号语义是「整组第几个节点」，与后面跟什么可变标签无关，
+		// 所以键只保留占位符左侧的基名（此处为 mtf），右侧一律忽略。
+		left, _, _ := strings.Cut(name, config.NameIndexPlaceholder)
+		key := left
 		// 第一个节点：占位符换成空，并把两侧分隔符合并掉
-		if seen[name] == 0 {
-			seen[name] = 1
+		if seen[key] == 0 {
+			seen[key] = 1
 			n["name"] = stripIndexPlaceholder(name, "", separator)
 			continue
 		}
 		// 后续节点：填入组内递增序号
-		next := seen[name]
-		seen[name] = next + 1
+		next := seen[key]
+		seen[key] = next + 1
 		n["name"] = stripIndexPlaceholder(name, strconv.Itoa(next), separator)
 	}
 }

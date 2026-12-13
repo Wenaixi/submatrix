@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -438,7 +439,43 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 	// 返回文件（无缓存，保证拉取总是最新）
 	c.Header("Cache-Control", "no-store, no-cache, must-revalidate")
 	c.Header("Pragma", "no-cache")
+
+	// 【安全修复 2026-12-13】对含规则文件的分享在出口再剥一次 token。
+	//
+	// 落盘时已经剥过（save 层 stripProviderTokens），但那是「写盘那一刻」
+	// 的状态：用户可能把 126 模板放进 output/、或用 custom 预设指向外部模板，
+	// 甚至直接手工替换了磁盘上的产物。而 /share 路由与 /group 不同 ——
+	// 它没有「下载期按当前订阅凭据重写 token」那一层（gateway.go 才有），
+	// 因此磁盘上带什么就原样发什么。
+	//
+	// 在出口兜一次，让所有分享路径与订阅端点的凭据处理保持一致：
+	// 无论文件来自哪条链路，分发出去的内容里都不含 token 参数。
+	if strings.HasSuffix(fileName, ".yaml") || strings.HasSuffix(fileName, ".json") {
+		if raw, rerr := os.ReadFile(absPath); rerr == nil {
+			if cleaned, stripped := stripSharedTokenParams(string(raw)); stripped {
+				slog.Warn("分享出口已剥离 token 参数", "file", fileName, "share", code)
+				c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(cleaned))
+				return
+			}
+		}
+	}
+
 	c.File(absPath)
+}
+
+// shareTokenPattern 匹配 URL 查询串里的 token 参数，供分享出口剥离。
+var shareTokenPattern = regexp.MustCompile(`(\?|&)token=[^&"'\s#]*`)
+
+// stripSharedTokenParams 删除文本中所有 URL 查询串形式的 token 参数。
+//
+// 与 save 包的 stripProviderTokens 同类，但这里在 HTTP 出口生效，覆盖
+// 「磁盘上的文件究竟从哪来」这个无法完全管控的前提。
+func stripSharedTokenParams(content string) (string, bool) {
+	if !strings.Contains(content, "token=") {
+		return content, false
+	}
+	cleaned := shareTokenPattern.ReplaceAllString(content, "")
+	return cleaned, cleaned != content
 }
 
 // serveShareAuto 按 User-Agent 把该分享的产物按对应格式发出去。

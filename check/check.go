@@ -992,12 +992,10 @@ func (pc *ProxyChecker) runSpeedStage(ctx context.Context, cancel context.Cancel
 					continue
 				}
 				getBytes := func() uint64 { return job.Client.BytesRead.Load() }
-				// 测速下载超时优先取组级值；组级未配置时 ResolveGroup 已继承全局，
-				// 因此这里直接读 grp 即可，无需再回退 GlobalConfig。
+				// 直接用组级生效值：ResolveGroup 已完成「nil 继承全局、显式 0 保留」
+				// 的三态解析。这里若再按 <= 0 回退全局，会把用户显式填的 0
+				// （意图「本组不额外等待」）静默改回全局值，与 config 层口径冲突。
 				downloadTimeout := pc.grp.DownloadTimeout
-				if downloadTimeout <= 0 {
-					downloadTimeout = config.GlobalConfig.DownloadTimeout
-				}
 				speed, _, err := platform.CheckSpeed(job.Client.Client, Bucket.Load(), getBytes, pc.grp.SpeedTestURL, downloadTimeout, pc.grp.DownloadMB)
 				utils.NetGuard.Release(utils.GateSpeed)
 				success := err == nil && speed >= pc.grp.MinSpeed
@@ -1221,12 +1219,9 @@ func needsCF(platforms []string) bool {
 
 // mediaCheck 并发检测所有媒体解锁平台
 func (pc *ProxyChecker) mediaCheck(job *ProxyJob, db *maxminddb.Reader, ctx context.Context) {
-	// 流媒体检测超时优先取组级值，组级未配置时继承全局（ResolveGroup 已处理），
-	// 两处都未配置才用 10 秒默认。
+	// 直接用组级生效值（ResolveGroup 已按三态解析，含「显式 0 保留」）。
+	// 只有解析结果确实为 0 时，才退到 10 秒的最终兜底。
 	mediaTimeout := pc.grp.MediaCheckTimeout
-	if mediaTimeout <= 0 {
-		mediaTimeout = config.GlobalConfig.MediaCheckTimeout
-	}
 	if mediaTimeout <= 0 {
 		mediaTimeout = 10
 	}
@@ -1472,17 +1467,24 @@ func buildNameFromBlocks(c nameBlockContext) string {
 	// （🇭🇰 香港 HK²）。用户把角标拖到别处时，静默跳过而不是产出
 	// 一个孤立无意义的 HK²，这比「照配置硬拼」更符合意图。
 	//
-	// 判定用「上一个块是否 country」，而不是「上一个产出段是否国家」：
-	// 中间夹了空块（例如国家取不到值）时，角标同样没有可依附的对象，
-	// 因此也算无效。
-	prevType := ""
+	// 判定依据必须是「上一个块**真的产出了**国家文本」，而不是「上一个块是
+	// country 类型」。国家块在 res.Country 为空时不产生任何文本，此时它右侧的
+	// 角标同样没有可依附的对象 —— 若只看块类型，会输出一个不带国旗的
+	// `HK²`，正是本规则要禁止的形态。
+	prevCountryProduced := false
 	for _, b := range c.blocks {
 		switch b.Type {
 		case config.NameBlockCountry:
-			joinSegments(proxyutils.CountryDisplay(c.country))
+			display := strings.TrimSpace(proxyutils.CountryDisplay(c.country))
+			joinSegments(display)
+			// 记录「本块是否真的产出了文本」：国家取不到值时它为空，
+			// 右侧角标随之失效。
+			prevCountryProduced = display != ""
+			continue
 		case config.NameBlockCountryTag:
-			// 只在紧邻 country 块时生效；换成任何别的块类型都不再产出。
-			if prevType == config.NameBlockCountry {
+			// 只有上一块真的产出过国家文本时才生效。
+			// 其余情况（被别的块隔开、国家为空、排在首位）一律跳过。
+			if prevCountryProduced {
 				joinSegments(c.countryTag)
 			}
 		case config.NameBlockGroupName:
@@ -1516,7 +1518,9 @@ func buildNameFromBlocks(c nameBlockContext) string {
 		case config.NameBlockCustom:
 			joinSegments(b.Text)
 		}
-		prevType = b.Type
+		// 除 country 之外的所有块都会让「刚产出过国家」失效：
+		// 角标只允许紧贴在国家之后。
+		prevCountryProduced = false
 	}
 	return strings.Join(segments, c.separator)
 }
@@ -1666,11 +1670,8 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	// 触发条件改为「国家与 ISP 标签都为空才跳过」：任一缺失都需要再查一次。
 	// 注意只补缺失项：已有国家信息不被新查询的空结果覆盖回去。
 	if needLocInfo && (res.Country == "" || res.ISPTag == "") {
-		// 位置查询超时优先取组级值，组级未配置则继承全局，两者都没有才用 10 秒。
+		// 直接用组级生效值（三态解析已在 ResolveGroup 完成）。
 		locTimeout := pc.grp.MediaCheckTimeout
-		if locTimeout <= 0 {
-			locTimeout = config.GlobalConfig.MediaCheckTimeout
-		}
 		if locTimeout <= 0 {
 			locTimeout = 10
 		}
@@ -2163,9 +2164,6 @@ func (job *ProxyJob) checkJobLocation(grp config.ResolvedGroupConfig, db *maxmin
 	}
 
 	locTimeout := grp.MediaCheckTimeout
-	if locTimeout <= 0 {
-		locTimeout = config.GlobalConfig.MediaCheckTimeout
-	}
 	if locTimeout <= 0 {
 		locTimeout = 10
 	}

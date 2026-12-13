@@ -190,3 +190,31 @@ func truncate(s string, n int) string {
 	}
 	return s[:n] + "..."
 }
+
+// TestShareExitStripsProviderToken 锁定分享出口的凭据剥离（2026-12-13）。
+//
+// 落盘时已剥过 token，但那只是「写盘那一刻」的状态：用户可能把带
+// {{ProviderURL}} 的 126 模板放进 output/、用 custom 预设指向外部模板，
+// 或手工替换磁盘产物。而 /share 路由没有「下载期按当前凭据重写 token」
+// 那一层（只有 /group 的 gateway 有）。所以在出口兜一次。
+func TestShareExitStripsProviderToken(t *testing.T) {
+	r, dir := universalShareEnv(t)
+
+	// 构造一份「磁盘上带凭据」的 mihomo.yaml，模拟不受控来源
+	leaky := "proxy-providers:\n" +
+		"  ProviderALL:\n" +
+		"    url: \"https://sub.example.com/group/g1/all.yaml?token=SECRETKEY\"\n" +
+		"proxies: []\n"
+	path := filepath.Join(dir, "groups", "g1", "mihomo.yaml")
+	if err := os.WriteFile(path, []byte(leaky), 0o644); err != nil {
+		t.Fatalf("准备产物失败: %v", err)
+	}
+
+	w := requestAuto(t, r, "/share/testcode/auto?code=testcode", "Clash-Verge/2.0")
+	if w.Code != http.StatusOK {
+		t.Fatalf("应 200，实际 %d", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "SECRETKEY") {
+		t.Fatalf("分享出口仍泄露 token：%q", truncate(w.Body.String(), 160))
+	}
+}

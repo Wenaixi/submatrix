@@ -251,5 +251,29 @@ check('resolveBlocks 返回类型数组',
   ['country', 'rawName']);
 check('块模式分支标识', previewBranch({ ...base }), 'blocks');
 
+// 十六、角标必须紧邻「真的产出过国家文本」的块（2026-12-13）
+// 与后端 check/check.go 的 prevCountryProduced 判定同口径。
+check('角标紧邻国家时生效',
+  previewNameFromBlocks({
+    ...base, country: 'HK', countryCodeTag: 'HK¹',
+    blocks: [{ type: 'country' }, { type: 'countryTag' }],
+  }, 1, false),
+  '🇭🇰 香港|HK¹');
+
+check('角标被别的块隔开时不生效',
+  previewNameFromBlocks({
+    ...base, country: 'HK', countryCodeTag: 'HK¹', checkSpeed: true,
+    sample: { speed: 2560 },
+    blocks: [{ type: 'country' }, { type: 'speed' }, { type: 'countryTag' }],
+  }, 1, false),
+  '🇭🇰 香港|2.5MB/s');
+
+check('国家为空时角标也不生效（不得输出孤立 HK¹）',
+  previewNameFromBlocks({
+    ...base, country: '', countryCodeTag: 'HK¹',
+    blocks: [{ type: 'country' }, { type: 'countryTag' }, { type: 'custom', text: '免费A' }],
+  }, 1, false),
+  '免费A');
+
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
 if (failed > 0) process.exit(1);

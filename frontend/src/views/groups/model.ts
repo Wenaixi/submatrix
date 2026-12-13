@@ -28,6 +28,7 @@ const DUAL_KEYS: Array<[keyof GroupItem, keyof GroupItem, keyof GroupItem]> = [
   ['suffix', 'Suffix', 'suffix'],
   ['unify_name', 'UnifyName', 'unifyName'],
   ['isp_check', 'ISPCheck', 'ispCheck'],
+  ['isp_mode', 'ISPMode', 'ispMode'],
   ['name_blocks', 'NameBlocks', 'nameBlocks'],
   ['separator', 'Separator', 'separator'],
   ['priority', 'Priority', 'priority'],

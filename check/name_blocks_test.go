@@ -223,3 +223,29 @@ func TestCountryTagRequiresAdjacentCountry(t *testing.T) {
 		})
 	}
 }
+
+// 角标不得孤立输出：国家块没产出文本时，紧邻的角标也必须失效。
+//
+// 这是上一轮修复的补漏。原实现只看「上一块是否 country 类型」，
+// 而国家块在 res.Country 为空时不产生任何文本，于是右侧角标照常输出，
+// 得到不带国旗的 `HK²` —— 与「角标必须紧邻国家才有效」的规则相反。
+func TestCountryTagRequiresProducedCountry(t *testing.T) {
+	ctx := nameBlockContext{
+		blocks: []config.NameBlock{
+			block(config.NameBlockCountry),
+			block(config.NameBlockCountryTag),
+			blockWithText(config.NameBlockCustom, "免费A"),
+		},
+		separator:  "|",
+		groupName:  "mtf",
+		country:    "",      // 国家取不到值
+		countryTag: "HK²",   // 但角标有值
+	}
+	got := buildNameFromBlocks(ctx)
+	if strings.Contains(got, "HK²") {
+		t.Errorf("国家为空时角标不应输出，实际 %q", got)
+	}
+	if got != "免费A" {
+		t.Errorf("期望只剩自定义块 免费A，实际 %q", got)
+	}
+}

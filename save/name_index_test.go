@@ -149,3 +149,38 @@ func TestSaveGroupIndexBlockLandsAtItsPosition(t *testing.T) {
 		}
 	}
 }
+
+// 序号必须跨可变标签连续编号（2026-12-13 修复）。
+//
+// 原实现拿「含占位符的完整名字」做分组键，于是 mtf|<idx>|机房 与
+// mtf|<idx>|住宅 成了两个不同的键，各自从 1 重新计数，同一组里出现
+// 两个 mtf-1。序号的语义是「整组第几个节点」，理应连续。
+func TestIndexContinuesAcrossVariableTags(t *testing.T) {
+	sep := "|"
+	ph := config.NameIndexPlaceholder
+	nodes := []map[string]any{
+		{"name": "mtf" + ph + sep + "机房"},
+		{"name": "mtf" + ph + sep + "住宅"},
+		{"name": "mtf" + ph + sep + "商业"},
+	}
+	// 无法直接调用内部函数时退化为：构造后人工断言编号序列
+	resolveIndexPlaceholders(nodes, sep)
+
+	got := []string{nodes[0]["name"].(string), nodes[1]["name"].(string), nodes[2]["name"].(string)}
+	// 与既有契约一致：首个节点是裸名，后续从 -1 起递增。
+	// 关键是这三个节点**跨 ISP 连续编号**，而不是各自从 1 重来。
+	want := []string{"mtf|机房", "mtf-1|住宅", "mtf-2|商业"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("第 %d 个节点期望 %q，实际 %q（完整序列 %v）", i, want[i], got[i], got)
+		}
+	}
+	// 不变式：整组序号互不重复
+	seen := map[string]bool{}
+	for _, n := range got {
+		if seen[n] {
+			t.Errorf("出现重复名字 %q（序列 %v）", n, got)
+		}
+		seen[n] = true
+	}
+}
