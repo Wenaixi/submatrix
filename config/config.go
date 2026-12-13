@@ -176,7 +176,17 @@ type Config struct {
 	MihomoOverwriteURL   string `yaml:"mihomo-overwrite-url"`
 
 	// ISPCheck 是否开启出口 ISP 类型检测（机房/住宅/移动/商宽/教育/政府/银行等）
+	//
+	// 语义（2026-12-13 起）：它只是「是否在节点名里显示 ISP 标签」的开关，
+	// 不再隐含「必须有付费 API key」。零密钥的在线免费源与本地 ASN 库
+	// 都不依赖任何 key。
 	ISPCheck bool `yaml:"isp-check"`
+
+	// ISPMode 决定 ISP 判定走哪条路径：
+	//   auto（默认）：在线免费源优先，全部失败后降级本地 ASN 库
+	//   local       ：只用本地 ASN 库，不发任何外部请求（省流量/离线可用）
+	//   off         ：完全不查 ISP 类型
+	ISPMode string `yaml:"isp-mode"`
 
 	// ISPTimeout 是 ISP 检查的超时时间，单位为秒
 	ISPTimeout int `yaml:"isp-timeout"`

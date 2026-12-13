@@ -300,9 +300,18 @@ node-loc:
 drop-bad-cf-nodes: false
 
 # -----------ISP检测-----------
-# 是否开启出口 ISP 类型检测（机房/住宅/移动/商宽/教育/政府/银行等）
+# 是否在节点名里显示 ISP 类型标签（住宅/移动网络/商业/机房）
+#
+# 自 2026-12-13 起，本项不再隐含「必须配置付费 API key」：
+# 判定默认走六个免费公共 API（零密钥），全部失败才降级本地 ASN 库。
 # 默认关闭，设置为 true 开启
 isp-check: false
+
+# ISP 判定模式（组级可用 isp-mode 覆盖）：
+#   auto  在线免费源优先，全部失败后降级本地 GeoLite2-ASN 库（默认）
+#   local 只用本地 ASN 库粗判，不发任何外部请求（离线可用、省流量）
+#   off   完全不查 ISP 类型（即使 isp-check 为 true 也不显示标签）
+isp-mode: auto
 
 # ISP检测超时时间(s)(最高15s)
 isp-timeout: 5
