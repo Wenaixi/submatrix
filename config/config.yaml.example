@@ -14,10 +14,17 @@ groups:
     media-check: false           # 是否检测流媒体解锁
     # 命名与打标：三个子项独立生效，优先级 unify-name > enhanced-tag > node-prefix
     # 三个全为 false/空 时保持机场原始名
+    # 想精确控制名字形态时改用组级 name-blocks（见文件下方全局段的说明），
+    # 配了块之后这四个字段不再参与命名。
     enhanced-tag: false          # 增强位置角标（国旗 + HK²/HK¹⁺ 这类角标 + 序号）
     unify-name: false            # 统一命名：基础名取 node-prefix 或组名，自动补 -1/-2 序号
     node-prefix: ""              # 节点名前缀，加在最终名字最前
     suffix: ""                   # 追加 |后缀，只影响节点名，不参与组匹配
+    # name-blocks:               # 本组专属的块列表，留空则继承全局
+    #   - { type: groupName }
+    #   - { type: index }
+    #   - { type: custom, text: "免费A" }
+    # separator: ""              # 本组分隔符，留空继承全局（默认 "|"）
     isp-check: false             # 是否检测出口 ISP 类型（机房/住宅/移动）
     drop-on-fail: true           # 检测失败是否淘汰
     rule-preset: pro_full        # 规则集预设：pro_full/pro_lite/acl4ssr/direct_pure/custom
@@ -281,6 +288,34 @@ node-prefix: ''
 unify-name: false
 # 节点名后缀，追加在最后，形如「原名|后缀」，只影响名字不参与组匹配。
 suffix: ''
+
+# ---- 节点名块列表（推荐，取代上面四个散装字段）----
+# 名字按块的顺序拼出来：块放在哪，它的产物就落在名字的哪个位置，
+# 序号也不例外。把 index 放在组名后面得到 mtf-1，放在末尾得到 mtf|免费A-1。
+#
+# 九种块类型：
+#   country     国旗 + 中文地区名，如 🇭🇰 香港
+#   countryTag  位置角标，如 HK² / HK¹⁺
+#   groupName   组名标识
+#   rawName     机场原始名
+#   speed       测速结果，如 1.2MB/s / 30KB/s
+#   platform    平台标签，如 YT / NF / GPT⁺ / GM / TK
+#   isp         出口 ISP 类型，如 家宽 / 机房 / 商用
+#   index       去重序号，由保存层按块位置填入
+#   custom      自定义文本，用 text 字段
+#
+# 留空或删掉整段时，回退上面四个散装字段决定的旧命名规则。
+# name-blocks:
+#   - { type: country }
+#   - { type: countryTag }
+#   - { type: index }
+#   - { type: speed }
+#   - { type: platform }
+#   - { type: isp }
+#   - { type: custom, text: "免费A" }
+#
+# 块之间的分隔符，留空取默认的竖线「|」。
+# separator: "|"
 
 # 只测试指定协议的节点
 node-type:

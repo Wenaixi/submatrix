@@ -3,6 +3,24 @@
 // 这个 .d.ts 的存在原因：核心逻辑刻意写成纯 JS（让断言脚本能直接 import 真实代码，
 // 无需剥类型或构建），而项目开启了 strict + allowJs=false，所以必须提供声明文件。
 
+/** 节点名的块类型，与后端 config/group.go 对齐。 */
+export type NameBlockType =
+  | 'country'
+  | 'countryTag'
+  | 'groupName'
+  | 'rawName'
+  | 'speed'
+  | 'platform'
+  | 'isp'
+  | 'index'
+  | 'custom';
+
+/** 一个块。custom 块额外带 text。 */
+export interface NameBlockShape {
+  type: NameBlockType;
+  text?: string;
+}
+
 /** 示例探测数据。预览不知道真实结果，用这些值展示形态。 */
 export interface PreviewSample {
   /** 示例速度（KB/s）。<100 显示 KB/s，>=100 显示 MB/s。 */
@@ -34,10 +52,10 @@ export interface PreviewInputShape {
   country: string;
   /** 地区码角标（如 "HK¹"），后端位置 API 给出的原样值。 */
   countryCodeTag: string;
-  unifyName: boolean;
-  enhancedTag: boolean;
-  nodePrefix: string;
-  suffix: string;
+  /** 有序块列表。为空时回退默认顺序。 */
+  blocks?: Array<NameBlockShape | NameBlockType>;
+  /** 块之间的分隔符，默认 "|"。 */
+  separator?: string;
   count?: number;
 
   /** 是否测速。开启且有速度时才追加速度标签。 */
@@ -52,8 +70,8 @@ export interface PreviewInputShape {
   sample?: PreviewSample;
 }
 
-/** 命名分支标识。 */
-export type PreviewBranch = 'unify' | 'enhanced' | 'prefix' | 'raw';
+/** 命名分支标识。块模式下恒为 blocks。 */
+export type PreviewBranch = 'blocks' | 'raw';
 
 /** sampleTags 的返回值。 */
 export interface SampleTagsResult {
@@ -63,17 +81,48 @@ export interface SampleTagsResult {
   fromProbe: boolean[];
 }
 
+/** 块类型常量表。 */
+export const BLOCK_TYPES: Record<NameBlockType, NameBlockType>;
+
+/** 块在编辑器里的显示名。 */
+export const BLOCK_LABELS: Record<NameBlockType, string>;
+
+/** 默认块顺序。 */
+export const DEFAULT_NAME_BLOCKS: NameBlockType[];
+
+/** 索引占位符。 */
+export const INDEX_PLACEHOLDER: string;
+
 /** 国家代码 → 国旗 emoji（非两字母输入返回海盗旗）。 */
 export function countryCodeToFlag(code: string): string;
 
-/** 生成第 n 个节点的基础名。 */
-export function baseName(input: PreviewInputShape, n: number): string;
+/** 国家代码 → 国旗 + 中文地区名。 */
+export function countryDisplay(code: string): string;
 
-/** 判断当前走的是哪条命名分支。 */
-export function previewBranch(input: PreviewInputShape): PreviewBranch;
+/** 速度值（KB/s）→ 标签文本。 */
+export function speedLabel(speed: number): string;
 
 /** 生成示例标签，供界面展示与标注。 */
 export function sampleTags(input: PreviewInputShape): SampleTagsResult;
 
+/** 只算平台块产出的标签（不含速度与 ISP）。 */
+export function platformTagsFor(input: PreviewInputShape): string[];
+
+/** 按块拼装预览名（showPlaceholders 控制是否显示 [方括号] 占位）。 */
+export function previewNameFromBlocks(
+  input: PreviewInputShape,
+  n: number,
+  showPlaceholders: boolean,
+): string;
+
+/** 编辑器显示形态的单节点预览。 */
+export function editorPreview(input: PreviewInputShape, n?: number): string;
+
 /** 预览最终节点的名字列表。 */
 export function previewNodeNames(input: PreviewInputShape): string[];
+
+/** 把块配置统一成类型字符串数组。 */
+export function resolveBlocks(input: PreviewInputShape): NameBlockType[];
+
+/** 判断当前走的是哪条分支。 */
+export function previewBranch(input: PreviewInputShape): PreviewBranch;

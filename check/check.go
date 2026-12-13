@@ -1421,6 +1421,180 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 	}
 }
 
+// nameBlockContext 是按块拼装节点名所需的全部输入。
+// 抽成结构体是为了让拼装逻辑可单测：不依赖 ProxyChecker、不查网络，
+// 纯函数式地把「块列表 + 数据」变成名字。
+type nameBlockContext struct {
+	grp        config.ResolvedGroupConfig
+	blocks     []config.NameBlock
+	separator  string
+	country    string // 两字母国家码
+	countryTag string // 位置角标
+	groupName  string
+	rawName    string
+	speed      int
+	ispTag     string
+	res        *Result  // 平台标签的判据都在这里
+	platforms  []string // 平台配置清单，按此顺序出标签
+}
+
+// buildNameFromBlocks 按块顺序拼装节点名。
+//
+// 关键点：index 块在拼装阶段只放占位符，真实序号由 save 层按块位置回填。
+// 这样序号永远落在用户给它排的位置上，而不是被追加到整串名字末尾。
+//
+// 空块（取不到值时）直接跳过且不产生分隔符——否则缺角标/缺速度的节点会
+// 得到 `mtf||NF` 这种带连续分隔符的脏名字。
+func buildNameFromBlocks(c nameBlockContext) string {
+	segments := make([]string, 0, len(c.blocks)+2)
+	// joinSegments 把某段接到名字里。index 块不走这里——它是「接在上一段后面」的，
+	// 见下方 NameBlockIndex 分支。
+	joinSegments := func(seg string) {
+		if seg = strings.TrimSpace(seg); seg != "" {
+			segments = append(segments, seg)
+		}
+	}
+	for _, b := range c.blocks {
+		switch b.Type {
+		case config.NameBlockCountry:
+			joinSegments(proxyutils.CountryDisplay(c.country))
+		case config.NameBlockCountryTag:
+			joinSegments(c.countryTag)
+		case config.NameBlockGroupName:
+			joinSegments(c.groupName)
+		case config.NameBlockRawName:
+			joinSegments(c.rawName)
+		case config.NameBlockSpeed:
+			joinSegments(speedLabel(c.speed))
+		case config.NameBlockPlatform:
+			// 平台块可能产出多个标签。X 标签的判据要看「当前已拼好的名字」，
+			// 所以必须在这里按现场前缀算，不能在循环外预先算好。
+			prefix := strings.Join(segments, c.separator)
+			for _, p := range platformTagsFor(c.platforms, c.res, prefix) {
+				joinSegments(p)
+			}
+		case config.NameBlockISP:
+			joinSegments(c.ispTag)
+		case config.NameBlockIndex:
+			// 序号接在上一段后面，用短横线连接（mtf-1），不是独立的一段。
+			// 这么定是为了与 RenameDuplicateNodes 的既有 -N 规则保持同一形态，
+			// 也让「mtf 组 + 序号 + 免费A」得到 mtf-1|免费A 而不是 mtf|1|免费A。
+			//
+			// 序号值在拼装阶段未知（取决于整组有多少同形态节点），
+			// 所以先写成占位符贴在上一段尾部，由 save 层回填。
+			if len(segments) > 0 {
+				segments[len(segments)-1] += config.NameIndexPlaceholder
+			} else {
+				// 序号排在第一位时没有可贴的上一段，占位符自成一段
+				segments = append(segments, config.NameIndexPlaceholder)
+			}
+		case config.NameBlockCustom:
+			joinSegments(b.Text)
+		}
+	}
+	return strings.Join(segments, c.separator)
+}
+
+// speedLabel 把 KB/s 为单位的测速结果格式化成节点名里的速度标签。
+func speedLabel(speed int) string {
+	if speed <= 0 {
+		return ""
+	}
+	if speed < 100 {
+		return strconv.Itoa(speed) + "KB/s"
+	}
+	return strconv.FormatFloat(float64(speed)/1024, 'f', 1, 64) + "MB/s"
+}
+
+// platformTagsFor 按配置顺序算出本次检测命中的平台标签。
+//
+// 抽成独立函数的原因：旧的标签拼接与新的块拼装都要用它，
+// 两份等价实现迟早会漂移（旧代码里 X 标签还要看当前 name 是否已带封锁标记）。
+// baseName 就是这个判据的输入——它必须是「已经算好基础名」的那个字符串。
+func platformTagsFor(platforms []string, res *Result, baseName string) []string {
+	tags := make([]string, 0, len(platforms))
+	for _, plat := range platforms {
+		switch plat {
+		case "openai":
+			if res.Openai {
+				tags = append(tags, "GPT⁺")
+			} else if res.OpenaiWeb {
+				tags = append(tags, "GPT")
+			}
+		case "copilot":
+			if res.Copilot && res.CopilotAPI {
+				tags = append(tags, "CP")
+			} else if res.Copilot {
+				tags = append(tags, "CP⁻")
+			}
+		case "x":
+			if res.X && !strings.Contains(baseName, "⁻¹") && !strings.Contains(baseName, "🏴‍☠️") {
+				tags = append(tags, "X")
+			}
+		case "netflix":
+			if res.Netflix {
+				tags = append(tags, "NF")
+			}
+		case "disney":
+			if res.Disney {
+				tags = append(tags, "D+")
+			}
+		case "youtube":
+			yt := res.Youtube
+			if yt == "" {
+				// 不可达或封锁，无标签
+				continue
+			}
+			// 分离地区和 Premium 标记
+			region := strings.TrimSuffix(yt, "⁻")
+			noPremium := strings.HasSuffix(yt, "⁻")
+
+			tag := "YT"
+			if noPremium {
+				tag += "⁻"
+			}
+			if region != "" && region != res.Country {
+				tag = "YT-" + region
+			}
+			tags = append(tags, tag)
+		case "gemini":
+			g := res.Gemini
+			if g.Region == "" {
+				continue
+			}
+			switch g.Access {
+			case platform.AccessBlocked:
+				// 明确封锁，不生成标签
+			case platform.AccessSuspect:
+				tags = append(tags, "GMˀ")
+			case platform.AccessNormal:
+				tag := "GM"
+				if g.IsEU {
+					tag = "GM⁻"
+				}
+				if g.Region != res.Country {
+					tag = tag + "-" + g.Region
+				}
+				tags = append(tags, tag)
+			}
+		case "iprisk":
+			if res.IPRisk != "" {
+				tags = append(tags, res.IPRisk)
+			}
+		case "tiktok":
+			if res.TikTok != "" {
+				// 只有TikTok地区和节点位置不一致时才添加TikTok地区
+				if res.Country != res.TikTok {
+					tags = append(tags, "TK-"+res.TikTok)
+				} else {
+					tags = append(tags, "TK")
+				}
+			}
+		}
+	}
+	return tags
+}
+
 // updateProxyName 更新代理名称
 func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, speed int, db *maxminddb.Reader, cfLoc string, cfIP string, jctx context.Context) {
 	// 【修复 2026-12-01】panic 就地隔离。
@@ -1481,6 +1655,27 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	// raw_name 已在上方保存，这里避免重复从 map 读取。
 	origName, _ := res.Proxy["name"].(string)
 
+	// 块拼装：配置了 name-blocks 就完全交给它决定名字形态，
+	// 下面那套旧的 switch + 顺序 append 一行都不再执行（也不调 Rename，
+	// 那个函数有全局计数器副作用，块模式下不该被触发）。
+	// 这样「有块」与「无块」是互斥的两种模式，不会互相污染。
+	if blocks := pc.grp.EffectiveNameBlocks(); blocks != nil {
+		res.Proxy["name"] = buildNameFromBlocks(nameBlockContext{
+			grp:        pc.grp,
+			blocks:     blocks,
+			separator:  pc.grp.EffectiveSeparator(),
+			country:    res.Country,
+			countryTag: res.CountryCodeTag,
+			groupName:  pc.grp.Name,
+			rawName:    origName,
+			speed:      speed,
+			ispTag:     res.ISPTag,
+			res:        res,
+			platforms:  pc.grp.Platforms,
+		})
+		return
+	}
+
 	// 节点重命名：各子项独立生效，无总开关（已移除 RenameNode 大开关）。
 	// 优先级：UnifyName > EnhancedTag > NodePrefix。全部关闭 = 保持原始名。
 	// 注意：免检路径与协议过滤路径绕过本函数，因此这几个子项对它们本就零生效。
@@ -1520,14 +1715,7 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	// 速度标签
 	if pc.grp.CheckSpeed && speed > 0 {
 		name = reStripSpeedTag.ReplaceAllString(name, "")
-		var speedStr string
-		if speed < 100 {
-			speedStr = strconv.Itoa(speed) + "KB/s"
-		} else {
-			speedStr = strconv.FormatFloat(float64(speed)/1024, 'f', 1, 64) + "MB/s"
-		}
-
-		tags = append(tags, speedStr)
+		tags = append(tags, speedLabel(speed))
 	}
 
 	if pc.grp.MediaCheck {
@@ -1536,86 +1724,9 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	}
 
 	// 平台标签（按用户配置顺序）
-	for _, plat := range pc.grp.Platforms {
-		switch plat {
-		case "openai":
-			if res.Openai {
-				tags = append(tags, "GPT⁺")
-			} else if res.OpenaiWeb {
-				tags = append(tags, "GPT")
-			}
-		case "copilot":
-			if res.Copilot && res.CopilotAPI {
-				tags = append(tags, "CP")
-			} else if res.Copilot {
-				tags = append(tags, "CP⁻")
-			}
-		case "x":
-			if res.X && !strings.Contains(name, "⁻¹") && !strings.Contains(name, "🏴‍☠️") {
-				tags = append(tags, "X")
-			}
-		case "netflix":
-			if res.Netflix {
-				tags = append(tags, "NF")
-			}
-		case "disney":
-			if res.Disney {
-				tags = append(tags, "D+")
-			}
-		case "youtube":
-			yt := res.Youtube
-			switch yt {
-			case "":
-				// 不可达或封锁，无标签
-			default:
-				// 分离地区和 Premium 标记
-				region := strings.TrimSuffix(yt, "⁻")
-				noPremium := strings.HasSuffix(yt, "⁻")
-
-				tag := "YT"
-				if noPremium {
-					tag += "⁻"
-				}
-				if region != "" && region != res.Country {
-					tag = "YT-" + region
-				}
-				tags = append(tags, tag)
-			}
-		case "gemini":
-			g := res.Gemini
-			if g.Region == "" {
-				break
-			}
-			switch g.Access {
-			case platform.AccessBlocked:
-				// 明确封锁，不生成标签
-			case platform.AccessSuspect:
-				tags = append(tags, "GMˀ")
-			case platform.AccessNormal:
-				tag := "GM"
-				if g.IsEU {
-					tag = "GM⁻"
-				}
-				if g.Region != res.Country {
-					tag = tag + "-" + g.Region
-				}
-				tags = append(tags, tag)
-			}
-		case "iprisk":
-			if res.IPRisk != "" {
-				tags = append(tags, res.IPRisk)
-			}
-		case "tiktok":
-			if res.TikTok != "" {
-				// 只有TikTok地区和节点位置不一致时才添加TikTok地区
-				if res.Country != res.TikTok {
-					tags = append(tags, "TK-"+res.TikTok)
-				} else {
-					tags = append(tags, "TK")
-				}
-			}
-		}
-	}
+	platformTags := platformTagsFor(pc.grp.Platforms, res, name)
+	// 旧路径：平台标签紧跟速度标签之后追加
+	tags = append(tags, platformTags...)
 
 	// 节点名后缀：统一命名时不追加。
 	// 统一命名的目标就是「名字整齐」，再拼 |来源标签 就失去意义了；
