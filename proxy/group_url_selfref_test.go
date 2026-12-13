@@ -14,7 +14,7 @@ import (
 )
 
 func TestExpandGroupRelativeURLSelfArtifactGetsToken(t *testing.T) {
-	withGlobalOpts(t, config.Config{PublicURL: "https://sub-s.wenxi.dev", APIKey: "k"})
+	withGlobalOpts(t, config.Config{PublicURL: "https://sub-s.wenxi.dev", SubscriptionKey: "k"})
 
 	got, err := expandGroupRelativeURL("https://sub-s.wenxi.dev/group/free-a/all.yaml")
 	if err != nil {
@@ -27,7 +27,7 @@ func TestExpandGroupRelativeURLSelfArtifactGetsToken(t *testing.T) {
 }
 
 func TestExpandGroupRelativeURLThirdPartyGetsNoToken(t *testing.T) {
-	withGlobalOpts(t, config.Config{PublicURL: "https://sub-s.wenxi.dev", APIKey: "k"})
+	withGlobalOpts(t, config.Config{PublicURL: "https://sub-s.wenxi.dev", SubscriptionKey: "k"})
 
 	for _, raw := range []string{
 		"https://raw.githubusercontent.com/foo/bar/main/clash.yaml",
@@ -44,7 +44,7 @@ func TestExpandGroupRelativeURLThirdPartyGetsNoToken(t *testing.T) {
 }
 
 func TestExpandGroupRelativeURLForeignArtifactRejected(t *testing.T) {
-	withGlobalOpts(t, config.Config{PublicURL: "https://sub-s.wenxi.dev", APIKey: "k"})
+	withGlobalOpts(t, config.Config{PublicURL: "https://sub-s.wenxi.dev", SubscriptionKey: "k"})
 
 	_, err := expandGroupRelativeURL("https://mirror.example.com/group/free-a/all.yaml")
 	if err == nil {

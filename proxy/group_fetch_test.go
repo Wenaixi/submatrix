@@ -74,7 +74,9 @@ func TestExpandGroupRelativeURL(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			withGlobalOpts(t, config.Config{PublicURL: tc.public, APIKey: tc.apiKey})
+			// 订阅 token 现在只来自 subscription-key（api-key 不再回退），
+			// 因此这里把它填进 SubscriptionKey，语义与实现保持一致。
+			withGlobalOpts(t, config.Config{PublicURL: tc.public, SubscriptionKey: tc.apiKey})
 			got, err := expandGroupRelativeURL(tc.raw)
 			if tc.wantErr {
 				if err == nil {
@@ -184,7 +186,7 @@ func TestExpandGroupRelativeURLTokenNotDuplicated(t *testing.T) {
 
 func TestExpandGroupRelativeURLPublicURLTrailingSlash(t *testing.T) {
 	// 极端：public-url 带多个尾部斜杠
-	withGlobalOpts(t, config.Config{PublicURL: "https://sub-s.wenxi.dev///", APIKey: "k"})
+	withGlobalOpts(t, config.Config{PublicURL: "https://sub-s.wenxi.dev///", SubscriptionKey: "k"})
 	got, err := expandGroupRelativeURL("/group/a/all.yaml")
 	if err != nil {
 		t.Fatalf("尾部斜杠不应报错: %v", err)
