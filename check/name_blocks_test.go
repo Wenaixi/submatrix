@@ -165,3 +165,61 @@ func TestNameBlocksEmptyFallsBack(t *testing.T) {
 		t.Errorf("未知块类型应被过滤，实际 %+v", blocks)
 	}
 }
+
+// 角标块必须紧邻国家块才产出内容（2026-12-13 新增规则）。
+//
+// 背景：角标是 HK² / HK⁰ 这类只含两位国家代码的短标记，单独出现时读者
+// 无从知道它指哪个国家。用户把角标拖离国家后，静默跳过比硬拼出
+// 一个孤立的 HK² 更符合意图。
+func TestCountryTagRequiresAdjacentCountry(t *testing.T) {
+	cases := []struct {
+		name  string
+		blocks []config.NameBlock
+		want  string
+	}{
+		{
+			name:  "紧邻国家块时生效",
+			blocks: []config.NameBlock{block(config.NameBlockCountry), block(config.NameBlockCountryTag)},
+			want:  "🇭🇰 香港|HK²",
+		},
+		{
+			name:  "被别的块隔开时不产出",
+			blocks: []config.NameBlock{block(config.NameBlockCountry), block(config.NameBlockSpeed), block(config.NameBlockCountryTag)},
+			want:  "🇭🇰 香港|2.5MB/s",
+		},
+		{
+			name:  "排在首位且前面没有国家时不产出",
+			blocks: []config.NameBlock{block(config.NameBlockCountryTag), block(config.NameBlockGroupName)},
+			want:  "mtf",
+		},
+		{
+			name:  "角标排在国家之前时不产出",
+			blocks: []config.NameBlock{block(config.NameBlockCountryTag), block(config.NameBlockCountry)},
+			want:  "🇭🇰 香港",
+		},
+		{
+			name:  "只配角标不配国家时整块无效",
+			blocks: []config.NameBlock{block(config.NameBlockCountryTag), block(config.NameBlockCustom, "免费A")},
+			want:  "免费A",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := nameBlockContext{
+				blocks:     tc.blocks,
+				separator:  "|",
+				groupName:  "mtf",
+				country:    "HK",
+				countryTag: "HK²",
+				speed:      2560,
+			}
+			// 国家块与角标之间要用空格连接，这里在测试里按实际产出断言：
+			// country 段本身是「香港」，两个块之间按 separator 拼。
+			got := buildNameFromBlocks(ctx)
+			if got != tc.want {
+				t.Errorf("期望 %q，实际 %q", tc.want, got)
+			}
+		})
+	}
+}

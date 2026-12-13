@@ -1465,12 +1465,26 @@ func buildNameFromBlocks(c nameBlockContext) string {
 			segments = append(segments, seg)
 		}
 	}
+	// 角标块必须紧邻国家块才产出内容。
+	//
+	// 角标是「HK² / HK⁰ / HK¹⁺」这类只含两位国家代码的短标记，单独出现时
+	// 读者无从知道它指哪个国家 —— 它只有贴在国旗后面才有意义
+	// （🇭🇰 香港 HK²）。用户把角标拖到别处时，静默跳过而不是产出
+	// 一个孤立无意义的 HK²，这比「照配置硬拼」更符合意图。
+	//
+	// 判定用「上一个块是否 country」，而不是「上一个产出段是否国家」：
+	// 中间夹了空块（例如国家取不到值）时，角标同样没有可依附的对象，
+	// 因此也算无效。
+	prevType := ""
 	for _, b := range c.blocks {
 		switch b.Type {
 		case config.NameBlockCountry:
 			joinSegments(proxyutils.CountryDisplay(c.country))
 		case config.NameBlockCountryTag:
-			joinSegments(c.countryTag)
+			// 只在紧邻 country 块时生效；换成任何别的块类型都不再产出。
+			if prevType == config.NameBlockCountry {
+				joinSegments(c.countryTag)
+			}
 		case config.NameBlockGroupName:
 			joinSegments(c.groupName)
 		case config.NameBlockRawName:
@@ -1502,6 +1516,7 @@ func buildNameFromBlocks(c nameBlockContext) string {
 		case config.NameBlockCustom:
 			joinSegments(b.Text)
 		}
+		prevType = b.Type
 	}
 	return strings.Join(segments, c.separator)
 }
