@@ -91,6 +91,9 @@ export function describeGroup(g: GroupItem): string[] {
   if ((g.DropOnFail ?? g.drop_on_fail ?? g.dropOnFail) !== false) out.push('丢失败');
   const preset = g.RulePreset ?? g.rule_preset ?? 'pro_full';
   out.push(
+    preset === 'mrs' ? 'MRS' :
+    preset === 'sukka' ? 'SukkA' :
+    preset === 'minimal' ? '极简' :
     preset === 'acl4ssr' ? 'ACL4SSR' :
     preset === 'pro_lite' ? 'PRO-Lite' :
     preset === 'direct_pure' ? '纯节点' :

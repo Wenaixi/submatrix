@@ -66,9 +66,14 @@ func buildShareLink(sh *Share) string {
 
 // buildShareSubscriptionLink 构造可直接填进客户端的订阅直链。
 //
-// 指向该分享的主产物 all.yaml，并内嵌分享码：
+// 【2026-12-13】默认指向 mihomo.yaml，并内嵌分享码：
 //
-//	/share/<id>/all.yaml?code=<id>
+//	/share/<id>/mihomo.yaml?code=<id>
+//
+// 为什么改默认：all.yaml 只有节点、没有分流规则，用户把它填成订阅源后
+// 会追问「为什么没有规则」。mihomo.yaml 是规则 + 节点的完整配置，一份到位。
+// 该文件此前因内嵌 provider 直链凭据而被拒绝分享；现在产物已不含 token
+// （两道保障见 shareAllowedFiles 的注释），可以安全下发。
 //
 // 为什么内嵌码而不是依赖 Cookie：分享链接会被粘贴到手机、路由器、
 // 另一台电脑的客户端里，那些环境根本没有本浏览器的会话 Cookie。
@@ -79,7 +84,23 @@ func buildShareSubscriptionLink(sh *Share) string {
 	if base != "" {
 		prefix = trimRightSlash(base) + prefix
 	}
-	return prefix + "/all.yaml?code=" + url.QueryEscape(sh.ID)
+	return prefix + "/mihomo.yaml?code=" + url.QueryEscape(sh.ID)
+}
+
+// buildShareUniversalLink 构造「按 UA 自动返回格式」的通用订阅直链。
+//
+//	/share/<id>/auto?code=<id>
+//
+// 这是对齐 Sub-Store 的核心能力：同一个链接发给不同客户端的用户，
+// 后端按 User-Agent 判断该返回哪份产物，分发方无需为每种客户端
+// 各发一条链接。也可追加 &target=surge 显式指定格式。
+func buildShareUniversalLink(sh *Share) string {
+	base := config.GlobalConfig.PublicURL
+	prefix := "/share/" + sh.ID
+	if base != "" {
+		prefix = trimRightSlash(base) + prefix
+	}
+	return prefix + "/auto?code=" + url.QueryEscape(sh.ID)
 }
 
 func trimRightSlash(s string) string {

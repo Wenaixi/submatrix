@@ -100,8 +100,15 @@ function SwitchField({ label, tip, checked, onChange }: {
 }
 
 const RULE_PRESETS = [
-  { id: 'pro_full', name: '完整规则（推荐）' },
-  { id: 'pro_lite', name: '精简规则' },
+  // 新版「骨架 + 规则包」预设（2026-12-13）：与旧模板相比，产物不含
+  // proxy-providers 直链，因此没有任何内嵌凭据，且体积只有旧版的约 1/5。
+  { id: 'mrs', name: '官方 MRS（推荐，加载最快）' },
+  { id: 'sukka', name: 'SukkA 高质量规则' },
+  { id: 'minimal', name: '极简（零外部依赖）' },
+  // 旧模板保留可选（文件未删除），但它们会产出体积大、且部分版本内嵌
+  // provider 直链的配置；新部署建议直接选上面的 MRS。
+  { id: 'pro_full', name: '完整规则（旧 126 模板）' },
+  { id: 'pro_lite', name: '精简规则（旧 Lite）' },
   { id: 'acl4ssr', name: 'ACL4SSR 经典' },
   { id: 'direct_pure', name: '纯节点直通' },
   { id: 'custom', name: '自定义外部直链' },

@@ -1,0 +1,209 @@
+# ============================================================
+# 规则包：官方 MRS（MetaCubeX meta-rules-dat）
+#
+# 格式说明：MRS 是 mihomo 自有二进制规则集，只有 domain 与 ipcidr
+# 两种 behavior 支持，classical 不支持（官方文档明确限制）。
+# 因此需要「域名+IP 混合」的类目改用 geosite / geoip 两个源。
+#
+# 规则顺序遵守 SukkA 规范：所有非 IP 规则在前，IP 类与 GEOIP 在最后，
+# MATCH 兜底。IP 类规则一旦提前，会让本可直连的域名先触发 DNS 解析，
+# 失去 DNS 污染保护。
+# ============================================================
+
+rule-providers:
+  # ---------- 广告与隐私（domain 类，可吃 MRS） ----------
+  ads:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ads-all.mrs
+    path: ./ruleset/ads.mrs
+    interval: 86400
+
+  privacy:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ads-all.mrs
+    path: ./ruleset/privacy.mrs
+    interval: 86400
+
+  # ---------- 服务类（domain 类，MRS） ----------
+  google:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/google.mrs
+    path: ./ruleset/google.mrs
+    interval: 86400
+
+  youtube:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/youtube.mrs
+    path: ./ruleset/youtube.mrs
+    interval: 86400
+
+  netflix:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/netflix.mrs
+    path: ./ruleset/netflix.mrs
+    interval: 86400
+
+  disney:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/disney.mrs
+    path: ./ruleset/disney.mrs
+    interval: 86400
+
+  openai:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/openai.mrs
+    path: ./ruleset/openai.mrs
+    interval: 86400
+
+  twitter:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/twitter.mrs
+    path: ./ruleset/twitter.mrs
+    interval: 86400
+
+  telegram:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/telegram.mrs
+    path: ./ruleset/telegram.mrs
+    interval: 86400
+
+  microsoft:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/microsoft.mrs
+    path: ./ruleset/microsoft.mrs
+    interval: 86400
+
+  apple:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/apple.mrs
+    path: ./ruleset/apple.mrs
+    interval: 86400
+
+  github:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/github.mrs
+    path: ./ruleset/github.mrs
+    interval: 86400
+
+  spotify:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/spotify.mrs
+    path: ./ruleset/spotify.mrs
+    interval: 86400
+
+  tiktok:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/tiktok.mrs
+    path: ./ruleset/tiktok.mrs
+    interval: 86400
+
+  steam:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/steam.mrs
+    path: ./ruleset/steam.mrs
+    interval: 86400
+
+  bilibili:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bilibili.mrs
+    path: ./ruleset/bilibili.mrs
+    interval: 86400
+
+  onedrive:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/onedrive.mrs
+    path: ./ruleset/onedrive.mrs
+    interval: 86400
+
+  # ---------- 中国域名（domain 类，MRS） ----------
+  cn:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs
+    path: ./ruleset/cn.mrs
+    interval: 86400
+
+  # ---------- IP 类（ipcidr，MRS） ----------
+  cnip:
+    type: http
+    behavior: ipcidr
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs
+    path: ./ruleset/cnip.mrs
+    interval: 86400
+
+  private_ip:
+    type: http
+    behavior: ipcidr
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/private.mrs
+    path: ./ruleset/private_ip.mrs
+    interval: 86400
+
+rules:
+  # ---------- 第一段：拦截（非 IP） ----------
+  - RULE-SET,ads,🚫 广告拦截
+  - RULE-SET,privacy,🚫 广告拦截
+  - RULE-SET,bilibili,DIRECT
+  - RULE-SET,apple,🍎 苹果
+
+  # ---------- 第二段：服务分流（非 IP） ----------
+  - RULE-SET,google,🔍 谷歌
+  - RULE-SET,youtube,🎬 流媒体
+  - RULE-SET,netflix,🎬 流媒体
+  - RULE-SET,disney,🎬 流媒体
+  - RULE-SET,spotify,🎬 流媒体
+  - RULE-SET,tiktok,🎬 流媒体
+  - RULE-SET,openai,🤖 AI服务
+  - RULE-SET,twitter,Proxy
+  - RULE-SET,telegram,📲 电报
+  - RULE-SET,microsoft,🪟 微软
+  - RULE-SET,onedrive,🪟 微软
+  - RULE-SET,github,🐙 代码托管
+  - RULE-SET,steam,🎮 游戏
+
+  # ---------- 第三段：直连判断（非 IP 在前） ----------
+  - RULE-SET,cn,DIRECT
+
+  # ---------- 第四段：IP 类（必须最后，兜底前） ----------
+  - RULE-SET,private_ip,DIRECT
+  - RULE-SET,cnip,DIRECT
+  - GEOIP,CN,DIRECT
+
+  # ---------- 第五段：兜底 ----------
+  - MATCH,Proxy

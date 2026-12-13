@@ -26,7 +26,10 @@ func TestBuildShareSubscriptionLinkIsDirectFileURL(t *testing.T) {
 	got := buildShareSubscriptionLink(sh)
 
 	// 必须指向具体文件，且把分享码带上——否则拿到的是网页入口或 403
-	if !strings.Contains(got, "/all.yaml") {
+	// 【2026-12-13】默认文件由 all.yaml 改为 mihomo.yaml：
+	// 前者只有节点、没有分流规则，后者是规则+节点的完整配置。
+	// 产物已不再内嵌 token（骨架无 proxy-providers + 落盘剥离），可安全分享。
+	if !strings.Contains(got, "/mihomo.yaml") {
 		t.Fatalf("订阅直链必须指向具体文件，实际 %q", got)
 	}
 	if !strings.HasSuffix(got, "?code=abc123") {
@@ -36,7 +39,7 @@ func TestBuildShareSubscriptionLinkIsDirectFileURL(t *testing.T) {
 	if strings.Contains(got, ".com//") {
 		t.Fatalf("公网地址末尾斜杠未收敛，实际 %q", got)
 	}
-	want := "https://sub.example.com/share/abc123/all.yaml?code=abc123"
+	want := "https://sub.example.com/share/abc123/mihomo.yaml?code=abc123"
 	if got != want {
 		t.Fatalf("订阅直链形态不符\n期望 %q\n实际 %q", want, got)
 	}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/base64"
 	"html/template"
 	"log/slog"
 	"net"
@@ -14,20 +15,43 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/goccy/go-yaml"
 
 	"github.com/Wenaixi/submatrix/config"
+	"github.com/Wenaixi/submatrix/converter/model"
+	"github.com/Wenaixi/submatrix/converter/producer"
 	"github.com/Wenaixi/submatrix/utils"
 )
 
 // ---------- 常量 ----------
 
 // shareAllowedFiles 分享可暴露的文件白名单（防任意文件泄漏）。
-// 【安全修复 2026-11-10】mihomo.yaml / history.yaml 从白名单移除：
-// mihomo.yaml 内嵌真实 API key（groupProviderURL 写入 token=），history.yaml 保留上游订阅原始 URL（sub_url 含 token），
-// 仅凭分享码即可拉取 = 分享码即管理员钥匙（CRITICAL）。
+//
+// 【安全修复 2026-12-13】在白名单里恢复 mihomo.yaml 与六种转换格式。
+//
+// 原先只留 all.yaml / all-raw.yaml，把 mihomo.yaml 排除在外的理由是：
+// 它通过 provider 直链内嵌了订阅凭据，分享码一旦外泄，拿到的人就能凭
+// 那条直链无限拉取。现在该前提已消除，两道改动共同保证产物不含凭据：
+//   - 新规则预设（mrs/sukka/minimal）的骨架中没有 proxy-providers，
+//     节点以 proxies 内联写入，策略组用 include-all 匹配；
+//   - save 层落盘前还会无条件剥离 token 参数（stripProviderTokens），
+//     覆盖 custom 预设与用户自建模板这两条不受控路径。
+// 因此即便本路由不做下载期 token 重写，下发的文件也不含任何凭据。
+//
+// 六种转换格式经核实只从节点字段拼装，不读配置与 token，可安全分享。
+//
+// 仍然拒绝：history.yaml（保留 sub_url，即上游机场的完整订阅地址）、
+// nodes-view.json（含 _state 等内部标记）。
 var shareAllowedFiles = map[string]bool{
 	"all.yaml":     true,
 	"all-raw.yaml": true,
+	"mihomo.yaml":  true,
+	"surge.conf":   true,
+	"loon.conf":    true,
+	"qx.conf":      true,
+	"singbox.json": true,
+	"stash.yaml":   true,
+	"egern.yaml":   true,
 }
 
 // rateLimit 每分钟每 IP 每分享的拉取上限（防刷）。
@@ -417,6 +441,145 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 	c.File(absPath)
 }
 
+// serveShareAuto 按 User-Agent 把该分享的产物按对应格式发出去。
+//
+// 设计目标对齐 Sub-Store 的「一个通用链接通吃所有客户端」：
+// 分发方只发这一条地址，后端按客户端类型挑对应的落盘产物。
+//
+// 为什么不在这里重新转换节点：产物在检测阶段已按 8 种格式落盘，
+// 运行时再转一次既费 CPU，又可能与磁盘产物不一致。这里只挑文件。
+// 唯一例外是 Base64 节点列表 —— 它不是落盘文件，必须运行时编码。
+func serveShareAuto(c *gin.Context, code, clientIP string) {
+	targetName, target := resolveSubscriptionTarget(c.Query("target"), c.Request.UserAgent())
+
+	// Base64 形态没有落盘产物，走运行时生成分支。
+	if strings.HasSuffix(targetName, ":runtime") {
+		serveShareBase64(c, code, clientIP)
+		return
+	}
+
+	// 其余目标复用文件路由的全套校验（分享启用/过期/白名单/范围/
+	// 组名/路径穿越/存在性/统计），一处修改两处受益。
+	serveShareFile(c, code, target.file, clientIP)
+}
+
+// serveShareBase64 把该组的节点列表编码成 Base64 订阅内容。
+//
+// Shadowrocket 与 v2rayN/v2rayNG 这类客户端只接受「Base64 编码的一行行
+// 节点 URI」，没有其它格式可给。产物里没有这种形态的文件，只能运行时生成。
+//
+// 输入取 all.yaml（仅 alive 节点），不用 all-raw.yaml：
+// 后者含被协议过滤的节点，给出去等于把用户明确排除的协议又塞回去。
+func serveShareBase64(c *gin.Context, code, clientIP string) {
+	store := GetShareStore()
+	sh, ok := store.Get(code)
+	if !ok || !sh.Enabled {
+		c.String(http.StatusForbidden, "分享不存在或已停用")
+		return
+	}
+	if !sh.ExpiresAt.IsZero() && time.Now().After(sh.ExpiresAt) {
+		c.String(http.StatusForbidden, "分享已过期")
+		return
+	}
+	if !groupNamePattern.MatchString(sh.GroupName) || sh.GroupName == "" {
+		c.String(http.StatusForbidden, "分享未绑定有效组")
+		return
+	}
+	// all.yaml 必须在该分享的文件范围内（Files 空 = 全部）
+	if len(sh.Files) > 0 {
+		allowed := false
+		for _, f := range sh.Files {
+			if f == "all.yaml" {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			c.String(http.StatusForbidden, "文件不在分享范围内")
+			return
+		}
+	}
+
+	allPath := filepath.Join(outputDir(), "groups", sh.GroupName, "all.yaml")
+	store.RecordHit(code, clientIP, "base64", c.Request.UserAgent())
+
+	data, err := os.ReadFile(allPath)
+	if err != nil {
+		c.String(http.StatusForbidden, "分享不存在或已停用")
+		return
+	}
+
+	// 从 all.yaml 取节点，转成 URI 列表后整体 Base64。
+	var doc struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Proxies) == 0 {
+		c.String(http.StatusServiceUnavailable, "该组暂无可用节点")
+		return
+	}
+
+	ps := make([]model.Proxy, 0, len(doc.Proxies))
+	for _, raw := range doc.Proxies {
+		ps = append(ps, model.Normalize(raw))
+	}
+	uriData, err := producer.Produce(ps, "uri", producer.Options{DeleteUnderscoreFields: true})
+	if err != nil || len(uriData) == 0 {
+		c.String(http.StatusServiceUnavailable, "该组暂无可用节点")
+		return
+	}
+
+	encoded := base64.StdEncoding.EncodeToString(uriData)
+	c.Header("Cache-Control", "no-store, no-cache, must-revalidate")
+	c.Header("Pragma", "no-cache")
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(encoded))
+}
+
+// sharePageFileEntries 构造分享页上的文件列表。
+//
+// 每个条目带「文件名 + 完整直链 + 内容说明」，让访客一眼看出该选哪个：
+// mihomo.yaml 是规则+节点，all.yaml 只有节点，六种转换格式按客户端区分。
+//
+// 只列磁盘上真实存在的文件：某组若从未产出过 surge.conf（例如零可用轮次
+// 跳过了多格式写入），页面上就不该出现一个点了会 403 的按钮。
+func sharePageFileEntries(sh *Share, code string) []FileEntry {
+	base := config.GlobalConfig.PublicURL
+	prefix := "/share/" + code
+	if base != "" {
+		prefix = trimRightSlash(base) + prefix
+	}
+
+	available := map[string]bool{}
+	for _, name := range listGroupFiles(sh.GroupName) {
+		available[name] = true
+	}
+
+	// 顺序即页面上从上到下的展示顺序，把最常用的放前面。
+	order := []struct{ file, note string }{
+		{"mihomo.yaml", "规则 + 节点（Clash / Mihomo，推荐）"},
+		{"stash.yaml", "Stash 客户端"},
+		{"all.yaml", "仅节点，不含规则"},
+		{"all-raw.yaml", "全量节点（含被过滤的协议）"},
+		{"surge.conf", "Surge 客户端"},
+		{"loon.conf", "Loon 客户端"},
+		{"qx.conf", "Quantumult X 客户端"},
+		{"singbox.json", "sing-box 客户端"},
+		{"egern.yaml", "Egern 客户端"},
+	}
+
+	out := make([]FileEntry, 0, len(order))
+	for _, o := range order {
+		if !available[o.file] {
+			continue
+		}
+		out = append(out, FileEntry{
+			Name: o.file,
+			URL:  prefix + "/" + o.file + "?code=" + url.QueryEscape(code),
+			Note: o.note,
+		})
+	}
+	return out
+}
+
 // registerShareRoutes 注册按组分享路由：
 //
 //	GET /share/:code          分享首页（HTML 向导）
@@ -471,8 +634,14 @@ func (app *App) registerGroupShareRoutes(router *gin.Engine) {
 			// 完整直链由 buildShareSubscriptionLink 统一构造，与 WebUI 面板同源，
 			// 避免两处各拼一次、其中一处漏掉 all.yaml 或 ?code= 又制造同类问题。
 			SubscriptionURL: buildShareSubscriptionLink(sh),
-			FooterText:      "Shared via SubMatrix",
+			// 通用链接：同一个地址发给任何客户端都能拿到匹配格式，
+			// 这是分享页上最该被复制的那个链接。
+			UniversalURL: buildShareUniversalLink(sh),
+			FooterText:   "Shared via SubMatrix",
 			ExtraHint:       templateHTML("管理分享见 WebUI「节点分组」页，点击对应组的分享图标。分享码泄漏即可拉取，请妥善保管。"),
+			// 列出该组目录下所有可分享的产物，让访客按自己的客户端挑。
+			// 默认直链是 mihomo.yaml（规则+节点），其余为各客户端专属格式。
+			Files: sharePageFileEntries(sh, code),
 		})
 	})
 
@@ -506,6 +675,19 @@ func (app *App) registerGroupShareRoutes(router *gin.Engine) {
 			c.String(http.StatusForbidden, "非法路径")
 			return
 		}
+
+		// 通用订阅链接：/share/<code>/auto 按 User-Agent 自动挑格式。
+		//
+		// 为什么混在 catch-all 里而不是单独注册 /share/:code/auto：
+		// gin 的路由树不允许 catch-all 通配符与同前缀静态段共存，
+		// 两者同时注册会在启动时直接 panic（already tested）。
+		// auto 本就相当于「按客户端类型选文件名」，并入这里是语义最自然的位置，
+		// 且沿用上面全部的鉴权与限速。
+		if cleanName == "auto" {
+			serveShareAuto(c, code, ip)
+			return
+		}
+
 		serveShareFile(c, code, cleanName, ip)
 	})
 }

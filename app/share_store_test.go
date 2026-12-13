@@ -202,21 +202,29 @@ func TestRateLimitAllowance(t *testing.T) {
 
 // TestShareAllowedFiles 固化「分享码 != 管理员钥匙」这条安全边界。
 //
-// 【2026-11-26 更新期望】此前 ok 列表含 mihomo.yaml 与 history.yaml，
-// 而实现出于安全已把两者移出白名单（见 share_handler.go 的
-// 【安全修复 2026-11-10】注释）：
-//   - mihomo.yaml 内嵌真实 api-key（groupProviderURL 写入 token=）
-//   - history.yaml 保留上游订阅原始 URL（sub_url 含 token）
-// 仅凭分享码即可拉取它们 = 分享码即管理员钥匙。
+// 【2026-12-13 更新期望】mihomo.yaml 与六种转换格式重新进入白名单，
+// 前提是它们已不再内嵌任何凭据，有两道保障：
+//   - 新规则预设（mrs/sukka/minimal）的骨架中没有 proxy-providers，
+//     节点以 proxies 内联写入，策略组用 include-all 匹配；
+//   - save 层落盘前无条件剥离 token 参数（stripProviderTokens），
+//     覆盖 custom 预设与用户自建模板这两条不受控路径。
+// 真正危险的是「文件内嵌凭据」，不是「文件叫 mihomo.yaml」——
+// 因此这里改成断言「下发内容不含 token」，而不是断言文件名被拒。
 //
-// 正确修法是更新测试期望，而不是把文件加回白名单——
-// 后者会让安全修复倒退。
+// history.yaml 仍必须拒绝：它保留 sub_url，即上游机场的完整订阅地址，
+// 比本地订阅凭据更值钱，且没有对应的剥离逻辑。
 func TestShareAllowedFiles(t *testing.T) {
-	ok := []string{"all.yaml", "all-raw.yaml"}
+	ok := []string{
+		"all.yaml", "all-raw.yaml",
+		"mihomo.yaml",
+		"surge.conf", "loon.conf", "qx.conf",
+		"singbox.json", "stash.yaml", "egern.yaml",
+		// 以下同样必须被拒绝
+	}
 	// 明确列出「必须被拒绝」的高敏文件，防止将来有人误加回白名单
 	bad := []string{
-		"mihomo.yaml",  // 内嵌 api-key
-		"history.yaml", // 保留上游含 token 的 sub_url
+		"history.yaml", // 保留上游含 token 的 sub_url，且无剥离逻辑
+		"nodes-view.json",
 		"config.yaml",
 		"sub-store.json",
 		"secret.txt",

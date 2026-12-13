@@ -268,6 +268,13 @@ func sanitizeYAMLValue(v any) any {
 // fetchTemplateByPreset 根据规则预设标识符加载对应的分流规则模板
 func fetchTemplateByPreset(preset, overwriteURL string) ([]byte, error) {
 	preset = strings.ToLower(strings.TrimSpace(preset))
+
+	// 新版「骨架 + 规则包」预设：拼装后返回完整模板。
+	// 骨架不含 proxy-providers，因此产物里不会有带凭据的远端直链。
+	if pack, ok := assets.EmbeddedRulePack(preset); ok {
+		return buildSkeletonTemplate(pack)
+	}
+
 	switch preset {
 	case config.RulePresetDirectPure:
 		return nil, nil // 纯节点直通模式
@@ -289,6 +296,31 @@ func fetchTemplateByPreset(preset, overwriteURL string) ([]byte, error) {
 		// 默认使用完整规则模板（126 策略组 + 流媒体/AI 全分流，静态化资产）
 		return fetchLocalOrAssetTemplate("Mihomo-Rules-126.yaml")
 	}
+}
+
+// buildSkeletonTemplate 把公共骨架与规则包合并成一份完整模板。
+//
+// 为什么用 YAML 合并而不是文本拼接：两者都是完整 YAML 文档，
+// 直接首尾相接会产生重复的顶层键或非法缩进。这里解析成 map，
+// 让规则包的 rule-providers 与 rules 覆盖骨架的对应键，再序列化。
+//
+// 规则包只应提供 rule-providers 与 rules 两个键；其他键若出现，
+// 会覆盖骨架值 —— 这是刻意的，允许某个规则包按需微调。
+func buildSkeletonTemplate(packData []byte) ([]byte, error) {
+	merged := make(map[string]any)
+	if err := yaml.Unmarshal(assets.EmbeddedMihomoBase, &merged); err != nil {
+		return nil, fmt.Errorf("解析 mihomo 骨架失败: %w", err)
+	}
+	if len(strings.TrimSpace(string(packData))) > 0 {
+		var pack map[string]any
+		if err := yaml.Unmarshal(packData, &pack); err != nil {
+			return nil, fmt.Errorf("解析规则包失败: %w", err)
+		}
+		for k, v := range pack {
+			merged[k] = v
+		}
+	}
+	return yaml.Marshal(merged)
 }
 
 // fetchLocalOrAssetTemplate 优先从 output 读取本地副本，其次从 assets/ 嵌入资产目录读取
@@ -348,6 +380,34 @@ func buildGroupMihomoYAML(grp config.ResolvedGroupConfig, proxies []map[string]a
 	// 使 ProviderALL 等始终指向当前组自身的产物。
 	content = strings.ReplaceAll(content, "{{ProviderURL}}", groupProviderURL(grp))
 	return mergeMihomoTemplate([]byte(content), proxies)
+}
+
+// providerTokenPatternStrict 匹配 provider 直链里的 token 查询参数，用于落盘剥离。
+var providerTokenPatternStrict = regexp.MustCompile(`(\?|&)token=[^&"'\s#]*`)
+
+// stripProviderTokens 从待落盘的模板文本中删除所有 token 查询参数。
+//
+// 【安全修复 2026-12-13】这是「产物绝不内嵌凭据」的最后一道保险。
+//
+// 前面已经做了两件事：新预设的骨架不含 proxy-providers；gateway 下载期
+// 会按当前订阅凭据重写 token。但这两条都只覆盖已知路径 ——
+// 用户可以用 custom 预设指向任意外部模板，也可以自己把模板放进 output/，
+// 那些模板里完全可能有 {{ProviderURL}} 或写死带 token 的直链。
+//
+// 因此在这里无条件剥掉一次：命中即删整个 token 参数，保留 ? / & 的合法性。
+// 删掉之后客户端仍能拉 all.yaml 吗？不能 —— 这正是明确的设计取舍：
+// 产物内不出现凭据，代价是需要拉节点时改走 /share 或重新导出。
+func stripProviderTokens(content string) (string, bool) {
+	// 先做廉价的快速排除，再以「替换后是否真的变化」为准。
+	//
+	// 不能用 Contains 直接返回 true：`- name: token=abc` 这种节点名里出现的
+	// token= 并不是 URL 参数，正则会原样返回；若按 Contains 判定，就会
+	// 谎报「已剥离」并在日志里写一条误导性的 Warn。changed 必须反映真实改动。
+	if !strings.Contains(content, "token=") {
+		return content, false
+	}
+	cleaned := providerTokenPatternStrict.ReplaceAllString(content, "")
+	return cleaned, cleaned != content
 }
 
 // groupProviderURL 计算组 mihomo.yaml 中 proxy-providers 指向的本组产物地址。
@@ -888,6 +948,19 @@ func writeGroupYAML(grp config.ResolvedGroupConfig, proxiesList []map[string]any
 	}
 
 	mihomoData, err := buildGroupMihomoYAML(grp, proxiesList)
+	// 【安全修复 2026-12-13】落盘前无条件剥离 token 查询参数。
+	//
+	// 这是最后一道保险：新预设的骨架本就不含 proxy-providers，但 custom 预设
+	// 与用户放进 output/ 的自建模板都可能在直链里写死凭据。mihomo.yaml 会由
+	// /share 分发（该路由不做下载期 token 重写），一旦带凭据就等于把订阅钥
+	// 随分享链接一起给出去。因此不依赖任何上游假设，落盘这一处统一剥掉。
+	if err == nil && len(mihomoData) > 0 {
+		if cleaned, stripped := stripProviderTokens(string(mihomoData)); stripped {
+			mihomoData = []byte(cleaned)
+			slog.Warn("落盘前已剥离 mihomo.yaml 中的 token 参数（产物不内嵌凭据）",
+				"group", grp.Name, "preset", grp.RulePreset)
+		}
+	}
 	switch {
 	case err == nil && len(mihomoData) > 0:
 		return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), mihomoData) && allOK

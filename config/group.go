@@ -89,7 +89,23 @@ const (
 	RulePresetACL4SSR    = "acl4ssr"     // 经典 ACL4SSR 在线全量规则集
 	RulePresetDirectPure = "direct_pure" // 纯节点直通 (仅节点列表，不带策略组)
 	RulePresetCustom     = "custom"      // 自定义外部/内部链接 (使用 OverwriteURL)
+
+	// 以下为 2026-12-13 新增：骨架 + 规则包的组合预设。
+	// 三者共用 Mihomo-Base.yaml 骨架（端口/DNS/TUN/策略组），
+	// 只替换 rule-providers 与 rules 两段，因此新增一套只需加一个规则包文件。
+	RulePresetMRS     = "mrs"     // 官方 MRS 规则集（MetaCubeX meta-rules-dat，二进制格式，加载最快）
+	RulePresetSukka   = "sukka"   // SukkA ruleset（质量最高，但仅有 text 格式，无 MRS）
+	RulePresetMinimal = "minimal" // 极简：零第三方依赖，只用内置 GEOIP/GEOSITE
 )
+
+// IsRulePackPreset 判断预设是否走「骨架 + 规则包」的新路径。
+func IsRulePackPreset(preset string) bool {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case RulePresetMRS, RulePresetSukka, RulePresetMinimal:
+		return true
+	}
+	return false
+}
 
 // GroupDefaultTimeout 是组级测活连接超时的默认值（毫秒）。
 // 组级 timeout <= 0 时统一取该值；全局 Config.Timeout 已废弃，不再参与计算。

@@ -1,0 +1,395 @@
+# ============================================================
+# SubMatrix Mihomo 基础骨架（所有规则预设共用）
+#
+# 本文件只含与规则集无关的公共部分：端口、安全默认值、DNS、
+# TUN、嗅探、策略组骨架。规则集由 RulePack-*.yaml 追加。
+#
+# 关键设计：本文件**不含 proxy-providers**，节点由 save 层以
+# `proxies:` 内联写入，策略组用 include-all + filter 匹配。
+# 因此产物内永不出现带凭据的远端直链。
+#
+# 安全默认值（面向「发给别人」的场景，非软路由）：
+#   allow-lan: false       代理端口不对局域网开放
+#   external-controller    只监听回环，避免局域网接管面板
+#   fake-ip-filter         必配，否则部分应用解析失败
+# ============================================================
+
+mixed-port: 10801
+allow-lan: false
+mode: rule
+log-level: silent
+ipv6: false
+
+unified-delay: true
+tcp-concurrent: true
+find-process-mode: strict
+global-client-fingerprint: chrome
+
+# 面板只监听回环；需要局域网访问的用户自行改这一行。
+external-controller: 127.0.0.1:9090
+secret: ''
+external-ui: ui
+external-ui-url: https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip
+external-doh-server: /dns-query
+
+profile:
+  store-selected: true
+  store-fake-ip: true
+
+# 使用 mmdb（geodata-mode=false）。规则里用到 GEOIP 时这几个字段必需。
+geodata-mode: false
+geo-auto-update: true
+geo-update-interval: 24
+geox-url:
+  geoip: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb
+  geosite: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat
+  mmdb: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb
+
+# sniff 映射写法是当前推荐形态；已废弃的是 sniffing + port-whitelist。
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: false
+  sniff:
+    QUIC:
+    TLS:
+    HTTP:
+      ports: [80, 8080-8880]
+      override-destination: true
+  skip-domain:
+    - '*.lan'
+    - '*.local'
+    - '+.push.apple.com'
+
+tun:
+  enable: true
+  stack: mixed
+  dns-hijack:
+    - any:53
+    - tcp://any:53
+  auto-route: true
+  auto-redirect: true
+  auto-detect-interface: true
+
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  use-hosts: true
+  # 不写 listen：避免额外占用 53 端口，TUN 的 dns-hijack 已足够。
+  # LAN 设备、局域网服务、必须真实解析的域名走 real-ip。
+  fake-ip-filter:
+    - '*.lan'
+    - '*.local'
+    - '*.localdomain'
+    - '+.localhost'
+    - 'time.*.com'
+    - 'ntp.*.com'
+    - '+.market.xiaomi.com'
+    - 'www.msftconnecttest.com'
+    - '*.msftncsi.com'
+    - '+.stun.*.*'
+    - 'localhost.ptlogin2.qq.com'
+    - 'localhost.sec.qq.com'
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  nameserver:
+    - https://doh.pub/dns-query
+    - https://dns.alidns.com/dns-query
+  fallback:
+    - https://dns.cloudflare.com/dns-query
+    - tls://8.8.4.4:853
+  fallback-filter:
+    geoip: true
+    ipcidr:
+      - 240.0.0.0/4
+      - 0.0.0.0/32
+
+proxy-groups:
+  # ---------- 总入口 ----------
+  - name: Proxy
+    type: select
+    proxies:
+      - 🙏 自动选择
+      - 💪 手动选择
+      - 🎡 负载均衡
+      - 🇭🇰 香港节点
+      - 🇹🇼 台湾节点
+      - 🇯🇵 日本节点
+      - 🇰🇷 韩国节点
+      - 🇸🇬 新加坡节点
+      - 🇺🇸 美国节点
+      - 🇬🇧 英国节点
+      - 🇩🇪 德国节点
+      - 🇫🇷 法国节点
+      - 🇨🇦 加拿大节点
+      - 🇦🇺 澳大利亚节点
+      - 🇳🇱 荷兰节点
+      - 🇷🇺 俄罗斯节点
+      - 其他节点
+      - DIRECT
+
+  # ---------- 三个自动组：全部走 include-all，节点来自内联 proxies ----------
+  - name: 🙏 自动选择
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 💪 手动选择
+    type: select
+    include-all: true
+    exclude-type: direct
+
+  - name: 🎡 负载均衡
+    type: load-balance
+    include-all: true
+    exclude-type: direct
+    strategy: consistent-hashing
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+
+  # ---------- 地区组：include-all + filter ----------
+  - name: 🇭🇰 香港节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇭🇰|香港|hk|hong)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 🇹🇼 台湾节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇹🇼|台湾|tw|taiwan)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 🇯🇵 日本节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇯🇵|日本|jp|japan)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 🇰🇷 韩国节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇰🇷|韩国|kr|korea)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 🇸🇬 新加坡节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇸🇬|新加坡|sg|singapore)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 🇺🇸 美国节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇺🇸|美国|united states|us)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 🇬🇧 英国节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇬🇧|英国|united kingdom|uk)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 🇩🇪 德国节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇩🇪|德国|de|germany)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 🇫🇷 法国节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇫🇷|法国|fr|france)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 🇨🇦 加拿大节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇨🇦|加拿大|canada|ca)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 🇦🇺 澳大利亚节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇦🇺|澳大利亚|澳洲|australia|au)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 🇳🇱 荷兰节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇳🇱|荷兰|netherlands|nl)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 🇷🇺 俄罗斯节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    filter: '(?i)(🇷🇺|俄罗斯|russia|ru)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  - name: 其他节点
+    type: url-test
+    include-all: true
+    exclude-type: direct
+    exclude-filter: '(?i)(🇭🇰|香港|hk|hong|🇹🇼|台湾|tw|taiwan|🇯🇵|日本|jp|japan|🇰🇷|韩国|kr|korea|🇸🇬|新加坡|sg|singapore|🇺🇸|美国|united states|us|🇬🇧|英国|united kingdom|uk|🇩🇪|德国|de|germany|🇫🇷|法国|fr|france|🇨🇦|加拿大|canada|ca|🇦🇺|澳大利亚|澳洲|australia|au|🇳🇱|荷兰|netherlands|nl|🇷🇺|俄罗斯|russia|ru)'
+    tolerance: 50
+    interval: 300
+    url: https://gstatic.com/generate_204
+    lazy: true
+    timeout: 2000
+    max-failed-times: 3
+
+  # ---------- 服务组：全部用 select，落地由规则指定 ----------
+  - name: 🚫 广告拦截
+    type: select
+    proxies:
+      - REJECT
+      - DIRECT
+
+  - name: 🤖 AI服务
+    type: select
+    proxies:
+      - Proxy
+      - 🇺🇸 美国节点
+      - 🇯🇵 日本节点
+      - 🇸🇬 新加坡节点
+      - DIRECT
+
+  - name: 🎬 流媒体
+    type: select
+    proxies:
+      - Proxy
+      - 🇭🇰 香港节点
+      - 🇹🇼 台湾节点
+      - 🇯🇵 日本节点
+      - 🇸🇬 新加坡节点
+      - 🇺🇸 美国节点
+      - DIRECT
+
+  - name: 🎮 游戏
+    type: select
+    proxies:
+      - Proxy
+      - DIRECT
+
+  - name: 📲 电报
+    type: select
+    proxies:
+      - Proxy
+      - 其他节点
+      - DIRECT
+
+  - name: 🍎 苹果
+    type: select
+    proxies:
+      - DIRECT
+      - Proxy
+
+  - name: 🪟 微软
+    type: select
+    proxies:
+      - Proxy
+      - DIRECT
+
+  - name: 🔍 谷歌
+    type: select
+    proxies:
+      - Proxy
+      - 🇭🇰 香港节点
+      - 🇯🇵 日本节点
+      - 🇺🇸 美国节点
+
+  - name: 🐙 代码托管
+    type: select
+    proxies:
+      - Proxy
+      - DIRECT

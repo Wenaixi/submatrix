@@ -18,10 +18,16 @@ import (
 )
 
 // FileEntry 表示目录中的单个文件条目
+//
+// URL / Note 供「按组分享页」使用：该页要给出可直接复制的完整直链，
+// 并说明每个文件的内容差异（是否有规则、面向哪个客户端）。
+// 老的 /sub 加密分享目录页只填 Name/Size/ModTime，这两个字段留空即可。
 type FileEntry struct {
 	Name    string
 	Size    string
 	ModTime string
+	URL     string
+	Note    string
 }
 
 // SharePageData 定义渲染 share.html 所需的全部数据
@@ -40,6 +46,12 @@ type SharePageData struct {
 	ShareCode   string
 	// SubscriptionURL 可直接填进客户端的订阅直链；仅「分享已启用」时填。
 	SubscriptionURL string
+	// UniversalURL 是按 User-Agent 自动选格式的通用订阅直链。
+	//
+	// 与 SubscriptionURL 的区别：后者固定指向某一种格式（默认 mihomo.yaml），
+	// 前者让客户端自己报上身份，后端发文对应的那一份。对分发方最友好：
+	// 同一个链接发给 Clash / Surge / sing-box / Shadowrocket 用户都不用改。
+	UniversalURL string
 }
 
 // sharePageView 是交给 React 读取的视图数据。
@@ -67,6 +79,8 @@ type sharePageView struct {
 	// 在客户端里报 `line 6: mapping values are not allowed in this context`。
 	// 现在页面直接把完整直链摆出来，点一下就能复制。
 	SubscriptionURL string `json:"SubscriptionURL,omitempty"`
+	// UniversalURL 按 UA 自动返回对应格式的通用订阅直链。
+	UniversalURL string `json:"UniversalURL,omitempty"`
 }
 
 // 定义内联svg图标
@@ -109,6 +123,7 @@ func renderSharePage(c *gin.Context, statusCode int, data SharePageData) {
 		BadgeText:   data.BadgeText,
 		Files:       data.Files,
 		SubscriptionURL: data.SubscriptionURL,
+		UniversalURL:    data.UniversalURL,
 	}
 	payload, err := json.Marshal(view)
 	if err != nil {

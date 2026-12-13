@@ -1,0 +1,239 @@
+# ============================================================
+# 规则包：SukkA Ruleset（ruleset.skk.moe）
+#
+# 来源 https://ruleset.skk.moe 与 https://github.com/SukkaW/Surge，
+# 每日构建，按 domainset / non_ip / ip 三类组织。
+#
+# 重要限制：SukkA 不提供 MRS 格式（已逐个探测，全部 404），
+# 因此这里只能使用 text 格式。text 会被 mihomo 解析成等价的规则集，
+# 功能完全一致，仅加载开销略高于 MRS。
+#
+# 规则顺序：domainset → non_ip → ip，严格遵守作者规范
+# 「所有域名类规则必须位于所有 IP 类规则之前，没有例外」。
+# ============================================================
+
+rule-providers:
+  # ---------- domainset（behavior: domain） ----------
+  sukkA_reject:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/domainset/reject.txt
+    path: ./ruleset/sukka_reject.txt
+    interval: 86400
+
+  sukkA_reject_extra:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/domainset/reject_extra.txt
+    path: ./ruleset/sukka_reject_extra.txt
+    interval: 86400
+
+  sukkA_icloud_private_relay:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/domainset/icloud_private_relay.txt
+    path: ./ruleset/sukka_icloud_private_relay.txt
+    interval: 86400
+
+  sukkA_speedtest:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/domainset/speedtest.txt
+    path: ./ruleset/sukka_speedtest.txt
+    interval: 86400
+
+  # ---------- non_ip（behavior: domain，含少量 URL 正则，用 classical 兜住） ----------
+  sukkA_ai:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/ai.txt
+    path: ./ruleset/sukka_ai.txt
+    interval: 86400
+
+  sukkA_stream:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/stream.txt
+    path: ./ruleset/sukka_stream.txt
+    interval: 86400
+
+  sukkA_stream_us:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/stream_us.txt
+    path: ./ruleset/sukka_stream_us.txt
+    interval: 86400
+
+  sukkA_stream_jp:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/stream_jp.txt
+    path: ./ruleset/sukka_stream_jp.txt
+    interval: 86400
+
+  sukkA_stream_hk:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/stream_hk.txt
+    path: ./ruleset/sukka_stream_hk.txt
+    interval: 86400
+
+  sukkA_stream_tw:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/stream_tw.txt
+    path: ./ruleset/sukka_stream_tw.txt
+    interval: 86400
+
+  sukkA_telegram:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/telegram.txt
+    path: ./ruleset/sukka_telegram.txt
+    interval: 86400
+
+  sukkA_microsoft:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/microsoft.txt
+    path: ./ruleset/sukka_microsoft.txt
+    interval: 86400
+
+  sukkA_apple_cn:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/apple_cn.txt
+    path: ./ruleset/sukka_apple_cn.txt
+    interval: 86400
+
+  sukkA_apple_services:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/apple_services.txt
+    path: ./ruleset/sukka_apple_services.txt
+    interval: 86400
+
+  sukkA_domestic:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/domestic.txt
+    path: ./ruleset/sukka_domestic.txt
+    interval: 86400
+
+  sukkA_domestic_cdn:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/domestic_cdn.txt
+    path: ./ruleset/sukka_domestic_cdn.txt
+    interval: 86400
+
+  sukkA_lan:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/lan.txt
+    path: ./ruleset/sukka_lan.txt
+    interval: 86400
+
+  sukkA_download:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/download.txt
+    path: ./ruleset/sukka_download.txt
+    interval: 86400
+
+  sukkA_neteasemusic:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/neteasemusic.txt
+    path: ./ruleset/sukka_neteasemusic.txt
+    interval: 86400
+
+  sukkA_global:
+    type: http
+    behavior: domain
+    format: text
+    url: https://ruleset.skk.moe/Clash/non_ip/global.txt
+    path: ./ruleset/sukka_global.txt
+    interval: 86400
+
+  # ---------- ip（behavior: ipcidr） ----------
+  sukkA_china_ip:
+    type: http
+    behavior: ipcidr
+    format: text
+    url: https://ruleset.skk.moe/Clash/ip/china_ip.txt
+    path: ./ruleset/sukka_china_ip.txt
+    interval: 86400
+
+  sukkA_lan_ip:
+    type: http
+    behavior: ipcidr
+    format: text
+    url: https://ruleset.skk.moe/Clash/ip/lan.txt
+    path: ./ruleset/sukka_lan_ip.txt
+    interval: 86400
+
+  sukkA_telegram_ip:
+    type: http
+    behavior: ipcidr
+    format: text
+    url: https://ruleset.skk.moe/Clash/ip/telegram.txt
+    path: ./ruleset/sukka_telegram_ip.txt
+    interval: 86400
+
+rules:
+  # ---------- 第一段：拦截（全部域名类） ----------
+  - RULE-SET,sukkA_reject,🚫 广告拦截
+  - RULE-SET,sukkA_reject_extra,🚫 广告拦截
+
+  # ---------- 第二段：iPhone/iCloud 私有中继与测速须直连 ----------
+  - RULE-SET,sukkA_icloud_private_relay,DIRECT
+  - RULE-SET,sukkA_speedtest,DIRECT
+
+  # ---------- 第三段：服务分流（全部域名类） ----------
+  - RULE-SET,sukkA_ai,🤖 AI服务
+  - RULE-SET,sukkA_stream,🎬 流媒体
+  - RULE-SET,sukkA_stream_us,🇺🇸 美国节点
+  - RULE-SET,sukkA_stream_jp,🇯🇵 日本节点
+  - RULE-SET,sukkA_stream_hk,🇭🇰 香港节点
+  - RULE-SET,sukkA_stream_tw,🇹🇼 台湾节点
+  - RULE-SET,sukkA_telegram,📲 电报
+  - RULE-SET,sukkA_microsoft,🪟 微软
+  - RULE-SET,sukkA_apple_services,🍎 苹果
+  - RULE-SET,sukkA_apple_cn,DIRECT
+  - RULE-SET,sukkA_neteasemusic,DIRECT
+  - RULE-SET,sukkA_download,DIRECT
+  - RULE-SET,sukkA_domestic_cdn,DIRECT
+  - RULE-SET,sukkA_domestic,DIRECT
+  - RULE-SET,sukkA_lan,DIRECT
+
+  # ---------- 第四段：兜底走代理（域名类，必须在 IP 之前） ----------
+  - RULE-SET,sukkA_global,Proxy
+
+  # ---------- 第五段：IP 类（严格遵守「IP 规则放最后」） ----------
+  - RULE-SET,sukkA_lan_ip,DIRECT,no-resolve
+  - RULE-SET,sukkA_china_ip,DIRECT,no-resolve
+  - RULE-SET,sukkA_telegram_ip,📲 电报,no-resolve
+  - GEOIP,CN,DIRECT
+
+  # ---------- 第六段：兜底 ----------
+  - MATCH,Proxy

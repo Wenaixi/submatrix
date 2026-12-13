@@ -1,0 +1,38 @@
+# ============================================================
+# 规则包：极简（Minimal）
+#
+# 面向「只要能用、加载最快」的场景：没有第三方规则集依赖，
+# 全部用 mihomo 内置的 GEOIP / GEOSITE 判断，零外部请求。
+#
+# 代价：分流粒度粗，广告拦截需要客户端自己另配。
+# 收益：导入即用，无任何外网拉取，弱网环境最稳。
+#
+# 规则顺序仍遵守「非 IP 在前、IP 与 GEOIP 在后」。
+# ============================================================
+
+rules:
+  # ---------- 非 IP：局域网与私有域名直连 ----------
+  - DOMAIN-SUFFIX,lan,DIRECT
+  - DOMAIN-SUFFIX,local,DIRECT
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+
+  # ---------- 非 IP：中国域名直连 ----------
+  - GEOSITE,cn,DIRECT
+  - GEOSITE,private,DIRECT
+  - GEOSITE,apple-cn,DIRECT
+
+  # ---------- 非 IP：需要一个稳定出口的服务 ----------
+  - GEOSITE,openai,🤖 AI服务
+  - GEOSITE,youtube,🎬 流媒体
+  - GEOSITE,netflix,🎬 流媒体
+  - GEOSITE,disney,🎬 流媒体
+  - GEOSITE,telegram,📲 电报
+  - GEOSITE,twitter,Proxy
+  - GEOSITE,google,🔍 谷歌
+
+  # ---------- IP 类（必须最后） ----------
+  - GEOIP,CN,DIRECT
+  - GEOIP,LAN,DIRECT,no-resolve
+
+  # ---------- 兜底 ----------
+  - MATCH,Proxy

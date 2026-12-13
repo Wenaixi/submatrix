@@ -37,6 +37,7 @@ interface ShareData {
   Files?: Array<{ Name: string; Size: string; ModTime: string }>
   /** 可直接填进客户端的订阅直链（含分享码）。分享已启用时才有。 */
   SubscriptionURL?: string
+  UniversalURL?: string
 }
 
 /** 从页面读取注入的数据。缺失时返回空对象，页面降级为无数据的提示态而非白屏。 */
@@ -190,6 +191,36 @@ export function SharePage() {
               验证并进入
             </button>
           </form>
+        )}
+
+        {data.UniversalURL && (
+          <div className="share-sub">
+            <label className="share-sub-label" htmlFor="share-universal-url">
+              通用订阅地址（自动识别客户端，推荐复制这一条）
+            </label>
+            <div className="share-sub-row">
+              <input
+                id="share-universal-url"
+                type="text"
+                readOnly
+                value={data.UniversalURL}
+                onFocus={e => e.currentTarget.select()}
+                spellCheck={false}
+              />
+              <button
+                className="auth-ghost share-copy"
+                type="button"
+                onClick={() => copyText(data.UniversalURL!)}
+              >
+                {copied === '__universal' ? '已复制' : '复制'}
+              </button>
+            </div>
+            <p className="share-hint">
+              客户端会自动得到匹配格式：Clash/Mihomo 拿规则配置，Surge/Loon/QX 拿各自格式，
+              sing-box 拿 JSON，Shadowrocket 拿 Base64 节点列表。
+              也可追加 <code>&amp;target=surge</code> 强制指定格式。
+            </p>
+          </div>
         )}
 
         {data.SubscriptionURL && (
