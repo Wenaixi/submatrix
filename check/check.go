@@ -1471,8 +1471,13 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	// 走到 EnhancedTag 分支时 UnifyName 必为 false。
 	needLocInfo := pc.grp.ISPCheck || pc.grp.MediaCheck ||
 		(pc.grp.EnhancedTag && !pc.grp.UnifyName)
-	if needLocInfo && res.Country == "" {
-		// 使用组级流媒体超时替换默认的短超时，组级未配置则继承全局
+	// 【修复 2026-12-13】原条件 `needLocInfo && res.Country == ""` 会让
+	// 「国家已从上一阶段（位置过滤）拿到、但 ISP 标签还是空」的节点整体跳过查询，
+	// 于是 ISPCheck 开着却始终不出 ISP 标签。
+	// 触发条件改为「国家与 ISP 标签都为空才跳过」：任一缺失都需要再查一次。
+	// 注意只补缺失项：已有国家信息不被新查询的空结果覆盖回去。
+	if needLocInfo && (res.Country == "" || res.ISPTag == "") {
+		// 位置查询超时优先取组级值，组级未配置则继承全局，两者都没有才用 10 秒。
 		locTimeout := pc.grp.MediaCheckTimeout
 		if locTimeout <= 0 {
 			locTimeout = config.GlobalConfig.MediaCheckTimeout
@@ -1485,10 +1490,18 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 			Timeout:   time.Duration(locTimeout) * time.Second,
 		}
 
-		country, _, countryCodeTag, ispTag, _ := proxyutils.GetProxyCountry(renameClient, db, jctx, cfLoc, cfIP, pc.grp.ISPCheck)
-		res.Country = country
-		res.CountryCodeTag = countryCodeTag
-		res.ISPTag = ispTag
+		country, _, countryCodeTag, ispTag, _ := proxyutils.GetProxyCountryWithMode(renameClient, db, jctx, cfLoc, cfIP, pc.grp.ISPCheck, pc.grp.ISPMode)
+		// 只补缺失项：本函数进入时可能已从位置过滤阶段拿到了国家/角标，
+		// 用本次结果无条件覆盖会把已知信息抹成空（新查询在超时下可能无返回）。
+		if res.Country == "" {
+			res.Country = country
+		}
+		if res.CountryCodeTag == "" {
+			res.CountryCodeTag = countryCodeTag
+		}
+		if res.ISPTag == "" {
+			res.ISPTag = ispTag
+		}
 	}
 
 	// 原始名局部捕获：纯前缀分支（NodePrefix）不改名、只加前缀时使用。

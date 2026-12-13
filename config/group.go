@@ -129,6 +129,8 @@ type GroupConfig struct {
 	// 统一命名则完全丢弃国家/角标，得到 mtf-1、mtf-2 这种整齐的名字。
 	UnifyName *bool `json:"unify_name" yaml:"unify-name"`
 	ISPCheck           *bool    `json:"isp_check" yaml:"isp-check"`
+	// ISPMode 组级 ISP 检测模式覆盖（auto/local/off），留空继承全局。
+	ISPMode *string `json:"isp_mode" yaml:"isp-mode"`
 	DropOnFail         *bool    `json:"drop_on_fail" yaml:"drop-on-fail"`
 	RulePreset         string   `json:"rule_preset" yaml:"rule-preset"`
 	OverwriteURL       string   `json:"overwrite_url" yaml:"overwrite-url"`
@@ -179,6 +181,8 @@ type ResolvedGroupConfig struct {
 	Suffix       string
 	UnifyName    bool
 	ISPCheck     bool
+	// ISPMode 生效的 ISP 检测模式（auto/local/off），组级可覆盖全局。
+	ISPMode string
 }
 
 // MatchesProtocol 检查指定协议是否属于本组配置过滤排除的协议
@@ -240,6 +244,7 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 		Suffix:       global.Suffix,
 		UnifyName:    global.UnifyName,
 		ISPCheck:     global.ISPCheck,
+		ISPMode:      global.ISPMode,
 	}
 
 	if g.CheckAlive != nil {
@@ -268,6 +273,11 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 	}
 	if g.ISPCheck != nil {
 		res.ISPCheck = *g.ISPCheck
+	}
+	// 组级 isp-mode：非 nil 即采纳（与同函数其它三态字段口径一致），
+	// 空串仍视作「继承全局」，避免 yaml 里写 `isp-mode: ""` 把模式悄悄清空。
+	if g.ISPMode != nil && strings.TrimSpace(*g.ISPMode) != "" {
+		res.ISPMode = strings.TrimSpace(*g.ISPMode)
 	}
 	if g.DropOnFail != nil {
 		res.DropOnFail = *g.DropOnFail

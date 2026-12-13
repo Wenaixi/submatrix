@@ -92,6 +92,20 @@ func NewIPInfoClient(httpClient *http.Client, db *maxminddb.Reader, ipList, geoL
 //
 // - 前两位字母是实际浏览网站识别的位置, -US⁰为使用CF CDN服务的网站识别的位置, 比如GPT, X等
 func GetProxyCountry(httpClient *http.Client, db *maxminddb.Reader, getAnalyzedCtx context.Context, cfLoc string, cfIP string, groupISPCheck bool) (loc, ip, countryCodeTag, ispTag string, err error) {
+	return GetProxyCountryWithMode(httpClient, db, getAnalyzedCtx, cfLoc, cfIP, groupISPCheck, config.GlobalConfig.ISPMode)
+}
+
+// GetProxyCountryWithMode 与 GetProxyCountry 相同，但显式指定 ISP 模式。
+//
+// 为什么需要它：isp-mode 支持组级继承，而全局配置只能表达全局值。
+// 若只在内部读 config.GlobalConfig.ISPMode，组级配置就会被静默忽略——
+// 用户改了组级 isp-mode 却看不到任何变化，是最难排查的那类问题。
+func GetProxyCountryWithMode(httpClient *http.Client, db *maxminddb.Reader, getAnalyzedCtx context.Context, cfLoc string, cfIP string, groupISPCheck bool, ispMode string) (loc, ip, countryCodeTag, ispTag string, err error) {
+	isOn := ISPModeOf(groupISPCheck, ispMode)
+	finish := func(loc, ip, code, tag string) (string, string, string, string, error) {
+		return finalizeAnalysis(httpClient, isOn, loc, ip, code, tag)
+	}
+
 	// 【并发隐患】原实现在这里 os.Setenv("SUBS-CHECK-PRO-CALL", ...) 并用 defer 清除。
 	// 三个调用点分属不同 goroutine：A 的 Unsetenv 会清掉 B 依赖的标志，
 	// 导致「排除 CN」的逻辑随机失效。进程级环境变量不适合承载请求级标志。
@@ -122,7 +136,7 @@ func GetProxyCountry(httpClient *http.Client, db *maxminddb.Reader, getAnalyzedC
 		}
 		if loc != "" && countryCodeTag != "" {
 			slog.Debug("MeAPI 获取节点位置成功", "ip", ip, "loc", loc, "code", countryCodeTag, "isp", ispTag)
-			return loc, ip, countryCodeTag, ispTag, nil
+			return finish(loc, ip, countryCodeTag, ispTag)
 		} else {
 			slog.Debug("MeAPI 获取节点位置失败", "ip", ip, "loc", loc, "code", countryCodeTag)
 		}
@@ -142,16 +156,23 @@ NextClient:
 		loc, ip, countryCodeTag, ispTag, err = cli.GetAnalyzed(getAnalyzedCtx, cfLoc, cfIP)
 		if err != nil {
 			slog.Debug("Analyzed 获取节点位置失败", "error", err)
-			return "", "", "", "", err
+			// 位置查询失败仍要走收尾：ISP 判定不依赖国家结果，
+			// 但错误值必须原样带回，避免改变既有调用方（如节点地区过滤）
+			// 依赖的「查询失败」语义。
+			l, i, c, t, _ := finish("", "", "", "")
+			return l, i, c, t, err
 		}
 		if loc != "" && countryCodeTag != "" {
 			slog.Debug("Analyzed 获取节点位置成功", "ip", ip, "loc", loc, "code", countryCodeTag, "isp", ispTag)
-			return loc, ip, countryCodeTag, ispTag, nil
+			return finish(loc, ip, countryCodeTag, ispTag)
 		} else {
 			slog.Debug("Analyzed 获取节点位置空白", "ip", ip, "loc", loc, "code", countryCodeTag)
 		}
 	}
-	return "", "", "", "", err
+	l, i, c, t, _ := finish(loc, ip, countryCodeTag, ispTag)
+	// err 保持原值：主客户端创建失败或位置空白时它可能非空，
+	// 调用方（节点地区过滤）据此判定「查询失败」，不能被收尾覆盖成 nil。
+	return l, i, c, t, err
 }
 
 func GetEdgeOneProxy(httpClient *http.Client) (loc, ip string) {
