@@ -111,6 +111,43 @@ func IsRulePackPreset(preset string) bool {
 // 组级 timeout <= 0 时统一取该值；全局 Config.Timeout 已废弃，不再参与计算。
 const GroupDefaultTimeout = 8000
 
+// 节点名块类型。节点名不再由「统一命名 / 增强角标 / 前缀」三选一的 switch
+// 决定形态，而是由一串有序的块拼出来：块放在哪，它的产物就落在名的哪个位置，
+// 序号（index）也不例外——这正是旧实现把序号补在整串标签之后、
+// 产出 mtf|免费A-1 而不是 mtf-1|免费A 的根因。
+const (
+	NameBlockCountry    = "country"    // 国旗 + 国家中文名，如 🇭🇰 香港
+	NameBlockCountryTag = "countryTag" // 位置角标，如 HK² / HK¹⁺
+	NameBlockGroupName  = "groupName"  // 组名（grp.Name）
+	NameBlockRawName    = "rawName"    // 机场原始名（raw_name）
+	NameBlockSpeed      = "speed"      // 测速结果，如 1.2MB/s
+	NameBlockPlatform   = "platform"   // 平台标签，如 YT / NF / GPT⁺
+	NameBlockISP        = "isp"        // 出口 ISP 类型，如 家宽 / 机房
+	NameBlockIndex      = "index"      // 去重序号，由 save 层按块位置填入
+	NameBlockCustom     = "custom"     // 用户自定义文本（Text 字段）
+)
+
+// DefaultNameSeparator 是块之间的默认分隔符。
+const DefaultNameSeparator = "|"
+
+// NameIndexPlaceholder 是 index 块在拼装阶段的占位符。
+//
+// check 层不知道一个节点最终会排第几（那取决于整组有几个同形态节点，
+// 且要在 save 层统一编号），所以这里先放占位符；
+// save 层按「去掉占位符后的名字」分组，把占位符换成该组内递增的序号。
+// 这样序号永远紧贴 index 块所在位置，而不是被追加到整串标签末尾。
+//
+// 用 NUL 包裹是为了任何真实节点名都不可能撞上它。
+const NameIndexPlaceholder = "\x00index\x00"
+
+// NameBlock 是节点名的一个组成部分。
+type NameBlock struct {
+	// Type 取值见上方 NameBlock* 常量；edit 层保留原样，未知类型在拼装时被跳过。
+	Type string `json:"type" yaml:"type"`
+	// Text 仅 custom 块使用，写什么就拼什么。
+	Text string `json:"text,omitempty" yaml:"text,omitempty"`
+}
+
 // GroupConfig 代表用户在 config.yaml 的 groups 节点下定义的单组配置
 type GroupConfig struct {
 	Name               string   `json:"name" yaml:"name"`
@@ -147,6 +184,39 @@ type GroupConfig struct {
 	SuccessLimit       *int32   `json:"success_limit" yaml:"success-limit"`
 	DownloadMB         *int     `json:"download_mb" yaml:"download-mb"`
 	Priority           int      `json:"priority" yaml:"priority,omitempty"`
+
+	// NameBlocks 有序节点名块列表。留空（nil）表示继承全局配置；
+	// 显式写成 `name-blocks: []` 表示本组不用块，回退旧命名规则。
+	NameBlocks []NameBlock `json:"name_blocks" yaml:"name-blocks"`
+	// Separator 块之间的分隔符，留空（nil）表示继承全局，默认 "|"。
+	Separator *string `json:"separator" yaml:"separator"`
+}
+
+// EffectiveNameBlocks 返回本组实际生效的块列表。
+// nil / 空列表都视为「没配块」——这与「配了但全是无效块」在拼装层是同一个结果，
+// 调用方据此决定是否回退旧命名逻辑。
+func (r ResolvedGroupConfig) EffectiveNameBlocks() []NameBlock {
+	if len(r.NameBlocks) == 0 {
+		return nil
+	}
+	// 只留下类型已知的块，避免未知类型在拼装层产生空段
+	valid := make([]NameBlock, 0, len(r.NameBlocks))
+	for _, b := range r.NameBlocks {
+		switch b.Type {
+		case NameBlockCountry, NameBlockCountryTag, NameBlockGroupName, NameBlockRawName,
+		NameBlockSpeed, NameBlockPlatform, NameBlockISP, NameBlockIndex, NameBlockCustom:
+			valid = append(valid, b)
+		}
+	}
+	return valid
+}
+
+// EffectiveSeparator 返回生效的块分隔符，未配置时取默认 "|"。
+func (r ResolvedGroupConfig) EffectiveSeparator() string {
+	if r.Separator == "" {
+		return DefaultNameSeparator
+	}
+	return r.Separator
 }
 
 // ResolvedGroupConfig 级联继承全局配置后的最终可执行组配置
@@ -183,6 +253,11 @@ type ResolvedGroupConfig struct {
 	ISPCheck     bool
 	// ISPMode 生效的 ISP 检测模式（auto/local/off），组级可覆盖全局。
 	ISPMode string
+
+	// NameBlocks 生效的节点名块列表（已做过类型过滤，空表示走旧命名规则）
+	NameBlocks []NameBlock
+	// Separator 生效的块分隔符
+	Separator string
 }
 
 // MatchesProtocol 检查指定协议是否属于本组配置过滤排除的协议
@@ -245,6 +320,9 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 		UnifyName:    global.UnifyName,
 		ISPCheck:     global.ISPCheck,
 		ISPMode:      global.ISPMode,
+		// 块列表走继承：全局配了就一直生效，组级可整体替换
+		NameBlocks: global.NameBlocks,
+		Separator:  global.Separator,
 	}
 
 	if g.CheckAlive != nil {
@@ -278,6 +356,15 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 	// 空串仍视作「继承全局」，避免 yaml 里写 `isp-mode: ""` 把模式悄悄清空。
 	if g.ISPMode != nil && strings.TrimSpace(*g.ISPMode) != "" {
 		res.ISPMode = strings.TrimSpace(*g.ISPMode)
+	}
+
+	// 块列表：nil 才继承全局，显式空列表（[]NameBlock{}）表示本组不用块。
+	// 用 len 判空会丢掉「显式清空」这一意图，用户无法通过组级配置退回旧命名规则。
+	if g.NameBlocks != nil {
+		res.NameBlocks = g.NameBlocks
+	}
+	if g.Separator != nil {
+		res.Separator = *g.Separator
 	}
 	if g.DropOnFail != nil {
 		res.DropOnFail = *g.DropOnFail

@@ -7,12 +7,51 @@
 // 写成纯 JS 后断言脚本无需剥类型、无需构建，直接装载，验证的就是真实代码。
 //
 // 【与后端的关系】
-// 复刻 check/check.go 的 updateProxyName 链路（约 1425-1630 行）。
+// 复刻 check/check.go 的 buildNameFromBlocks 链路。
 // 那边有一条反向注释指回本文件。改任何一方的命名规则，另一方必须同步，
 // 否则预览会开始「说谎」——界面显示的名字与实际落盘不一致。
 //
-// 优先级：UnifyName ＞ EnhancedTag ＞ NodePrefix ＞ 保持原名（后端 switch 的真实顺序）。
-// 标签拼接顺序：速度 → 平台 → 后缀 → ISP（后端 tags 数组的真实追加顺序）。
+// 【模型】
+// 名字由一串「有序块」拼成，块放在哪，产物就落在哪个位置。
+// index 块特殊：它接在上一段后面（用短横线），序号本身由去重逻辑决定，
+// 所以预览只能展示形态，不能展示真值。
+
+// 块类型常量，与后端 config/group.go 的 NameBlock* 逐项对齐。
+export const BLOCK_TYPES = {
+  country: 'country',
+  countryTag: 'countryTag',
+  groupName: 'groupName',
+  rawName: 'rawName',
+  speed: 'speed',
+  platform: 'platform',
+  isp: 'isp',
+  index: 'index',
+  custom: 'custom',
+};
+
+// 默认顺序，与后端首次迁移生成的结构一致。
+export const DEFAULT_NAME_BLOCKS = [
+  BLOCK_TYPES.country,
+  BLOCK_TYPES.countryTag,
+  BLOCK_TYPES.index,
+  BLOCK_TYPES.speed,
+  BLOCK_TYPES.platform,
+  BLOCK_TYPES.isp,
+  BLOCK_TYPES.custom,
+];
+
+// 块在编辑器里的显示名。
+export const BLOCK_LABELS = {
+  country: '国家',
+  countryTag: '角标',
+  groupName: '组名',
+  rawName: '原名',
+  speed: '速度',
+  platform: '平台',
+  isp: 'ISP',
+  index: '序号',
+  custom: '自定义',
+};
 
 // 国家代码 → 国旗 emoji。与后端 proxy/rename.go 的 CountryCodeToFlag 对齐。
 //
@@ -30,11 +69,6 @@
 const TWO_LETTERS = /^[A-Za-z]{2}$/;
 
 // 大洲码集合，与后端 proxy/rename.go 的 continentCodes 逐项对齐。
-//
-// 为什么预览也必须抑制：上游 checkip 对 CN 节点返回的是**大洲码** "AS"（亚洲），
-// 而 ISO 里 AS 是美属萨摩亚。后端 isContinentCode 命中时把国旗置空走海盗旗；
-// 预览若不做同样处理，中国节点会显示 🇦🇸 而实际产物是 🏴‍☠ ——
-// 这正是项目定性的「预览说谎比不预览更糟」。
 const CONTINENT_CODES = new Set(['AS', 'EU', 'AF', 'NA', 'SA', 'OC', 'AN']);
 
 export function countryCodeToFlag(code) {
@@ -48,194 +82,72 @@ export function countryCodeToFlag(code) {
   return String.fromCodePoint(r1, r2);
 }
 
-// 生成第 n 个节点的基础名（不含后缀标签与去重序号）。
-export function baseName(input, n) {
-  const prefix = input.nodePrefix.trim();
-  const groupName = input.groupName.trim();
-  const rawName = input.rawName.trim();
+// 国家代码 → 简体中文地区名。
+// 必须与后端 proxy/rename.go 的 countryNames 表保持一致：
+// 只收常见地区，未登记的回退成代码本身，与后端同一个口径。
+const COUNTRY_NAMES = {
+  HK: '香港', TW: '台湾', MO: '澳门',
+  JP: '日本', KR: '韩国', KP: '朝鲜',
+  SG: '新加坡', MY: '马来西亚', TH: '泰国', VN: '越南',
+  PH: '菲律宾', ID: '印尼', IN: '印度', PK: '巴基斯坦',
+  US: '美国', CA: '加拿大', MX: '墨西哥', BR: '巴西',
+  AR: '阿根廷', CL: '智利', PE: '秘鲁', CO: '哥伦比亚',
+  GB: '英国', IE: '爱尔兰', FR: '法国', DE: '德国',
+  NL: '荷兰', BE: '比利时', LU: '卢森堡', CH: '瑞士',
+  AT: '奥地利', IT: '意大利', ES: '西班牙', PT: '葡萄牙',
+  SE: '瑞典', NO: '挪威', DK: '丹麦', FI: '芬兰',
+  IS: '冰岛', PL: '波兰', CZ: '捷克', SK: '斯洛伐克',
+  HU: '匈牙利', RO: '罗马尼亚', BG: '保加利亚', GR: '希腊',
+  UA: '乌克兰', RU: '俄罗斯', TR: '土耳其', IL: '以色列',
+  AE: '阿联酋', SA: '沙特', QA: '卡塔尔', KW: '科威特',
+  EG: '埃及', ZA: '南非', NG: '尼日利亚', KE: '肯尼亚',
+  AU: '澳大利亚', NZ: '新西兰', CN: '中国',
+};
 
-  // 分支一：统一命名。基础名 = node-prefix ‖ 组英文名（不是 Remark）。
-  if (input.unifyName) {
-    return prefix || groupName;
-  }
-
-  // 分支二：增强位置角标。node-prefix + 国旗 + (角标 ‖ 国家代码+"ˣ") + _序号
-  // 两者都没有时后端走 Rename("","",true) → 海盗旗_N。
-  //
-  // 注意「国家代码 + ˣ」这一支：后端用的是 name（即 res.Country，两字母代码），
-  // 所以回退产物是 🇭🇰HKˣ_1 而不是「🇭🇰香港ˣ_1」。
-  if (input.enhancedTag) {
-    const tag = input.countryCodeTag.trim();
-    // 与后端 Rename 完全对齐：国旗单独抑制大洲码，但角标 label 用的是**原始代码**。
-    // 后端产出形如 🏴‍☠ASˣ_1（国旗是海盗旗，角标仍是 AS），不是 🏴‍☠_1。
-    if (tag) {
-      return prefix + countryCodeToFlag(input.country) + tag + '_' + n;
-    }
-    if (input.country.trim()) {
-      return prefix + countryCodeToFlag(input.country) + input.country.trim() + 'ˣ_' + n;
-    }
-    return prefix + '🏴‍☠' + '_' + n;
-  }
-
-  // 分支三：纯前缀。不改名、不查位置，只在原始名前加前缀。
-  if (prefix) {
-    return prefix + rawName;
-  }
-
-  // 全部关闭：保持原始名。
-  return rawName;
+// country 块产物：国旗 + 中文地区名。与后端 proxy.CountryDisplay 对齐。
+export function countryDisplay(code) {
+  const raw = String(code || '').trim();
+  if (!raw) return '';
+  const flag = countryCodeToFlag(raw);
+  const name = COUNTRY_NAMES[raw.toUpperCase()] || raw.toUpperCase();
+  return flag + ' ' + name;
 }
 
-// 判断当前走的是哪条命名分支，供界面做说明文案。
-export function previewBranch(input) {
-  if (input.unifyName) return 'unify';
-  if (input.enhancedTag) return 'enhanced';
-  if (input.nodePrefix.trim()) return 'prefix';
-  return 'raw';
+// 速度标签：<100 用 KB/s，>=100 用 MB/s。与后端 speedLabel 对齐。
+export function speedLabel(speed) {
+  if (!(speed > 0)) return '';
+  if (speed < 100) return String(Math.round(speed)) + 'KB/s';
+  return (Math.round((speed / 1024) * 10) / 10).toFixed(1) + 'MB/s';
 }
 
-/**
- * 生成示例标签。
- *
- * 预览无法知道真实探测结果（速度多少、解锁了哪几个平台、出口是机房还是住宅），
- * 这里用固定的示例值展示「形态」，并用 sameAsReal 标出哪些是确定可知的。
- *
- * 参数探测（probe）字段说明：
- *   checkSpeed  —— 是否测速。开启且速度达标才会追加 |xxxKB/s 或 |x.xMB/s。
- *   speed       —— 示例速度值（KB/s）。用于展示 KB/s 与 MB/s 两种形态。
- *   mediaCheck  —— 是否开启流媒体检测。它与 platforms 共同决定平台标签。
- *   platforms   —— 全局平台清单（openai/copilot/x/netflix/disney/youtube/gemini/iprisk/tiktok）。
- *   ispCheck    —— 是否开启出口 ISP 检测，开启才追加 ISP 标签。
- *   sample      —— 示例数据（解锁情况、ISP 类型、地区），由调用方按需覆盖。
- *
- * 返回 { tags: string[], fromProbe: boolean[] }，后者标记每个标签是否来自真实探测结果，
- * 供界面在示例值旁加「示意」提示，避免用户误以为预览知道他自己的节点数据。
- */
+// 生成示例标签（速度 / 平台 / ISP）。这些是探测结果，预览只能用示例值。
+//
+// 返回值 { tags: string[], fromProbe: boolean[] }，后者标记每个标签是否来自真实探测，
+// 供界面在示例值旁加「示意」提示。
 export function sampleTags(input) {
   const s = input.sample || {};
   const tags = [];
   const fromProbe = [];
 
-  // ① 速度标签。后端：if (pc.grp.CheckSpeed && speed > 0)
+  // ① 速度标签
   if (input.checkSpeed) {
-    const speed = typeof s.speed === 'number' ? s.speed : 2560; // 默认 2.5MB/s 示例
-    if (speed > 0) {
-      const speedStr =
-        speed < 100
-          ? String(Math.round(speed)) + 'KB/s'
-          : (Math.round((speed / 1024) * 10) / 10).toFixed(1) + 'MB/s';
-      tags.push(speedStr);
+    const speed = typeof s.speed === 'number' ? s.speed : 2560;
+    const label = speedLabel(speed);
+    if (label) {
+      tags.push(label);
       fromProbe.push(true);
     }
   }
 
   // ② 平台标签。后端在 MediaCheck 打开时按 Platforms 顺序逐个追加。
-  // 注意：后端对每个平台单独判断，这里同样逐个处理，不合并。
   if (input.mediaCheck) {
-    const list = (input.platforms || []).map(p => String(p).toLowerCase());
-    const unlocked = s.unlocked || {};
-
-    for (const plat of list) {
-      switch (plat) {
-        case 'openai':
-          // 后端：res.Openai → GPT⁺；仅 Web 可用 → GPT
-          if (unlocked.openai === true) {
-            tags.push('GPT⁺');
-          } else if (unlocked.openai === false && unlocked.openaiWeb === true) {
-            tags.push('GPT');
-          } else if (unlocked.openai === undefined) {
-            tags.push('GPT⁺'); // 未提供示例值时按「解锁」展示
-          }
-          // 只有真的产出了标签才记录来源
-          if (tags.length > 0 && tags[tags.length - 1].startsWith('GPT')) fromProbe.push(true);
-          break;
-        case 'copilot':
-          if (unlocked.copilot && unlocked.copilotAPI) tags.push('CP');
-          else if (unlocked.copilot) tags.push('CP⁻');
-          else if (unlocked.copilot === undefined) tags.push('CP');
-          if (unlocked.copilot !== false) fromProbe.push(true);
-          break;
-        case 'x':
-          // 后端有条件：name 含 ⁻¹ 或海盗旗时不出 X。预览按基础名判断。
-          if (unlocked.x !== false) {
-            tags.push('X');
-            fromProbe.push(true);
-          }
-          break;
-        case 'netflix':
-          if (unlocked.netflix !== false) {
-            tags.push('NF');
-            fromProbe.push(true);
-          }
-          break;
-        case 'disney':
-          if (unlocked.disney !== false) {
-            tags.push('D+');
-            fromProbe.push(true);
-          }
-          break;
-        case 'youtube': {
-          // 后端：空串 = 不可达/封锁，不生成标签（预览给个可见形态作示意）
-          const yt = typeof unlocked.youtube === 'string' ? unlocked.youtube : '';
-          if (yt === '') {
-            tags.push('YT');
-            fromProbe.push(true);
-            break;
-          }
-          const noPremium = yt.endsWith('⁻');
-          const region = noPremium ? yt.slice(0, -1) : yt;
-          let tag = 'YT';
-          if (noPremium) tag += '⁻';
-          // 后端：解锁地区与节点地区不一致才带地区后缀
-          if (region && region !== input.country) tag = 'YT-' + region;
-          tags.push(tag);
-          fromProbe.push(true);
-          break;
-        }
-        case 'gemini': {
-          const g = typeof unlocked.gemini === 'string' ? unlocked.gemini : 'normal';
-          if (g === 'blocked') break; // 明确封锁不生成标签
-          if (g === 'suspect') {
-            tags.push('GMˀ');
-            fromProbe.push(true);
-            break;
-          }
-          let tag = g === 'eu' ? 'GM⁻' : 'GM';
-          const gRegion = typeof unlocked.geminiRegion === 'string' ? unlocked.geminiRegion : '';
-          // 后端：解锁地区与节点地区不一致才追加地区
-          if (gRegion && gRegion !== input.country) tag += '-' + gRegion;
-          tags.push(tag);
-          fromProbe.push(true);
-          break;
-        }
-        case 'iprisk': {
-          const risk = typeof unlocked.ipRisk === 'string' ? unlocked.ipRisk : '';
-          tags.push(risk || '0%'); // 未提供示例值时按 0% 展示
-          fromProbe.push(true);
-          break;
-        }
-        case 'tiktok': {
-          const tk = typeof unlocked.tiktok === 'string' ? unlocked.tiktok : '';
-          // 后端：节点地区与 TikTok 地区不一致才带地区
-          if (!tk || tk === input.country) tags.push('TK');
-          else tags.push('TK-' + tk);
-          fromProbe.push(true);
-          break;
-        }
-      }
+    for (const t of platformTagsFor(input)) {
+      tags.push(t);
+      fromProbe.push(true);
     }
   }
 
-  // ③ 后缀。后端在 !UnifyName 时追加。
-  if (!input.unifyName) {
-    const suf = (input.suffix || '').trim();
-    if (suf) {
-      tags.push(suf);
-      fromProbe.push(false); // 后缀是配置值，不是探测结果
-    }
-  }
-
-  // ④ ISP 标签。后端：if (pc.grp.ISPCheck && res.ISPTag != "")
+  // ③ ISP 标签
   if (input.ispCheck) {
     const isp = typeof s.ispTag === 'string' && s.ispTag ? s.ispTag : 'VPS';
     tags.push(isp);
@@ -245,45 +157,206 @@ export function sampleTags(input) {
   return { tags, fromProbe };
 }
 
+// 只算平台块产出的标签（不含速度与 ISP）。
+// 与后端 platformTagsFor 对齐：MediaCheck 关闭时不产出任何平台标签。
+export function platformTagsFor(input) {
+  if (!input.mediaCheck) return [];
+  const tags = [];
+  const s = input.sample || {};
+  const unlocked = s.unlocked || {};
+  const list = (input.platforms || []).map(p => String(p).toLowerCase());
+
+  for (const plat of list) {
+    switch (plat) {
+      case 'openai':
+        if (unlocked.openai === true) tags.push('GPT⁺');
+        else if (unlocked.openai === false && unlocked.openaiWeb === true) tags.push('GPT');
+        else if (unlocked.openai === undefined) tags.push('GPT⁺');
+        break;
+      case 'copilot':
+        if (unlocked.copilot && unlocked.copilotAPI) tags.push('CP');
+        else if (unlocked.copilot) tags.push('CP⁻');
+        else if (unlocked.copilot === undefined) tags.push('CP');
+        break;
+      case 'x':
+        if (unlocked.x !== false) tags.push('X');
+        break;
+      case 'netflix':
+        if (unlocked.netflix !== false) tags.push('NF');
+        break;
+      case 'disney':
+        if (unlocked.disney !== false) tags.push('D+');
+        break;
+      case 'youtube': {
+        const yt = typeof unlocked.youtube === 'string' ? unlocked.youtube : '';
+        if (yt === '') {
+          tags.push('YT');
+          break;
+        }
+        const noPremium = yt.endsWith('⁻');
+        const region = noPremium ? yt.slice(0, -1) : yt;
+        let tag = 'YT';
+        if (noPremium) tag += '⁻';
+        if (region && region !== input.country) tag = 'YT-' + region;
+        tags.push(tag);
+        break;
+      }
+      case 'gemini': {
+        const g = typeof unlocked.gemini === 'string' ? unlocked.gemini : 'normal';
+        if (g === 'blocked') break;
+        if (g === 'suspect') {
+          tags.push('GMˀ');
+          break;
+        }
+        let tag = g === 'eu' ? 'GM⁻' : 'GM';
+        const gRegion = typeof unlocked.geminiRegion === 'string' ? unlocked.geminiRegion : '';
+        if (gRegion && gRegion !== input.country) tag += '-' + gRegion;
+        tags.push(tag);
+        break;
+      }
+      case 'iprisk': {
+        const risk = typeof unlocked.ipRisk === 'string' ? unlocked.ipRisk : '';
+        tags.push(risk || '0%');
+        break;
+      }
+      case 'tiktok': {
+        const tk = typeof unlocked.tiktok === 'string' ? unlocked.tiktok : '';
+        if (!tk || tk === input.country) tags.push('TK');
+        else tags.push('TK-' + tk);
+        break;
+      }
+    }
+  }
+  return tags;
+}
+
+// 索引占位符。真实序号由去重逻辑决定，预览只展示它的位置。
+export const INDEX_PLACEHOLDER = '\u0000index\u0000';
+
+/**
+ * 按块列表拼装预览用的名字（尚未补序号）。
+ *
+ * 编辑器里块用 [方括号] 标识，最终名字里不出现方括号：
+ * 方括号只是「这块还没换成真实数据」的占位显示，由调用方决定展示还是消掉。
+ *
+ * 参数 showPlaceholders=true 时返回编辑器形态（[节点原名]、[序号]），
+ * false 时返回接近真实产物的形态（序号已按组内次序填入）。
+ */
+export function previewNameFromBlocks(input, n, showPlaceholders) {
+  const blocks = (input.blocks && input.blocks.length > 0)
+    ? input.blocks
+    : DEFAULT_NAME_BLOCKS.map(t => ({ type: t }));
+
+  const sep = (input.separator === undefined || input.separator === null || input.separator === '')
+    ? '|'
+    : input.separator;
+
+  const sample = input.sample || {};
+  const segments = [];
+  let platformTags = null; // 惰性：只有遇到 platform 块才需要
+
+  const join = (seg) => {
+    const v = String(seg === undefined || seg === null ? '' : seg).trim();
+    if (v) segments.push(v);
+  };
+
+  for (const b of blocks) {
+    const type = typeof b === 'string' ? b : b.type;
+    const text = typeof b === 'string' ? '' : (b.text || '');
+
+    switch (type) {
+      case 'country':
+        join(countryDisplay(input.country));
+        break;
+      case 'countryTag':
+        join(input.countryCodeTag);
+        break;
+      case 'groupName':
+        join(input.groupName);
+        break;
+      case 'rawName':
+        join(showPlaceholders ? '[' + (input.rawName || '节点原名') + ']' : input.rawName);
+        break;
+      case 'speed': {
+        if (input.checkSpeed) {
+          const speed = typeof sample.speed === 'number' ? sample.speed : 2560;
+          join(speedLabel(speed));
+        }
+        break;
+      }
+      case 'platform': {
+        if (platformTags === null) {
+          platformTags = platformTagsFor(input);
+        }
+        for (const t of platformTags) join(t);
+        break;
+      }
+      case 'isp':
+        if (input.ispCheck) {
+          join(typeof sample.ispTag === 'string' && sample.ispTag ? sample.ispTag : 'VPS');
+        }
+        break;
+      case 'index':
+        // 序号接在上一段后面，用短横线连接（mtf-1）
+        if (showPlaceholders) {
+          if (segments.length > 0) segments[segments.length - 1] += '[' + n + ']';
+          else segments.push('[' + n + ']');
+        } else {
+          if (segments.length > 0 && n > 1) segments[segments.length - 1] += '-' + (n - 1);
+          else if (segments.length === 0 && n > 1) segments.push(String(n - 1));
+        }
+        break;
+      case 'custom':
+        join(text);
+        break;
+      default:
+        break;
+    }
+  }
+  return segments.join(sep);
+}
+
 /**
  * 预览最终节点的名字（返回纯字符串数组）。
  *
- * 序号只能展示形态，不能展示真值——真实序号来自检测时的全局计数器
- * （每组开始前 ResetRenameCounter），这里假定从 1 起算。
+ * 序号只能展示形态，不能展示真值——真实序号取决于整组有多少同形态节点。
+ * 这里按「首个是裸名、后续 -1/-2」模拟，与后端 RenameDuplicateNodes 规则一致
+ * （utils/dedup.go 首次出现记 1，第二次从 1 起搜）。
  *
- * 标签部分用 sampleTags 生成的示例值。速度、解锁、ISP 都是探测结果，
- * 预览显示的是「开启这些开关后名字会长成什么样」，不是「你的节点实际会得到什么」。
- * 界面必须把这一点说清楚，否则就成了假装知道。
+ * 没有 index 块时，重名节点仍会由去重逻辑补 -N（旧行为照旧）。
  */
 export function previewNodeNames(input) {
   const count = Math.max(1, Math.min(input.count ?? 3, 8));
   const out = [];
-  const used = new Map();
 
-  // 标签对所有节点相同（示例数据固定），先算一次
-  const { tags } = sampleTags(input);
+  const blocks = resolveBlocks(input);
+  const hasIndex = blocks.some(t => t === 'index');
 
   for (let i = 1; i <= count; i++) {
-    const base = baseName(input, i);
-    // 后缀已并入 tags（sampleTags 里按 !UnifyName 处理），此处不再单独拼接
-    const withSuffix = tags.length > 0 ? base + '|' + tags.join('|') : base;
-
-    // 去重序号：模拟 utils.RenameDuplicateNodes 的同名加 -N。
-    //
-    // 起点必须与后端一致：dedup.go 里首次出现记 nameCount[name] = 1，
-    // 第二次重名时 `for i := count` 从 1 开始，因此产出的是 `name-1`、`name-2`。
-    // 此前这里写 seen + 1（从 -2 起），导致预览显示 mtf-2 而实际落盘是 mtf-1。
-    let finalName = withSuffix;
-    const seen = used.get(withSuffix) ?? 0;
-    if (seen > 0) {
-      let k = seen;
-      while (used.has(`${withSuffix}-${k}`)) k++;
-      finalName = `${withSuffix}-${k}`;
-      used.set(finalName, 1);
+    let name = previewNameFromBlocks(input, i, false);
+    if (!hasIndex && i > 1) {
+      // 没有 index 块：去重仍会在末尾补 -N，与后端 RenameDuplicateNodes 一致
+      name = name + '-' + (i - 1);
     }
-    used.set(withSuffix, seen + 1);
-
-    out.push(finalName);
+    out.push(name);
   }
   return out;
+}
+
+// 把块配置统一成类型字符串数组（编辑器与断言脚本都可能传入两种形态）。
+export function resolveBlocks(input) {
+  const blocks = (input.blocks && input.blocks.length > 0)
+    ? input.blocks
+    : DEFAULT_NAME_BLOCKS;
+  return blocks.map(b => (typeof b === 'string' ? b : b.type));
+}
+
+// 把块列表渲染成编辑器显示形态：块之间用分隔符，缺少数据的块显示方括号占位。
+export function editorPreview(input, n) {
+  return previewNameFromBlocks({ ...input, count: 1 }, n || 1, true);
+}
+
+// 判断当前是否走块模式（供界面做说明文案）。
+export function previewBranch(input) {
+  return resolveBlocks(input).length > 0 ? 'blocks' : 'raw';
 }

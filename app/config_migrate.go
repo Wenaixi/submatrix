@@ -42,6 +42,15 @@ type migrateConfigView struct {
 	// 迁移期判断 Sub-Store 是否启用用它，不能用 GlobalConfig：
 	// migrateConfig 在 loadConfig 之前执行，那时全局配置还是空的。
 	SubStorePort string `yaml:"sub-store-port"`
+
+	// 节点命名的四个散装旧字段。迁移完成后这些键从配置里删除，
+	// 名字形态改由 name-blocks 的有序块列表决定。
+	// 这里用指针区分「没配」与「配了 false」——只有真正配过的才迁移，
+	// 否则新的空配置会被迁移逻辑凭空写出一堆块。
+	EnhancedTag *bool   `yaml:"enhanced-tag"`
+	UnifyName   *bool   `yaml:"unify-name"`
+	NodePrefix  *string `yaml:"node-prefix"`
+	Suffix      *string `yaml:"suffix"`
 }
 
 // singBoxConfigV1 仅用于重写 YAML 文本（json/js 统一为 []string）
@@ -103,6 +112,21 @@ func (app *App) migrateConfig() error {
 		content = newContent
 		needWrite = true
 		migrated = append(migrated, "tag→suffix")
+	}
+
+	// 节点命名：四个散装字段 → name-blocks 有序块列表。
+	//
+	// 必须放在 rename-node 与 tag→suffix 之后：那两步会新生成 enhanced-tag / suffix，
+	// 先跑块迁移会漏掉它们，配置里留下半迁移状态。
+	//
+	// 组内的旧字段在 groups 列表里，顶层 view 解析不到，这里按行扫描整份文本。
+	if hasAnyLegacyNameKey(content) {
+		if newContent, changed := migrateLegacyNameFields(content); changed {
+			content = newContent
+			needWrite = true
+			migrated = append(migrated, "name-blocks")
+			slog.Info("旧命名字段已迁移为 name-blocks 块列表")
+		}
 	}
 
 	// 死字段清账：两个键零消费点，直接删行
@@ -1132,3 +1156,277 @@ func marshalGroupsBlock(groups []config.GroupConfig) (string, error) {
 	}
 	return strings.TrimRight(s, "\n"), nil
 }
+
+// hasAnyLegacyNameKey 判断配置文本里是否还有任何旧的命名字段。
+//
+// 判据是「行内出现 key:」且该行不是 name-blocks 段内部的列表项——
+// 后者形如 `- type: custom`，不含冒号前的旧键名，不会被误判。
+func hasAnyLegacyNameKey(content string) bool {
+	for _, line := range strings.Split(content, "\n") {
+		body := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if body == "" || strings.HasPrefix(body, "#") {
+			continue
+		}
+		body = strings.TrimPrefix(body, "- ")
+		for _, k := range legacyNameKeys {
+			if strings.HasPrefix(body, k+":") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// nameBlocksForLegacy 把四个旧命名字段换算成一个有序块列表。
+//
+// 换算规则（与旧 switch 的优先级语义保持一致）：
+//   - unify-name: true  → groupName + index（旧行为就是「基础名 + 自动补序号」）
+//   - enhanced-tag: true → country + countryTag（旧的国旗 + 角标）
+//   - node-prefix 非空   → 前置 custom 块（旧行为是加在名字最前面）
+//   - suffix 非空        → 末尾 custom 块（旧行为是追加在标签末尾）
+//
+// 返回值是「按块位置排好的列表」，前后顺序即名字形态。
+func nameBlocksForLegacy(unifyName, enhancedTag bool, nodePrefix, suffix string) []config.NameBlock {
+	blocks := make([]config.NameBlock, 0, 6)
+
+	// 前缀永远在最前（旧实现是 name = prefix + base）
+	if p := strings.TrimSpace(nodePrefix); p != "" {
+		blocks = append(blocks, config.NameBlock{Type: config.NameBlockCustom, Text: p})
+	}
+
+	switch {
+	case unifyName:
+		// 统一命名丢弃国家/角标，只用基础名 + 序号
+		blocks = append(blocks,
+			config.NameBlock{Type: config.NameBlockGroupName},
+			config.NameBlock{Type: config.NameBlockIndex},
+		)
+	case enhancedTag:
+		// 国旗 + 角标，序号同样由 index 块承担（旧实现靠 Rename 的 _N 计数器）
+		blocks = append(blocks,
+			config.NameBlock{Type: config.NameBlockCountry},
+			config.NameBlock{Type: config.NameBlockCountryTag},
+		)
+	default:
+		// 两者都没开：保持机场原始名，块列表里用 rawName 表达
+		blocks = append(blocks, config.NameBlock{Type: config.NameBlockRawName})
+	}
+
+	// 后缀在标签末尾
+	if s := strings.TrimSpace(suffix); s != "" {
+		blocks = append(blocks, config.NameBlock{Type: config.NameBlockCustom, Text: s})
+	}
+	return blocks
+}
+
+// legacyNameKeys 是本次迁移要清理的旧键。
+// 顺序无关，全部删掉——名字形态已经完全由 name-blocks 表达。
+var legacyNameKeys = []string{"enhanced-tag", "unify-name", "node-prefix", "suffix"}
+
+// migrateLegacyNameFields 把配置文件里的旧命名字段改写为 name-blocks 块列表。
+//
+// 幂等：已经迁移过的块里如果存在 name-blocks，就不再处理该块，只清残留旧键。
+// 保留 CRLF：所有行级改写都带行尾 \r，与 config_migrate.go 全程口径一致。
+//
+// 结构处理方式：
+//   - 顶格（缩进 0）的四个旧键属于全局配置
+//   - 更深缩进的旧键属于某个组，写在该组自己的缩进层级下
+//
+// 返回改写后的全文与是否发生变化。
+func migrateLegacyNameFields(content string) (string, bool) {
+	lines := strings.Split(content, "\n")
+
+	type blockScope struct {
+		start  int // 第一个旧键所在行
+		indent string
+	}
+
+	// 第一遍：收集每个块的旧字段值，并标记要删除的旧键行。
+	// 用「缩进相同且连续」来界定块，而不是靠缩进深浅猜层级——
+	// 全局块缩进为 0，组块是 "    "（组头 "  - name:" 的子层），
+	// 但同一缩进也可能属于相邻的不同组，所以要按行推进。
+	type pendingWrite struct {
+		at     int
+		indent string
+		blocks []config.NameBlock
+	}
+	var writes []pendingWrite
+	drop := make([]bool, len(lines))
+	changed := false
+
+	for i := 0; i < len(lines); i++ {
+		if drop[i] {
+			continue
+		}
+		body := strings.TrimSuffix(lines[i], "\r")
+		trimmed := strings.TrimSpace(body)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		key, _, ok := splitYAMLKeyValue(strings.TrimPrefix(trimmed, "- "))
+		if !ok || !isLegacyNameKey(key) {
+			continue
+		}
+		indent := body[:len(body)-len(strings.TrimLeft(body, " \t"))]
+
+		// 从当前位置向后扫描同缩进的连续字段，收集四个值
+		unify, enhanced := false, false
+		prefix, suffix := "", ""
+		last := i
+		for j := i; j < len(lines); j++ {
+			jb := strings.TrimSuffix(lines[j], "\r")
+			jt := strings.TrimSpace(jb)
+			if jt == "" || strings.HasPrefix(jt, "#") {
+				continue
+			}
+			jIndent := jb[:len(jb)-len(strings.TrimLeft(jb, " \t"))]
+			// 缩进比本块浅：已经离开这个块
+			if len(jIndent) < len(indent) {
+				break
+			}
+			// 缩进比本块深：是上一字段的子内容，跳过但不结束块
+			if len(jIndent) > len(indent) {
+				continue
+			}
+			k, v, ok := splitYAMLKeyValue(strings.TrimPrefix(jt, "- "))
+			if !ok || !isLegacyNameKey(k) {
+				// 同缩进的非旧键（如组的 urls:）：它属于组本身，不是本块的旧字段，
+				// 但块还未结束——继续往后找，直到缩进变浅。
+				continue
+			}
+			switch k {
+			case "enhanced-tag":
+				enhanced = parseYAMLBool(v)
+			case "unify-name":
+				unify = parseYAMLBool(v)
+			case "node-prefix":
+				prefix = unquoteYAML(v)
+			case "suffix":
+				suffix = unquoteYAML(v)
+			}
+			drop[j] = true
+			changed = true
+			last = j
+		}
+
+		// 该块已有 name-blocks 就只删旧键，不重复生成
+		hasBlocks := hasKeyAtIndent(lines, i, "name-blocks", len(indent))
+		if !hasBlocks {
+			writes = append(writes, pendingWrite{
+				at:     i,
+				indent: indent,
+				blocks: nameBlocksForLegacy(unify, enhanced, prefix, suffix),
+			})
+		}
+		i = last
+	}
+
+	if !changed {
+		return content, false
+	}
+
+	// 从后往前插入块段，避免行号偏移
+	for w := len(writes) - 1; w >= 0; w-- {
+		p := writes[w]
+		eol := ""
+		if strings.HasSuffix(lines[p.at], "\r") {
+			eol = "\r"
+		}
+		blockLines := renderNameBlocks(p.indent, p.blocks, eol)
+		lines = append(lines[:p.at], append(blockLines, lines[p.at:]...)...)
+		shift := len(blockLines)
+		drop = insertBoolAt(drop, p.at, shift)
+	}
+
+	kept := make([]string, 0, len(lines))
+	for i, line := range lines {
+		if i < len(drop) && drop[i] {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n"), true
+}
+
+// isLegacyNameKey 判断键名是否属于本次要迁移/清理的旧命名字段。
+func isLegacyNameKey(key string) bool {
+	for _, k := range legacyNameKeys {
+		if key == k {
+			return true
+		}
+	}
+	return false
+}
+
+// insertBoolAt 在布尔切片 at 处插入 shift 个 false，用于行号平移。
+func insertBoolAt(src []bool, at, shift int) []bool {
+	out := make([]bool, 0, len(src)+shift)
+	out = append(out, src[:at]...)
+	for range shift {
+		out = append(out, false)
+	}
+	out = append(out, src[at:]...)
+	return out
+}
+
+// renderNameBlocks 按缩进渲染 name-blocks 段，行尾跟随原文件风格。
+func renderNameBlocks(indent string, blocks []config.NameBlock, eol string) []string {
+	out := make([]string, 0, len(blocks)+1)
+	out = append(out, indent+"name-blocks:"+eol)
+	itemIndent := indent + "  "
+	for _, b := range blocks {
+		if b.Type == config.NameBlockCustom {
+			// custom 块带 text，用块风格写更接近手写配置
+			out = append(out, itemIndent+"- type: "+b.Type+eol)
+			out = append(out, itemIndent+"  text: "+quoteYAMLScalar(b.Text)+eol)
+			continue
+		}
+		out = append(out, itemIndent+"- { type: "+b.Type+" }"+eol)
+	}
+	return out
+}
+
+// splitYAMLKeyValue 把 "key: value" 拆成键与原始值。
+func splitYAMLKeyValue(s string) (key, val string, ok bool) {
+	idx := strings.Index(s, ":")
+	if idx < 0 {
+		return "", "", false
+	}
+	return strings.TrimSpace(s[:idx]), stripInlineComment(strings.TrimSpace(s[idx+1:])), true
+}
+
+// parseYAMLBool 解析 YAML 布尔字面量，无法识别时按 false。
+func parseYAMLBool(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "yes", "1", "on":
+		return true
+	}
+	return false
+}
+
+// unquoteYAML 去掉包裹标量的引号。
+func unquoteYAML(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if len(raw) >= 2 {
+		if (raw[0] == '"' && raw[len(raw)-1] == '"') || (raw[0] == '\'' && raw[len(raw)-1] == '\'') {
+			return raw[1 : len(raw)-1]
+		}
+	}
+	return raw
+}
+
+// quoteYAMLScalar 给可能含特殊字符的标量加双引号，避免 YAML 解析歧义。
+func quoteYAMLScalar(s string) string {
+	if s == "" {
+		return `""`
+	}
+	// 含冒号、井号、引号或首尾空白的值一律加引号
+	need := strings.ContainsAny(s, ":#\"'") || strings.TrimSpace(s) != s
+	// 中文和一般文本不需要引号
+	if !need {
+		return s
+	}
+	escaped := strings.ReplaceAll(s, `"`, `\"`)
+	return `"` + escaped + `"`
+}
+

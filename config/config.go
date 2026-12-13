@@ -222,7 +222,12 @@ type Config struct {
 	// Suffix 全局默认的节点名后缀（组级可覆盖），与 node-prefix 对称。
 	Suffix string `yaml:"suffix"`
 	// UnifyName 全局默认的统一命名开关（组级可覆盖）
-	UnifyName   bool     `yaml:"unify-name"`
+	UnifyName bool `yaml:"unify-name"`
+	// NameBlocks 全局默认的节点名块列表（组级可整体覆盖）。
+	// 为空表示沿用下面这些旧字段决定的命名规则，直到配置迁移完成。
+	NameBlocks []NameBlock `yaml:"name-blocks"`
+	// Separator 块之间的分隔符，留空取默认 "|"
+	Separator string `yaml:"separator"`
 	NodeType    []string `yaml:"node-type"`
 	NodeLoc     []string `yaml:"node-loc"`
 	EnableWebUI bool     `yaml:"enable-web-ui"`

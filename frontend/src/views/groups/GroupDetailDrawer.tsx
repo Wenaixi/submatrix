@@ -6,7 +6,11 @@ import { InfoTooltip } from '../../components/InfoTooltip';
 import {
   getGroupName, getGroupUrls, validateGroupName, patchGroup,
 } from './model';
-import { previewNodeNames, namingFieldsFromDraft, sampleTags } from './namingPreview';
+import {
+  previewNodeNames, namingFieldsFromDraft, sampleTags,
+  editorPreview, resolveDraftBlocks, BLOCK_LABELS, DEFAULT_NAME_BLOCKS,
+  EditorBlock, NameBlockKind,
+} from './namingPreview';
 
 interface GroupDetailDrawerProps {
   open: boolean;
@@ -238,9 +242,15 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const unifyName = (draft.UnifyName ?? draft.unify_name ?? draft.unifyName) === true;
   const enhancedTag = (draft.EnhancedTag ?? draft.enhanced_tag ?? draft.enhancedTag) === true;
 
+  // 命名块编辑器：草稿里的块列表是唯一事实来源。
+  // 没配块时用默认顺序（与后端迁移生成的结构一致），但**不写回草稿**——
+  // 只在用户真的动了块之后才把列表落到配置里，避免每个组都被填上默认块。
+  const nameBlocks = resolveDraftBlocks(draft);
+  const effectiveBlocks: EditorBlock[] = nameBlocks.length > 0
+    ? nameBlocks
+    : DEFAULT_NAME_BLOCKS.map((t) => ({ type: t as NameBlockKind }));
+
   // 命名结果预览：纯函数，随每次输入重算。
-  // 用真实的组名字段与全部影响命名的开关代入（含探测与质检），
-  // 用户改任何一个开关都能立刻看到名字变化。
   // 示例节点固定为香港的一个「原始名」，因为预览的目的只是展示命名规则，
   // 不是预测某个特定订阅源的某个节点。
   // country 传两字母代码 "HK"：后端 res.Country 就是这个形态，见 namingPreviewCore.js。
@@ -248,14 +258,24 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const previewFields = namingFieldsFromDraft(draft, platforms);
   const previewNodes: string[] = previewNodeNames({
     ...previewFields,
+    blocks: effectiveBlocks,
     rawName: 'HK-hy2-01',
     country: 'HK',
     countryCodeTag: 'HK¹',
     count: 3,
   });
+  // 编辑器形态：块用 [方括号] 标识尚未换成真实数据的位置
+  const editorLine = editorPreview({
+    ...previewFields,
+    blocks: effectiveBlocks,
+    rawName: 'HK-hy2-01',
+    country: 'HK',
+    countryCodeTag: 'HK¹',
+  });
   // 标签来源：哪些是探测结果、哪些是配置值。界面据此标注「示意」。
   const tagInfo = sampleTags({
     ...previewFields,
+    blocks: effectiveBlocks,
     rawName: 'HK-hy2-01',
     country: 'HK',
     countryCodeTag: 'HK¹',
@@ -270,7 +290,38 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const probeCount = checkAlive
     ? [checkSpeed, mediaCheck, ispCheck, dropOnFail].filter(Boolean).length
     : 0;
-  const namingCount = [unifyName, enhancedTag].filter(Boolean).length;
+  const namingCount = effectiveBlocks.length > 0 ? 1 : 0;
+
+  // 写块列表：只有用户真的操作过才落配置
+  const setBlocks = (next: EditorBlock[]) => {
+    set({ name_blocks: next } as any);
+  };
+  const addBlock = (type: NameBlockKind) => {
+    setBlocks([...nameBlocksOrDefault(), { type }]);
+  };
+  const nameBlocksOrDefault = () => (nameBlocks.length > 0 ? nameBlocks : []);
+  const removeBlock = (idx: number) => {
+    setBlocks((nameBlocks.length > 0 ? nameBlocks : []).filter((_, i) => i !== idx));
+  };
+  const updateBlockText = (idx: number, text: string) => {
+    const base = nameBlocks.length > 0 ? nameBlocks : [];
+    setBlocks(base.map((b, i) => (i === idx ? { ...b, text } : b)));
+  };
+  // 块拖拽重排：本地数组直接交换，不复用 GroupsTable 的 priority 回写逻辑
+  const [dragBlockIdx, setDragBlockIdx] = useState<number | null>(null);
+  const [overBlockIdx, setOverBlockIdx] = useState<number | null>(null);
+  const reorderBlocks = (from: number, to: number) => {
+    if (from === to || from < 0 || to < 0) return;
+    // 第一次拖动时若还没配置块，先把默认顺序固化成真实列表
+    const base = nameBlocks.length > 0
+      ? nameBlocks
+      : DEFAULT_NAME_BLOCKS.map((t) => ({ type: t }));
+    if (from >= base.length || to >= base.length) return;
+    const next = [...base];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    setBlocks(next);
+  };
 
   const apply = () => {
     const errNow = validateGroupName(name, groups, selfIdx);
@@ -492,31 +543,111 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
             </Section>
 
             <Section id="naming" title="命名与打标" count={namingCount}>
-              <SwitchField
-                label="统一命名"
-                tip={<InfoTooltip title="统一命名 (Unify Name)" text="整组节点只用同一个基础名，系统自动补 -1、-2 编号。" hint="要 mtf-1、mtf-2 这种整齐名字时开；想一眼看出地区就关掉。" />}
-                checked={unifyName}
-                onChange={(c) => set({ unify_name: c })}
-              />
-              <SwitchField
-                label="增强位置角标"
-                tip={<InfoTooltip title="增强位置角标 (Enhanced Tag)" text="把节点改名为国旗加国家加编号，比如 香港HK_01，Cloudflare 节点还会加上机房上标。" hint="想要国旗加国家这种格式时开启。" />}
-                checked={enhancedTag}
-                onChange={(c) => set({ enhanced_tag: c })}
-              />
-              <Field label="节点名前缀" tip={
-                <InfoTooltip title="节点名前缀 (Node Prefix)" text="给这组所有节点名最前面加一段字，比如「专线|」。" hint="留空就不加前缀。" />
+              {/* 块快捷按钮：点一下就追加一块到列表末尾。
+                  排好顺序后名字形态就定了——块放在哪，产物就落在哪个位置。 */}
+              <div className="span-full" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <span style={LABEL}>
+                  节点名由这些块按顺序拼成
+                  <InfoTooltip
+                    title="命名块列表 (Name Blocks)"
+                    text="名字按块的顺序拼出来。把「序号」放在组名后面，就得到 mtf-1；放在最后就得到 mtf|免费A-1。"
+                    hint="拖动块可以调整顺序；取不到值的块会自动跳过，不会留下多余的分隔符。"
+                  />
+                </span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {(['country', 'countryTag', 'groupName', 'index', 'speed', 'platform', 'isp', 'rawName', 'custom'] as NameBlockKind[]).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() => addBlock(t)}
+                      aria-label={`添加「${BLOCK_LABELS[t]}」块`}
+                      style={{ padding: '4px 10px', fontSize: '11px', border: '1px solid var(--border)' }}
+                    >
+                      + {BLOCK_LABELS[t]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 块列表本体：每块一行，可拖动重排、可删除、自定义块带输入框 */}
+              <div className="span-full" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                {effectiveBlocks.length === 0 && (
+                  <div style={{ fontSize: '11px', color: 'var(--text-secondary)', padding: '6px 0' }}>
+                    还没有任何块。点上方按钮加一块，名字会按块顺序拼出来。
+                  </div>
+                )}
+                {effectiveBlocks.map((b, idx) => {
+                  const isOver = overBlockIdx === idx && dragBlockIdx !== null && dragBlockIdx !== idx;
+                  return (
+                    <div
+                      key={idx}
+                      draggable
+                      onDragStart={(e) => {
+                        const t = e.target as HTMLElement;
+                        if (t.closest('input, button')) { e.preventDefault(); return; }
+                        setDragBlockIdx(idx);
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }}
+                      onDragEnter={() => setOverBlockIdx(idx)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (dragBlockIdx !== null) reorderBlocks(dragBlockIdx, idx);
+                        setDragBlockIdx(null);
+                        setOverBlockIdx(null);
+                      }}
+                      onDragEnd={() => { setDragBlockIdx(null); setOverBlockIdx(null); }}
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: '8px',
+                        padding: '6px 8px',
+                        border: '1px solid var(--border)',
+                        background: 'var(--surface-1)',
+                        outline: isOver ? '2px dashed var(--border-black)' : 'none',
+                        outlineOffset: '-2px',
+                        opacity: dragBlockIdx === idx ? 0.5 : 1,
+                        cursor: 'grab',
+                      }}
+                    >
+                      <span style={{ fontSize: '11px', color: 'var(--text-secondary)', minWidth: '16px' }}>{idx + 1}</span>
+                      <span style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', minWidth: '48px' }}>{BLOCK_LABELS[b.type] || b.type}</span>
+                      {b.type === 'custom' && (
+                        <input
+                          type="text"
+                          value={b.text ?? ''}
+                          placeholder="自定义文本，例如 免费A"
+                          aria-label={`第 ${idx + 1} 个自定义块的文本`}
+                          onChange={(e) => updateBlockText(idx, e.target.value)}
+                          style={{ flex: 1, minWidth: '120px' }}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() => removeBlock(idx)}
+                        aria-label={`删除第 ${idx + 1} 个块（${BLOCK_LABELS[b.type] || b.type}）`}
+                        style={{ padding: '2px 6px', fontSize: '11px', marginLeft: 'auto' }}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <Field label="块之间的分隔符" tip={
+                <InfoTooltip title="分隔符 (Separator)" text="块与块之间用什么隔开，默认竖线。" hint="留空就用默认的「|」。序号块例外，它总用短横线紧贴上一段。" />
               }>
-                <input type="text" value={draft.NodePrefix ?? draft.node_prefix ?? ''} onChange={(e) => set({ node_prefix: e.target.value })} />
-              </Field>
-              <Field label="节点名后缀" tip={
-                <InfoTooltip title="节点名后缀 (Suffix)" text="在节点名末尾加一段标签，用竖线隔开，比如「免费A」。" hint="留空就不加后缀；开启统一命名时后缀会被忽略。" />
-              }>
-                <input type="text" value={draft.Suffix ?? draft.suffix ?? ''} onChange={(e) => set({ suffix: e.target.value })} />
+                <input
+                  type="text"
+                  value={draft.Separator ?? draft.separator ?? ''}
+                  placeholder="|"
+                  onChange={(e) => set({ separator: e.target.value } as any)}
+                />
               </Field>
 
-              {/* 命名结果预览：把上面四项按后端真实链路算一遍，实时展示最终名字。
-                  纯前端复刻，不调接口；后端实现见 check/check.go 的 updateProxyName。 */}
+              {/* 命名结果预览：把上面的块按后端真实链路算一遍，实时展示最终名字。
+                  纯前端复刻，不调接口；后端实现见 check/check.go 的 buildNameFromBlocks。 */}
               <div style={{ gridColumn: '1 / -1', marginTop: '4px' }}>
                 <div style={{
                   border: '1px solid var(--border)', background: 'var(--surface-1)',
@@ -527,6 +658,13 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     <span style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>
                       示例原始名 HK-hy2-01（香港）
                     </span>
+                  </div>
+                  {/* 编辑器形态：方括号标出还没换成真实数据的位置，最终名字里没有方括号 */}
+                  <div style={{
+                    fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)',
+                    padding: '4px 0', borderBottom: '1px solid var(--border)', marginBottom: '8px',
+                  }}>
+                    块顺序：<span style={{ color: 'var(--text-primary)' }}>{editorLine || '（空）'}</span>
                   </div>
                   <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                     {previewNodes.map((name, i) => (
@@ -540,21 +678,14 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     ))}
                   </ul>
                   <div style={{ marginTop: '8px', fontSize: '10px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                    {tagInfo.tags.length > 0 ? (
-                      <>
-                        标签
-                        <span style={{ fontFamily: 'var(--font-mono)' }}> |{tagInfo.tags.join('|')}</span>
-                        {' '}已按当前开关叠加{tagInfo.fromProbe.some(Boolean) ? '，其中探测类标签为示例值，实际结果取决于节点检测' : ''}。
-                      </>
-                    ) : (
-                      <>当前没有开启任何打标项，节点名只由上方命名规则决定。</>
-                    )}
+                    {tagInfo.tags.length > 0
+                      ? '速度、平台、ISP 是探测结果，预览里是示例值，实际取决于节点检测。'
+                      : '当前没有可打标的探测项，名字只由上面的块和分隔符决定。'}
                     {' '}序号仅为形态示意，实际由检测顺序决定。
                   </div>
                 </div>
               </div>
             </Section>
-
             <Section id="rules" title="分流模板">
               <Field full label="分流规则模板（客户端导入订阅时生效）" tip={
                 <InfoTooltip title="分流规则集模板 (Rule Preset)" text="决定客户端导入这组订阅后，带哪些策略组和分流规则。" hint="日常用「完整规则」，规则最全。" />

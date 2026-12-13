@@ -124,6 +124,10 @@ export interface GroupItem {
   // 统一命名：同组节点共用一个基础名，序号自动追加
   UnifyName?: boolean | null;
   ISPCheck?: boolean | null;
+  // 有序节点名块列表：块放在哪，产物就落在名字的哪个位置
+  NameBlocks?: Array<{ type: string; text?: string }>;
+  // 块之间的分隔符，留空取默认 "|"
+  Separator?: string;
   // 健全容错兼容字段
   name?: string;
   remark?: string;
@@ -166,6 +170,9 @@ export interface GroupItem {
   nodePrefix?: string;
   isp_check?: boolean;
   ispCheck?: boolean;
+  name_blocks?: Array<{ type: string; text?: string }>;
+  nameBlocks?: Array<{ type: string; text?: string }>;
+  separator?: string;
   priority?: number;
   Priority?: number;
 }

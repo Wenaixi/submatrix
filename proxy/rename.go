@@ -82,6 +82,57 @@ func ResetRenameCounter() {
 // 前端 namingPreviewCore.js 早已用这个正则，后端此前没有对齐。
 var twoASCIILetters = regexp.MustCompile(`^[A-Za-z]{2}$`)
 
+// countryNames 是节点名 country 块用的「两字母代码 → 简体中文地区名」对照。
+//
+// 为什么只收这些：节点名是要显示在客户端列表里的，越短越好。
+// 常见机场落地地区基本都在这里；没登记的地区回退成代码本身，
+// 与 isContinentCode 的「宁可显示未知，也不要显示错误」同一个口径。
+//
+// 大洲码（AS/EU/AF/NA/SA/OC/AN）刻意不收录：它们与真实国家码撞车，
+// 收录会得到「🇦🇸 亚洲」这种自相矛盾的产物。
+var countryNames = map[string]string{
+	"HK": "香港", "TW": "台湾", "MO": "澳门",
+	"JP": "日本", "KR": "韩国", "KP": "朝鲜",
+	"SG": "新加坡", "MY": "马来西亚", "TH": "泰国", "VN": "越南",
+	"PH": "菲律宾", "ID": "印尼", "IN": "印度", "PK": "巴基斯坦",
+	"US": "美国", "CA": "加拿大", "MX": "墨西哥", "BR": "巴西",
+	"AR": "阿根廷", "CL": "智利", "PE": "秘鲁", "CO": "哥伦比亚",
+	"GB": "英国", "IE": "爱尔兰", "FR": "法国", "DE": "德国",
+	"NL": "荷兰", "BE": "比利时", "LU": "卢森堡", "CH": "瑞士",
+	"AT": "奥地利", "IT": "意大利", "ES": "西班牙", "PT": "葡萄牙",
+	"SE": "瑞典", "NO": "挪威", "DK": "丹麦", "FI": "芬兰",
+	"IS": "冰岛", "PL": "波兰", "CZ": "捷克", "SK": "斯洛伐克",
+	"HU": "匈牙利", "RO": "罗马尼亚", "BG": "保加利亚", "GR": "希腊",
+	"UA": "乌克兰", "RU": "俄罗斯", "TR": "土耳其", "IL": "以色列",
+	"AE": "阿联酋", "SA": "沙特", "QA": "卡塔尔", "KW": "科威特",
+	"EG": "埃及", "ZA": "南非", "NG": "尼日利亚", "KE": "肯尼亚",
+	"AU": "澳大利亚", "NZ": "新西兰", "CN": "中国",
+}
+
+// CountryDisplay 生成节点名 country 块的产物：国旗 + 中文地区名。
+//
+// 与 Rename 的区别：Rename 是旧的「国旗+角标+计数器」整体方案，
+// 这里的 country 块只负责「这个节点在哪」这一段，计数器由 index 块承担。
+func CountryDisplay(code string) string {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return ""
+	}
+	// 大洲码不能当国家码拼国旗：上游对 CN 节点返回 "AS"（亚洲），
+	// 而 ISO 里 AS 是美属萨摩亚。与 Rename 同一个口径，走海盗旗兜底。
+	flagName := code
+	if isContinentCode(strings.ToUpper(code)) {
+		flagName = ""
+	}
+	flag := CountryCodeToFlag(flagName)
+	name := countryNames[strings.ToUpper(code)]
+	if name == "" {
+		// 未登记（含大洲码）回退成代码本身，不看中文名表也不猜
+		name = strings.ToUpper(code)
+	}
+	return flag + " " + name
+}
+
 func CountryCodeToFlag(code string) string {
 	if !twoASCIILetters.MatchString(code) {
 		return "🏴‍☠"

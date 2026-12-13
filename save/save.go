@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -205,10 +206,65 @@ func deduplicateByProxyKey(proxies []map[string]any) []map[string]any {
 		}
 	}
 
-	// 在历史节点物理去重后，再进行一次名称唯一性处理
+// 在历史节点物理去重后，再进行一次名称唯一性处理
 	utils.RenameDuplicateNodes(result)
 
 	return result
+}
+
+// resolveIndexPlaceholders 把节点名里的 index 占位符换成真实序号。
+//
+// 【为什么序号要在这里填】
+// check 层拼名字时不知道一个节点最终排第几（那取决于整组有多少个同形态节点，
+// 且编号要在落盘前统一做）。所以 check 层只在 index 块所在位置留占位符，
+// 由本函数按「去掉占位符后的名字」分组，组内从 1 递增填回去。
+//
+// 这修正了旧实现的核心 bug：序号原先被 RenameDuplicateNodes 追加到整串名字末尾，
+// 于是 mtf 组 + 后缀「免费A」会产出 mtf|免费A-1，而用户把 index 块排在组名后面
+// 时期望的是 mtf-1|免费A。
+//
+// 首个节点保留裸名、后续补 -1/-2 —— 与 RenameDuplicateNodes 的既有规则一致
+// （utils/dedup.go 首次出现记 1，第二次从 1 起搜）。这样即使不走 index 块，
+// 两种编号口径也一致。
+func resolveIndexPlaceholders(nodes []map[string]any, separator string) {
+	if separator == "" {
+		separator = config.DefaultNameSeparator
+	}
+	seen := make(map[string]int)
+	for _, n := range nodes {
+		name, _ := n["name"].(string)
+		if !strings.Contains(name, config.NameIndexPlaceholder) {
+			continue
+		}
+		// 第一个节点：占位符换成空，并把两侧分隔符合并掉
+		if seen[name] == 0 {
+			seen[name] = 1
+			n["name"] = stripIndexPlaceholder(name, "", separator)
+			continue
+		}
+		// 后续节点：填入组内递增序号
+		next := seen[name]
+		seen[name] = next + 1
+		n["name"] = stripIndexPlaceholder(name, strconv.Itoa(next), separator)
+	}
+}
+
+// stripIndexPlaceholder 用 seq 替换名字里的全部占位符，并清理掉因此产生的脏分隔符。
+//
+// 占位符两侧通常会各有一个分隔符（`mtf|<idx>|免费A`）。替换成空时左右会粘成
+// `mtf||免费A`，替换成序号时是 `mtf|1|免费A`——前者必须把两侧分隔符并成一个。
+func stripIndexPlaceholder(name, seq, separator string) string {
+	if seq == "" {
+		// 裸名：占位符整段删掉。
+		// index 块是贴在上一段尾部的（mtf\x00index\x00），删掉就是 mtf，
+		// 不需要处理两侧分隔符。
+		name = strings.ReplaceAll(name, config.NameIndexPlaceholder, "")
+		// 兜底：序号块排在第一位时占位符自成一段，删掉后可能留下首尾分隔符
+		name = strings.TrimPrefix(name, separator)
+		return strings.TrimSuffix(name, separator)
+	}
+	// 序号紧贴上一段，用短横线连接，与 RenameDuplicateNodes 的 -N 形态一致
+	return strings.ReplaceAll(name, config.NameIndexPlaceholder, "-"+seq)
 }
 
 // sanitizeProxyForYAML 清洗节点字典，防止外部源中由于 !!binary 导致的类型不匹配与序列化崩溃
@@ -617,6 +673,11 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 		}
 	}
 
+	// 1b-0. 先填 index 块占位符：序号必须落在 index 块的位置上，
+	// 不能等 RenameDuplicateNodes 追加到整串名字末尾。
+	// 必须在 1b 之前做，否则去重会把 `mtf|\x00index\x00|免费A` 整串当成一个名字编号。
+	resolveIndexPlaceholders(rawList, grp.EffectiveSeparator())
+
 	// 1b. 名称唯一化：必须在 SuccessLimit 截取之前做。
 	// 统一命名（unify-name）下同组节点基础名完全相同，靠这一步自动追加 -1 / -2。
 	// 此前只有历史池做了唯一化，主产物从来没做，导致统一命名后一堆同名节点无法区分。
@@ -712,6 +773,9 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 			pool = append(pool, sanitizeProxyForYAML(stripInternalState(p)))
 		}
 		if len(pool) > 0 {
+			// 历史池里的节点同样可能带着 index 占位符（它们是从本轮结果回收的），
+			// 落盘前必须填成真实序号，否则 history.yaml 里会留下 NUL 字符。
+			resolveIndexPlaceholders(pool, grp.EffectiveSeparator())
 			deduped := deduplicateByProxyKey(pool)
 			if data, err := yaml.Marshal(map[string]any{"proxies": deduped}); err != nil {
 				slog.Error("序列化组历史池失败", "组", grp.Name, "err", err)
