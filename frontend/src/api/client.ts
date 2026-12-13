@@ -114,7 +114,9 @@ export interface GroupItem {
   FilterProtocols?: string[];
   RulePreset?: string;
   SuccessLimit?: number;
-  DownloadMB?: number;
+  DownloadMB?: number | null;
+  DownloadTimeout?: number | null;
+  MediaCheckTimeout?: number | null;
   EnhancedTag?: boolean | null;
   NodePrefix?: string;
   // 节点名后缀：与 node-prefix 对称，只影响节点名，留空即不加
@@ -149,8 +151,12 @@ export interface GroupItem {
   rulePreset?: string;
   success_limit?: number;
   successLimit?: number;
-  download_mb?: number;
-  downloadMB?: number;
+  download_mb?: number | null;
+  download_timeout?: number | null;
+  media_check_timeout?: number | null;
+  downloadMB?: number | null;
+  downloadTimeout?: number | null;
+  mediaCheckTimeout?: number | null;
   enhanced_tag?: boolean;
   enhancedTag?: boolean;
   node_prefix?: string | null;

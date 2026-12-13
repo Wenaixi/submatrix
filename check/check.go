@@ -913,7 +913,7 @@ func (pc *ProxyChecker) runAliveStage(ctx context.Context, db *maxminddb.Reader)
 				}
 
 				// 地区过滤
-				if !job.checkJobLocation(db, ctx) {
+				if !job.checkJobLocation(pc.grp, db, ctx) {
 					pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 未通过地区过滤，算作无伤丢弃，保留原分数
 					job.Close()
 					continue
@@ -992,7 +992,13 @@ func (pc *ProxyChecker) runSpeedStage(ctx context.Context, cancel context.Cancel
 					continue
 				}
 				getBytes := func() uint64 { return job.Client.BytesRead.Load() }
-				speed, _, err := platform.CheckSpeed(job.Client.Client, Bucket.Load(), getBytes, pc.grp.SpeedTestURL, config.GlobalConfig.DownloadTimeout, pc.grp.DownloadMB)
+				// 测速下载超时优先取组级值；组级未配置时 ResolveGroup 已继承全局，
+				// 因此这里直接读 grp 即可，无需再回退 GlobalConfig。
+				downloadTimeout := pc.grp.DownloadTimeout
+				if downloadTimeout <= 0 {
+					downloadTimeout = config.GlobalConfig.DownloadTimeout
+				}
+				speed, _, err := platform.CheckSpeed(job.Client.Client, Bucket.Load(), getBytes, pc.grp.SpeedTestURL, downloadTimeout, pc.grp.DownloadMB)
 				utils.NetGuard.Release(utils.GateSpeed)
 				success := err == nil && speed >= pc.grp.MinSpeed
 				if job.speedMarked.CompareAndSwap(false, true) {
@@ -1215,7 +1221,12 @@ func needsCF(platforms []string) bool {
 
 // mediaCheck 并发检测所有媒体解锁平台
 func (pc *ProxyChecker) mediaCheck(job *ProxyJob, db *maxminddb.Reader, ctx context.Context) {
-	mediaTimeout := config.GlobalConfig.MediaCheckTimeout
+	// 流媒体检测超时优先取组级值，组级未配置时继承全局（ResolveGroup 已处理），
+	// 两处都未配置才用 10 秒默认。
+	mediaTimeout := pc.grp.MediaCheckTimeout
+	if mediaTimeout <= 0 {
+		mediaTimeout = config.GlobalConfig.MediaCheckTimeout
+	}
 	if mediaTimeout <= 0 {
 		mediaTimeout = 10
 	}
@@ -1461,8 +1472,11 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	needLocInfo := pc.grp.ISPCheck || pc.grp.MediaCheck ||
 		(pc.grp.EnhancedTag && !pc.grp.UnifyName)
 	if needLocInfo && res.Country == "" {
-		// 使用 MediaCheckTimeout 替换默认的短超时
-		locTimeout := config.GlobalConfig.MediaCheckTimeout
+		// 使用组级流媒体超时替换默认的短超时，组级未配置则继承全局
+		locTimeout := pc.grp.MediaCheckTimeout
+		if locTimeout <= 0 {
+			locTimeout = config.GlobalConfig.MediaCheckTimeout
+		}
 		if locTimeout <= 0 {
 			locTimeout = 10
 		}
@@ -2003,13 +2017,16 @@ func withRetry(ctx context.Context, fn func() error) error {
 
 // checkJobLocation 获取节点归属地并进行地区过滤。
 // 通过过滤后将归属地信息写入 job.Result，返回 false 表示节点未通过过滤。
-func (job *ProxyJob) checkJobLocation(db *maxminddb.Reader, ctx context.Context) bool {
+func (job *ProxyJob) checkJobLocation(grp config.ResolvedGroupConfig, db *maxminddb.Reader, ctx context.Context) bool {
 	filterLocs := config.GlobalConfig.NodeLoc
 	if len(filterLocs) == 0 {
 		return true
 	}
 
-	locTimeout := config.GlobalConfig.MediaCheckTimeout
+	locTimeout := grp.MediaCheckTimeout
+	if locTimeout <= 0 {
+		locTimeout = config.GlobalConfig.MediaCheckTimeout
+	}
 	if locTimeout <= 0 {
 		locTimeout = 10
 	}

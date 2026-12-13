@@ -21,6 +21,8 @@ const DUAL_KEYS: Array<[keyof GroupItem, keyof GroupItem, keyof GroupItem]> = [
   ['rule_preset', 'RulePreset', 'rulePreset'],
   ['success_limit', 'SuccessLimit', 'successLimit'],
   ['download_mb', 'DownloadMB', 'downloadMB'],
+  ['download_timeout', 'DownloadTimeout', 'downloadTimeout'],
+  ['media_check_timeout', 'MediaCheckTimeout', 'mediaCheckTimeout'],
   ['enhanced_tag', 'EnhancedTag', 'enhancedTag'],
   ['node_prefix', 'NodePrefix', 'nodePrefix'],
   ['suffix', 'Suffix', 'suffix'],

@@ -381,15 +381,6 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   onBlur={() => setErr(validateGroupName(name, groups, selfIdx))}
                 />
               </Field>
-              <Field label="测活超时（毫秒）" tip={
-                <InfoTooltip
-                  title="测活超时 (Timeout)"
-                  text="单个节点建立连接最多等多久，超时就判失败。"
-                  hint="常用 5000ms；免费节点握手慢可以放宽，留空或填 0 用默认 8000ms。"
-                />
-              }>
-                <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.Timeout ?? draft.timeout ?? 0} onChange={(e) => set({ timeout: parseInt(e.target.value, 10) || 0 })} />
-              </Field>
               <Field label="备注" full>
                 <input type="text" value={draft.Remark ?? draft.remark ?? ''} onChange={(e) => set({ remark: e.target.value })} />
               </Field>
@@ -404,6 +395,45 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
               />
               {checkAlive ? (
                 <>
+                  {/* 四项超时：只有开启测活后才有意义，因此放在折叠块内、
+                      紧跟总控开关。此前测活超时在「基本」区常驻可见，
+                      免检模式下也能编辑一个根本不生效的值。 */}
+                  <Field label="测活超时（毫秒）" tip={
+                    <InfoTooltip
+                      title="测活超时 (Timeout)"
+                      text="单个节点建立连接最多等多久，超时就判失败。"
+                      hint="常用 5000ms；免费节点握手慢可以放宽，留空或填 0 用默认 8000ms。"
+                    />
+                  }>
+                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.Timeout ?? draft.timeout ?? 0} onChange={(e) => set({ timeout: parseInt(e.target.value, 10) || 0 })} />
+                  </Field>
+                  <Field label="测速下载超时（秒）" tip={
+                    <InfoTooltip
+                      title="测速下载超时 (Download Timeout)"
+                      text="测速时下载测试文件的超时时间。"
+                      hint="留空继承全局；网络差可放宽到 15 秒。"
+                    />
+                  }>
+                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.DownloadTimeout ?? draft.download_timeout ?? ''} onChange={(e) => { const v = e.target.value.trim(); set({ download_timeout: v === '' ? null : (parseInt(v, 10) || 0) }); }} placeholder="继承全局" />
+                  </Field>
+                  <Field label="流媒体检测超时（秒）" tip={
+                    <InfoTooltip
+                      title="流媒体检测超时 (Media Check Timeout)"
+                      text="检测 YouTube/Netflix/AI 等服务解锁时的超时时间。"
+                      hint="留空继承全局；默认 10 秒。"
+                    />
+                  }>
+                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.MediaCheckTimeout ?? draft.media_check_timeout ?? ''} onChange={(e) => { const v = e.target.value.trim(); set({ media_check_timeout: v === '' ? null : (parseInt(v, 10) || 0) }); }} placeholder="继承全局" />
+                  </Field>
+                  <Field label="测速流量上限（MB）" tip={
+                    <InfoTooltip
+                      title="测速流量上限 (Download MB)"
+                      text="单节点测速最多下载多少 MB，防止流量被耗尽。"
+                      hint="留空继承全局；免费机场建议 1-10。"
+                    />
+                  }>
+                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.DownloadMB ?? draft.download_mb ?? ''} onChange={(e) => { const v = e.target.value.trim(); set({ download_mb: v === '' ? null : (parseInt(v, 10) || 0) }); }} placeholder="继承全局" />
+                  </Field>
                   <SwitchField
                     label="带宽测速"
                     tip={<InfoTooltip title="带宽测速 (Check Speed)" text="实测节点下载速度，把慢的挑出来。" hint="节点不多时开着更好；几千个节点建议关掉，否则耗时很久。" />}

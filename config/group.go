@@ -133,6 +133,11 @@ type GroupConfig struct {
 	RulePreset         string   `json:"rule_preset" yaml:"rule-preset"`
 	OverwriteURL       string   `json:"overwrite_url" yaml:"overwrite-url"`
 	Timeout            int      `json:"timeout" yaml:"timeout"`
+	// DownloadTimeout 与 MediaCheckTimeout 是组级覆盖项。
+	// 全局 Config 里已有同名字段；这里用指针三态：nil 继承全局，
+	// 显式 0 表示「用 0」（即不额外等待），组级值有意覆盖时才生效。
+	DownloadTimeout    *int     `json:"download_timeout" yaml:"download-timeout"`
+	MediaCheckTimeout  *int     `json:"media_check_timeout" yaml:"media-check-timeout"`
 	URLs               []string `json:"urls" yaml:"urls"`
 	Proxy              string   `json:"proxy" yaml:"proxy"`
 	FetchProxy         string   `json:"fetch_proxy" yaml:"fetch-proxy"`
@@ -162,6 +167,9 @@ type ResolvedGroupConfig struct {
 	FilterProtocols    []string
 	SuccessLimit       int32
 	DownloadMB         int
+	// 组级继承的全局超时（秒）。与 DownloadMB 同口径：组级非 nil 即采纳。
+	DownloadTimeout    int
+	MediaCheckTimeout  int
 	Priority           int
 
 	// 组级继承的全局字段（检测层参数化所需）
@@ -282,6 +290,16 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 		res.DownloadMB = *g.DownloadMB
 	}
 
+	// 两个超时同样是三态：nil 继承全局，显式值（含 0）生效。
+	res.DownloadTimeout = global.DownloadTimeout
+	if g.DownloadTimeout != nil {
+		res.DownloadTimeout = *g.DownloadTimeout
+	}
+	res.MediaCheckTimeout = global.MediaCheckTimeout
+	if g.MediaCheckTimeout != nil {
+		res.MediaCheckTimeout = *g.MediaCheckTimeout
+	}
+
 	// 测速地址为空时必须关闭测速，否则测速环节会构造空 URL 请求并必然失败。
 	// 放在所有组级覆盖之后，确保无论哪一层把 check-speed 打开，都会被这条约束兜住：
 	// 没有可用的测速目标，测速就无从谈起，开着只会把本来可用的节点判成 speed_fail。
@@ -318,6 +336,8 @@ func ResolveAllGroups(global Config) []ResolvedGroupConfig {
 				FilterProtocols:    []string{"http"},
 				SuccessLimit:       global.SuccessLimit,
 				DownloadMB:         global.DownloadMB,
+				DownloadTimeout:    global.DownloadTimeout,
+				MediaCheckTimeout:  global.MediaCheckTimeout,
 				// 组级继承（default 组等价于全局配置）
 				SpeedTestURL: global.SpeedTestURL,
 				Platforms:    global.Platforms,
