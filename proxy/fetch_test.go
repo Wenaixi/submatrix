@@ -15,6 +15,23 @@ import (
 	"github.com/Wenaixi/submatrix/config"
 )
 
+// TestOverrideProxyKeyDirectNotOverridden 回归 PC-2：!useProxy 硬直连时
+// fetch-proxy/system-proxy 不得覆盖，回环自拉(127.0.0.1)不应经上游代理。
+func TestOverrideProxyKeyDirectNotOverridden(t *testing.T) {
+	if got := overrideProxyKey(false, "http://proxy.invalid:1080"); got != "direct" {
+		t.Errorf("!useProxy + fetch-proxy 应直连，实际 %q", got)
+	}
+	if got := overrideProxyKey(true, "http://proxy.invalid:1080"); got != "http://proxy.invalid:1080" {
+		t.Errorf("useProxy + fetch-proxy 应走该代理，实际 %q", got)
+	}
+	old := config.GlobalConfig
+	config.GlobalConfig = &config.Config{SystemProxy: "http://sysproxy.invalid:7890"}
+	t.Cleanup(func() { config.GlobalConfig = old })
+	if got := overrideProxyKey(false, ""); got != "direct" {
+		t.Errorf("!useProxy + system-proxy 应直连，实际 %q", got)
+	}
+}
+
 func TestStatusErrorKeepsNumericString(t *testing.T) {
 	// logFatal / getErrorReason 依赖 strconv.Atoi(err.Error()) 识别状态码，Error() 必须是纯数字
 	if got := (&statusError{code: 404}).Error(); got != "404" {

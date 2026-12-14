@@ -1,20 +1,34 @@
 package platform
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
+)
+
+// copilotHomeURL 与 copilotAPIURL 用变量便于 httptest 替换端点。
+var (
+	copilotHomeURL = "https://copilot.microsoft.com/"
+	copilotAPIURL  = "https://copilot.microsoft.com/c/api/user"
 )
 
 // CheckCopilot 检测 Microsoft Copilot 可用性
 //
 // 分两步：
-//  1. 访问主页，检查是否重定向到国内版（cn.bing / blocked / sorry）或 403
+//  1. 访问主页，检查是否重定向到国内版（cn.bing / blocked / sorry）或确定性拒绝
 //  2. 主页可达时再请求 /c/api/user：200/401 = 可用，403 = API 拒绝，其他 = 部分可达
+//
+// 签名保持不变（check.go 接线在另一小队）。429/5xx 回错误交重试，
+// 确定性 4xx 回确定性结论不重试。
 func CheckCopilot(httpClient *http.Client) (homeOK, apiOK bool, err error) {
 	const ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-	// 探测主页
-	req, _ := http.NewRequest("GET", "https://copilot.microsoft.com/", nil)
+	// 探测主页（请求行注释：调用方 ctx 未贯通，见 request_ctx.go）
+	req, cancel, err := newPlatformRequest("GET", copilotHomeURL, nil)
+	if err != nil {
+		return false, false, err
+	}
+	defer cancel()
 	req.Header.Set("User-Agent", ua)
 
 	resp, err := httpClient.Do(req)
@@ -28,6 +42,9 @@ func CheckCopilot(httpClient *http.Client) (homeOK, apiOK bool, err error) {
 	// 触发 RST_STREAM 阻断下载，同时保持 TCP/TLS 连接活跃
 	resp.Body.Close()
 
+	if retryableStatus(statusCode) {
+		return false, false, fmt.Errorf("copilot home: http status %d", statusCode)
+	}
 	if statusCode >= 400 ||
 		strings.Contains(finalURL, "cn.bing") ||
 		strings.Contains(finalURL, "blocked") ||
@@ -36,7 +53,11 @@ func CheckCopilot(httpClient *http.Client) (homeOK, apiOK bool, err error) {
 	}
 
 	// 探测 API
-	apiReq, _ := http.NewRequest("GET", "https://copilot.microsoft.com/c/api/user", nil)
+	apiReq, apiCancel, err := newPlatformRequest("GET", copilotAPIURL, nil)
+	if err != nil {
+		return true, false, err
+	}
+	defer apiCancel()
 	apiReq.Header.Set("User-Agent", ua)
 
 	apiResp, err := httpClient.Do(apiReq)
@@ -45,9 +66,11 @@ func CheckCopilot(httpClient *http.Client) (homeOK, apiOK bool, err error) {
 	}
 	defer apiResp.Body.Close()
 
-	switch apiResp.StatusCode {
-	case http.StatusOK, http.StatusUnauthorized:
+	switch {
+	case apiResp.StatusCode == http.StatusOK || apiResp.StatusCode == http.StatusUnauthorized:
 		return true, true, nil
+	case retryableStatus(apiResp.StatusCode):
+		return true, false, fmt.Errorf("copilot api: http status %d", apiResp.StatusCode)
 	default:
 		return true, false, nil // 403 等明确语义，不重试
 	}

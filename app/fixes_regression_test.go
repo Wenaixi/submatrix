@@ -7,9 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/Wenaixi/submatrix/check"
+	"github.com/Wenaixi/submatrix/config"
 	"github.com/gin-gonic/gin"
+	"github.com/goccy/go-yaml"
 )
 
 // 本文件是 2026-11-26 黑白盒测试修复的回归护栏。
@@ -263,5 +268,110 @@ func TestWriteFileAtomicReplacesContent(t *testing.T) {
 	// 临时文件不得残留
 	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
 		t.Error("临时文件未清理")
+	}
+}
+
+// TestSubInfoNextResetUsesClampedInterval 锁定订阅信息的间隔口径（AC-05）：
+// 调度器把 CheckInterval <=0 钳到 2880、<=60 钳到 60，/sub-info 的
+// expire/next_reset 必须用同一钳制后口径，否则客户端看到的
+// 重置时间与真实下次检测对不上。
+func TestSubInfoNextResetUsesClampedInterval(t *testing.T) {
+	restoreGlobalConfig(t)
+	oldEnd := check.CheckEndTime
+	t.Cleanup(func() { check.CheckEndTime = oldEnd })
+	check.CheckEndTime = time.Time{}
+
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		interval int
+		want     time.Duration
+	}{
+		{0, 2880 * time.Minute},
+		{-5, 2880 * time.Minute},
+		{5, 60 * time.Minute},
+		{60, 60 * time.Minute},
+		{2880, 2880 * time.Minute},
+	}
+	for _, tc := range cases {
+		config.GlobalConfig = &config.Config{CheckInterval: tc.interval}
+		got := calcNextResetTime(now)
+		if want := now.Add(tc.want); !got.Equal(want) {
+			t.Errorf("CheckInterval=%d 时期望下次重置 %v，实际 %v", tc.interval, want, got)
+		}
+	}
+}
+
+// TestSavePortsToYAMLFailureRollsBackMemory 锁定端口写盘失败回滚（AC-02）：
+// SetPorts 写盘失败必须回滚内存两字段并 return error。
+// 此前内存先改、写盘失败只记 Warn，结果进程在新端口跑、重启回旧端口，
+// 且调用方收不到失败信号。
+func TestSavePortsToYAMLFailureRollsBackMemory(t *testing.T) {
+	restoreGlobalConfig(t)
+	config.GlobalConfig = &config.Config{ListenPort: ":8199", SubStorePort: ":8299"}
+	dir := t.TempDir()
+	app := &App{configPath: filepath.Join(dir, "missing-dir", "config.yaml")}
+
+	if err := app.SetPorts("18080", "18299"); err == nil {
+		t.Fatal("配置文件不可达时 SetPorts 必须返回 error")
+	}
+	if config.GlobalConfig.ListenPort != ":8199" || config.GlobalConfig.SubStorePort != ":8299" {
+		t.Errorf("写盘失败后内存端口必须回滚，实际 ListenPort=%q SubStorePort=%q",
+			config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort)
+	}
+}
+
+// TestConfigWritesAreSerialized 锁定配置写锁覆盖读-改-写整段（AC-01，真丢更新断言）：
+// 两个写者各改不同顶层键并发执行：写者一经 persistGeneratedSecret 写
+// api-key（空值填生成值），写者二经 persistGeneratedSecret 写
+// subscription-key。两条改动必须都在最终文件里。
+//
+// 为什么必须删锁能红：无锁时两边各读同一份底稿、只改自己那一行再整份写回，
+// 后写者必然覆盖先写者那一行 —— 必然丢一个字段。这里循环并发 20 轮放大
+// 交错窗口（读到写之间隔着备份+原子写，窗口足够宽），无锁时几乎必红；
+// 有锁时两段串行，第二位读到的是第一位写后的原文，两字段恒齐。
+//
+// 注：这里刻意不用 savePortsToYAML 做第二写者——它的 replaceLinePortNum
+// 对带引号端口值（':8199' 形态）替换不命中，是既有行为，不在本条断言范围。
+func TestConfigWritesAreSerialized(t *testing.T) {
+	restoreGlobalConfig(t)
+	for iter := 0; iter < 20; iter++ {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yaml")
+		seed := "api-key: ''\nsubscription-key: ''\nlisten-port: ':8199'\ngroups: []\n"
+		if err := os.WriteFile(cfgPath, []byte(seed), 0o644); err != nil {
+			t.Fatalf("iter=%d 准备配置文件失败: %v", iter, err)
+		}
+		app := &App{configPath: cfgPath}
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			app.persistGeneratedSecret("GENERATED-API-KEY-xyz", ensureAPIKeyPersisted)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			app.persistGeneratedSecret("GENERATED-SUB-KEY-xyz", ensureSubscriptionKeyPersisted)
+		}()
+		close(start)
+		wg.Wait()
+
+		got, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatalf("iter=%d 读取最终配置失败: %v", iter, err)
+		}
+		s := string(got)
+		var probe map[string]any
+		if err := yaml.Unmarshal(got, &probe); err != nil {
+			t.Fatalf("iter=%d 最终配置应能解析，错误=%v，内容=%q", iter, err, s)
+		}
+		if !strings.Contains(s, "GENERATED-API-KEY-xyz") {
+			t.Fatalf("iter=%d 丢更新：api-key 写入丢失（两写者各持底稿互覆），最终=%q", iter, s)
+		}
+		if !strings.Contains(s, "GENERATED-SUB-KEY-xyz") {
+			t.Fatalf("iter=%d 丢更新：subscription-key 写入丢失，最终=%q", iter, s)
+		}
 	}
 }

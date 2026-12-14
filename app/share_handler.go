@@ -463,15 +463,18 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 	c.File(absPath)
 }
 
-// shareTokenPattern 匹配 URL 查询串里的 token 参数，供分享出口剥离。
-var shareTokenPattern = regexp.MustCompile(`(\?|&)token=[^&"'\s#]*`)
+// shareTokenPattern 匹配 URL 查询串里的凭据参数，供分享出口剥离。
+// token 与 api_key 两种写法都要剥（网关两种都认），大小写不敏感——
+// 磁盘产物大小写不受本程序控制，按文件作者习惯写都有可能。
+var shareTokenPattern = regexp.MustCompile(`(?i)(\?|&)(token|api_key)=[^&"'\s#]*`)
 
-// stripSharedTokenParams 删除文本中所有 URL 查询串形式的 token 参数。
+// stripSharedTokenParams 删除文本中所有 URL 查询串形式的凭据参数。
 //
 // 与 save 包的 stripProviderTokens 同类，但这里在 HTTP 出口生效，覆盖
 // 「磁盘上的文件究竟从哪来」这个无法完全管控的前提。
 func stripSharedTokenParams(content string) (string, bool) {
-	if !strings.Contains(content, "token=") {
+	lowered := strings.ToLower(content)
+	if !strings.Contains(lowered, "token=") && !strings.Contains(lowered, "api_key=") {
 		return content, false
 	}
 	cleaned := shareTokenPattern.ReplaceAllString(content, "")

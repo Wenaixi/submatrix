@@ -130,6 +130,7 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, getNetBytes f
 	if ctxTimeout <= 0 {
 		ctxTimeout = 30 * time.Second
 	}
+	// 调用方 ctx 未贯通到本签名（check.go 一侧在改），这里只能从 Background 派生带超时上下文保证有界。
 	ctx, cancel := context.WithTimeout(context.Background(), ctxTimeout)
 	defer cancel()
 
@@ -165,16 +166,23 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, getNetBytes f
 		limit = uint64(downloadMB) * 1024 * 1024
 	}
 
+	// bucket 未接入限速（签名保留兼容 check.go 调用方），本处不读它。
+	// 原上限只在 getNetBytes!=nil 时才在 networkLimitedReader 内生效；
+	// getNetBytes 为 nil 时会无限读到超时为止。这里当 downloadMB>0 时无条件再挂一层 LimitReader 兜底。
 	limitedReader := &networkLimitedReader{
 		reader:      resp.Body,
 		getNetBytes: getNetBytes,
 		startBytes:  startNetBytes,
 		limit:       limit,
 	}
+	readSource := io.Reader(limitedReader)
+	if limit > 0 {
+		readSource = io.LimitReader(readSource, int64(limit))
+	}
 
 	// 执行下载读取 (io.Copy)
 	// copiedBytes，以便在 getNetBytes 失败时兜底
-	copiedBytes, err := io.Copy(io.Discard, limitedReader)
+	copiedBytes, err := io.Copy(io.Discard, readSource)
 
 	// 如果错误是“超时”或“EOF”，这是测速的正常结束状态，不应视为 Failure。
 	// 使用 errors.Is 处理嵌套错误：网络超时抛出的错误通常是被包装过的。

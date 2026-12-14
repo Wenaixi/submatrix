@@ -107,13 +107,21 @@ func (app *App) tryRecoverFromBackup(parseErr error) (bool, string) {
 
 	// 保留损坏现场
 	corruptPath := fmt.Sprintf("%s.corrupt.%s", app.configPath, time.Now().Format("20060102-150405"))
-	if err := os.Rename(app.configPath, corruptPath); err != nil {
-		slog.Error("保留损坏配置现场失败", "err", err)
-		return false, ""
-	}
-
-	if err := writeFileAtomic(app.configPath, raw, 0o644); err != nil {
-		slog.Error("从备份恢复配置失败", "err", err)
+	// 「改名保留现场 → 写入备份内容」整段进 configWriteMu（AC-01）：
+	// 这是配置自愈的写回，与其他写者串行才不会出现「恢复覆盖了刚
+	// 被并发保存写好的新配置」。本函数在 loadConfig 内被调用，
+	// 而 loadConfig 本身不持 configWriteMu，故无嵌套。
+	recoverErr := app.withConfigWrite(func() error {
+		if err := os.Rename(app.configPath, corruptPath); err != nil {
+			return fmt.Errorf("保留损坏配置现场失败: %w", err)
+		}
+		if err := writeFileAtomic(app.configPath, raw, 0o644); err != nil {
+			return fmt.Errorf("从备份恢复配置失败: %w", err)
+		}
+		return nil
+	})
+	if recoverErr != nil {
+		slog.Error(recoverErr.Error())
 		return false, ""
 	}
 
@@ -180,7 +188,11 @@ func (app *App) createDefaultConfig() error {
 
 	tpl = strings.Join(lines, "\n")
 
-	if err := os.WriteFile(app.configPath, []byte(tpl), 0o644); err != nil {
+	// 首次创建也走原子写 + 同一把配置写锁（与 loadConfig 的自愈写回
+	// 共用同一临界区定义），不再裸 os.WriteFile 整份覆写。
+	if err := app.withConfigWrite(func() error {
+		return writeFileAtomic(app.configPath, []byte(tpl), 0o644)
+	}); err != nil {
 		return fmt.Errorf("写入默认配置文件失败: %w", err)
 	}
 

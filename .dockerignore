@@ -6,68 +6,56 @@ node_modules/
 # 忽略 Git 记录
 .git/
 .github/
-
 .gitignore
+
+# 忽略无关文档与编辑器配置（!Subs-Check-PRO_OG.png 的否定须在 *.md 之后）
 README.md
+*.md
+!Subs-Check-PRO_OG.png
+.idea/
+.vscode/
+.DS_Store
+
 Dockerfile
 .dockerignore
-*.md
-.github
-.idea
-.vscode
-test
-
-*.ps1
-*.bak
-test_*.*
-
-dist/*
-output/*
-mihomo-check*
-
-openipdb.ipdb
-config.yaml
-mihomo.yaml
 .golangci-lint.yml
 test
-
-dist/*
-output/*
-mihomo-check*
-
-.idea
-.vscode
-
-.DS_Store
+test_*.*
+test_*/
 
 *.ps1
 *.bak
 *.zip
 *.gz
 *.tar
-bin/
-dist/
-test_*.*
-test_*/
-speed_*.csv
-
 *.old
 *.new
-
 *.exe
 *.syso
 *.test
+*.log
+**/*.log
+
+dist/*
+output/*
+mihomo-check*
+bin/
+speed_*.csv
+openipdb.ipdb
+config.yaml
+mihomo.yaml
 .wiki/
 
-
-# 忽略 IDE 缓存
-.idea/
-.vscode/
-
-# 忽略无关文档
-*.md
-
-!Subs-Check-PRO_OG.png
+# 本地工作区与临时产物
+artifacts/
+.superpowers/
+.local/
+tmp/
+.claude/
+.omo/
+.omc/
+blackbox/
+screenshots/
 
 # 【修复 2026-11-30】排除本地运行时凭据与日志，避免它们进入构建上下文。
 # 原规则里的 `config.yaml` 只匹配仓库根的同名文件，**不排除 config/config.yaml**
@@ -86,9 +74,3 @@ config/auth-initial-password.txt
 config/cache/
 # 整目录冷备（config.bak.YYYYMMDD/，发版或升级前打的），含同一批凭据
 config.bak.*/
-**/*.log
-.claude/
-.omo/
-.omc/
-blackbox/
-screenshots/

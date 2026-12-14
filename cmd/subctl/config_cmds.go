@@ -37,7 +37,14 @@ var validateCmd = &cli.Command{
 		if cfg.APIKey == "" {
 			problems = append(problems, "api-key 为空")
 		}
-		if len(cfg.SubUrls) == 0 && len(cfg.Groups) == 0 && len(cfg.SubUrlsRemote) == 0 {
+		hasLocal := false
+		for _, g := range cfg.Groups {
+			if strings.TrimSpace(g.LocalContent) != "" {
+				hasLocal = true
+				break
+			}
+		}
+		if len(cfg.SubUrls) == 0 && len(cfg.Groups) == 0 && len(cfg.SubUrlsRemote) == 0 && !hasLocal {
 			problems = append(problems, "没有任何订阅来源（sub-urls / groups / sub-urls-remote 全空）")
 		}
 
@@ -45,12 +52,22 @@ var validateCmd = &cli.Command{
 		for _, g := range cfg.Groups {
 			if strings.TrimSpace(g.Name) == "" {
 				problems = append(problems, "存在组名为空的组")
+			} else if err := config.ValidateGroupName(g.Name); err != nil {
+				problems = append(problems, "组名不合法: "+g.Name+": "+err.Error())
 			}
 			if seen[g.Name] {
 				problems = append(problems, "组名重复: "+g.Name)
 			}
 			seen[g.Name] = true
-			if len(g.URLs) == 0 {
+			if !config.IsKnownRulePreset(g.RulePreset) {
+				problems = append(problems, fmt.Sprintf("组 %s 未知 rule-preset: %s", g.Name, g.RulePreset))
+			}
+			for _, u := range g.URLs {
+				if err := config.ValidateSubURL(u); err != nil {
+					problems = append(problems, fmt.Sprintf("组 %s 订阅 URL 不合法 %s: %s", g.Name, u, err.Error()))
+				}
+			}
+			if len(g.URLs) == 0 && strings.TrimSpace(g.LocalContent) == "" {
 				problems = append(problems, "组 "+g.Name+" 没有任何订阅 URL")
 			}
 		}
@@ -118,6 +135,10 @@ var setCmd = &cli.Command{
 			return err
 		}
 
+		// 写入前拦未知 preset，避免坏值落盘后检测静默回退默认模板。
+		if isRulePresetPath(path) && !config.IsKnownRulePreset(raw) {
+			return fmt.Errorf("未知 rule-preset: %s（合法值: %s）", raw, strings.Join(config.KnownRulePresets(), ", "))
+		}
 		target, err := setPath(reflect.ValueOf(cfg), path, raw)
 		if err != nil {
 			return err
@@ -129,6 +150,13 @@ var setCmd = &cli.Command{
 		fmt.Printf("已写入 %s = %s\n", path, strings.TrimSpace(out))
 		return nil
 	},
+}
+
+// isRulePresetPath 判断 set 路径是否指向 rule-preset 字段。
+func isRulePresetPath(path string) bool {
+	segs := strings.Split(path, ".")
+	last := segs[len(segs)-1]
+	return last == "rule-preset" || strings.EqualFold(last, "RulePreset")
 }
 
 // groupsCmd 查看/启用/禁用分组

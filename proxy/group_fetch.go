@@ -132,8 +132,10 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 
 		fetchURL, err := expandGroupRelativeURL(u)
 		if err != nil {
-			slog.Warn("组 URL 展开失败，跳过", "组", grp.Name, "url", u, "err", err)
-			lastErr = err
+			// 存入即脱敏：lastErr 最终经 :276 redactErrURL 返回给 check.Wrap 日志，
+			// 但存入时已脱敏可防任何未来上层直接打原始 url.Error（Unwrap 链保留）。
+			slog.Warn("组 URL 展开失败，跳过", "组", grp.Name, "url", stripQuery(u), "err", redactErrURL(err))
+			lastErr = redactErrURL(err)
 			continue
 		}
 
@@ -141,8 +143,8 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 		if err != nil {
 			// 日志必须用 stripQuery：fetchURL 展开时已拼入全局 APIKey（?token=xxx），
 			// 直接打印会把密钥明文写进日志文件。
-			slog.Warn("组订阅拉取失败，跳过", "组", grp.Name, "url", stripQuery(fetchURL), "err", err)
-			lastErr = err
+			slog.Warn("组订阅拉取失败，跳过", "组", grp.Name, "url", stripQuery(fetchURL), "err", redactErrURL(err))
+			lastErr = redactErrURL(err)
 			// 拉取失败也要在统计里留痕，否则报告里该订阅源会整条消失
 			statKey := stripQuery(fetchURL)
 			SubStatsMutex.Lock()
@@ -155,8 +157,8 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 
 		nodes, err := fetchGroupSubscription(data, fetchURL)
 		if err != nil {
-			slog.Warn("组订阅解析失败，跳过", "组", grp.Name, "url", stripQuery(fetchURL), "err", err)
-			lastErr = err
+			slog.Warn("组订阅解析失败，跳过", "组", grp.Name, "url", stripQuery(fetchURL), "err", redactErrURL(err))
+			lastErr = redactErrURL(err)
 			// 与拉取失败分支对称留痕：否则报告里该源只剩 0 节点，
 			// 无法区分「源挂了」还是「格式不认识」。
 			statKey := stripQuery(fetchURL)
@@ -226,8 +228,8 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 		localKey := "local://" + grp.Name
 		localNodes, perr := fetchGroupLocalContent(grp.LocalContent, localKey)
 		if perr != nil {
-			slog.Warn("组本地内容解析失败，跳过", "组", grp.Name, "err", perr)
-			lastErr = perr
+			slog.Warn("组本地内容解析失败，跳过", "组", grp.Name, "err", redactErrURL(perr))
+			lastErr = redactErrURL(perr)
 			SubStatsMutex.Lock()
 			st := SubStats[localKey]
 			st.ErrMsg = redactErrURL(perr).Error()
@@ -425,8 +427,10 @@ func effectivePort(u *neturl.URL) string {
 	return ""
 }
 
-// appendSubscriptionToken 把订阅 token 拼进查询串，保留 fragment，已带 token 时不覆盖。
+// appendSubscriptionToken 把订阅 token 拼进查询串，保留 fragment。
 //
+// 同源/相对路径调用点无条件覆盖：带旧 token 时必须轮换到当前 SubscriptionToken()，
+// 旧版「非空不覆盖」会让 token 永不更新、聚合引用长期 401。
 // 必须走 url.Parse + RawQuery：直接字符串拼接时，若 URL 自带 #fragment
 // （如 /group/free/all.yaml#free），token 会被拼到 # 之后，永不随请求发送。
 func appendSubscriptionToken(full string) (string, error) {
@@ -438,11 +442,9 @@ func appendSubscriptionToken(full string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("组 URL 解析失败: %w", err)
 	}
-	if parsed.Query().Get("token") == "" {
-		q := parsed.Query()
-		q.Set("token", token)
-		parsed.RawQuery = q.Encode()
-	}
+	q := parsed.Query()
+	q.Set("token", token)
+	parsed.RawQuery = q.Encode()
 	return parsed.String(), nil
 }
 

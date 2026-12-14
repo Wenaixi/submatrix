@@ -94,14 +94,9 @@ func CollectGroupAliveNodes(results []Result, groupName string) {
 			continue
 		}
 		// 【修复 2026-11-30】slow 节点不算「可用」。
-		//
-		// 测速不达标的节点会被标 _state=slow 后仍然进入 pc.results，
-		// save 层已正确把它排除在 all.yaml 之外（save.go:454），
-		// 但本函数与 GenerateAnalysisReport 遍历的是同一份 pc.results，
-		// 于是报告里的 alive_count、地区分布、全局地图都多算了 slow 节点。
-		// 用户按报告对账时无法解释「报告 10 个可用、产物里只有 7 个」的差额。
-		// 判据与 save 层同口径：_state 存在且不等于 alive 就不是可用节点。
-		if st, ok := r.Proxy["_state"].(string); ok && st != "" && st != "alive" {
+		// 判据与 save 层 countAlive 同口径，统一走 isAliveResult，
+		// 避免全局收集与单组报告两份判据漂移（含 skipped:bool 回退）。
+		if !isAliveResult(r) {
 			continue
 		}
 		key := utils.GenerateProxyKey(r.Proxy)
@@ -135,6 +130,24 @@ func containsStr(list []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// isAliveResult 判定结果是否算可用节点，与 save 层 countAlive 同口径：
+// _state 优先；缺失/空时回退看 skipped:bool；两者都缺省视为可用。
+// 协议过滤节点走 skipped:bool 直通（check.go distributeJobs），无 _state，
+// 只看 _state 会误判为 alive，与落盘 all.yaml 口径不一致。
+func isAliveResult(r Result) bool {
+	if r.Proxy == nil {
+		return false
+	}
+	st, _ := r.Proxy["_state"].(string)
+	if st == "" {
+		if skipped, _ := r.Proxy["skipped"].(bool); skipped {
+			return false
+		}
+		return true
+	}
+	return st == "alive"
 }
 
 // GlobalAliveCount 返回当前全局去重后的可用节点数。
@@ -238,13 +251,10 @@ func applyNodeToStats(s *AnalysisStats, name, pType string, speed int, speedON b
 	// 如果没有上角标，从国旗 Emoji 提取
 	if !hasTag {
 		matched := false
-		if flags := reFlag.FindAllString(name, -1); len(flags) > 0 {
-			for _, f := range flags {
-				code := flagToCode(f)
-				if code != "" {
-					s.Countries[code]++
-					matched = true
-				}
+		if flag := reFlag.FindString(name); flag != "" {
+			if code := flagToCode(flag); code != "" {
+				s.Countries[code]++
+				matched = true
 			}
 		}
 		// 既无角标也无国旗：典型是 🏴‍☠️（海盗旗，多码点组合 emoji）这类
@@ -294,7 +304,7 @@ func (pc *ProxyChecker) GenerateAnalysisReport() {
 	// 导致存活率虚高。这里先汇总本组对该 URL 的可用数，再与已有值取较大者。
 	localSuccess := make(map[string]int)
 	for _, result := range pc.results {
-		if result.Proxy != nil {
+		if isAliveResult(result) {
 			if subURL, ok := result.Proxy["sub_url"].(string); ok {
 				localSuccess[subURL]++
 			}
@@ -316,7 +326,7 @@ func (pc *ProxyChecker) GenerateAnalysisReport() {
 	subAnalysis := make(map[string]*AnalysisStats)
 
 	for _, result := range pc.results {
-		if result.Proxy == nil {
+		if !isAliveResult(result) {
 			continue
 		}
 
@@ -594,6 +604,16 @@ func saveDetailedAnalysis(global *AnalysisStats,
 	sortedURLs []string,
 	checkCountOverride int,
 	perGroup map[string]*AnalysisStats) {
+	// 单组路径也要过不变式兜底：双旗等形态已在 applyNodeToStats 收口，
+	// 这里复用同一 reconcile 兜住历史/异常计数，避免单组与全局口径分叉。
+	if global != nil {
+		reconcileCountries(global)
+	}
+	for _, st := range subs {
+		if st != nil {
+			reconcileCountries(st)
+		}
+	}
 	var sb strings.Builder
 	sb.WriteString("# 检测结果分析报告\n")
 	sb.WriteString("# 生成时间: ")
@@ -838,8 +858,13 @@ func saveDetailedAnalysis(global *AnalysisStats,
 	// 前端按 URL 关联后展示在对应的远程订阅下方，这里不重复存一份。
 	sbRemote := buildRemoteSubsYAML(proxyutils.SnapshotRemoteStats())
 
-	_ = method.SaveToStats([]byte(sb.String()+sbBad.String()+sbRemote), "subs-analysis.yaml", "分析结果")
+	if err := saveStats([]byte(sb.String()+sbBad.String()+sbRemote), "subs-analysis.yaml", "分析结果"); err != nil {
+		slog.Error("保存统计报告失败", "file", "subs-analysis.yaml", "error", err)
+	}
 }
+
+// saveStats 落盘入口；抽成变量便于测试注入失败断言不静默吞错。
+var saveStats = method.SaveToStats
 
 // buildRemoteSubsYAML 生成 remote_subs 段，结构示例：
 //
@@ -1172,7 +1197,9 @@ func checkSubsSuccessRate(subs map[string]*AnalysisStats, sortedURLs []string) {
 	}
 
 	// 3. 保存文件
-	_ = method.SaveToStats([]byte(finalSB.String()), "subs-filter.yaml", "订阅统计")
+	if err := saveStats([]byte(finalSB.String()), "subs-filter.yaml", "订阅统计"); err != nil {
+		slog.Error("保存订阅统计失败", "file", "subs-filter.yaml", "error", err)
+	}
 }
 
 // flagToCode 将 Emoji 国旗转换为两位 ISO 国家代码 (例如 🇯🇵 -> JP)

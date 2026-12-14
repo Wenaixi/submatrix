@@ -42,10 +42,11 @@ func CheckOpenAI(httpClient *http.Client) (cookiesOK, clientOK bool, err error) 
 
 // CheckCookies 通过检查cookies判断网络访问
 func CheckCookies(httpClient *http.Client) (bool, error) {
-	req, err := http.NewRequest("GET", openaiCookiesURL, nil)
+	req, cancel, err := newPlatformRequest("GET", openaiCookiesURL, nil)
 	if err != nil {
 		return false, err
 	}
+	defer cancel()
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
 
 	resp, err := httpClient.Do(req)
@@ -85,10 +86,11 @@ func CheckCookies(httpClient *http.Client) (bool, error) {
 // CheckClient 通过模拟客户端访问检查app可用性
 func CheckClient(httpClient *http.Client) (bool, error) {
 	// https://ios.chat.openai.com/public-api/mobile/server_status/v1
-	req, err := http.NewRequest("GET", openaiClientURL, nil)
+	req, cancel, err := newPlatformRequest("GET", openaiClientURL, nil)
 	if err != nil {
 		return false, err
 	}
+	defer cancel()
 
 	// 设置 移动设备 请求头
 	req.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6_0 like Mac OS X) AppleWebKit/537.36 (KHTML, like Gecko) Mobile/16G29 ChatGPT/3.0")

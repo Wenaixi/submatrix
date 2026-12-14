@@ -35,11 +35,12 @@ const youtubeBodyLimit = 256 * 1024
 //   - "BLOCKED" → 可访问但 Premium 明确不支持该地区
 //   - ""     → 不可达或无法解析地区
 func CheckYoutube(httpClient *http.Client) (string, error) {
-	// 创建请求
-	req, err := http.NewRequest("GET", youtubeURL, nil)
+	// 创建请求（调用方 ctx 未贯通，见 request_ctx.go）
+	req, cancel, err := newPlatformRequest("GET", youtubeURL, nil)
 	if err != nil {
 		return "", err
 	}
+	defer cancel()
 
 	// 模拟真实浏览器，避免触发简化页面逻辑
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")

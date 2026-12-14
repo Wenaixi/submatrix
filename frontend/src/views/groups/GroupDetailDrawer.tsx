@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { GroupItem, ProbeSourceResult, previewGroup } from '../../api/client';
 import { Switch } from '../../components/Switch';
 import { InfoTooltip } from '../../components/InfoTooltip';
+import { useToast } from '../../components/Toast';
 import {
   getGroupName, getGroupUrls, getLocalContent, hasLocalContent, validateGroupName, patchGroup,
 } from './model';
@@ -37,6 +38,45 @@ const LABEL: React.CSSProperties = {
 const DEFAULT_DOWNLOAD_TIMEOUT_SEC = 10;
 const DEFAULT_MEDIA_TIMEOUT_SEC = 10;
 const DEFAULT_DOWNLOAD_MB = 0;
+
+// 数字字段本地文本草稿（F-11）：逐键只改文本，失焦/保存时解析钳制，
+// 禁止逐键写数值 draft（"-" 会变 NaN、清空变默认 10、"1" 变 600 之类）。
+type NumKey = 'timeout' | 'downloadTimeout' | 'mediaTimeout' | 'minSpeed' | 'downloadMb' | 'successLimit';
+interface NumTexts { timeout: string; downloadTimeout: string; mediaTimeout: string; minSpeed: string; downloadMb: string; successLimit: string }
+const NUM_FIELD_PATCH: Record<NumKey, string> = {
+  timeout: 'timeout', downloadTimeout: 'download_timeout', mediaTimeout: 'media_check_timeout',
+  minSpeed: 'min_speed', downloadMb: 'download_mb', successLimit: 'success_limit',
+};
+function numTextsFromDraft(d: GroupItem): NumTexts {
+  const s = (v: number | null | undefined) => (v === null || v === undefined ? '' : String(v));
+  return {
+    timeout: s(d.Timeout ?? d.timeout ?? 0),
+    downloadTimeout: s(d.DownloadTimeout ?? d.download_timeout ?? DEFAULT_DOWNLOAD_TIMEOUT_SEC),
+    mediaTimeout: s(d.MediaCheckTimeout ?? d.media_check_timeout ?? DEFAULT_MEDIA_TIMEOUT_SEC),
+    minSpeed: s(d.MinSpeed ?? d.min_speed ?? null),
+    downloadMb: s(d.DownloadMB ?? d.download_mb ?? DEFAULT_DOWNLOAD_MB),
+    successLimit: s(d.SuccessLimit ?? d.success_limit ?? null),
+  };
+}
+// 在子树里找首个真实可聚焦控件并给它写 id/aria；找不到返回 found=false。
+function assocFirstControl(children: React.ReactNode, id: string, describedBy: string | undefined, error: string | null | undefined): { node: React.ReactNode; found: boolean } {
+  let found = false;
+  const walk = (node: any): any => {
+    if (found || !React.isValidElement(node)) return node;
+    const el = node as React.ReactElement<any>;
+    const t = el.type as any;
+    if (typeof t === 'string' && (t === 'input' || t === 'textarea' || t === 'select')) {
+      found = true;
+      return React.cloneElement(el, { id, 'aria-describedby': describedBy, 'aria-invalid': error ? true : undefined });
+    }
+    const kids = el.props?.children;
+    if (kids === undefined) return node;
+    const newKids = React.Children.map(kids, (c) => walk(c));
+    return React.cloneElement(el, {}, newKids);
+  };
+  const node = walk(children);
+  return { node, found };
+}
 
 // 分区目录：抽屉左侧的锚点导航，点击滚动到对应区块。
 const SECTIONS = [
@@ -80,18 +120,16 @@ function Field({ label, tip, full, error, errorId, children }: {
 }) {
   const id = React.useId();
   const describedBy = error && errorId ? errorId : undefined;
-  // 仅当子节点是单一控件时才注入可访问性属性，避免误改包裹结构。
-  const child = React.isValidElement(children)
-    ? React.cloneElement(children as React.ReactElement<any>, {
-        id,
-        'aria-describedby': describedBy,
-        'aria-invalid': error ? true : undefined,
-      })
-    : children;
+  // cloneElement 只对单一真实控件有效；对 fragment/div 子元素注入 id 会让
+  // label htmlFor 指向非控件、关联失效。改为在子树找首个真实控件再关联；
+  // 子树里没有控件（纯按钮组）时 label 退回普通 span，不再伪造 htmlFor。
+  const { node: child, found } = assocFirstControl(children, id, describedBy, error);
 
   return (
     <div className={full ? 'span-full' : undefined} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-      {label && <label htmlFor={id} style={LABEL}>{label}{tip}</label>}
+      {label && (found
+        ? <label htmlFor={id} style={LABEL}>{label}{tip}</label>
+        : <span style={LABEL}>{label}{tip}</span>)}
       {child}
       {error && errorId && (
         <div id={errorId} style={{ fontSize: '11px', color: 'var(--danger, #dc2626)' }}>{error}</div>
@@ -130,6 +168,7 @@ const RULE_PRESETS = [
 ];
 
 export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, onClose, onApply, onDelete, platforms = [] }) => {
+  const { showToast } = useToast();
   const [draft, setDraft] = useState<GroupItem>({ Name: '', name: '' });
   /**
    * 订阅源文本框的原始文本。
@@ -153,6 +192,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [baseline, setBaseline] = useState('');
+  // 数字字段文本草稿：逐键只改这里，失焦/保存时才解析写数值 draft（F-11）
+  const [numTexts, setNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }));
   const [err, setErr] = useState<string | null>(null);
   const [active, setActive] = useState('basic');
   const [warn, setWarn] = useState(false);
@@ -184,7 +225,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     setDraft(init);
     // 同步初始化文本框原始内容（不能让它停留在上一组的文本）
     setUrlsText(getGroupUrls(init as GroupItem).join('\n'));
+    setNumTexts(numTextsFromDraft(init as GroupItem));
     setProbe(null);
+    setMihomoPreview(null);
+    setRenderError(null);
     setBaseline(JSON.stringify(init));
     setErr(null);
     setWarn(false);
@@ -267,10 +311,13 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 命名块编辑器：草稿里的块列表是唯一事实来源。
   // 没配块时用默认顺序（与后端迁移生成的结构一致），但**不写回草稿**——
   // 只在用户真的动了块之后才把列表落到配置里，避免每个组都被填上默认块。
-  const nameBlocks = resolveDraftBlocks(draft);
-  const effectiveBlocks: EditorBlock[] = nameBlocks.length > 0
-    ? nameBlocks
-    : DEFAULT_NAME_BLOCKS.map((t) => ({ type: t as NameBlockKind }));
+  // 三态（FU-05）：undefined 未配 → 默认预览；[] 显式空 → 旧规则等价预览，不回填默认七块。
+  const rawBlocks = resolveDraftBlocks(draft);
+  const isLegacyBlocks = rawBlocks !== undefined && rawBlocks.length === 0;
+  const nameBlocks: EditorBlock[] = rawBlocks ?? [];
+  const effectiveBlocks: EditorBlock[] = rawBlocks === undefined
+    ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t as NameBlockKind }))
+    : rawBlocks;
 
   // 命名结果预览：纯函数，随每次输入重算。
   // 示例节点固定为香港的一个「原始名」，因为预览的目的只是展示命名规则，
@@ -322,11 +369,16 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     set({ name_blocks: next } as any);
   };
   const addBlock = (type: NameBlockKind) => {
-    setBlocks([...nameBlocksOrDefault(), { type }]);
+    // 显式空（[]）时从空开始加，不从默认七块开始（FU-05）
+    const base = rawBlocks === undefined
+      ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t as NameBlockKind }))
+      : nameBlocks;
+    setBlocks([...base, { type }]);
   };
-  const nameBlocksOrDefault = () => (nameBlocks.length > 0 ? nameBlocks : []);
   const removeBlock = (idx: number) => {
-    const list = nameBlocks.length > 0 ? nameBlocks : [];
+    const list = rawBlocks === undefined
+      ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t as NameBlockKind }))
+      : nameBlocks;
     // ISP 块由开关驱动，不允许在这里删（删了会出现块已移除但开关仍开着的半生效状态）
     if (list[idx]?.type === 'isp') return;
     setBlocks(list.filter((_, i) => i !== idx));
@@ -339,9 +391,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 规则：打开时补上 isp 块（没有才补），关闭时移除它；该块不给删除按钮，
   // 想删就关开关——否则会出现「块还在但开关关了」的半生效状态。
   const toggleISPCheck = (on: boolean) => {
-    const base = nameBlocks.length > 0
-      ? nameBlocks
-      : DEFAULT_NAME_BLOCKS.map((t) => ({ type: t }));
+    const base = rawBlocks === undefined
+      ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t }))
+      : nameBlocks;
     const hasISP = base.some((b) => b.type === 'isp');
     let next = base;
     if (on && !hasISP) {
@@ -357,8 +409,16 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     set({ isp_check: on });
   };
   const updateBlockText = (idx: number, text: string) => {
-    const base = nameBlocks.length > 0 ? nameBlocks : [];
+    const base = rawBlocks === undefined
+      ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t as NameBlockKind }))
+      : nameBlocks;
     setBlocks(base.map((b, i) => (i === idx ? { ...b, text } : b)));
+  };
+  // 键盘可达的重排出口（F-07）：与拖拽共用 reorderBlocks，首尾禁用。
+  const moveBlock = (idx: number, dir: -1 | 1) => {
+    const to = idx + dir;
+    if (to < 0 || to >= effectiveBlocks.length) return;
+    reorderBlocks(idx, to);
   };
   // 块拖拽重排：本地数组直接交换，不复用 GroupsTable 的 priority 回写逻辑
   const [dragBlockIdx, setDragBlockIdx] = useState<number | null>(null);
@@ -366,9 +426,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const reorderBlocks = (from: number, to: number) => {
     if (from === to || from < 0 || to < 0) return;
     // 第一次拖动时若还没配置块，先把默认顺序固化成真实列表
-    const base = nameBlocks.length > 0
-      ? nameBlocks
-      : DEFAULT_NAME_BLOCKS.map((t) => ({ type: t }));
+    const base = rawBlocks === undefined
+      ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t }))
+      : nameBlocks;
     if (from >= base.length || to >= base.length) return;
     const next = [...base];
     const [moved] = next.splice(from, 1);
@@ -376,14 +436,54 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     setBlocks(next);
   };
 
+  // 数字字段解析（F-11）：blur 时解析钳制；MinSpeed 空 → null 三态在 blur 判定。
+  const parseNumField = (key: NumKey, rawText: string): { value: number | null; text: string } => {
+    const raw = rawText.trim();
+    if (key === 'minSpeed') {
+      if (raw === '') return { value: null, text: '' };
+      const v = parseInt(raw, 10);
+      if (!Number.isFinite(v)) return { value: null, text: '' };
+      const next = Math.max(0, v);
+      return { value: next, text: String(next) };
+    }
+    const fallback = key === 'timeout' ? 0 : key === 'downloadTimeout' ? DEFAULT_DOWNLOAD_TIMEOUT_SEC : key === 'mediaTimeout' ? DEFAULT_MEDIA_TIMEOUT_SEC : DEFAULT_DOWNLOAD_MB;
+    if (raw === '') return { value: fallback, text: String(fallback) };
+    const v = parseInt(raw, 10);
+    const next = Number.isFinite(v) ? Math.max(0, v) : fallback;
+    return { value: next, text: String(next) };
+  };
+  const commitNum = (key: NumKey) => {
+    const r = parseNumField(key, numTexts[key]);
+    setNumTexts((t) => ({ ...t, [key]: r.text }));
+    set({ [NUM_FIELD_PATCH[key]]: r.value } as any);
+  };
+  // 同步构造「已提交数字字段」的草稿：保存/预检点击时未失焦的输入也一并生效，
+  // 不能只靠 blur（点击触发的 blur 与 click 同批，闭包里的 draft 仍是旧值）。
+  const buildCommittedDraft = (base: GroupItem): GroupItem => {
+    let next = base;
+    const texts = { ...numTexts };
+    (Object.keys(NUM_FIELD_PATCH) as NumKey[]).forEach((k) => {
+      const r = parseNumField(k, numTexts[k]);
+      texts[k] = r.text;
+      next = patchGroup([next], 0, { [NUM_FIELD_PATCH[k]]: r.value } as any)[0];
+    });
+    setNumTexts(texts);
+    setDraft(next);
+    return next;
+  };
+
   const runProbe = async () => {
     setProbing(true);
     try {
-      const res = await previewGroup(draft);
+      const res = await previewGroup(buildCommittedDraft(draft));
       setProbe(res.sources);
       setRenderError(res.renderError ?? null);
       setMihomoPreview(res.mihomoYaml ?? null);
     } catch (e) {
+      // 预检失败不得保留旧结果（F-03）：与 URL 编辑同一口径清空。
+      setProbe(null);
+      setMihomoPreview(null);
+      setRenderError(null);
       setErr(e instanceof Error ? e.message : '预检失败');
     } finally {
       setProbing(false);
@@ -396,25 +496,40 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     if (d && !d.open) d.showModal();
   };
 
+  // 文件导入共用入口（F-15）：选择与拖放都走这里。>8MB 拒绝；
+  // 已有非空本地内容时整段替换前 confirm（最小改动：保持替换语义，加确认）。
+  const MAX_FILE_SIZE = 8 * 1024 * 1024;
+  const importFile = async (f: File) => {
+    if (f.size > MAX_FILE_SIZE) {
+      showToast(`文件过大（${(f.size / 1024 / 1024).toFixed(1)}MB），超过 8MB 上限，未导入`, true);
+      return;
+    }
+    if (hasLocalContent(draft) && !confirm('本地节点文本已有内容，导入将整段替换现有内容，确定替换吗？')) return;
+    setLocalFromText(await f.text());
+  };
   const setLocalFromText = (text: string) => {
     set({ local_content: text });
     setProbe(null);
+    setMihomoPreview(null);
+    setRenderError(null);
   };
 
   const onPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     e.target.value = '';
-    if (f) setLocalFromText(await f.text());
+    if (f) await importFile(f);
   };
 
   const onDropFile = async (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
     const f = e.dataTransfer.files?.[0];
-    if (f) setLocalFromText(await f.text());
+    if (f) await importFile(f);
   };
 
   const apply = () => {
+    // 保存时先把数字字段文本同步提交（避免未失焦的输入被旧 draft 覆盖）
+    const committed = buildCommittedDraft(draft);
     const errNow = validateGroupName(name, groups, selfIdx);
     if (errNow) {
       setErr(errNow);
@@ -423,14 +538,14 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
         ?.querySelector('input')?.focus();
       return;
     }
-    if (getGroupUrls(draft).length === 0 && !hasLocalContent(draft)) {
+    if (getGroupUrls(committed).length === 0 && !hasLocalContent(committed)) {
       setErr('订阅源不能为空，至少保留一条订阅链接或一段本地节点文本');
       document.querySelector<HTMLTextAreaElement>('#sec-sources textarea')?.focus();
       return;
     }
     setErr(null);
     setWarn(false);
-    onApply(draft);
+    onApply(committed);
   };
 
   const jumpTo = (id: string) => {
@@ -547,7 +662,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       hint="常用 5000ms；免费节点握手慢可以放宽，留空或填 0 用默认 8000ms。"
                     />
                   }>
-                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.Timeout ?? draft.timeout ?? 0} onChange={(e) => set({ timeout: parseInt(e.target.value, 10) || 0 })} />
+                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={numTexts.timeout} onChange={(e) => setNumTexts((t) => ({ ...t, timeout: e.target.value }))} onBlur={() => commitNum('timeout')} />
                   </Field>
                   <Field label="测速下载超时（秒）" tip={
                     <InfoTooltip
@@ -560,11 +675,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       type="text"
                       inputMode="numeric"
                       pattern="-?[0-9]*"
-                      value={draft.DownloadTimeout ?? draft.download_timeout ?? DEFAULT_DOWNLOAD_TIMEOUT_SEC}
-                      onChange={(e) => {
-                        const v = parseInt(e.target.value.trim(), 10);
-                        set({ download_timeout: Number.isFinite(v) && v > 0 ? v : DEFAULT_DOWNLOAD_TIMEOUT_SEC });
-                      }}
+                      value={numTexts.downloadTimeout}
+                      onChange={(e) => setNumTexts((t) => ({ ...t, downloadTimeout: e.target.value }))}
+                      onBlur={() => commitNum('downloadTimeout')}
                     />
                   </Field>
                   <Field label="流媒体检测超时（秒）" tip={
@@ -578,11 +691,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       type="text"
                       inputMode="numeric"
                       pattern="-?[0-9]*"
-                      value={draft.MediaCheckTimeout ?? draft.media_check_timeout ?? DEFAULT_MEDIA_TIMEOUT_SEC}
-                      onChange={(e) => {
-                        const v = parseInt(e.target.value.trim(), 10);
-                        set({ media_check_timeout: Number.isFinite(v) && v > 0 ? v : DEFAULT_MEDIA_TIMEOUT_SEC });
-                      }}
+                      value={numTexts.mediaTimeout}
+                      onChange={(e) => setNumTexts((t) => ({ ...t, mediaTimeout: e.target.value }))}
+                      onBlur={() => commitNum('mediaTimeout')}
                     />
                   </Field>
                   <SwitchField
@@ -626,11 +737,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       type="text"
                       inputMode="numeric"
                       pattern="-?[0-9]*"
-                      value={draft.MinSpeed ?? draft.min_speed ?? ''}
-                      onChange={(e) => {
-                        const raw = e.target.value.trim();
-                        set({ min_speed: raw === '' ? null : parseInt(raw, 10) });
-                      }}
+                      value={numTexts.minSpeed}
+                      onChange={(e) => setNumTexts((t) => ({ ...t, minSpeed: e.target.value }))}
+                      onBlur={() => commitNum('minSpeed')}
                     />
                   </Field>
                   <Field label="单节点测速流量上限（MB，0 表示不限）" tip={
@@ -642,17 +751,15 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       type="text"
                       inputMode="numeric"
                       pattern="-?[0-9]*"
-                      value={draft.DownloadMB ?? draft.download_mb ?? DEFAULT_DOWNLOAD_MB}
-                      onChange={(e) => {
-                        const v = parseInt(e.target.value.trim(), 10);
-                        set({ download_mb: Number.isFinite(v) && v > 0 ? v : DEFAULT_DOWNLOAD_MB });
-                      }}
+                      value={numTexts.downloadMb}
+                      onChange={(e) => setNumTexts((t) => ({ ...t, downloadMb: e.target.value }))}
+                      onBlur={() => commitNum('downloadMb')}
                     />
                   </Field>
                   <Field label="单组最大保留节点数（0 表示不限）" tip={
                     <InfoTooltip title="单组最大保留节点数量 (Success Limit)" text="这组最终最多导出多少个节点，超出的按质量从低到高砍掉。" hint="留空或 0 不限制；节点太多客户端会卡，填 50 到 100 比较合适。" />
                   }>
-                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.SuccessLimit ?? draft.success_limit ?? ''} onChange={(e) => set({ success_limit: parseInt(e.target.value, 10) || 0 })} />
+                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={numTexts.successLimit} onChange={(e) => setNumTexts((t) => ({ ...t, successLimit: e.target.value }))} onBlur={() => commitNum('successLimit')} />
                   </Field>
                 </>
               ) : (
@@ -737,6 +844,27 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     >
                       <span style={{ fontSize: '11px', color: 'var(--text-secondary)', minWidth: '16px' }}>{idx + 1}</span>
                       <span style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', minWidth: '48px' }}>{BLOCK_LABELS[b.type] || b.type}</span>
+                      {/* 键盘重排（F-07）：与拖拽共用 reorderBlocks，首尾 disabled */}
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() => moveBlock(idx, -1)}
+                        disabled={idx === 0}
+                        aria-label={`将第 ${idx + 1} 个块（${BLOCK_LABELS[b.type] || b.type}）上移`}
+                        style={{ padding: '2px 6px', fontSize: '11px' }}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() => moveBlock(idx, 1)}
+                        disabled={idx >= effectiveBlocks.length - 1}
+                        aria-label={`将第 ${idx + 1} 个块（${BLOCK_LABELS[b.type] || b.type}）下移`}
+                        style={{ padding: '2px 6px', fontSize: '11px' }}
+                      >
+                        ↓
+                      </button>
                       {b.type === 'custom' && (
                         <input
                           type="text"
@@ -906,6 +1034,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     setUrlsText(raw);
                     const lines = raw.split('\n').map((s) => s.trim()).filter(Boolean);
                     set({ urls: lines });
+                    // URL 编辑让旧预检结果失效（F-03），与本地文本路径一致
+                    setProbe(null);
+                    setMihomoPreview(null);
+                    setRenderError(null);
                   }}
                 />
               </Field>
@@ -927,7 +1059,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     spellCheck={false}
                     style={{ whiteSpace: 'pre', overflowX: 'auto', width: '100%' }}
                     placeholder="ss://…#节点名\nvless://…#节点名\n\n（或整段 Base64，或 proxies: 开头的 YAML 片段）"
-                    onChange={(e) => { set({ local_content: e.target.value }); setProbe(null); }}
+                    onChange={(e) => { set({ local_content: e.target.value }); setProbe(null); setMihomoPreview(null); setRenderError(null); }}
                   />
                 </div>
                 <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>

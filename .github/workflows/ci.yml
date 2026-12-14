@@ -7,6 +7,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -21,6 +22,7 @@ jobs:
 
   vet:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,10 +33,11 @@ jobs:
           go-version-file: go.mod
 
       - name: Vet
-        run: go vet ./app/ ./assets/ ./check/... ./proxy/... ./save/... ./converter/... ./config/... ./utils/... ./cmd/...
+        run: go vet ./...
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,15 +47,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # 【2026-12-13】./app/ 已纳入。
-      #
-      # 此前被排除的原因是两条长期红灯，现已分别处理：
-      # - TestShareAllowedFiles：期望落后于白名单变更，已更新期望；
-      # - TestSetTimerDoesNothingAfterShutdown：真实缺陷（setTimer 在判
-      #   shuttingDown 之前就调 stopTimerLocked，破坏了 done 通道），已修代码；
-      # - TestWriteFileAtomicConcurrentWriters：Windows 独有的并发 rename 语义差异，
-      #   已在测试内按 GOOS 跳过，Linux 照常断言。
-      #
-      # ./webui/... 仍不纳入：无测试文件，纳入只是空跑。
+      # 全仓 ./... ：webui 无测试文件，纳入只是空跑，无害。
       - name: Test
-        run: go test ./app/ ./assets/ ./check/... ./proxy/... ./save/... ./converter/... ./config/... ./utils/... ./cmd/... -count=1
+        run: go test ./... -count=1

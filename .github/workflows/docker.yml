@@ -9,7 +9,49 @@ on:
   workflow_dispatch:
 
 jobs:
+  # 门禁：Dockerfile 只 go build、不构建前端，前端产物靠入库的 webui/static/dist。
+  # 本 job 先跑与 ci.yml 相同的 vet/test，再完整构建前端并校验产物与入库 dist 一致，
+  # 有过期 dist 时在此拦住，不带病发镜像。Dockerfile 不改多阶段（风险大）。
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./... -count=1
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Verify committed dist is up to date
+        run: |
+          test -s webui/static/dist/app.js
+          test -s webui/static/dist/app.css
+          git diff --exit-code -- webui/static/dist
+          test -z "$(git status --porcelain -- webui/static/dist)"
+
   docker:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

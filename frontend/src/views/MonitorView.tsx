@@ -15,6 +15,12 @@ export const MonitorView: React.FC = () => {
   // 先发后到的旧响应还会把进度与日志改回旧值（看起来像检测倒退了）。
   // 在途期间新的 tick 直接丢弃，定时器与 visibilitychange 共用同一个 poll。
   const inflightRef = useRef(false);
+  // 清屏轮次：清屏后递增，在途 poll 的响应若是清屏前那轮就丢弃，
+  // 否则清完的日志会被刚回来的旧请求又写回来。
+  const epochRef = useRef(0);
+  // 触发/停止/清屏重入保护：上一操作没返回前按钮禁用，避免连点双发。
+  const busyRef = useRef(false);
+  const [actionBusy, setActionBusy] = useState(false);
 
   // 轮询状态与日志
   useEffect(() => {
@@ -24,9 +30,11 @@ export const MonitorView: React.FC = () => {
       // 直接跳过能省掉后台标签页每 2 秒两次 API 调用。
       if (inflightRef.current || document.hidden) return;
       inflightRef.current = true;
+      const epoch = epochRef.current;
       try {
         // 两个接口互不依赖，并行取以避免两次串行往返把单轮时间翻倍
         const [s, l] = await Promise.all([getStatus(), getLogs()]);
+        if (epoch !== epochRef.current) return;
         setStatus(s);
         setLogs(l.logs || []);
       } catch (e) {
@@ -53,25 +61,33 @@ export const MonitorView: React.FC = () => {
     }
   }, [logs, autoScroll]);
 
-  const handleTrigger = async () => {
+  const runAction = async (fn: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setActionBusy(true);
+    try { await fn(); } finally { busyRef.current = false; setActionBusy(false); }
+  };
+
+  const handleTrigger = () => runAction(async () => {
     try {
       await triggerCheck();
       showToast("已触发节点检测任务");
     } catch (e: any) {
       showToast(`触发失败: ${e.message}`, true);
     }
-  };
+  });
 
-  const handleStop = async () => {
+  const handleStop = () => runAction(async () => {
     try {
       await forceClose();
       showToast("已发送强制终止信号");
     } catch (e: any) {
       showToast(`终止失败: ${e.message}`, true);
     }
-  };
+  });
 
-  const handleClear = async () => {
+  const handleClear = () => runAction(async () => {
+    epochRef.current++;
     try {
       await clearLogs();
       setLogs([]);
@@ -79,7 +95,7 @@ export const MonitorView: React.FC = () => {
     } catch (e: any) {
       showToast(`清空失败: ${e.message}`, true);
     }
-  };
+  });
 
   const copyLogs = () => {
     const text = logs.join("\n");
@@ -150,11 +166,11 @@ export const MonitorView: React.FC = () => {
 
         <div style={{ display: 'flex', gap: '8px' }}>
           {status?.checking ? (
-            <button onClick={handleStop} className="btn-danger">
+            <button onClick={handleStop} className="btn-danger" disabled={actionBusy}>
               <Square size={13} /> 强制停止
             </button>
           ) : (
-            <button onClick={handleTrigger} className="btn-primary">
+            <button onClick={handleTrigger} className="btn-primary" disabled={actionBusy}>
               <Play size={13} /> 手动触发检测
             </button>
           )}
@@ -203,7 +219,7 @@ export const MonitorView: React.FC = () => {
             <button onClick={copyLogs} className="btn-ghost" style={{ fontSize: '12px', padding: '4px 8px' }}>
               <Copy size={12} aria-hidden="true" /> 复制
             </button>
-            <button onClick={handleClear} className="btn-ghost" style={{ fontSize: '12px', padding: '4px 8px' }}>
+            <button onClick={handleClear} className="btn-ghost" disabled={actionBusy} style={{ fontSize: '12px', padding: '4px 8px' }}>
               <Trash2 size={12} aria-hidden="true" /> 清屏
             </button>
           </div>

@@ -68,7 +68,9 @@ func looksStructured(data []byte) bool {
 
 // hasYamlAlias 粗略检测 YAML 别名引用（*name）。
 // 别名可能跨块引用前面定义的锚点，分块解析会丢失上下文，检测到时退回整体解析。
-// 判定偏保守：只要 '*' 前是分隔符、后紧跟字母/下划线就视为别名（"*.example.com" 这类通配符不受影响）。
+// 判定偏保守：只要 '*' 前是分隔符、后紧跟锚点首字符就视为别名（"*.example.com" 这类通配符不受影响）。
+// 锚点首字符集合照 YAML ns-anchor-char 的合理子集：字母、数字、下划线、连字符——
+// goccy 实测接受纯数字锚点 &1/*1 并展开，只认字母会漏掉数字锚点炸弹。
 func hasYamlAlias(data []byte) bool {
 	for off := 0; off < len(data); {
 		i := bytes.IndexByte(data[off:], '*')
@@ -81,7 +83,7 @@ func hasYamlAlias(data []byte) bool {
 			return false
 		}
 		next := data[p+1]
-		if !(next == '_' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z')) {
+		if !(next == '_' || next == '-' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9')) {
 			continue
 		}
 		if p == 0 {

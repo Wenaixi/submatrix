@@ -16,10 +16,11 @@ var rePoliciesCountry = regexp.MustCompile(`\d,\d,200,"([A-Z]{3})"`)
 // 不依赖 Cookie，不触发 bot 检测
 // 用途：CheckGemini 触发 bot 检测时的降级来源；YouTube 检测失败时的兜底
 func GetGoogleCountry(client *http.Client) (string, error) {
-	req, err := http.NewRequest("GET", "https://policies.google.com/terms?hl=en-US", nil)
+	req, cancel, err := newPlatformRequest("GET", "https://policies.google.com/terms?hl=en-US", nil)
 	if err != nil {
 		return "", err
 	}
+	defer cancel()
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 
@@ -28,6 +29,12 @@ func GetGoogleCountry(client *http.Client) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
+
+	// 非 200 不扫正文：与 youtube.go:74 同口径，错误页/挑战页里残留的
+	// 国家码残片不能当结论。
+	if resp.StatusCode != http.StatusOK {
+		return "", nil
+	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	if err != nil && err != io.EOF {

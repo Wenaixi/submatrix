@@ -182,11 +182,70 @@ export const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五',
 
 // cron 是否可被后端解析：字段数只允许 5 或 6，且每段只含数字与 cron 符号。
 // 抽成模块函数，让「自定义表达式」的草稿校验与提交校验共用同一口径。
+const CRON_DESCRIPTORS = new Set(['@daily', '@every', '@weekly', '@monthly', '@yearly', '@annually', '@midnight', '@hourly']);
+const CRON_MONTH_NAMES: Record<string, number> = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+const CRON_DOW_NAMES: Record<string, number> = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 };
+
+/** 单个 cron 字段元素（数字/三字母名）是否落在 [min,max] 内，支持单值与 a-b 范围，步进只验 >0。 */
+function cronAtomInRange(atom: string, names: Record<string, number>, min: number, max: number): boolean {
+  const up = atom.toUpperCase();
+  if (/^[A-Z]{3}$/.test(up) && up in names) {
+    const v = names[up];
+    return v >= min && v <= max;
+  }
+  if (!/^\d+$/.test(atom)) return failNameAtom(atom, names);
+  const v = parseInt(atom, 10);
+  return v >= min && v <= max;
+}
+
+function failNameAtom(atom: string, names: Record<string, number>): boolean {
+  const up = atom.toUpperCase();
+  if (/^[A-Z]{3}$/.test(up) && up in names) return true;
+  return false;
+}
+
+function cronFieldValid(field: string, names: Record<string, number>, min: number, max: number): boolean {
+  if (!field) return false;
+  for (const part of field.split(',')) {
+    if (!part) return false;
+    const slash = part.split('/');
+    if (slash.length > 2) return false;
+    if (slash.length === 2 && !/^\d+$/.test(slash[1])) return false;
+    if (slash.length === 2 && parseInt(slash[1], 10) <= 0) return false;
+    const base = slash[0];
+    if (base === '*') continue;
+    const range = base.split('-');
+    if (range.length === 1) {
+      if (!cronAtomInRange(base, names, min, max)) return false;
+    } else if (range.length === 2) {
+      if (!cronAtomInRange(range[0], names, min, max) || !cronAtomInRange(range[1], names, min, max)) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+// 与后端 parser 对齐：描述符、CRON_TZ 前缀、三字母月/周名、数字范围。
+// 6 字段时第一段是秒（0-59），其余依次为分/时/日/月/周；秒位同样要校验范围。
 function isValidCron(expr: string): boolean {
-  const parts = expr.trim().split(/\s+/).filter(Boolean);
+  let rest = expr.trim();
+  if (!rest) return false;
+  const tz = rest.match(/^CRON_TZ=\S+\s+/i);
+  if (tz) rest = rest.slice(tz[0].length);
+  const lower = rest.toLowerCase();
+  if (lower === '@every') return false; // 裸 @every 没有时长，后端 Descriptor 也解析不了
+  if (CRON_DESCRIPTORS.has(lower)) return true;
+  // @every <时长>：@every 1h / @every 30m / @every 1h30m，与后端 Descriptor 口径一致
+  if (/^@every\s+\d+[smhdwy](\s*\d+[smhdwy])*$/i.test(rest)) return true;
+  if (rest.startsWith('@')) return false;
+  const parts = rest.split(/\s+/).filter(Boolean);
   if (parts.length !== 5 && parts.length !== 6) return false;
-  const fieldChars = /^[\d*/?\-,\s]+$/;
-  return parts.every(p => fieldChars.test(p));
+  const hasSec = parts.length === 6;
+  const specs: Array<[Record<string, number>, number, number]> = hasSec
+    ? [[{}, 0, 59], [{}, 0, 59], [{}, 0, 23], [{}, 1, 31], [CRON_MONTH_NAMES, 1, 12], [CRON_DOW_NAMES, 0, 7]]
+    : [[{}, 0, 59], [{}, 0, 23], [{}, 1, 31], [CRON_MONTH_NAMES, 1, 12], [CRON_DOW_NAMES, 0, 7]];
+  return parts.every((f, i) => cronFieldValid(f, specs[i][0], specs[i][1], specs[i][2]));
 }
 
 // 从 YAML 文本中读取某个顶层标量的当前值（只处理简单 key: value 行）
@@ -247,18 +306,25 @@ function writeYamlValue(content: string, key: string, raw: string, type: string)
   return lines.join('\n');
 }
 
-export const ConfigView: React.FC = () => {
+export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> = ({ onDirtyChange }) => {
   const { showToast } = useToast();
   const [yamlContent, setYamlContent] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [dirty, setDirty] = useState(false);
+  // 脏标记同步出去给 App 层：主壳据此决定 beforeunload 是否拦截。
+  // 用同步回调而非 effect，避免保存后 effect 滞后一拍把已干净状态又报成脏。
+  const markDirty = (v: boolean) => { setDirty(v); onDirtyChange?.(v); };
   // 自定义表达式与间隔的本地草稿（null 表示「跟 YAML 同步」）。
   // 直接把输入框绑到 YAML 会让每次击键都「写 YAML → 读回 → trim 掉尾随空格」，
   // 逐字键入 0 2 * * * 只能得到 02；草稿期间完全不写盘，失焦才提交。
   const [exprDraft, setExprDraft] = useState<string | null>(null);
   const [intervalText, setIntervalText] = useState<string | null>(null);
+  // 时/分/每月几号的本地草稿：与 interval 同模式，逐键不写 YAML、失焦才提交
+  const [hourText, setHourText] = useState<string | null>(null);
+  const [minuteText, setMinuteText] = useState<string | null>(null);
+  const [monthdayText, setMonthdayText] = useState<string | null>(null);
 
   const loadConfig = async () => {
     setLoading(true);
@@ -267,11 +333,14 @@ export const ConfigView: React.FC = () => {
       // 测速地址缺省由后端 migrateConfig 在启动时补齐（见 ensureSpeedTestURL），
       // 前端不再重复处理，避免页面一打开就显示「未保存」。
       setYamlContent(res.content || '');
-      setDirty(false);
+      markDirty(false);
       // 重新载入时让「检测调度」回到按 YAML 反推，清掉用户手选的模式覆盖
       setPinnedMode(null);
       setExprDraft(null);
       setIntervalText(null);
+      setHourText(null);
+      setMinuteText(null);
+      setMonthdayText(null);
     } catch (e: any) {
       showToast(`加载配置失败: ${e.message}`, true);
     } finally {
@@ -296,10 +365,65 @@ export const ConfigView: React.FC = () => {
   };
 
   const handleSave = async () => {
+    // 保存前先把三处本地草稿 flush 进 yamlContent：草稿不提交的话会直接存旧值。
+    // 任一草稿不合法就拦住不发请求，避免静默丢改动。
+    let content = yamlContent;
+    const needFlush = exprDraft !== null || intervalText !== null || hourText !== null || minuteText !== null || monthdayText !== null;
+    if (needFlush) {
+      if (schedule.mode === 'custom' && exprDraft !== null) {
+        const v = exprDraft.trim();
+        if (!v || !isValidCron(v)) {
+          showToast('自定义表达式格式不对，未保存；请修正后再点保存', true);
+          return;
+        }
+        content = writeYamlValue(content, 'cron-expression', v, 'text');
+        setYamlContent(content);
+        setExprDraft(null);
+      }
+      if (schedule.mode === 'interval' && intervalText !== null) {
+        const raw = intervalText.trim();
+        const v = raw === '' ? NaN : parseInt(raw, 10);
+        if (Number.isNaN(v)) {
+          showToast('检测间隔不是数字，未保存；请修正后再点保存', true);
+          return;
+        }
+        const iv = Math.max(MIN_INTERVAL_MINUTES, v);
+        content = writeYamlValue(writeYamlValue(content, 'cron-expression', '', 'text'), 'check-interval', String(iv), 'number');
+        setYamlContent(content);
+        setIntervalText(null);
+      }
+      if (schedule.mode === 'daily' || schedule.mode === 'weekly' || schedule.mode === 'monthly') {
+        const flushNum = (text: string | null, fallback: number, min: number, max: number, label: string): number | null => {
+          if (text === null) return fallback;
+          const raw = text.trim();
+          if (raw === '') return fallback;
+          const v = parseInt(raw, 10);
+          if (Number.isNaN(v) || !/^\d+$/.test(raw)) {
+            showToast(`${label}不是合法数字，未保存；请修正后再点保存`, true);
+            return null;
+          }
+          return v < min || v > max ? null : v;
+        };
+        const h = flushNum(hourText, schedule.hour, 0, 23, '时');
+        if (h === null) { if (hourText !== null) showToast('时超出 0-23，未保存；请修正后再点保存', true); return; }
+        const m = flushNum(minuteText, schedule.minute, 0, 59, '分');
+        if (m === null) { if (minuteText !== null) showToast('分超出 0-59，未保存；请修正后再点保存', true); return; }
+        const md = flushNum(monthdayText, schedule.monthday, 1, 31, '每月几号');
+        if (md === null) { if (monthdayText !== null) showToast('每月几号超出 1-31，未保存；请修正后再点保存', true); return; }
+        if (hourText !== null || minuteText !== null || monthdayText !== null) {
+          const next: ScheduleState = { ...schedule, hour: h, minute: m, monthday: md };
+          content = writeYamlValue(content, 'cron-expression', toCron(next).trim(), 'text');
+          setYamlContent(content);
+          setHourText(null);
+          setMinuteText(null);
+          setMonthdayText(null);
+        }
+      }
+    }
     setSaving(true);
     try {
-      await saveConfig(yamlContent);
-      setDirty(false);
+      await saveConfig(content);
+      markDirty(false);
       showToast("配置文件已成功保存并即时热重载");
     } catch (e: any) {
       showToast(`保存失败: ${e.message}`, true);
@@ -311,7 +435,7 @@ export const ConfigView: React.FC = () => {
   // 常用项改动：直接改 YAML 文本，保持单一数据源
   const updateQuick = (s: QuickSetting, value: string) => {
     setYamlContent(prev => writeYamlValue(prev, s.key, value, s.type));
-    setDirty(true);
+    markDirty(true);
   };
 
   // 把配置键转成稳定的 DOM id，让 label 与控件通过 htmlFor 关联
@@ -359,7 +483,7 @@ export const ConfigView: React.FC = () => {
       }
       return out;
     });
-    setDirty(true);
+    markDirty(true);
   };
 
   // 自定义模式显示草稿；没有草稿时显示 YAML 里的原文
@@ -378,7 +502,7 @@ export const ConfigView: React.FC = () => {
     }
     if (!isValidCron(v)) return; // 保留草稿，界面已显示格式错误
     setYamlContent(prev => writeYamlValue(prev, 'cron-expression', v, 'text'));
-    setDirty(true);
+    markDirty(true);
     setExprDraft(null);
   };
 
@@ -409,7 +533,7 @@ export const ConfigView: React.FC = () => {
           <button onClick={handleReload} className="btn-ghost" disabled={loading}>
             <RefreshCw size={13} aria-hidden="true" className={loading ? "animate-spin" : ""} /> 重载
           </button>
-          <button onClick={handleSave} className="btn-primary" disabled={saving || !dirty}>
+          <button onClick={handleSave} className="btn-primary" disabled={saving || (!dirty && exprDraft === null && intervalText === null && hourText === null && minuteText === null && monthdayText === null)}>
             <Save size={13} /> {saving ? "保存中..." : "保存配置"}
           </button>
         </div>
@@ -567,13 +691,12 @@ export const ConfigView: React.FC = () => {
                           // 此刻 schedule.expr 还是空串，写进去会把已配好的 cron 清掉。
                           if (mode === 'custom') {
                             setPinnedMode('custom');
-                            setIntervalText(null);
+                            setIntervalText(null); setHourText(null); setMinuteText(null); setMonthdayText(null);
                             return;
                           }
                           setPinnedMode(mode);
                           // 切走时丢掉自定义草稿，内容以 YAML 为准，避免旧草稿盖回来
-                          setExprDraft(null);
-                          setIntervalText(null);
+                          setExprDraft(null); setIntervalText(null); setHourText(null); setMinuteText(null); setMonthdayText(null);
                           applySchedule({ ...schedule, mode });
                         }}
                         style={{
@@ -611,11 +734,23 @@ export const ConfigView: React.FC = () => {
                       <label style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                         <span style={{ color: 'var(--text-secondary)' }}>每月</span>
                         <input
-                          type="number" min={1} max={31}
-                          value={schedule.monthday}
-                          onChange={(e) => {
-                            const v = parseInt(e.target.value, 10);
-                            applySchedule({ ...schedule, monthday: Number.isNaN(v) ? 1 : Math.min(31, Math.max(1, v)) });
+                          type="text" inputMode="numeric"
+                          value={monthdayText ?? String(schedule.monthday)}
+                          onChange={(e) => setMonthdayText(e.target.value)}
+                          onBlur={() => {
+                            const raw = (monthdayText ?? '').trim();
+                            setMonthdayText(null);
+                            if (raw === '') return;
+                            const v = parseInt(raw, 10);
+                            if (Number.isNaN(v) || !/^\d+$/.test(raw)) {
+                              showToast('每月几号不是合法数字，已保留原来的值', true);
+                              return;
+                            }
+                            if (v < 1 || v > 31) {
+                              showToast('每月几号只能填 1-31，已保留原来的值', true);
+                              return;
+                            }
+                            applySchedule({ ...schedule, monthday: v });
                           }}
                           style={{ width: '64px', padding: '5px 8px', fontSize: '13px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', background: 'var(--surface-1)', color: 'var(--text-primary)' }}
                         />
@@ -626,11 +761,23 @@ export const ConfigView: React.FC = () => {
                     <label style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                       <span style={{ color: 'var(--text-secondary)' }}>时</span>
                       <input
-                        type="number" min={0} max={23}
-                        value={schedule.hour}
-                        onChange={(e) => {
-                          const v = parseInt(e.target.value, 10);
-                          applySchedule({ ...schedule, hour: Number.isNaN(v) ? 0 : Math.min(23, Math.max(0, v)) });
+                        type="text" inputMode="numeric"
+                        value={hourText ?? String(schedule.hour)}
+                        onChange={(e) => setHourText(e.target.value)}
+                        onBlur={() => {
+                          const raw = (hourText ?? '').trim();
+                          setHourText(null);
+                          if (raw === '') return;
+                          const v = parseInt(raw, 10);
+                          if (Number.isNaN(v) || !/^\d+$/.test(raw)) {
+                            showToast('时不是合法数字，已保留原来的值', true);
+                            return;
+                          }
+                          if (v < 0 || v > 23) {
+                            showToast('时只能填 0-23，已保留原来的值', true);
+                            return;
+                          }
+                          applySchedule({ ...schedule, hour: v });
                         }}
                         style={{ width: '64px', padding: '5px 8px', fontSize: '13px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', background: 'var(--surface-1)', color: 'var(--text-primary)' }}
                       />
@@ -639,11 +786,23 @@ export const ConfigView: React.FC = () => {
                     <label style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                       <span style={{ color: 'var(--text-secondary)' }}>分</span>
                       <input
-                        type="number" min={0} max={59}
-                        value={schedule.minute}
-                        onChange={(e) => {
-                          const v = parseInt(e.target.value, 10);
-                          applySchedule({ ...schedule, minute: Number.isNaN(v) ? 0 : Math.min(59, Math.max(0, v)) });
+                        type="text" inputMode="numeric"
+                        value={minuteText ?? String(schedule.minute)}
+                        onChange={(e) => setMinuteText(e.target.value)}
+                        onBlur={() => {
+                          const raw = (minuteText ?? '').trim();
+                          setMinuteText(null);
+                          if (raw === '') return;
+                          const v = parseInt(raw, 10);
+                          if (Number.isNaN(v) || !/^\d+$/.test(raw)) {
+                            showToast('分不是合法数字，已保留原来的值', true);
+                            return;
+                          }
+                          if (v < 0 || v > 59) {
+                            showToast('分只能填 0-59，已保留原来的值', true);
+                            return;
+                          }
+                          applySchedule({ ...schedule, minute: v });
                         }}
                         style={{ width: '64px', padding: '5px 8px', fontSize: '13px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', background: 'var(--surface-1)', color: 'var(--text-primary)' }}
                       />
@@ -751,7 +910,7 @@ export const ConfigView: React.FC = () => {
             rows={26}
             aria-label="直接编辑 config.yaml 内容"
             value={yamlContent}
-            onChange={(e) => { setYamlContent(e.target.value); setDirty(true); }}
+            onChange={(e) => { setYamlContent(e.target.value); markDirty(true); }}
             spellCheck={false}
             style={{
               width: '100%',

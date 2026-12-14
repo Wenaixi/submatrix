@@ -38,6 +38,26 @@ func TestAliasBombBlocked(t *testing.T) {
 	}
 }
 
+// TestNumericAnchorBombBlocked 回归 PC-1：goccy 接受纯数字锚点 &1/*1 并展开，
+// hasYamlAlias 只认字母时数字锚点炸弹会漏过防护。
+func TestNumericAnchorBombBlocked(t *testing.T) {
+	for _, data := range [][]byte{
+		[]byte("outbounds:\n- type: ss\n  password: &1\nx: &1 [*1,*1,*1]\n"),
+		[]byte("proxies:\n  - {name: a, type: ss, server: 1.2.3.4, port: 8388, password: *1}\n"),
+	} {
+		if !hasYamlAlias(data) {
+			t.Errorf("数字锚点/别名应被 hasYamlAlias 检出，输入: %s", data)
+		}
+		if nodes := ParseSingBoxWithMetadata(data); len(nodes) != 0 {
+			t.Errorf("数字锚点输入应被拦截返回 0 节点，实际 %d 个", len(nodes))
+		}
+	}
+	// 对照：通配符域名不应误判
+	if hasYamlAlias([]byte("server: *.example.com\n")) {
+		t.Error("*.example.com 通配符不应被误判为别名")
+	}
+}
+
 func TestNormalSingBoxStillParses(t *testing.T) {
 	// 回归保护：正常的 sing-box 配置必须仍能解析
 	data := []byte(`outbounds:

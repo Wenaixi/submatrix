@@ -117,6 +117,15 @@ func surgeLine(p model.Proxy) (string, bool) {
 		if flow := p.GetString("flow"); flow != "" {
 			parts = append(parts, "flow="+sanitizeLineValue(flow))
 		}
+		if n := networkOf(p); n == "ws" {
+			parts = append(parts, "ws=true")
+			if path := pathOf(p); path != "" {
+				parts = append(parts, "ws-path="+sanitizeLineValue(path))
+			}
+			if host := hostOf(p); host != "" {
+				parts = append(parts, "ws-headers=Host:"+sanitizeLineValue(host))
+			}
+		}
 		return name + " = " + strings.Join(parts, ", "), true
 
 	case "hysteria2":

@@ -1,7 +1,9 @@
 package config
 
 import (
+	"fmt"
 	"net"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -210,8 +212,8 @@ type GroupConfig struct {
 	OverwriteURL string  `json:"overwrite_url" yaml:"overwrite-url"`
 	Timeout      int     `json:"timeout" yaml:"timeout"`
 	// DownloadTimeout 与 MediaCheckTimeout 是组级覆盖项。
-	// 全局 Config 里已有同名字段；这里用指针三态：nil 继承全局，
-	// 显式 0 表示「用 0」（即不额外等待），组级值有意覆盖时才生效。
+	// 全局 Config 里已有同名字段；这里用指针：显式 0 不是有效语义（立即超时会误判全节点失败），
+	// 未配置/填 0/负数一律回落默认 10s，与 ResolveGroup 的 >0 判定同口径。
 	DownloadTimeout   *int     `json:"download_timeout" yaml:"download-timeout"`
 	MediaCheckTimeout *int     `json:"media_check_timeout" yaml:"media-check-timeout"`
 	URLs              []string `json:"urls" yaml:"urls"`
@@ -258,7 +260,8 @@ func (r ResolvedGroupConfig) EffectiveNameBlocks() []NameBlock {
 	if len(r.NameBlocks) == 0 {
 		return nil
 	}
-	// 只留下类型已知的块，避免未知类型在拼装层产生空段
+	// 只留下类型已知的块，避免未知类型在拼装层产生空段。
+	// 全未知时返回 nil（走旧命名规则）：返回空非 nil 切片会让块模式写空名。
 	valid := make([]NameBlock, 0, len(r.NameBlocks))
 	for _, b := range r.NameBlocks {
 		switch b.Type {
@@ -266,6 +269,9 @@ func (r ResolvedGroupConfig) EffectiveNameBlocks() []NameBlock {
 			NameBlockSpeed, NameBlockPlatform, NameBlockISP, NameBlockIndex, NameBlockCustom:
 			valid = append(valid, b)
 		}
+	}
+	if len(valid) == 0 {
+		return nil
 	}
 	return valid
 }
@@ -451,7 +457,7 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 		res.DownloadMB = *g.DownloadMB
 	}
 
-	// 两个超时：组级填正值即采纳；未配置、填 0 或填负数都落回内置默认值。
+	// 两个超时：组级填正值即采纳；未配置、填 0 或填负数都回落默认（显式 0 不是有效语义）。
 	// 超时的 0 不是有效语义（会立刻超时把所有节点判失败），因此这里与流量上限
 	// 的「显式 0 生效」不同，必须按 > 0 判定。
 	res.DownloadTimeout = GroupDefaultDownloadTimeout
@@ -516,6 +522,9 @@ func ResolveAllGroups(global Config) []ResolvedGroupConfig {
 				Suffix:       global.Suffix,
 				UnifyName:    global.UnifyName,
 				ISPCheck:     global.ISPCheck,
+				ISPMode:      global.ISPMode,
+				NameBlocks:   global.NameBlocks,
+				Separator:    global.Separator,
 			},
 		}
 	}
@@ -544,6 +553,52 @@ func filterCleanUrls(raw []string) []string {
 		}
 	}
 	return out
+}
+
+var groupNamePatternConfig = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+var windowsReservedConfig = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
+	"COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
+	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+}
+
+var groupArtifactRelConfig = regexp.MustCompile(`^/group/[A-Za-z0-9_-]+/(all|all-raw|mihomo)\.yaml$`)
+
+// ValidateGroupName 校验组名：^[A-Za-z0-9_-]+$ 且非 Windows 保留名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）。
+func ValidateGroupName(name string) error {
+	if name == "" {
+		return fmt.Errorf("组名不能为空")
+	}
+	if !groupNamePatternConfig.MatchString(name) {
+		return fmt.Errorf("组名只能包含字母、数字、下划线、连字符: %s", name)
+	}
+	if windowsReservedConfig[strings.ToUpper(name)] {
+		return fmt.Errorf("组名不能使用 Windows 保留设备名: %s", name)
+	}
+	return nil
+}
+
+// ValidateSubURL 校验订阅地址：http/https 绝对地址，或 /group/<组名>/(all|all-raw|mihomo).yaml 相对形态。
+// 与 app 层 isValidSubURL 口径一致；本地内容形态的校验由调用方另行处理。
+func ValidateSubURL(raw string) error {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return fmt.Errorf("订阅 URL 为空")
+	}
+	if strings.HasPrefix(u, "/") {
+		if groupArtifactRelConfig.MatchString(u) {
+			return nil
+		}
+		return fmt.Errorf("组内引用只允许 /group/<组名>/(all|all-raw|mihomo).yaml 相对路径: %s", u)
+	}
+	lower := strings.ToLower(u)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return nil
+	}
+	return fmt.Errorf("订阅 URL 仅允许 http/https 或 /group/<组名>/<产物>.yaml 相对路径: %s", u)
 }
 
 // FindGroupByTagOrURL 在所有有效分组中匹配所属组，若未匹配则返回全局默认组配置

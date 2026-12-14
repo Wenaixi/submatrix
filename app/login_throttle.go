@@ -14,9 +14,11 @@ package app
 //   - 冷却期到期自动恢复：一次误操作不能把管理员永久锁在门外。
 //   - 成功登录清零。
 //
-// 内存上限：条目数封顶，超出时先清一遍已过期的，仍超则整体重置。
-// 这是刻意的粗粒度回收——按来源记录的条目只与活跃攻击源数量相关，
-// 而记录本身只有几个字节，不需要 LRU。
+// 内存上限：条目数封顶，超出时先清一遍已过期的，仍超则失败关闭：
+// 新来源直接拒绝（不跑 bcrypt）。绝不整体重置——重置会把已封禁来源
+// 的记录一起清掉，攻击者灌满 4096 个来源即可解封自己（见 fail 注释）。
+// 按来源记录的条目只与活跃攻击源数量相关，记录本身只有几个字节，
+// 不需要 LRU。
 
 import (
 	"net/http"
@@ -34,7 +36,8 @@ const (
 	loginThrottleWindow = 10 * time.Minute
 	// loginThrottleCooldown 是达到阈值后的封禁时长。
 	loginThrottleCooldown = 5 * time.Minute
-	// loginThrottleMaxEntries 是记录表的条目上限，超过即整体重置。
+	// loginThrottleMaxEntries 是记录表的条目上限；表满且清不出空间时
+	// allow 对新来源返回 false（失败关闭），不重置整表。
 	loginThrottleMaxEntries = 4096
 )
 
@@ -61,6 +64,17 @@ func (t *loginThrottle) allow(source string, now time.Time) bool {
 
 	st := t.entries[source]
 	if st == nil {
+		// 表已满且清不出过期条目时，对新来源失败关闭。
+		//
+		// 此前这里无条件放行：攻击者换新 IP 即可让每次请求都先跑完
+		// bcrypt（200-400ms CPU），表满后 fail() 又记不下新来源，
+		// 限流在「新来源」这个最常见的攻击形态下完全失效。
+		if len(t.entries) >= loginThrottleMaxEntries {
+			t.gcLocked(now)
+			if len(t.entries) >= loginThrottleMaxEntries {
+				return false
+			}
+		}
 		return true
 	}
 	if now.Before(st.blockedUntil) {

@@ -13,8 +13,8 @@
   --border-black: #09090b;
 
   --text-primary: #09090b;
-  --text-secondary: #71717a;
-  --text-muted: #a1a1aa;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
 
   --btn-primary-bg: #000000;
   --btn-primary-fg: #ffffff;
@@ -129,7 +129,7 @@ html[data-theme="dark"] {
 
   --text-primary: #ffffff;
   --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
+  --text-muted: #8e8e96;
 
   --btn-primary-bg: #ffffff;
   --btn-primary-fg: #000000;
@@ -215,14 +215,14 @@ button:hover {
 }
 
 .btn-danger {
-  color: #ef4444 !important;
-  border-color: rgba(239, 68, 68, 0.4) !important;
+  color: var(--danger) !important;
+  border-color: var(--danger) !important;
   background: transparent !important;
 }
 
 .btn-danger:hover {
-  border-color: #ef4444 !important;
-  background: rgba(239, 68, 68, 0.1) !important;
+  border-color: var(--danger) !important;
+  background: rgba(185, 28, 28, 0.08) !important;
 }
 
 /* 机械开关适配双模 */

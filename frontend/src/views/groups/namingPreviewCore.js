@@ -147,9 +147,9 @@ export function sampleTags(input) {
     }
   }
 
-  // ③ ISP 标签
+// ③ ISP 标签
   if (input.ispCheck) {
-    const isp = typeof s.ispTag === 'string' && s.ispTag ? s.ispTag : 'VPS';
+    const isp = typeof s.ispTag === 'string' && s.ispTag ? s.ispTag : '机房';
     tags.push(isp);
     fromProbe.push(true);
   }
@@ -243,9 +243,13 @@ export const INDEX_PLACEHOLDER = '\u0000index\u0000';
  * false 时返回接近真实产物的形态（序号已按组内次序填入）。
  */
 export function previewNameFromBlocks(input, n, showPlaceholders) {
-  const blocks = (input.blocks && input.blocks.length > 0)
-    ? input.blocks
-    : DEFAULT_NAME_BLOCKS.map(t => ({ type: t }));
+  // 三态：undefined 未配置 → 默认七块；显式 [] → 旧规则等价预览（不回填默认块）。
+  const blocks = (input.blocks === undefined || input.blocks === null)
+    ? DEFAULT_NAME_BLOCKS.map(t => ({ type: t }))
+    : input.blocks;
+  if (blocks.length === 0) {
+    return legacyName(input, n, showPlaceholders);
+  }
 
   const sep = (input.separator === undefined || input.separator === null || input.separator === '')
     ? '|'
@@ -277,6 +281,11 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
         continue;
       }
       case 'countryTag':
+        // 角标在后端是独立 segment 紧贴国家（country 块产出在前段，countryTag 次段）：
+        // previous-country 判断需跨 switch 的尾部重置——此处直接查「country 块产出段是否仍是最近一段」。
+        // 后端实现：prevCountryProduced 在每轮尾部重置，country 块 continue 时已设为 display!==''
+        // 并跳过重置，所以紧邻语义 = 上一非 continue 块为 country 且其产出了文本。
+        // 这里用 lastType 判定等价（country 块 continue 不走尾部重置，lastType 需同步更新）。
         if (prevCountryProduced) {
           join(input.countryCodeTag);
         }
@@ -303,7 +312,7 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
       }
       case 'isp':
         if (input.ispCheck) {
-          join(typeof sample.ispTag === 'string' && sample.ispTag ? sample.ispTag : 'VPS');
+          join(typeof sample.ispTag === 'string' && sample.ispTag ? sample.ispTag : '机房');
         }
         break;
       case 'index':
@@ -324,6 +333,8 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
     }
     // 与后端 check/check.go 同步：记录上一个块类型，供角标块判断是否紧邻国家。
     // 除 country 之外的所有块都让「刚产出过国家」失效：角标只允许紧贴国家。
+    // country 块走 continue 不到这里；其余块（含紧邻判据之后的任意块）一律让失效。
+    // countryTag 自身在这里失效就够了：下一个非 country 块看到的 prev 恒 false。
     prevCountryProduced = false;
   }
   return segments.join(sep);
@@ -343,7 +354,12 @@ export function previewNodeNames(input) {
   const out = [];
 
   const blocks = resolveBlocks(input);
-  const hasIndex = blocks.some(t => t === 'index');
+  const legacy = input.blocks !== undefined && input.blocks !== null && input.blocks.length === 0;
+  // legacy 分支已在 legacyName 内按 unify/enhanced 补序号；全关/纯前缀时
+  // RenameDuplicateNodes 仍在末尾补 -N，所以 legacy 不一律视为 hasIndex。
+  const hasIndex = legacy
+    ? (input.unifyName === true || input.enhancedTag === true)
+    : blocks.some(t => t === 'index');
 
   for (let i = 1; i <= count; i++) {
     let name = previewNameFromBlocks(input, i, false);
@@ -358,9 +374,10 @@ export function previewNodeNames(input) {
 
 // 把块配置统一成类型字符串数组（编辑器与断言脚本都可能传入两种形态）。
 export function resolveBlocks(input) {
-  const blocks = (input.blocks && input.blocks.length > 0)
-    ? input.blocks
-    : DEFAULT_NAME_BLOCKS;
+  // 三态：undefined/null 未配置 → 默认七块；显式 [] → 空（走旧规则，由 previewNameFromBlocks 处理）。
+  const blocks = (input.blocks === undefined || input.blocks === null)
+    ? DEFAULT_NAME_BLOCKS
+    : input.blocks;
   return blocks.map(b => (typeof b === 'string' ? b : b.type));
 }
 
@@ -371,5 +388,61 @@ export function editorPreview(input, n) {
 
 // 判断当前是否走块模式（供界面做说明文案）。
 export function previewBranch(input) {
+  if (input.blocks !== undefined && input.blocks !== null && input.blocks.length === 0) return 'legacy';
   return resolveBlocks(input).length > 0 ? 'blocks' : 'raw';
+}
+
+// 旧规则等价预览（与后端 check/check.go 的 switch + 标签拼接对齐）。
+// 后端三态：显式空块 → 走旧 switch；未配块 → 继承全局/迁移默认块。
+// 前端 undefined 未配 → 默认块预览；[] 显式空 → 本函数，绝不回填默认七块。
+// legacy 字段（unifyName/enhancedTag/nodePrefix/suffix）由 namingFieldsFromDraft 从草稿补齐；
+// 直接调用本模块的脚本未传时按全关处理（保持原始名）。
+export function legacyName(input, n, showPlaceholders) {
+  const num = n || 1;
+  let name = '';
+  const prefix = String(input.nodePrefix || '').trim();
+  if (input.unifyName) {
+    const base = prefix || String(input.groupName || '').trim();
+    if (showPlaceholders) {
+      name = '[' + base + ']';
+    } else {
+      name = base;
+      if (num > 1) name += '-' + (num - 1);
+    }
+  } else if (input.enhancedTag) {
+    // 与后端 Rename(country, countryTag, true) 对齐；预览序号从 1 起算（后缀 _N）。
+    let label = '';
+    if (input.countryCodeTag) label = String(input.countryCodeTag);
+    else if (input.country) label = String(input.country) + 'ˣ';
+    const flag = countryCodeToFlag(input.country || '');
+    const core = flag + label + '_' + num;
+    name = showPlaceholders ? prefix + '[' + core + ']' : prefix + core;
+  } else if (prefix) {
+    name = showPlaceholders ? prefix + '[' + (input.rawName || '节点原名') + ']' : prefix + (input.rawName || '');
+  } else {
+    name = showPlaceholders ? '[' + (input.rawName || '节点原名') + ']' : (input.rawName || '');
+  }
+  if (name === '' || name === '[]') {
+    return showPlaceholders ? '（空名占位：后端旧规则在无组名/原始名时产出空名）' : '';
+  }
+  // 标签拼接：速度 → 平台 → suffix（统一命名跳过）→ ISP，与后端顺序一致
+  const tags = [];
+  const sample = input.sample || {};
+  if (input.checkSpeed) {
+    const speed = typeof sample.speed === 'number' ? sample.speed : 2560;
+    const label = speedLabel(speed);
+    if (label) tags.push(label);
+  }
+  if (input.mediaCheck) {
+    for (const t of platformTagsFor(input)) tags.push(t);
+  }
+  if (!input.unifyName && input.suffix) {
+    const s = String(input.suffix).trim();
+    if (s) tags.push(s);
+  }
+  if (input.ispCheck) {
+    tags.push(typeof sample.ispTag === 'string' && sample.ispTag ? sample.ispTag : '机房');
+  }
+  if (tags.length > 0) name += '|' + tags.join('|');
+  return name;
 }

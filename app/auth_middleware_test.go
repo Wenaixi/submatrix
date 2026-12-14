@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -25,6 +26,40 @@ func middlewareTestApp(t *testing.T) (*App, string) {
 		t.Fatalf("SetPassword 失败: %v", err)
 	}
 	return app, dir
+}
+
+// TestSessGroupBodyLimit 锁定会话组请求体上限（W-07，真路由）：
+// 直调 registerAuthRoutes 建真路由（不是测试自建组），再带有效会话发
+// 超限 body 到 /api/auth/setup，断言被拒。setup 在超限时会解析失败
+// 回 400「请求格式错误」——这正是 MaxBytesReader 在 ShouldBindJSON
+// 阶段报错的真实形态。删掉 server.go 里 sess 组的
+// bodyLimitMiddleware(1<<10) 一行，本条应变红：真 handler 会把超限
+// username 读完整、走到用户名校验回「用户名只能包含...」400 文案，
+// 或在密码校验处回不同文案——只要断言钉的是「请求格式错误」这个
+// 超限独有信号，删限额行必红。
+func TestSessGroupBodyLimit(t *testing.T) {
+	restoreGlobalConfig(t)
+	app, dir := middlewareTestApp(t)
+	config.GlobalConfig = &config.Config{APIKey: "k"}
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	app.registerAuthRoutes(r, dir)
+
+	auth := app.currentAuth()
+	token, _, err := auth.IssueSession(auth.Username)
+	if err != nil {
+		t.Fatalf("签发会话失败: %v", err)
+	}
+	big := `{"username":"` + strings.Repeat("a", 3000) + `","password":"x"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/setup", strings.NewReader(big))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "请求格式错误") {
+		t.Fatalf("超限 body 应在解析阶段被拒（400 请求格式错误），实际 code=%d body=%s", w.Code, w.Body.String())
+	}
 }
 
 // TestPageAuthRejectsAPIKey 锁定核心安全语义：

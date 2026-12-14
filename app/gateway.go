@@ -90,7 +90,7 @@ func UnifiedAuthMiddleware() gin.HandlerFunc {
 			// 配置了独立的 subscription-key 时，api-key 在订阅端会被拒。
 			// 单独给出提示，避免管理员以为是「订阅坏了」而反复排查。
 			if config.GlobalConfig != nil && strings.TrimSpace(config.GlobalConfig.SubscriptionKey) != "" &&
-				token == strings.TrimSpace(config.GlobalConfig.APIKey) {
+				subtle.ConstantTimeCompare([]byte(token), []byte(strings.TrimSpace(config.GlobalConfig.APIKey))) == 1 {
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 					"code":    401,
 					"message": "订阅端点不接受 api-key（管理凭据），请使用配置中的 subscription-key",
@@ -238,6 +238,15 @@ func rewriteOwnProviderTokens(content, marker, token string) string {
 			continue
 		}
 		q := u.Query()
+		// api_key 是网关同样接受的别名写法（见 UnifiedAuthMiddleware）。
+		// 若盘上直链写的是 ?api_key=旧值，只 Set("token") 会留下一个旧凭据
+		// 和新 token 并存——客户端实际用哪个取决于解析顺序，不可控。
+		// 注入前先删掉别名键，保证出口只剩当前凭据一种形态。
+		for k := range q {
+			if strings.EqualFold(k, "api_key") {
+				delete(q, k)
+			}
+		}
 		q.Set("token", token)
 		u.RawQuery = q.Encode()
 		lines[i] = strings.Replace(line, rawURL, u.String(), 1)

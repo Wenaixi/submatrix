@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -100,6 +101,17 @@ func IsLocalURL(urlStr string) bool {
 	return IsInternalIP(ip)
 }
 
+// internalPrefixes 特殊用途 IPv4 段，Go 标准库 IsPrivate/IsLoopback 不覆盖这些：
+// 0.0.0.0/8 本地量程、192.0.0.0/24 IETF 特殊用途、198.18.0.0/15 基准测试保留、
+// 240.0.0.0/4 实验保留（含 255.255.255.255 广播）。fetch guardDialer 与 fallback 拨号共用此口径。
+var internalPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
 // IsInternalIP 判断 IP 是否属于「不应对其发起出站请求」的内网/特殊段。
 //
 // 这是全仓唯一的判定入口。此前 utils.IsLocalURL、check/dialguard.go 的
@@ -117,9 +129,12 @@ func IsInternalIP(ip net.IP) bool {
 		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
 		return true
 	}
-	// 100.64.0.0/10（RFC 6598，运营商级 NAT）。Go 的 IsPrivate 不含该段。
-	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
-		return true
+	if addr, ok := netip.AddrFromSlice(ip.To4()); ok {
+		for _, p := range internalPrefixes {
+			if p.Contains(addr) {
+				return true
+			}
+		}
 	}
 	return false
 }

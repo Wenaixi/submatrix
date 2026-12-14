@@ -366,10 +366,10 @@ func fetchTemplateByPreset(preset, overwriteURL string) ([]byte, error) {
 		}
 		return fetchLocalOrAssetTemplate("Mihomo-Rules-CDN.yaml")
 	case config.RulePresetProFull, "":
-		fallthrough
-	default:
 		// 默认使用完整规则模板（126 策略组 + 流媒体/AI 全分流，静态化资产）
 		return fetchLocalOrAssetTemplate("Mihomo-Rules-126.yaml")
+	default:
+		return nil, fmt.Errorf("未知 rule-preset %q", preset)
 	}
 }
 
@@ -560,9 +560,43 @@ func stripProviderTokens(content string) (string, bool) {
 }
 
 // groupProviderURL 计算组 mihomo.yaml 中 proxy-providers 指向的本组产物地址。
+func validPublicBase(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '"' || r == '\'' || r == '#' || r == '?' || r == '\\' {
+			return false
+		}
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if u.Host == "" {
+		return false
+	}
+	// userinfo 会让直链变成带凭据的 URL，且 provider 拉取时无人填写，拒掉更安全
+	if u.User != nil {
+		return false
+	}
+	return true
+}
+
 func groupProviderURL(grp config.ResolvedGroupConfig) string {
-	base := strings.TrimRight(strings.TrimSpace(config.GlobalConfig.PublicURL), "/")
-	if base == "" {
+	baseRaw := strings.TrimSpace(config.GlobalConfig.PublicURL)
+	base := ""
+	if baseRaw != "" {
+		if !validPublicBase(baseRaw) {
+			slog.Warn("public-url 不合规，拒绝拼 provider 直链", "组", grp.Name, "public-url", baseRaw)
+			return ""
+		}
+		base = strings.TrimRight(baseRaw, "/")
+	} else {
 		// 未配置 public-url 时退回本机（仅用于本地导入场景）
 		base = config.LocalBaseURL()
 	}
@@ -809,7 +843,7 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	}
 
 	// 5. 落盘 history.yaml（组历史池，按分数降序已由 check 层保证）
-	if len(historyPool) > 0 {
+	{
 		pool := make([]map[string]any, 0, len(historyPool))
 		for _, p := range historyPool {
 			if p == nil {
@@ -826,16 +860,17 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 			// 而它只清洗类型不删键，_state 就跟着进了文件。
 			pool = append(pool, sanitizeProxyForYAML(stripInternalState(p)))
 		}
-		if len(pool) > 0 {
-			// 历史池里的节点同样可能带着 index 占位符（它们是从本轮结果回收的），
-			// 落盘前必须填成真实序号，否则 history.yaml 里会留下 NUL 字符。
-			resolveIndexPlaceholders(pool, grp.EffectiveSeparator())
-			deduped := deduplicateByProxyKey(pool)
-			if data, err := yaml.Marshal(map[string]any{"proxies": deduped}); err != nil {
-				slog.Error("序列化组历史池失败", "组", grp.Name, "err", err)
-			} else {
-				writeGroupFile(filepath.Join(groupDir, "history.yaml"), data)
-			}
+		// 历史池里的节点同样可能带着 index 占位符（它们是从本轮结果回收的），
+		// 落盘前必须填成真实序号，否则 history.yaml 里会留下 NUL 字符。
+		resolveIndexPlaceholders(pool, grp.EffectiveSeparator())
+		deduped := deduplicateByProxyKey(pool)
+		if deduped == nil {
+			deduped = []map[string]any{}
+		}
+		if data, err := yaml.Marshal(map[string]any{"proxies": deduped}); err != nil {
+			slog.Error("序列化组历史池失败", "组", grp.Name, "err", err)
+		} else {
+			writeGroupFile(filepath.Join(groupDir, "history.yaml"), data)
 		}
 	}
 
@@ -910,6 +945,7 @@ func stripInternalState(n map[string]any) map[string]any {
 // nodeViewItem 是前端「节点明细」页需要的字段子集。
 // 刻意不导出完整节点 map：里面有密码/UUID/私钥等凭据，
 // 前端展示只需要状态、名称、协议、地区、速度这些无敏感信息。
+// State 原样透传节点 _state；buildNodeViewPayload 计数时未知状态计入 skipped（保 total 不变式）。
 type nodeViewItem struct {
 	Name    string `json:"name"`
 	RawName string `json:"raw_name,omitempty"` // 重命名前的原始名（机场自己的命名，含 |标签 后缀）
@@ -955,6 +991,9 @@ func buildNodeViewPayload(groupName string, nodes []map[string]any, speeds []int
 			payload.Skipped++
 		case "slow":
 			payload.Slow++
+		default:
+			slog.Warn("未知节点状态，计入 skipped", "group", groupName, "state", state)
+			payload.Skipped++
 		}
 		item := nodeViewItem{
 			State:   state,

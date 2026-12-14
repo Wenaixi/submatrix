@@ -356,10 +356,14 @@ func (b *hostBreaker) clear() {
 
 // overrideProxyKey 决定本次请求使用的代理键。
 //
-// proxyOverride 非空时为组级 fetch-proxy，优先于全局 system-proxy；
-// 否则沿用旧行为：useProxy 为 true 取全局 system-proxy，False 则直连。
+// !useProxy 是硬直连策略（回环自拉等）：proxyOverride 不得覆盖它，
+// 否则 127.0.0.1 会被 fetch-proxy/system-proxy 送给上游代理（代理端访问不到客户端回环）。
+// proxyOverride 非空时为组级 fetch-proxy，优先于全局 system-proxy。
 // 返回的键直接作为 getClient 的缓存键，"direct" 表示不走代理。
 func overrideProxyKey(useProxy bool, proxyOverride string) string {
+	if !useProxy {
+		return "direct"
+	}
 	if p := strings.TrimSpace(proxyOverride); p != "" {
 		return p
 	}
@@ -509,7 +513,7 @@ func fetchSubsDataWithProxy(rawURL string, proxyOverride string) ([]byte, error)
 
 				// 如果致命失败(404/410/文件过大)，并且不存在占位符，直接短路放弃所有其它策略的重试
 				if fail.fatal && !hasPlaceholder {
-					return nil, fail.err
+					return nil, redactErrURL(fail.err)
 				}
 
 				var se *statusError
@@ -554,10 +558,10 @@ func fetchSubsDataWithProxy(rawURL string, proxyOverride string) ([]byte, error)
 	}
 
 	if maxRetries == 0 {
-		return nil, lastErr
+		return nil, redactErrURL(lastErr)
 	}
 
-	return nil, fmt.Errorf("%d次重试后失败: %w", maxRetries, lastErr)
+	return nil, redactErrURL(fmt.Errorf("%d次重试后失败: %w", maxRetries, lastErr))
 }
 
 // fallbackDNS 系统 DNS 解析失败时使用的备用 DNS（UDP 53）：阿里、腾讯。
@@ -928,12 +932,12 @@ func fetchOnce(target string, useProxy bool, timeoutSec int, ua string, proxyOve
 	if proxyKey != "direct" {
 		proxyBreakerKey = proxyKey + "|<proxy>"
 		if cached := subHostBreaker.check(proxyBreakerKey); cached != nil {
-			slog.Debug("上游代理已熔断，跳过", "Target", target, "原因", cached)
+			slog.Debug("上游代理已熔断，跳过", "Target", stripQuery(target), "原因", redactErrURL(cached))
 			return nil, &fetchFailure{err: cached, class: failPermanent}
 		}
 	}
 	if cached := subHostBreaker.check(breakerKey); cached != nil {
-		slog.Debug("主机已熔断，跳过", "Target", target, "原因", cached)
+		slog.Debug("主机已熔断，跳过", "Target", stripQuery(target), "原因", redactErrURL(cached))
 		return nil, &fetchFailure{err: cached, class: failPermanent}
 	}
 

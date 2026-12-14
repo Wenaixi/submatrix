@@ -1,6 +1,7 @@
 package assets
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -30,13 +31,15 @@ func UpdateGeoLite2ASNDB() error {
 
 	apiURL := "https://api.github.com/repos/mojolabs-id/GeoLite2-Database/releases/latest"
 
-	req, err := http.NewRequest("GET", apiURL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
 	if err != nil {
 		return fmt.Errorf("创建请求失败: %w", err)
 	}
 	utils.InjectGitHubToken(req, config.GlobalConfig.GithubToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		return fmt.Errorf("获取 release 信息失败: %w", err)
 	}

@@ -2,6 +2,7 @@ package producer
 
 import (
 	"encoding/json"
+	"log/slog"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/converter/model"
@@ -21,13 +22,20 @@ import (
 // tls 相关字段统一收进 tls 对象；传输层收进 transport 对象。
 func produceSingBox(ps []model.Proxy, opts Options) ([]byte, error) {
 	outs := make([]map[string]any, 0, len(ps))
+	skipped := 0
 	for _, p := range ps {
 		ob, ok := toSingBoxOutbound(p)
 		if !ok {
 			// 不支持的协议跳过，而不是让整份配置失败
+			if strings.EqualFold(p.Type(), "ss") && strings.TrimSpace(p.GetString("plugin")) != "" {
+				skipped++
+			}
 			continue
 		}
 		outs = append(outs, ob)
+	}
+	if skipped > 0 {
+		slog.Warn("ss 插件无法被 sing-box 如实表达，已跳过", "数量", skipped)
 	}
 	if !opts.Internal || opts.DeleteUnderscoreFields {
 		for _, ob := range outs {
@@ -68,6 +76,55 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 		}
 		ob["method"] = cipher
 		ob["password"] = p.GetString("password")
+		// plugin 纯空白 TrimSpace 后为空按「无插件裸 ss」处理（既有语义：视为无混淆、正常输出），不计入跳过。
+		if plugin := strings.TrimSpace(p.GetString("plugin")); plugin != "" {
+			lower := strings.ToLower(plugin)
+			optsMap, _ := p.Get("plugin-opts").(map[string]any)
+			optStr := func(key string) string {
+				if optsMap == nil {
+					return ""
+				}
+				v, _ := optsMap[key].(string)
+				return v
+			}
+			switch lower {
+			case "obfs", "simple-obfs":
+				mode := strings.ToLower(strings.TrimSpace(optStr("mode")))
+				if mode == "" {
+					mode = "http"
+				}
+				if mode != "http" && mode != "tls" {
+					return nil, false
+				}
+				ob["plugin"] = "obfs-local"
+				po := "obfs=" + mode
+				if host := optStr("host"); host != "" {
+					po += ";obfs-host=" + host
+				}
+				// sing-box plugin_opts 是字符串（如 "obfs=tls;obfs-host=x"），不是对象
+				ob["plugin_opts"] = po
+			case "v2ray-plugin":
+				if m := strings.ToLower(strings.TrimSpace(optStr("mode"))); m != "" && m != "websocket" {
+					return nil, false
+				}
+				ob["plugin"] = "v2ray-plugin"
+				po := "mode=websocket"
+				if host := optStr("host"); host != "" {
+					po += ";host=" + host
+				}
+				if path := optStr("path"); path != "" {
+					po += ";path=" + path
+				}
+				if optsMap != nil {
+					if tlsV, ok := optsMap["tls"].(bool); ok && tlsV {
+						po += ";tls"
+					}
+				}
+				ob["plugin_opts"] = po
+			default:
+				return nil, false
+			}
+		}
 	case "vmess":
 		ob["uuid"] = p.GetString("uuid")
 		ob["security"] = "auto"

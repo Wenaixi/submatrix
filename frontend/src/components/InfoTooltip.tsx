@@ -25,6 +25,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const tipRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<any>(null);
+  const reactId = React.useId();
 
   const TIP_WIDTH = 270;
   const VIEWPORT_MARGIN = 8;
@@ -101,7 +102,8 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   };
 
   // 浮层的 id 用于按钮的 aria-describedby，让读屏在聚焦时能把说明读出来。
-  const tooltipId = `tooltip-${title.replace(/\s+/g, '-')}-${Math.random().toString(36).slice(2, 8)}`;
+  // 用 React.useId 稳定生成：此前每次渲染随机拼新 id，aria-describedby 与浮层 id 对不齐。
+  const tooltipId = `tooltip-${reactId.replace(/:/g, '')}-${title.replace(/\s+/g, '-')}`;
 
   // 点击外部自动关闭
   useEffect(() => {
@@ -183,7 +185,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
               type="button"
               // 按下鼠标会先抢走焦点触发上面的 blurHide，这里拦住，让点击正常生效
               onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => { e.stopPropagation(); setVisible(false); }}
+              onClick={(e) => { e.stopPropagation(); setVisible(false); triggerRef.current?.focus(); }}
               aria-label={`关闭说明：${title}`}
               style={{ background: 'transparent', border: 'none', padding: '1px', cursor: 'pointer', color: 'var(--text-secondary)' }}
             >

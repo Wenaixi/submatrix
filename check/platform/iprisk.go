@@ -16,10 +16,11 @@ var ipRiskURL = "https://scamalytics.com/ip"
 
 func CheckIPRisk(httpClient *http.Client, ip string) (string, error) {
 	// TODO: 增加 "https://www.abuseipdb.com/check/${LOCAL_IP}"
-	req, err := http.NewRequest("GET", utils.JoinURL(ipRiskURL, ip), nil)
+	req, cancel, err := newPlatformRequest("GET", utils.JoinURL(ipRiskURL, ip), nil)
 	if err != nil {
 		return "", err
 	}
+	defer cancel()
 	req.Header.Set("User-Agent", convert.RandUserAgent())
 	resp, err := httpClient.Do(req)
 	if err != nil {

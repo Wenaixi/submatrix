@@ -231,3 +231,27 @@ func TestLoginThrottleNoResetBypass(t *testing.T) {
 		t.Fatal("灌表后原封禁记录不应被清除（整体重置即解封绕过）")
 	}
 }
+
+// TestLoginThrottleFullTableRejectsNewSourceWithoutBcrypt 锁定表满新来源拒绝（W-05）：
+// 表已满且清不出过期条目时，allow 必须对新来源返回 false（429、不跑 bcrypt）。
+// 此前 allow 对新来源无条件放行，fail 又记不下新来源，限流在最常见的攻击形态下失效。
+func TestLoginThrottleFullTableRejectsNewSourceWithoutBcrypt(t *testing.T) {
+	tr := &loginThrottle{entries: make(map[string]*loginThrottleEntry)}
+	now := time.Now()
+	for i := 0; i < loginThrottleMaxEntries; i++ {
+		k := "192.0.2." + string(rune('a'+i%26)) + "-" + string(rune('a'+i/26))
+		tr.entries[k] = &loginThrottleEntry{failures: 1, firstFailure: now}
+	}
+	if tr.allow("198.51.100.9", now) {
+		t.Fatal("表满且无过期条目时，新来源必须被拒绝（失败关闭）")
+	}
+	// 表内已知来源走原有窗口/封禁路径，不受表满影响。
+	known := ""
+	for k := range tr.entries {
+		known = k
+		break
+	}
+	if !tr.allow(known, now) {
+		t.Fatal("表内来源在未封禁时应放行")
+	}
+}

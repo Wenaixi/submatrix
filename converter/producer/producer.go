@@ -238,6 +238,9 @@ func parseSSObfs(p model.Proxy) (ssObfs, bool) {
 
 // ssObfsParams 把混淆解析结果转成行式参数。
 func ssObfsParams(o ssObfs) []string {
+	if o.mode == "" {
+		return nil
+	}
 	params := []string{"obfs=" + sanitizeLineValue(o.mode)}
 	if o.host != "" {
 		params = append(params, "obfs-host="+sanitizeLineValue(o.host))

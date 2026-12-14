@@ -5,8 +5,6 @@ import (
 	"sort"
 
 	"github.com/urfave/cli/v2"
-
-	"github.com/Wenaixi/submatrix/config"
 )
 
 // presetCatalog 内置规则集目录：ID → 名称与说明。
@@ -21,6 +19,9 @@ var presetCatalog = map[string][2]string{
 	// 拿到 126 组全量模板 —— 与「纯节点直通」正好相反，且无任何报错。
 	"direct_pure": {"纯节点直通", "仅节点列表，不注入任何策略组"},
 	"custom":      {"自定义外链", "使用 overwrite-url 指定的外部模板"},
+	"mrs":         {"MRS 官方规则集", "MetaCubeX 二进制规则集，加载最快（骨架 + 规则包）"},
+	"sukka":       {"SukkA 规则集", "仅 text 格式，骨架 + 规则包"},
+	"minimal":     {"极简规则集", "零第三方依赖，仅内置 GEOIP/GEOSITE（骨架 + 规则包）"},
 }
 
 // presetsCmd 查看内置规则集目录与各组的预设
@@ -57,24 +58,5 @@ var presetsCmd = &cli.Command{
 		fmt.Println("\n如需给某个组换预设: subctl set groups.<序号>.rule-preset <id>")
 		fmt.Println("自定义模板: preset=custom + overwrite-url")
 		return nil
-	},
-}
-
-// splitCmd 触发按组切分：读取现有检测产物 output/all.yaml，
-// 按节点归属分发到各组，并生成组级 mihomo.yaml。
-// 不重新检测，适合在 WebUI/容器检测完成后马上落盘。
-var splitCmd = &cli.Command{
-	Name:  "split",
-	Usage: "按组切分现有全局结果并落盘（不重新检测）",
-	Flags: []cli.Flag{
-		&cli.StringFlag{
-			Name:  "input",
-			Value: "output/all.yaml",
-			Usage: "全局结果文件（proxies 列表）",
-		},
-	},
-	Action: func(c *cli.Context) error {
-		_ = config.GlobalConfig // 保持 import 双方一致
-		return fmt.Errorf("split 为独立服务子命令，将在 CLI 服务模式实现")
 	},
 }

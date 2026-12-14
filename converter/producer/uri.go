@@ -3,6 +3,7 @@ package producer
 import (
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strconv"
 	"strings"
@@ -13,13 +14,18 @@ import (
 // produceURI 把节点转成各自协议的 URI，每行一个。
 func produceURI(ps []model.Proxy, _ Options) ([]byte, error) {
 	var b strings.Builder
+	skipped := 0
 	for _, p := range ps {
 		uri, err := nodeToURI(p)
 		if err != nil {
+			skipped++
 			continue // 单节点失败不中断整批
 		}
 		b.WriteString(uri)
 		b.WriteString("\n")
+	}
+	if skipped > 0 {
+		slog.Warn("无法被 URI 如实表达的节点已跳过", "数量", skipped)
 	}
 	return []byte(b.String()), nil
 }
@@ -39,7 +45,7 @@ func nodeToURI(p model.Proxy) (string, error) {
 	name := url.PathEscape(p.Name())
 	switch strings.ToLower(p.Type()) {
 	case "ss":
-		return ssToURI(p, name), nil
+		return ssToURI(p, name)
 	case "vmess":
 		return vmessToURI(p)
 	case "vless":
@@ -55,14 +61,62 @@ func nodeToURI(p model.Proxy) (string, error) {
 	}
 }
 
-func ssToURI(p model.Proxy, name string) string {
+func ssToURI(p model.Proxy, name string) (string, error) {
 	cipher := p.GetString("cipher")
 	if cipher == "" {
 		cipher = p.GetString("method")
 	}
 	userinfo := base64.StdEncoding.EncodeToString([]byte(cipher + ":" + p.GetString("password")))
 	userinfo = strings.TrimRight(userinfo, "=")
-	return fmt.Sprintf("ss://%s@%s:%d#%s", userinfo, p.Server(), p.Port(), name)
+	base := fmt.Sprintf("ss://%s@%s:%d", userinfo, p.Server(), p.Port())
+	plugin := strings.TrimSpace(p.GetString("plugin"))
+	if plugin == "" {
+		return base + "#" + name, nil
+	}
+	opts, _ := p.Get("plugin-opts").(map[string]any)
+	pluginOptStr := func(key string) string {
+		if opts == nil {
+			return ""
+		}
+		v, _ := opts[key].(string)
+		return v
+	}
+	pluginValue := ""
+	switch strings.ToLower(plugin) {
+	case "obfs", "simple-obfs":
+		mode := strings.ToLower(strings.TrimSpace(pluginOptStr("mode")))
+		if mode == "" {
+			mode = "http"
+		}
+		if mode != "http" && mode != "tls" {
+			slog.Warn("ss 混淆 mode 无法用 URI 表达，跳过节点", "节点", p.Name(), "mode", mode)
+			return "", fmt.Errorf("ss plugin mode 不可表达: %s", mode)
+		}
+		pluginValue = "obfs-local;obfs=" + mode
+		if host := pluginOptStr("host"); host != "" {
+			pluginValue += ";obfs-host=" + host
+		}
+	case "v2ray-plugin":
+		pluginValue = "v2ray-plugin"
+		if host := pluginOptStr("host"); host != "" {
+			pluginValue += ";host=" + host
+		}
+		if path := pluginOptStr("path"); path != "" {
+			pluginValue += ";path=" + path
+		}
+		if opts != nil {
+			if tlsV, ok := opts["tls"].(bool); ok && tlsV {
+				pluginValue += ";tls"
+			}
+		}
+	default:
+		slog.Warn("ss 未知 plugin 无法用 URI 表达，跳过节点", "节点", p.Name(), "plugin", plugin)
+		return "", fmt.Errorf("ss plugin 不可表达: %s", plugin)
+	}
+	q := url.Values{}
+	q.Set("plugin", pluginValue)
+	// url.QueryEscape 对 ; 会编码成 %3B，这是 SIP002 常见写法；多数客户端可识别。
+	return base + "?" + q.Encode() + "#" + name, nil
 }
 
 func vmessToURI(p model.Proxy) (string, error) {
@@ -108,7 +162,25 @@ func vlessToURI(p model.Proxy, name string) string {
 	if host := hostOf(p); host != "" {
 		q.Set("host", host)
 	}
-	if p.Get("tls") == true {
+	if hasReality(p) {
+		ro, _ := p.Get("reality-opts").(map[string]any)
+		pbk, _ := ro["public-key"].(string)
+		if pbk != "" {
+			q.Set("security", "reality")
+			q.Set("pbk", pbk)
+			if sid, _ := ro["short-id"].(string); sid != "" {
+				q.Set("sid", sid)
+			}
+			if spx, _ := ro["spider-x"].(string); spx != "" {
+				q.Set("spx", spx)
+			}
+		} else {
+			slog.Warn("vless reality 缺 public-key，保持 tls", "节点", p.Name())
+			if p.Get("tls") == true {
+				q.Set("security", "tls")
+			}
+		}
+	} else if p.Get("tls") == true {
 		q.Set("security", "tls")
 	}
 	if sni := p.GetString("servername"); sni != "" {

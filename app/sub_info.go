@@ -137,8 +137,12 @@ func writeKV(b *strings.Builder, key string, val string) {
 //
 // 优先级：
 //  1. CronExpression 存在 → 从当前时间起求解下一次 cron 触发时刻
-//  2. CheckInterval > 0   → base（CheckEndTime 或 now）+ interval 分钟
-//  3. 兜底               → 2077-06-01 UTC（未配置任何自动更新时）
+//  2. 其余               → base（CheckEndTime 或 now）+ 钳制后的间隔分钟
+//
+// 间隔必须与调度器同口径钳制（app.go 的 interval 计算：<=0 → 2880、
+// <=60 → 60）。此前这里用裸 CheckInterval：配了 5 分钟时调度器实际
+// 60 分钟跑一轮，但 /sub-info 的 expire/next_reset 按 5 分钟上报，
+// 客户端看到的重置时间比真实下次检测早 55 分钟。
 func calcNextResetTime(now time.Time) time.Time {
 	if expr := strings.TrimSpace(config.GlobalConfig.CronExpression); expr != "" {
 		if next, ok := nextCronTime(expr, now); ok {
@@ -146,16 +150,17 @@ func calcNextResetTime(now time.Time) time.Time {
 		}
 	}
 
-	if interval := config.GlobalConfig.CheckInterval; interval > 0 {
-		base := now
-		if !check.CheckEndTime.IsZero() {
-			base = check.CheckEndTime
-		}
-		return base.Add(time.Duration(interval) * time.Minute)
+	interval := config.GlobalConfig.CheckInterval
+	if interval <= 0 {
+		interval = 2880
+	} else if interval <= 60 {
+		interval = 60
 	}
-
-	// 兜底：未配置定时任务，返回赛博朋克儿童节
-	return time.Unix(expireUnix, 0)
+	base := now
+	if !check.CheckEndTime.IsZero() {
+		base = check.CheckEndTime
+	}
+	return base.Add(time.Duration(interval) * time.Minute)
 }
 
 // nextCronTime 从 from 时刻起，求 cron 表达式的下一次触发时间。

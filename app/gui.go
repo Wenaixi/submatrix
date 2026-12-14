@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/Wenaixi/submatrix/check"
 	"github.com/Wenaixi/submatrix/config"
+	"github.com/goccy/go-yaml"
 )
 
 // StatusData 包含当前检测的所有状态信息
@@ -142,16 +143,24 @@ func (app *App) SetPorts(httpPort, subStorePort string) error {
 	httpPort = normalizePort(httpPort)
 	subStorePort = normalizePort(subStorePort)
 
-	config.GlobalConfig.ListenPort = httpPort
-	config.GlobalConfig.SubStorePort = subStorePort
+	oldHTTP := config.GlobalConfig.ListenPort
+	oldSubStore := config.GlobalConfig.SubStorePort
 
 	// 持久化到 YAML 文件（保留注释和格式）
 	if err := app.savePortsToYAML(httpPort, subStorePort); err != nil {
-		// 内存已更新，服务本次可正常启动；仅记录警告，不阻断流程
-		slog.Warn("写入端口到配置文件失败（本次运行不受影响，但下次启动可能再次提示冲突）",
-			"error", err)
+		// 写盘失败：内存保持旧值。
+		//
+		// 此前内存先改、写盘失败只记 Warn，结果是「本进程在新端口上跑、
+		// 重启后回到旧端口」的分裂状态，且 SetPorts 仍返回 nil，
+		// 调用方（GUI 外壳）根本不知道失败。既然已经返回 error 的签名，
+		// 就应当让失败可见并回滚。
+		config.GlobalConfig.ListenPort = oldHTTP
+		config.GlobalConfig.SubStorePort = oldSubStore
+		return err
 	}
 
+	config.GlobalConfig.ListenPort = httpPort
+	config.GlobalConfig.SubStorePort = subStorePort
 	return nil
 }
 
@@ -161,6 +170,12 @@ func normalizePort(port string) string {
 
 // savePortsToYAML 将新端口逐行写入 YAML 配置文件，保留所有注释和格式。
 //
+// 【硬化 2026-12-15】此函数当前仓内零调用（GUI 外壳可能在仓外调用），
+// 因此保留签名不删，只把写盘路径补齐到与 updateConfig 同级的保护：
+// 与全部配置写入共用 configWriteMu 串行「读-改-写」整段、写前备份、
+// YAML 预检、原子替换。此前是裸 os.WriteFile 整份覆写，
+// 进程中途被杀会留半截 config.yaml，且与并发的 WebUI 保存互覆。
+//
 // 策略：逐行扫描，识别 listen-port / sub-store-port 行后，
 // 用正则只替换行内的端口数字，保留 IP 前缀、引号、内联注释等。
 func (app *App) savePortsToYAML(httpPort, subStorePort string) error {
@@ -169,17 +184,30 @@ func (app *App) savePortsToYAML(httpPort, subStorePort string) error {
 		return fmt.Errorf("找不到配置文件路径，无法持久化端口设置")
 	}
 
-	raw, err := os.ReadFile(configPath)
-	if err != nil {
-		return fmt.Errorf("读取配置文件失败: %w", err)
-	}
+	return app.withConfigWrite(func() error {
+		raw, err := os.ReadFile(configPath)
+		if err != nil {
+			return fmt.Errorf("读取配置文件失败: %w", err)
+		}
 
-	updated := updatePortsInYAMLContent(string(raw), httpPort, subStorePort)
+		updated := updatePortsInYAMLContent(string(raw), httpPort, subStorePort)
 
-	if err := os.WriteFile(configPath, []byte(updated), 0o644); err != nil {
-		return fmt.Errorf("写入配置文件失败: %w", err)
-	}
-	return nil
+		// 写前预检：行级替换若产生语法错误，落盘会让下次启动解析失败。
+		var probe map[string]any
+		if perr := yaml.Unmarshal([]byte(updated), &probe); perr != nil {
+			return fmt.Errorf("端口更新后的配置无法解析，已放弃写入: %w", perr)
+		}
+
+		// 写前备份（与 updateConfig 同口径）：失败不阻断，但要留日志。
+		if _, berr := backupConfigFile(configPath); berr != nil {
+			slog.Warn("端口保存前备份失败，继续写入", "err", berr)
+		}
+
+		if err := writeFileAtomic(configPath, []byte(updated), 0o644); err != nil {
+			return fmt.Errorf("写入配置文件失败: %w", err)
+		}
+		return nil
+	})
 }
 
 // updatePortsInYAMLContent 在 YAML 文本中就地替换端口号，保留注释和格式。

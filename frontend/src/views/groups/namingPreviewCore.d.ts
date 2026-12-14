@@ -53,6 +53,7 @@ export interface PreviewInputShape {
   /** 地区码角标（如 "HK¹"），后端位置 API 给出的原样值。 */
   countryCodeTag: string;
   /** 有序块列表。为空时回退默认顺序。 */
+  /** 有序块列表。三态：undefined 未配 → 默认七块；[] 显式空 → 旧规则等价预览。 */
   blocks?: Array<NameBlockShape | NameBlockType>;
   /** 块之间的分隔符，默认 "|"。 */
   separator?: string;
@@ -70,8 +71,16 @@ export interface PreviewInputShape {
   sample?: PreviewSample;
 }
 
-/** 命名分支标识。块模式下恒为 blocks。 */
-export type PreviewBranch = 'blocks' | 'raw';
+/** 命名分支标识。blocks = 块模式；legacy = 显式空块走旧规则；raw 保留兼容。 */
+export type PreviewBranch = 'blocks' | 'legacy' | 'raw';
+
+/** 旧四个命名开关（显式空块走旧规则时预览所需）。 */
+export interface LegacyNameInput extends PreviewInputShape {
+  unifyName?: boolean;
+  enhancedTag?: boolean;
+  nodePrefix?: string;
+  suffix?: string;
+}
 
 /** sampleTags 的返回值。 */
 export interface SampleTagsResult {
@@ -126,3 +135,6 @@ export function resolveBlocks(input: PreviewInputShape): NameBlockType[];
 
 /** 判断当前走的是哪条分支。 */
 export function previewBranch(input: PreviewInputShape): PreviewBranch;
+
+/** 旧规则等价预览（显式空块列表时调用）。 */
+export function legacyName(input: LegacyNameInput, n: number, showPlaceholders: boolean): string;

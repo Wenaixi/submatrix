@@ -8,6 +8,7 @@ import {
   previewNameFromBlocks as corePreviewNameFromBlocks,
   editorPreview as coreEditorPreview,
   resolveBlocks as coreResolveBlocks,
+  legacyName as coreLegacyName,
   BLOCK_LABELS,
   BLOCK_TYPES,
   DEFAULT_NAME_BLOCKS,
@@ -53,6 +54,11 @@ export interface PreviewInput {
   countryCodeTag: string;
   /** 有序块列表 */
   blocks?: Array<EditorBlock | NameBlockKind>;
+  /** 旧规则开关（显式空块走旧规则时使用） */
+  unifyName?: boolean;
+  enhancedTag?: boolean;
+  nodePrefix?: string;
+  suffix?: string;
   /** 块之间的分隔符，默认 "|" */
   separator?: string;
   /** 预览展示几个节点，默认 3 */
@@ -94,9 +100,17 @@ export function editorPreview(input: PreviewInput, n = 1): string {
   return coreEditorPreview(input as any, n);
 }
 
-/** 块列表规范化：接受字符串或对象，统一成类型数组。 */
+/** 块列表规范化：接受字符串或对象，统一成类型数组。undefined 未配 → 默认七块；[] 显式空 → 空（走旧规则）。 */
 export function resolveBlockTypes(blocks: Array<EditorBlock | NameBlockKind> | undefined): NameBlockKind[] {
+  if (blocks === undefined || blocks === null) {
+    return coreResolveBlocks({} as any) as NameBlockKind[];
+  }
   return coreResolveBlocks({ blocks } as any) as NameBlockKind[];
+}
+
+/** 旧规则等价预览（显式空块时与后端 switch 对齐）。 */
+export function legacyName(input: PreviewInput, n = 1, showPlaceholders = false): string {
+  return coreLegacyName(input as any, n, showPlaceholders);
 }
 
 /** 从抽屉草稿里取出预览需要的全部字段（走双键兜底链）。 */
@@ -109,6 +123,10 @@ export function namingFieldsFromDraft(draft: GroupItem, platforms: string[] = []
   | 'mediaCheck'
   | 'platforms'
   | 'ispCheck'
+  | 'unifyName'
+  | 'enhancedTag'
+  | 'nodePrefix'
+  | 'suffix'
 > {
   const blocks = resolveDraftBlocks(draft);
   return {
@@ -119,16 +137,27 @@ export function namingFieldsFromDraft(draft: GroupItem, platforms: string[] = []
     mediaCheck: (draft.MediaCheck ?? draft.media_check ?? draft.mediaCheck) === true,
     platforms,
     ispCheck: (draft.ISPCheck ?? draft.isp_check ?? draft.ispCheck) === true,
+    unifyName: (draft.UnifyName ?? draft.unify_name ?? draft.unifyName) === true,
+    enhancedTag: (draft.EnhancedTag ?? draft.enhanced_tag ?? draft.enhancedTag) === true,
+    nodePrefix: String(draft.NodePrefix ?? draft.node_prefix ?? draft.nodePrefix ?? ''),
+    suffix: String(draft.Suffix ?? draft.suffix ?? ''),
   };
 }
 
-/** 从草稿里取块列表，双键兜底。 */
-export function resolveDraftBlocks(draft: GroupItem): EditorBlock[] {
+/**
+ * 从草稿里取块列表，双键兜底。
+ *
+ * 三态：字段缺失（undefined/null）→ 返回 undefined（未配，预览走默认七块）；
+ * 显式 [] → 返回 []（显式空，预览走旧规则，绝不回填默认块）；
+ * 非空数组 → 规范化后的块列表。
+ */
+export function resolveDraftBlocks(draft: GroupItem): EditorBlock[] | undefined {
   const raw = (draft.NameBlocks ?? draft.name_blocks ?? draft.nameBlocks) as
     | Array<EditorBlock | NameBlockKind>
     | null
     | undefined;
-  if (!raw || !Array.isArray(raw) || raw.length === 0) return [];
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) return undefined;
   const out: EditorBlock[] = [];
   for (const item of raw) {
     if (typeof item === 'string') {

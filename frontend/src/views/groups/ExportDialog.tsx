@@ -61,9 +61,10 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
         if (seq !== reqSeqRef.current) return; // 已有更新的请求，丢弃本次结果
         setLinkInfo(data[groupName] || null);
       })
-      .catch(() => {
+      .catch((e: any) => {
         if (seq !== reqSeqRef.current) return;
         setLinkInfo(null);
+        showToast(`获取链接信息失败: ${e?.message || '请稍后重试'}`, true);
       })
       .finally(() => {
         if (seq !== reqSeqRef.current) return;
@@ -129,9 +130,13 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
+      closedby="any"
       // 原生 dialog 的 cancel 事件先于关闭触发，用它把 onClose 交回父组件，
       // 从而让 Esc 与点击遮罩这两条关闭路径都能生效（此前是手写遮罩 + 无 Esc）。
       onCancel={(e) => { e.preventDefault(); onClose(); }}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose();
+      }}
       style={{
         width: '100%', maxWidth: '560px', background: 'var(--card)',
         padding: '18px 20px 24px', border: '1px solid var(--border, #232b38)',
@@ -153,7 +158,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
 
         {!loading && !linkInfo && (
           <div style={{ marginTop: '16px', fontSize: '12px', color: 'var(--danger, #dc2626)' }}>
-            无法获取链接信息。请确认该组已启用，且服务端已配置 api-key。
+            无法获取链接信息。请确认该组已启用，且服务端已配置订阅凭据。
           </div>
         )}
 

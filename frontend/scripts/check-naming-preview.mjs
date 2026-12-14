@@ -229,19 +229,19 @@ check('全块顺序：国家→角标→序号→速度→平台→ISP→自定�
   previewNameFromBlocks({
     ...base,
     checkSpeed: true, mediaCheck: true, platforms: ['youtube'], ispCheck: true,
-    sample: { speed: 2560, ispTag: 'VPS', unlocked: { youtube: 'US' } },
+    sample: { speed: 2560, ispTag: '机房', unlocked: { youtube: 'US' } },
     blocks: [
       { type: 'country' }, { type: 'countryTag' }, { type: 'index' },
       { type: 'speed' }, { type: 'platform' }, { type: 'isp' },
       { type: 'custom', text: '免费A' },
     ],
   }, 2, false),
-  '🇭🇰 香港|HK¹-1|2.5MB/s|YT-US|VPS|免费A');
+  '🇭🇰 香港|HK¹-1|2.5MB/s|YT-US|机房|免费A');
 
 // 十四、sampleTags 的 fromProbe 标记
 const tagRes = sampleTags({ ...base, ispCheck: true, checkSpeed: true, sample: { speed: 2560 } });
 check('sampleTags 含速度与 ISP',
-  tagRes.tags, ['2.5MB/s', 'VPS']);
+  tagRes.tags, ['2.5MB/s', '机房']);
 check('sampleTags 全部标记为探测来源',
   tagRes.fromProbe, [true, true]);
 
@@ -274,6 +274,36 @@ check('国家为空时角标也不生效（不得输出孤立 HK¹）',
     blocks: [{ type: 'country' }, { type: 'countryTag' }, { type: 'custom', text: '免费A' }],
   }, 1, false),
   '免费A');
+
+// 十七、显式空块列表走旧规则（FU-05 三态）：
+// undefined 未配 → 默认七块；[] 显式空 → 旧 switch 等价预览，绝不回填默认七块。
+check('显式空块 [] + 全关开关 → 保持原始名',
+  previewNameFromBlocks({ ...base, blocks: [] }, 1, false),
+  'HK-hy2-01');
+check('显式空块 [] 第二个节点去重补序号（旧行为）',
+  previewNodeNames({ ...base, blocks: [], count: 2 })[1],
+  'HK-hy2-01-1');
+check('显式空块 [] + unifyName → 组名基础名',
+  previewNameFromBlocks({ ...base, blocks: [], unifyName: true }, 1, false),
+  'mtf');
+check('显式空块 [] + unifyName 第二个 → mtf-1',
+  previewNameFromBlocks({ ...base, blocks: [], unifyName: true }, 2, false),
+  'mtf-1');
+check('显式空块 [] + enhancedTag → 国旗角标_序号',
+  previewNameFromBlocks({ ...base, blocks: [], enhancedTag: true }, 1, false),
+  '🇭🇰HK¹_1');
+check('显式空块 [] + nodePrefix → 前缀加原始名',
+  previewNameFromBlocks({ ...base, blocks: [], nodePrefix: 'P-' }, 1, false),
+  'P-HK-hy2-01');
+check('显式空块不应命中默认七块（无国家段）',
+  previewNameFromBlocks({ ...base, blocks: [] }, 1, false).startsWith('🇭🇰'),
+  false);
+check('显式空块：score 分支标记为 legacy（不回退默认块）',
+  resolveBlocks({ blocks: [] }),
+  []);
+check('未配块（无 blocks 字段）仍回退默认七块',
+  resolveBlocks({ ...base }),
+  DEFAULT_NAME_BLOCKS);
 
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
 if (failed > 0) process.exit(1);

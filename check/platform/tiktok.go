@@ -7,10 +7,11 @@ import (
 )
 
 func CheckTikTok(httpClient *http.Client) (string, error) {
-	req, err := http.NewRequest("GET", "https://www.tiktok.com/", nil)
+	req, cancel, err := newPlatformRequest("GET", "https://www.tiktok.com/", nil)
 	if err != nil {
 		return "", err
 	}
+	defer cancel()
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
 	resp, err := httpClient.Do(req)
 	if err != nil {

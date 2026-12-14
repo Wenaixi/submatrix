@@ -1001,6 +1001,10 @@ func ParseV2RayJSONLines(data []byte) []map[string]any {
 			continue
 		}
 
+		// 别名防护与另五入口同口径：逐行短路，含别名的行整行跳过（PC-11）。
+		if hasYamlAlias([]byte(line)) {
+			continue
+		}
 		var out map[string]any
 		// 使用 YAML 解析器兼容 JSON
 		if yaml.Unmarshal([]byte(line), &out) != nil {

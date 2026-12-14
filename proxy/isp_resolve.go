@@ -153,7 +153,58 @@ func resolveISPTag(httpClient *http.Client, ispMode, ip, upstreamTag string) str
 	if local := localISPTag(ip); local != "" {
 		return local
 	}
-	return upstreamTag
+	return normalizeUpstreamISPTag(upstreamTag)
+}
+
+// normalizeUpstreamISPTag 把上游 checkip 的方括号标签归一化到四分类。
+//
+// 上游来源（已查依赖包 checkip@v0.5.6 pkg/ipinfo）：
+//   - formatISPInfo() 拼 "[原生|机房]" / "[广播|住宅拨号]" 等，左段是原生/广播，
+//     右段是 Details（移动/政府/银行/军事/教育/商宽/住宅拨号/住宅/机房/未知）。
+//   - mergeISPTag() 在 CF 双出口时才拼成 "[A|机房]¹[B|住宅]⁰" 这类复合串。
+//
+// 归一化只取第一个方括号里的右段映射，认不出返回空串——绝不把
+// 方括号脏串原样透传进节点名。已是四分类原字面也直接认（防御性）。
+func normalizeUpstreamISPTag(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// 已是四分类：直接返回
+	switch s {
+	case assets.ISPResidential, assets.ISPMobile, assets.ISPBusiness, assets.ISPHosting:
+		return s
+	}
+	// 抽第一个 [... ] 段
+	start := strings.IndexByte(s, '[')
+	if start < 0 {
+		return ""
+	}
+	rest := s[start+1:]
+	end := strings.IndexByte(rest, ']')
+	if end < 0 {
+		return ""
+	}
+	inner := strings.TrimSpace(rest[:end])
+	if inner == "" {
+		return ""
+	}
+	// "[原生|机房]"：右段才是分类；单段如 "[未知]" 直接映
+	parts := strings.Split(inner, "|")
+	detail := strings.TrimSpace(parts[len(parts)-1])
+	// 上游 Details → 本仓四分类
+	switch detail {
+	case "移动":
+		return assets.ISPMobile
+	case "住宅", "住宅拨号":
+		return assets.ISPResidential
+	case "机房":
+		return assets.ISPHosting
+	case "商宽", "政府", "银行", "军事", "教育":
+		return assets.ISPBusiness
+	}
+	// 认不出（未知类）：返回空，不打标签
+	return ""
 }
 
 // localISPTag 用内嵌/已下载的 ASN 库做零成本粗判。

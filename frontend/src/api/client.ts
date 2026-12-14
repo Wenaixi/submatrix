@@ -16,59 +16,85 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
 // 本仓接口都是小 JSON（检测进度走轮询，不在单个请求里等），15 秒足够。
 const REQUEST_TIMEOUT_MS = 15000;
 
-export async function apiRequest<T = any>(endpoint: string, options: RequestInit = {}): Promise<T> {
+export interface ApiRequestOptions extends RequestInit {
+  /** 本次请求的超时上限（毫秒）；未传走默认 15 秒。 */
+  timeoutMs?: number;
+}
+
+export async function apiRequest<T = any>(endpoint: string, options: ApiRequestOptions = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (!headers.has("Content-Type") && options.body && typeof options.body === "string") {
     headers.set("Content-Type", "application/json");
   }
 
-  // 超时用 AbortController 而不是 AbortSignal.timeout：后者在旧内核里不存在，
-  // 而这里需要的只是「到点中止」这一个语义。
+  // 超时与调用方 signal 合并：此前 options.signal 存在时内部 controller
+  // 被完全旁路，超时形同虚设。优先用原生 AbortSignal.any，旧内核回退手动转发。
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  const signals: AbortSignal[] = options.signal ? [options.signal, controller.signal] : [controller.signal];
+  let signal: AbortSignal;
+  let cleanupForward: () => void = () => {};
+  const anyFn = (AbortSignal as any).any;
+  if (typeof anyFn === "function") {
+    signal = anyFn(signals);
+  } else {
+    const combined = new AbortController();
+    const forward = () => combined.abort();
+    for (const s of signals) {
+      if (s.aborted) combined.abort();
+      else s.addEventListener("abort", forward, { once: true });
+    }
+    signal = combined.signal;
+    cleanupForward = () => { for (const s of signals) s.removeEventListener("abort", forward); };
+  }
   // 同源请求会自动携带 Cookie；显式写 credentials 是为了将来改成跨域部署时不会静默失效。
-  let res: Response;
+  // 定时器必须活到响应体读完（res.text()/json()）才清：此前在 fetch 返回头时就清，
+  // 正文缓慢到达时没有任何超时保护。
   try {
-    res = await fetch(endpoint, {
+    const res = await fetch(endpoint, {
       ...options,
       headers,
       credentials: "same-origin",
-      signal: options.signal ?? controller.signal,
+      signal,
     });
+    if (res.status === 401) {
+      // 交给全局回调（跳转登录页），同时仍抛错让调用方可以中断自己的后续逻辑
+      if (onUnauthorized) onUnauthorized();
+      throw new Error("UNAUTHORIZED");
+    }
+    if (!res.ok) {
+      // 必须先把响应体整体读一次再尝试按 JSON 解析。
+      //
+      // 此前是 `try { await res.json() } catch { await res.text() }`：res.json()
+      // 失败时 body stream 已经被消费掉，此后的 res.text() 通常只拿到空串，
+      // 于是用户看到的是「HTTP 502」这种无信息量的提示，反代返回的真实错误
+      // （往往是一段 HTML 或纯文本）被丢弃。极端情况下 res.text() 自身抛错
+      // 还会逃逸到调用方。
+      let errText = "";
+      try {
+        const body = await res.text();
+        try {
+          const errJson = JSON.parse(body);
+          errText = errJson.error || errJson.message || "";
+        } catch {
+          errText = body;
+        }
+      } catch {
+        errText = "";
+      }
+      throw new Error(errText || res.statusText || `HTTP ${res.status}`);
+    }
+    const text = await res.text();
+    return (text ? JSON.parse(text) : null) as T;
   } catch (e: any) {
-    if (e && e.name === "AbortError") throw new Error("请求超时，请稍后重试");
+    if (e && e.name === "AbortError" && timedOut) throw new Error("请求超时，请稍后重试");
     throw e;
   } finally {
     clearTimeout(timer);
+    cleanupForward();
   }
-  if (res.status === 401) {
-    // 交给全局回调（跳转登录页），同时仍抛错让调用方可以中断自己的后续逻辑
-    if (onUnauthorized) onUnauthorized();
-    throw new Error("UNAUTHORIZED");
-  }
-  if (!res.ok) {
-    // 必须先把响应体整体读一次再尝试按 JSON 解析。
-    //
-    // 此前是 `try { await res.json() } catch { await res.text() }`：res.json()
-    // 失败时 body stream 已经被消费掉，此后的 res.text() 通常只拿到空串，
-    // 于是用户看到的是「HTTP 502」这种无信息量的提示，反代返回的真实错误
-    // （往往是一段 HTML 或纯文本）被丢弃。极端情况下 res.text() 自身抛错
-    // 还会逃逸到调用方。
-    let errText = "";
-    try {
-      const body = await res.text();
-      try {
-        const errJson = JSON.parse(body);
-        errText = errJson.error || errJson.message || "";
-      } catch {
-        errText = body;
-      }
-    } catch {
-      errText = "";
-    }
-    throw new Error(errText || res.statusText || `HTTP ${res.status}`);
-  }
-  return res.json();
 }
 
 // 1. 状态遥测
@@ -233,7 +259,9 @@ export interface GroupPreviewResponse {
 }
 export const previewGroup = (group: GroupItem) => apiRequest<GroupPreviewResponse>("/api/groups/preview", {
   method: "POST",
-  body: JSON.stringify({ group })
+  body: JSON.stringify({ group }),
+  // 预检要逐条试拉订阅源并渲染，慢源多的时候 15 秒不够用，放宽到 60 秒。
+  timeoutMs: 60000,
 });
 
 // 3. 运行日志

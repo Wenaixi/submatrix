@@ -218,3 +218,21 @@ func TestShareExitStripsProviderToken(t *testing.T) {
 		t.Fatalf("分享出口仍泄露 token：%q", truncate(w.Body.String(), 160))
 	}
 }
+
+// TestStripSharedTokenParamsRemovesAPIKey 锁定分享出口剥离 api_key 别名（W-04）：
+// 网关同时接受 token 与 api_key 两种写法，只剥 token 会让 api_key 形态的
+// 盘上凭据原样进分享出口。大小写变体同样要剥。
+func TestStripSharedTokenParamsRemovesAPIKey(t *testing.T) {
+	in := "url: \"https://x.example/group/g1/all.yaml?api_key=SECRETAPI&y=1\"\n" +
+		"url: \"https://x.example/group/g1/all.yaml?API_KEY=SECRETUP\"\n"
+	got, stripped := stripSharedTokenParams(in)
+	if !stripped {
+		t.Fatalf("应报告已剥离，得到原文:\n%s", got)
+	}
+	if strings.Contains(got, "SECRETAPI") || strings.Contains(got, "SECRETUP") {
+		t.Fatalf("api_key 凭据不得残留，得到:\n%s", got)
+	}
+	if !strings.Contains(got, "y=1") {
+		t.Fatalf("其余参数应保留，得到:\n%s", got)
+	}
+}

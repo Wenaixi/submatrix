@@ -244,7 +244,10 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
         ctx.stroke();
 
         // 国家代码标签
-        ctx.font = '10px var(--font-mono)';
+        // canvas 的 font 不认 CSS var()，须先量出具体字体栈再拼
+        const mono = getComputedStyle(canvas).getPropertyValue('--font-mono').trim()
+          || 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        ctx.font = `10px ${mono}`;
         ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.85)' : 'rgba(0, 0, 0, 0.85)';
         ctx.fillText(`${arc.code} (${arc.count})`, arc.dx + 8, arc.dy + 3);
       }

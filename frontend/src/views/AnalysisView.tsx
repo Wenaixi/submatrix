@@ -47,13 +47,16 @@ export const AnalysisView: React.FC = () => {
   const [selectedGroup, setSelectedGroup] = useState<string>('');
   const perGroup = rd?.per_group_geography || {};
   const groupNames = Object.keys(perGroup).sort();
+  // 派生生效组：选中的组若已不在报告里就回落为「全部」，
+  // 存活率/文案/下拉一律走它，避免组消失后显示单组文案却用全量数据。
+  const effectiveGroup = perGroup[selectedGroup] ? selectedGroup : '';
 
   // 当前视图的数据源：选「全部」走 global_analysis，选具体组走 per_group_geography
-  const activeView = selectedGroup && perGroup[selectedGroup]
+  const activeView = effectiveGroup
     ? {
-        alive: perGroup[selectedGroup].alive || 0,
-        geography: perGroup[selectedGroup].geography_distribution || {},
-        protocol: perGroup[selectedGroup].protocol_distribution || {},
+        alive: perGroup[effectiveGroup].alive || 0,
+        geography: perGroup[effectiveGroup].geography_distribution || {},
+        protocol: perGroup[effectiveGroup].protocol_distribution || {},
       }
     : {
         alive: globalAnalysis?.alive_count || 0,
@@ -66,7 +69,7 @@ export const AnalysisView: React.FC = () => {
   const aliveNodes = activeView.alive;
   // 选中具体组时没有该组的拉取总量（per_group_geography 只记 alive），
   // 拿全局分母会把这组的存活率算低一到两个数量级，宁可不显示比例。
-  const aliveRate = selectedGroup
+  const aliveRate = effectiveGroup
     ? '—'
     : (totalNodes > 0 ? ((aliveNodes / totalNodes) * 100).toFixed(2) : '0.00');
 
@@ -154,7 +157,7 @@ export const AnalysisView: React.FC = () => {
             {totalNodes.toLocaleString()}
           </div>
           <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-            {selectedGroup ? '全部组口径（本组没有单独的拉取量）' : `总计拉取池容量 ${checkInfo?.total_subs_size || '-'}`}
+            {effectiveGroup ? '全部组口径（本组没有单独的拉取量）' : `总计拉取池容量 ${checkInfo?.total_subs_size || '-'}`}
           </div>
         </div>
 
@@ -180,7 +183,7 @@ export const AnalysisView: React.FC = () => {
             {aliveRate}{aliveRate === '—' ? '' : '%'}
           </div>
           <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-            {selectedGroup ? '该组未记录探测总量，不计算比例' : '已过滤丢弃所有离线节点'}
+            {effectiveGroup ? '该组未记录探测总量，不计算比例' : '已过滤丢弃所有离线节点'}
           </div>
         </div>
 
@@ -211,7 +214,7 @@ export const AnalysisView: React.FC = () => {
         }}>
           <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>查看范围</span>
           <select
-            value={selectedGroup}
+            value={effectiveGroup}
             onChange={(e) => setSelectedGroup(e.target.value)}
             style={{
               padding: '6px 12px',
@@ -232,8 +235,8 @@ export const AnalysisView: React.FC = () => {
             ))}
           </select>
           <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-            {selectedGroup
-              ? `当前只统计 ${selectedGroup} 组内的节点；同一节点若被多个组引用，会在各组分别计入`
+            {effectiveGroup
+              ? `当前只统计 ${effectiveGroup} 组内的节点；同一节点若被多个组引用，会在各组分别计入`
               : '所有组的节点合并后按物理指纹去重，同一节点只计一次'}
           </span>
         </div>

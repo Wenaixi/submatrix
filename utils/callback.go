@@ -127,9 +127,10 @@ func ExecuteCallback(successCount int) error {
 	cmd.Env = append(os.Environ(), fmt.Sprintf("SUCCESS_COUNT=%d", successCount))
 
 	// 合并 stdout/stderr（等价于原 CombinedOutput），由 runWithProcessTree 负责进程树处置
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
+	// 限容 writer 约 1MB 截断保留尾部+标记：无界 Buffer 会被脚本狂暴输出撑爆内存（PC-22）。
+	output := &limitedBuffer{capBytes: 1 << 20}
+	cmd.Stdout = output
+	cmd.Stderr = output
 	cmd.WaitDelay = callbackWaitDelay
 
 	if err := runWithProcessTree(ctx, cmd); err != nil {
@@ -138,6 +139,43 @@ func ExecuteCallback(successCount int) error {
 	}
 	slog.Info("回调脚本执行成功")
 	return nil
+}
+
+// limitedBuffer 限容输出缓冲：超过帽后保留尾部并标记截断，防无界输出撑爆内存。
+type limitedBuffer struct {
+	capBytes  int
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if l.capBytes <= 0 {
+		return n, nil
+	}
+	if len(p) >= l.capBytes {
+		l.truncated = true
+		l.buf.Reset()
+		l.buf.Write(p[len(p)-l.capBytes:])
+		return n, nil
+	}
+	l.buf.Write(p)
+	if over := l.buf.Len() - l.capBytes; over > 0 {
+		l.truncated = true
+		var nb bytes.Buffer
+		nb.Grow(l.capBytes)
+		nb.Write(l.buf.Bytes()[over:])
+		l.buf = nb
+	}
+	return n, nil
+}
+
+func (l *limitedBuffer) String() string {
+	s := l.buf.String()
+	if l.truncated {
+		return "[output truncated]\n" + s
+	}
+	return s
 }
 
 // buildCallbackCmd 按操作系统与扩展名构造命令。

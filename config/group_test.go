@@ -200,7 +200,37 @@ func TestGroupTimeoutNoGlobalInheritance(t *testing.T) {
 	}
 }
 
-// TestListenPortNumber 覆盖 listen-port 的各种写法，确保本机兜底地址拼装正确。
+func TestValidateGroupNameAndSubURL(t *testing.T) {
+	for _, name := range []string{"hneko", "mtf-1", "a_b"} {
+		if err := ValidateGroupName(name); err != nil {
+			t.Errorf("ValidateGroupName(%q) 不应报错: %v", name, err)
+		}
+	}
+	for _, name := range []string{"", "a/b", "含空格 a", "CON", "com1", "LPT9"} {
+		if err := ValidateGroupName(name); err == nil {
+			t.Errorf("ValidateGroupName(%q) 应报错", name)
+		}
+	}
+	for _, u := range []string{"https://example.com/sub", "http://x/y", "/group/free-a/all.yaml"} {
+		if err := ValidateSubURL(u); err != nil {
+			t.Errorf("ValidateSubURL(%q) 不应报错: %v", u, err)
+		}
+	}
+	for _, u := range []string{"", "file:///etc/passwd", "ftp://x", "/other/path", "ss://abc"} {
+		if err := ValidateSubURL(u); err == nil {
+			t.Errorf("ValidateSubURL(%q) 应报错", u)
+		}
+	}
+}
+
+func TestEffectiveNameBlocksAllUnknownReturnsNil(t *testing.T) {
+	r := ResolvedGroupConfig{NameBlocks: []NameBlock{{Type: "bogus"}}}
+	if got := r.EffectiveNameBlocks(); got != nil {
+		t.Errorf("全未知块应返回 nil（走旧命名），实际 %#v", got)
+	}
+}
+
+// TestListenPortNumber 覆盖 listen-port 的各种写法，确保本机口径。
 func TestListenPortNumber(t *testing.T) {
 	cases := []struct{ raw, want string }{
 		{":8199", "8199"},

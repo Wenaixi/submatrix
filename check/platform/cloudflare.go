@@ -191,7 +191,14 @@ func FetchCFTraceFirstConcurrent(httpClient *http.Client, ctx context.Context, c
 	case r := <-resultChan:
 		return r.loc, r.ip
 	case <-ctx.Done():
-		return "", ""
+		// 结果与取消同时就绪时 select 随机选支，可能丢掉已到的首胜。
+		// 先非阻塞 drain 一次 resultChan，已就绪的结果优先返回。
+		select {
+		case r := <-resultChan:
+			return r.loc, r.ip
+		default:
+			return "", ""
+		}
 	}
 }
 

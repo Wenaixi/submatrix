@@ -18,7 +18,9 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/gin-gonic/gin"
@@ -68,6 +70,67 @@ func markQuery(r *http.Request) {
 }
 
 func markHeader(r *http.Request) { r.Header.Set(HeaderFromCheck, "true") }
+
+// TestAccessLogRedactsPathCredentials 锁定路径段凭据打码（W-01）：
+// query 里的 token 已打码，但 /share/<码>/ 与 /sub/<密码>/ 把凭据放在
+// 路径段里，不补这层会以明文落进 /api/logs 可读的访问日志。
+func TestAccessLogRedactsPathCredentials(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct{ path, wantContains, forbidden string }{
+		{"/share/SECRETCODE/all.yaml", "/share/***/all.yaml", "SECRETCODE"},
+		{"/share/ONLYCODE", "/share/***", "ONLYCODE"},
+		{"/sub/mypassword/all.yaml", "/sub/***/all.yaml", "mypassword"},
+		{"/group/g1/all.yaml", "/group/g1/all.yaml", ""},
+	}
+	for _, tc := range cases {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, tc.path, nil)
+		got := formatAccessLog(c, time.Now())
+		if !strings.Contains(got, tc.wantContains) {
+			t.Errorf("路径 %s 应包含 %q，实际日志行=%q", tc.path, tc.wantContains, got)
+		}
+		if tc.forbidden != "" && strings.Contains(got, tc.forbidden) {
+			t.Errorf("路径 %s 的凭据 %q 不得明文进日志，实际=%q", tc.path, tc.forbidden, got)
+		}
+	}
+}
+
+// TestCorsWailsExactHost 锁定 CORS 来源判定（W-12）：
+// 此前用子串 contains 判断，带 wails.localhost 子串的任意 Origin
+// 都会被回显为 Allow-Origin。现在必须 url.Parse 后 Hostname 精确等于
+// wails.localhost。注意带端口的真 Wails dev 源（:34115）应放行——
+// 按 Hostname 比对（去端口）才能放行，按 Host 全串比对会误拒；
+// evil 子域与 query trick 的 hostname 都不是 wails.localhost，仍被拒。
+func TestCorsWailsExactHost(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		origin  string
+		allowed bool
+	}{
+		{"https://wails.localhost", true},
+		{"http://wails.localhost:34115", true}, // 真 Wails dev 源带端口，按 hostname 放行
+		{"https://wails.localhost.evil.example", false},
+		{"https://good.example/?wails.localhost", false},
+		{"", true},
+	}
+	for _, tc := range cases {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodOptions, "/api/x", nil)
+		if tc.origin != "" {
+			c.Request.Header.Set("Origin", tc.origin)
+		}
+		corsWails(c)
+		got := w.Header().Get("Access-Control-Allow-Origin")
+		if tc.allowed && got != tc.origin {
+			t.Errorf("Origin=%q 应放行，实际 Allow-Origin=%q", tc.origin, got)
+		}
+		if !tc.allowed && got != "" {
+			t.Errorf("Origin=%q 不应放行，实际 Allow-Origin=%q", tc.origin, got)
+		}
+	}
+}
 
 // TestSilentLoggerRequiresCredential 是本轮安全修复的主断言：
 // 匿名请求即使带上静默标记，也必须照常进访问日志。

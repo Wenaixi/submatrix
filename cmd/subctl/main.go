@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -101,19 +102,35 @@ func saveConfig(path string, cfg *config.Config) error {
 	// 1. 备份：保留一份改前的原文，便于人工恢复
 	if raw, rerr := os.ReadFile(path); rerr == nil {
 		bakPath := fmt.Sprintf("%s.bak.%s", path, time.Now().Format("20060102-150405"))
-		if werr := os.WriteFile(bakPath, raw, 0o644); werr != nil {
+		if werr := os.WriteFile(bakPath, raw, 0o600); werr != nil {
 			return fmt.Errorf("写入备份失败: %w", werr)
 		}
 	}
 
-	// 2. 原子替换：临时文件 + rename，绝不留下半截目标文件
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
-		_ = os.Remove(tmpPath)
+	// 2. 原子替换：同目录唯一临时文件（0600）+ rename，绝不留下半截目标文件。
+	// 同目录保证 rename 同卷；唯一名避免并发写固定 .tmp 互相覆盖。
+	dir := filepath.Dir(path)
+	if dir == "" {
+		dir = "."
+	}
+	tmp, err := os.CreateTemp(dir, ".subctl-*.tmp")
+	if err != nil {
+		return fmt.Errorf("创建临时文件失败: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return fmt.Errorf("设置临时文件权限失败: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("写入临时文件失败: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("写入临时文件失败: %w", err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
 		return fmt.Errorf("替换配置文件失败: %w", err)
 	}
 	return nil

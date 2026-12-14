@@ -126,8 +126,9 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
     try {
       const st = await getShareStats(s.id);
       setStatsDetail((prev) => ({ ...prev, [s.id]: st.ip_history || [] }));
-    } catch {
-      setStatsDetail((prev) => ({ ...prev, [s.id]: [] }));
+    } catch (e: any) {
+      // 失败不写缓存：空数组也是 truthy，写了会让展开守卫永远不再重试。
+      showToast(`加载拉取统计失败: ${e?.message ?? e}`, true);
     }
   };
 

@@ -17,13 +17,13 @@ var xProbeURL = "https://api.x.com/1.1/guest/activate.json"
 // 返回 (true, nil) 表示可用；(false, nil) 是不可重试的确定性结论；
 // (false, err) 表示网络或上游暂时性故障，交给调用方的 withRetry。
 //
-// 消费侧（check.go 的 "x" 分支）当前直接置 true，未调用本函数；
-// 接线方式见交接清单。
+// 消费侧 checkOnePlatform 已调用本函数（P-1 修复后）。
 func CheckX(httpClient *http.Client) (bool, error) {
-	req, err := http.NewRequest("GET", xProbeURL, nil)
+	req, cancel, err := newPlatformRequest("GET", xProbeURL, nil)
 	if err != nil {
 		return false, err
 	}
+	defer cancel()
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
 	req.Header.Set("Accept", "application/json")
 

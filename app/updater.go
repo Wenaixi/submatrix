@@ -315,8 +315,22 @@ func tryUpdateOnce(parentCtx context.Context, latest *selfupdate.Release,
 	}
 }
 
-// detectLatestRelease 探测最新版本并判断是否需要更新
+// detectLatestRelease 探测最新版本并判断是否需要更新。
+//
+// 保留无参版本给既有调用点（定时任务），内部用 30s 超时兜底；
+// 启动路径走 detectLatestReleaseCtx 自带同一上限，两条路径超时口径一致。
 func (app *App) detectLatestRelease() (*selfupdate.Release, bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return app.detectLatestReleaseCtx(ctx)
+}
+
+// detectLatestReleaseCtx 是带上下文的探测实现。
+//
+// 此前直接用 context.Background() 无超时：GitHub 黑洞时请求可以挂死在
+// TCP 连接/响应读取上没有任何上限，调用方（启动路径）若同步等待就会
+// 被整段拖住。调用方传入的 ctx 必须有界，30s 为约定上限。
+func (app *App) detectLatestReleaseCtx(ctx context.Context) (*selfupdate.Release, bool, error) {
 	token := config.GlobalConfig.GithubToken
 	hasValidToken := utils.IsValidGitHubToken(token)
 
@@ -327,7 +341,6 @@ func (app *App) detectLatestRelease() (*selfupdate.Release, bool, error) {
 		utils.UnsetAllProxyEnvVars()
 	}
 
-	ctx := context.Background()
 	// Detect 调用的是 GitHub 官方 API 接口，强制使用 Token 以防止限流
 	client, err := newGitHubClient(hasValidToken)
 	if err != nil {
@@ -386,9 +399,13 @@ func (app *App) detectLatestRelease() (*selfupdate.Release, bool, error) {
 
 // CheckUpdateAndRestart 检查并自动更新
 func (app *App) CheckUpdateAndRestart(silentUpdate bool) {
-	ctx := context.Background()
+	// 更新尝试本身已有单策略超时（tryUpdateOnce 内部 2 分钟起），此处给
+	// 探测段一个独立的 30s 上限：探测属于版本探测，和下载更新不是一回事，
+	// 不能因为能下载就放任探测无限挂。
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
-	latest, needUpdate, err := app.detectLatestRelease()
+	latest, needUpdate, err := app.detectLatestReleaseCtx(ctx)
 	if err != nil {
 		slog.Error("探测最新版本失败", slog.Any("err", err))
 		return

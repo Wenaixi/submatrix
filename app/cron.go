@@ -1,12 +1,15 @@
 package app
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Wenaixi/submatrix/assets"
 	"github.com/Wenaixi/submatrix/config"
+	"github.com/creativeprojects/go-selfupdate"
 	"github.com/robfig/cron/v3"
 )
 
@@ -54,25 +57,46 @@ func (app *App) runStartupUpdateCheck() {
 		slog.Info("检测到运行在 Docker 容器中, 不执行主程序自动更新")
 	}
 
+	// 纯异步：不在这里等探测结果。
+	//
+	// 此前两条分支都先在子 goroutine 里跑、再在调用方同步等 <-done，
+	// 等于还是同步。只有 GitHub 黑洞（连接挂死不返回）时 Initialize
+	// 会被拖死：启动接口/监听全部推迟，而本检测结果对启动毫无用处——
+	// /api/version 读到的 latestVersion 本就是 atomic.Value，不就绪时
+	// 返回空即可。30s 超时由 detectLatestRelease 内部的 ctx 兜底，
+	// 哪个分支先进都不会无限挂起。
 	if !StartFromGUI && enableSelfUpdate && updateOnStartup && !isDockerEnv {
-		updateDone := make(chan struct{})
-		go func() {
-			app.CheckUpdateAndRestart(false) // 启动时使用 false
-			close(updateDone)
-		}()
-		<-updateDone
+		go app.CheckUpdateAndRestart(false) // 启动时使用 false
 	} else {
-		detectDone := make(chan struct{})
 		go func() {
-			_, _, err := app.detectLatestRelease()
-			if err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), startupUpdateProbeTimeout)
+			defer cancel()
+			if _, _, err := app.probeLatest(ctx); err != nil {
 				slog.Warn("检测主程序更新错误", "error", err)
 			}
-			close(detectDone)
 		}()
-		<-detectDone
 	}
 }
+
+// probeLatest 是启动版本探测的可替身入口（仅测试替身）。
+//
+// 测试把 startupProbeForTest 替换为「挂起直到 ctx 取消或测试放行」的慢替身，
+// 就能行为级验证 runStartupUpdateCheck 不阻塞返回，而不必真打 GitHub。
+// 生产默认走真探测 detectLatestReleaseCtx，行为不变。
+func (app *App) probeLatest(ctx context.Context) (*selfupdate.Release, bool, error) {
+	if startupProbeForTest != nil {
+		return startupProbeForTest(ctx)
+	}
+	return app.detectLatestReleaseCtx(ctx)
+}
+
+// startupProbeForTest 是仅供测试替换的慢探测替身钩子，生产恒为 nil。
+var startupProbeForTest func(ctx context.Context) (*selfupdate.Release, bool, error)
+
+// startupUpdateProbeTimeout 是启动版本探测的上限。
+// 探测走 GitHub 公开 API，正常在秒级返回；30s 是「网络已经坏了」的
+// 判定线，超过这个时间的结果对启动也没有意义。
+const startupUpdateProbeTimeout = 30 * time.Second
 
 // UpdateSelfUpdateCron 独立配置/更新主程序定时检测升级任务
 func (app *App) UpdateSelfUpdateCron() {
@@ -114,15 +138,14 @@ func (app *App) UpdateSelfUpdateCron() {
 				<-updateDone
 			} else {
 				slog.Debug("定时检测主程序新版本...")
-				detectDone := make(chan struct{})
-				go func() {
-					_, _, err := app.detectLatestRelease()
-					if err != nil {
-						slog.Warn("检测主程序更新错误", "error", err)
-					}
-					close(detectDone)
-				}()
-				<-detectDone
+				// 定时任务同样走 30s 上限的探测，与启动路径共用同一有界 ctx。
+				// 不再开子 goroutine 再同步等——那等于还是同步，只是多绕一层。
+				ctx, cancel := context.WithTimeout(context.Background(), startupUpdateProbeTimeout)
+				_, _, err := app.detectLatestReleaseCtx(ctx)
+				cancel()
+				if err != nil {
+					slog.Warn("检测主程序更新错误", "error", err)
+				}
 			}
 		}
 	})

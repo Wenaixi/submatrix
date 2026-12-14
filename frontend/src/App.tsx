@@ -112,6 +112,12 @@ export const App: React.FC = () => {
   // 当时的变量，所以用 ref 保存最新值，供 loadData 判断能不能覆盖 groups。
   const groupsDirtyRef = useRef(false);
   const handleGroupsDirty = (value: boolean) => { groupsDirtyRef.current = value; };
+  const configDirtyRef = useRef(false);
+  const handleConfigDirty = (value: boolean) => { configDirtyRef.current = value; };
+  // loadData 序号与在途标记：慢的旧响应只准被更新的请求取代，
+  // 否则后到的陈旧数据会盖掉先到的新数据；轮询期间新一轮直接跳过。
+  const loadSeqRef = useRef(0);
+  const loadInflightRef = useRef(false);
   const [telemetry, setTelemetry] = useState<TelemetryStatus | null>(null);
   /**
    * 上次检测的落盘结果。
@@ -164,9 +170,27 @@ export const App: React.FC = () => {
     window.location.hash = tabId === 'groups' ? '' : tabId;
   };
 
+  // 页面级 dirty 保护：有未保存改动时刷新/关页先拦一道，
+  // 不加这道的话脏草稿只在点「保存」时才被发现，静默丢数据。
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!groupsDirtyRef.current && !configDirtyRef.current) return;
+      e.preventDefault();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
   const loadData = async () => {
+    // 调用方显式刷新（保存后/切回前台）时递增序号取代在途旧轮，
+    // 定时轮询走同一 inflight 守卫、不会与之重叠
+    loadSeqRef.current++;
+    loadInflightRef.current = true;
+    const seq = loadSeqRef.current;
+    const isStale = () => seq !== loadSeqRef.current;
     try {
       const gRes = await getGroups();
+      if (isStale()) return;
       setGroupsError('');
       // 有未保存的改动时不覆盖：否则用户的编辑被静默回滚、而「有未保存改动」还亮着，
       // 点保存提交的是磁盘值却收到「已保存」；pendingRenames 也会与列表脱节，
@@ -174,6 +198,7 @@ export const App: React.FC = () => {
       if (!groupsDirtyRef.current) setGroups(gRes.groups || []);
       if (gRes.listenPort) setListenPort(gRes.listenPort);
     } catch {
+      if (isStale()) return;
       // 401 由 client.ts 的全局回调统一跳登录，这里不再单独处理。
       // 其它失败必须让用户知道列表没加载到，而不是静默渲染成 0 个组。
       setGroupsError('分组列表加载失败，请刷新页面后重试');
@@ -181,6 +206,7 @@ export const App: React.FC = () => {
 
     try {
       const s = await getStatus();
+      if (isStale()) return;
       setTelemetry(s);
     } catch {
       // 静默待命
@@ -190,9 +216,14 @@ export const App: React.FC = () => {
     // 后者在进程重启后归零，两者互补才能让顶栏既不显示 0 也不显示陈旧值。
     try {
       const r = await getAnalysisReport();
+      if (isStale()) return;
       if (r.report_data) setLastResult(r.report_data);
     } catch {
       // 没跑过检测时该接口可能返回空数据，忽略即可
+    } finally {
+      // 只有仍是本轮（seq 未被更新的请求取代）时才清在途标记，
+      // 否则会把新 loadData 刚置起的标记误清掉，失去防重叠
+      if (!isStale()) loadInflightRef.current = false;
     }
   };
 
@@ -217,20 +248,29 @@ export const App: React.FC = () => {
     const interval = setInterval(() => {
       // 页面隐藏时跳过轮询，避免后台标签页持续请求
       if (document.hidden) return;
-      getStatus()
-        .then(s => {
+      // 与 loadData 共用在途标记：上一轮没回来就跳过本轮，避免慢旧响应盖新值
+      if (loadInflightRef.current) return;
+      loadInflightRef.current = true;
+      loadSeqRef.current++;
+      const seq = loadSeqRef.current;
+      (async () => {
+        try {
+          const s = await getStatus();
+          if (seq !== loadSeqRef.current) return;
           setTelemetry(s);
           // 检测由运行转为结束：重新拉一次分析报告，让顶栏立刻反映本轮结果
           if (wasChecking && !s.checking) {
-            getAnalysisReport()
-              .then(r => {
-                if (r.report_data) setLastResult(r.report_data);
-              })
-              .catch(() => {});
+            try {
+              const r = await getAnalysisReport();
+              if (seq !== loadSeqRef.current) return;
+              if (r.report_data) setLastResult(r.report_data);
+            } catch { /* 静默 */ }
           }
           wasChecking = s.checking;
-        })
-        .catch(() => {});
+        } catch { /* 静默 */ } finally {
+          if (seq === loadSeqRef.current) loadInflightRef.current = false;
+        }
+      })();
     }, 3000);
 
     // 页面从后台切回时立刻补一次数据。
@@ -440,7 +480,7 @@ export const App: React.FC = () => {
           {activeTab === 'monitor' && <MonitorView />}
           {activeTab === 'analysis' && <AnalysisView />}
           <div style={{ display: activeTab === 'config' ? 'block' : 'none' }}>
-            <ConfigView />
+            <ConfigView onDirtyChange={handleConfigDirty} />
           </div>
         </main>
       </div>

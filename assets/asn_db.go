@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -31,7 +32,7 @@ var (
 
 // LookupASN 查询 IP 的自治域号与组织名，供本地 ISP 判定作为降级路径使用。
 //
-// 返回 ok=false 的情形包括：未打开数据库、库文件缺失、IP 不合法、
+// 返回 ok=false 的情形包括：未打开数据库、IP 不合法、
 // 或该 IP 在库中无记录。调用方据此继续走在线结果或干脆不打标签——
 // 本函数绝不返回错误，也绝不 panic。
 func LookupASN(db *maxminddb.Reader, ip string) (asn uint, org string, ok bool) {
@@ -123,19 +124,24 @@ const (
 
 // 主机商关键字：命中即判机房。
 //
-// 覆盖主流 VPS／云厂商与常见机场落地机房。顺序无意义，
-// 统一转小写后做子串匹配——组织名字段通常是
-// "DigitalOcean, LLC" / "Vultr Holdings Corporation" 这类全称。
+// 收窄说明：裸 "cloud" / "server" 子串会误伤 Google LLC（搜索业务）、
+// Google Cloud 之外的含「cloud」子串的住宅运营商品牌名（如 Cloudflare
+// 本身是 CDN 不是机房出口定义域），故改为词界匹配 + 具体厂商短语。
+// 具体厂商名（vultr/digitalocean 等）几乎不与住宅运营商撞名，仍可用子串。
 var hostingOrgKeywords = []string{
 	"vultr", "digitalocean", "digital ocean", "amazon", "aws", "azure",
-	"microsoft", "google cloud", "google llc", "google", "oracle", "linode",
-	"hetzner", "ovh", "contabo", "cloudflare", "bandwagon", "racknerd",
-	"colocation", "choopa", "leaseweb", "equinix", "hosting", "datacenter",
-	"data center", "server", "vps", "cloud", "idc", "ionos", "scaleway",
-	"upcloud", "kamatera", "hostwinds", "hostinger", "akamai", "fastly",
-	"tencent cloud", "alibaba", "aliyun", "huawei cloud", "ucloud",
-	"kingsoft cloud", "bytedance", "baidu cloud",
+	"microsoft", "oracle", "linode",
+	"hetzner", "ovh", "contabo", "bandwagon", "racknerd",
+	"colocation", "choopa", "leaseweb", "equinix",
+	"datacenter", "data center", "vps", "idc", "ionos", "scaleway",
+	"upcloud", "kamatera", "hostwinds", "hostinger", "fastly",
+	"ucloud",
 }
+
+// hostingOrgWordBoundary 需要词界匹配的词：单独 "cloud" / "server" /
+// "hosting" / "google" / "akamai" / "cloudflare" 等泛词，子串命中过宽
+// （hosting 含 google 子串已单列；裸 cloud 会命中含 cloud 子串的任意品牌）。
+var hostingOrgWordRE = regexp.MustCompile(`(?i)(^|[^a-z0-9])(google cloud|tencent cloud|huawei cloud|kingsoft cloud|baidu cloud|alibaba cloud|aliyun|google llc|cloudflare|akamai|hosting|cloud|server)([^a-z0-9]|$)`)
 
 // 移动运营商关键字：命中即判移动网络。
 // 需排在主机商之后判断，避免 "China Mobile Cloud" 这类混合名字抢跑。
@@ -159,16 +165,25 @@ func ClassifyOrgByASN(org string) string {
 			return ISPHosting
 		}
 	}
+	if hostingOrgWordRE.MatchString(org) {
+		// 词界命中 cloud/server/hosting 等泛词，或 google llc / akamai 等具体短语。
+		// 例外：纯 "Google LLC"（搜索公司本体）与 "Google Cloud Platform" 的云业务
+		// 都算机房侧，这是有意的——Google Cloud 与 Google LLC 的 ASN 多为云网段。
+		return ISPHosting
+	}
 	for _, kw := range mobileOrgKeywords {
 		if strings.Contains(o, kw) {
 			return ISPMobile
 		}
 	}
 	// 常见商用/机构关键字（教育、政府、银行、企业专线）。
+	// 注意：不收裸 "company" / "corporation" 子串——Comcast Corporation、
+	// Verizon Communications 等住宅/移动运营商都带 Corporation 后缀，
+	// 收了它们会把住宅宽带误判成商业。大学/银行/政府等词边界更具体。
 	businessOrgs := []string{
 		"university", "college", "school", "government", "gov", "ministry",
 		"bank", "financial", "education", "research", "institute",
-		"enterprise", "corporation", "company", "business",
+		"enterprise",
 	}
 	for _, kw := range businessOrgs {
 		if strings.Contains(o, kw) {

@@ -69,9 +69,15 @@ func (app *App) handleLogin(c *gin.Context) {
 		// 记录失败尝试用于事后追溯（不含密码本身）。
 		// 此前登录接口一条日志都没有，暴力破解在 /api/logs 里完全隐身。
 		//
-		// fail 返回 false 表示记录表已满（正被大量来源灌表），
-		// 此时同样按「登录失败」处理而不是放行，安全默认必须失败关闭。
-		_ = throttle.fail(source, time.Now())
+		// fail 返回 false 表示记录表已满且清不出空间（正被大量来源灌表），
+		// 连这次失败都记不下。新来源已由 allow() 前置拒绝（不跑 bcrypt），
+		// 能走到这里的是表内来源的错误密码；同样失败关闭：回 429 而不是
+		// 401——继续回 401 等于告诉攻击者「限流没生效，放心继续打」。
+		if !throttle.fail(source, time.Now()) {
+			slog.Warn("登录失败但限流表已满，失败关闭", "ip", source, "username", req.Username)
+			rejectThrottled(c)
+			return
+		}
 		slog.Warn("登录失败", "ip", source, "username", req.Username)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "用户名或密码错误"})
 		return

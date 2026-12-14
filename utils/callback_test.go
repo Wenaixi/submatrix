@@ -1,14 +1,61 @@
 package utils
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wenaixi/submatrix/config"
 )
+
+// TestLimitedBufferTruncation 回归 PC-22：限容 writer 超帽必须截断留尾+标记，
+// 未超原样，Write 必须返回写入字节数 n（否则 io 层会误判短写）。
+func TestLimitedBufferTruncation(t *testing.T) {
+	const cap = 64
+	lb := &limitedBuffer{capBytes: cap}
+	n, err := lb.Write([]byte("hello"))
+	if err != nil || n != 5 {
+		t.Fatalf("小写入应返回 (5, nil)，实际 (%d, %v)", n, err)
+	}
+	if got := lb.String(); got != "hello" {
+		t.Fatalf("未超帽应原样，实际 %q", got)
+	}
+
+	over := bytes.Repeat([]byte("a"), 200)
+	n, err = lb.Write(over)
+	if err != nil || n != len(over) {
+		t.Fatalf("超帽写入应返回 (%d, nil)，实际 (%d, %v)", len(over), n, err)
+	}
+	s := lb.String()
+	if !strings.HasPrefix(s, "[output truncated]\n") {
+		t.Fatalf("超帽应带截断标记，实际前缀 %q", s[:min(40, len(s))])
+	}
+	if !strings.Contains(s, "aaaa") {
+		t.Fatal("截断后应保留尾部内容")
+	}
+	if len(s) > cap+40 {
+		t.Fatalf("截断后长度应受帽约束（±标记），实际 %d", len(s))
+	}
+
+	// 1MiB 级别真实帽：写入 2MiB 应被截到帽内且留尾
+	big := &limitedBuffer{capBytes: 1 << 20}
+	tail := []byte("TAILMARKER")
+	payload := append(bytes.Repeat([]byte("b"), 2<<20-len(tail)), tail...)
+	if n, err := big.Write(payload); err != nil || n != len(payload) {
+		t.Fatalf("大写入应返回 (%d, nil)，实际 (%d, %v)", len(payload), n, err)
+	}
+	bs := big.String()
+	if !strings.HasSuffix(bs, "TAILMARKER") {
+		t.Fatal("大写入截断后应保留尾部标记")
+	}
+	if !strings.HasPrefix(bs, "[output truncated]\n") {
+		t.Fatal("大写入应带截断标记")
+	}
+}
 
 // 对应 glue-04：回调脚本挂起时 ExecuteCallback 必须被超时掐断，
 // 而不是把整轮检测收尾拖死。

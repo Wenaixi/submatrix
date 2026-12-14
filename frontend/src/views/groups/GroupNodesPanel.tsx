@@ -51,7 +51,7 @@ export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) 
           {data ? `共 ${data.total} 个 · 活跃 ${data.alive} · 禁用 ${data.skipped + data.slow}` : '加载中…'}
         </span>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-          <select value={stateFilter} onChange={(e) => { setStateFilter(e.target.value as any); setPage(0); }}
+          <select value={stateFilter} aria-label="按状态筛选" onChange={(e) => { setStateFilter(e.target.value as any); setPage(0); }}
             style={{ padding: '4px 8px', fontSize: '12px', background: 'var(--surface-1)', color: 'var(--text-primary)', border: '1px solid var(--border)', borderRadius: '4px' }}>
             <option value="all">全部状态</option>
             <option value="alive">仅活跃</option>
@@ -74,12 +74,12 @@ export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) 
         <div style={{ padding: '16px', textAlign: 'center', fontSize: '12px', color: 'var(--text-secondary)' }}>没有符合筛选条件的节点</div>
       ) : (
         <>
-          <div style={{ overflowX: 'auto' }}>
+          <div className="table-wrapper" tabIndex={0} role="region" aria-label={`分组 ${groupName} 的节点明细`}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
               <thead>
                 <tr style={{ background: 'var(--surface-1)', color: 'var(--text-secondary)' }}>
                   {['状态', '名称', '原始名', '协议', '服务器', '速度'].map((h) => (
-                    <th key={h} style={{ textAlign: 'left', padding: '6px 10px', fontWeight: 500, whiteSpace: 'nowrap' }}>{h}</th>
+                    <th key={h} scope="col" style={{ textAlign: 'left', padding: '6px 10px', fontWeight: 500, whiteSpace: 'nowrap' }}>{h}</th>
                   ))}
                 </tr>
               </thead>

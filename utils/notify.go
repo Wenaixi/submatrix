@@ -75,12 +75,28 @@ var OSNotifyHook func(title, body string)
 // clientCache 按 proxyURL 缓存 HTTP 客户端，避免重复创建，实现连接复用
 var clientCache sync.Map
 
+// redactNotifyURL 只打 scheme+脱敏 host（剥 userinfo/query/path 尾段），发送原值不变。
+func redactNotifyURL(raw string) string {
+	scheme, rest, found := strings.Cut(raw, "://")
+	if !found {
+		return "(invalid-url)"
+	}
+	host := rest
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	if at := strings.LastIndex(host, "@"); at >= 0 {
+		host = host[at+1:]
+	}
+	return scheme + "://" + host
+}
+
 // decorateURL 根据服务类型和通知类型装饰 URL
 func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
 	// 由于通知地址不是标准URL，采用自定义解析逻辑
 	parts := strings.SplitN(raw, "://", 2)
 	if len(parts) != 2 {
-		slog.Error("通知地址格式无法识别 (缺少 scheme://)", "url", raw)
+		slog.Error("通知地址格式无法识别 (缺少 scheme://)", "url", redactNotifyURL(raw))
 		return raw
 	}
 
@@ -106,7 +122,7 @@ func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
 	// 解析现有的查询参数
 	q, err := url.ParseQuery(queryStr)
 	if err != nil {
-		slog.Error("通知地址参数解析失败，使用原始地址", "url", raw, "错误", err)
+		slog.Error("通知地址参数解析失败，使用原始地址", "url", redactNotifyURL(raw), "错误", err)
 		return raw
 	}
 
@@ -325,7 +341,7 @@ func notifyWithRetry(req NotifyRequest, name string, proxies []string, attempts 
 		p := proxies[attempt%len(proxies)]
 		method := "直连"
 		if p != "" {
-			method = "代理(" + p + ")"
+			method = "代理(" + redactNotifyURL(p) + ")"
 		}
 
 		err := Notify(req, p)

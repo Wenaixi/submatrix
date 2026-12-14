@@ -4,7 +4,7 @@ import { GroupItem } from '../../api/client';
 import { Switch } from '../../components/Switch';
 import { NumericSpinner } from './NumericSpinner';
 import {
-  getGroupName, isGroupEnabled, getGroupUrls, getCheckAlive, getPriority, describeGroup,
+  getGroupName, isGroupEnabled, getGroupUrls, hasLocalContent, getCheckAlive, getPriority, describeGroup,
 } from './model';
 
 interface GroupsTableProps {
@@ -102,8 +102,8 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                     ))}
                   </div>
                 </td>
-                <td className="stack-label" style={{ ...TD, color: urls.length === 0 ? 'var(--danger, #dc2626)' : 'var(--text-secondary)', ['--stack-label' as any]: "'源数：'" }}>
-                  {urls.length === 0 ? '0（保存会被拒绝）' : urls.length}
+                <td className="stack-label" style={{ ...TD, color: urls.length === 0 && !hasLocalContent(g) ? 'var(--danger, #dc2626)' : 'var(--text-secondary)', ['--stack-label' as any]: "'源数：'" }}>
+                  {urls.length === 0 ? (hasLocalContent(g) ? '本地' : '0（保存会被拒绝）') : urls.length}
                 </td>
                 <td className="stack-label" style={{ ...TD, textAlign: 'right', whiteSpace: 'nowrap', ['--stack-label' as any]: "'操作：'" }}>
                   {/* 图标按钮必须有可访问名称，且重名按钮要用分组名消歧 */}

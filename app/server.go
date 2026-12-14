@@ -320,25 +320,30 @@ func (app *App) persistGeneratedSecret(key string, persist func(string, string) 
 	if app.configPath == "" {
 		return
 	}
-	data, err := os.ReadFile(app.configPath)
-	if err != nil {
-		slog.Warn("凭据已生成但读取配置失败，未能持久化（重启后会换新值）", "err", err)
-		return
-	}
-	newContent, changed := persist(string(data), key)
-	if !changed {
-		return
-	}
-	// 与 migrateConfig 同样的保护：行级文本操作易写出重复键，先验证再落盘。
-	var probe map[string]any
-	if perr := yaml.Unmarshal([]byte(newContent), &probe); perr != nil {
-		slog.Warn("凭据持久化后的配置无法解析，已放弃写回", "err", perr)
-		return
-	}
-	if werr := writeFileAtomic(app.configPath, []byte(newContent), 0o644); werr != nil {
-		slog.Warn("凭据持久化失败，重启后会换新值", "err", werr)
-		return
-	}
+	// 整段「读-改-写」进 withConfigWrite：与并发的 WebUI 保存串行，
+	// 否则两边各读一份原文、后写者会静默覆盖先写者的改动（丢更新）。
+	_ = app.withConfigWrite(func() error {
+		data, err := os.ReadFile(app.configPath)
+		if err != nil {
+			slog.Warn("凭据已生成但读取配置失败，未能持久化（重启后会换新值）", "err", err)
+			return nil
+		}
+		newContent, changed := persist(string(data), key)
+		if !changed {
+			return nil
+		}
+		// 与 migrateConfig 同样的保护：行级文本操作易写出重复键，先验证再落盘。
+		var probe map[string]any
+		if perr := yaml.Unmarshal([]byte(newContent), &probe); perr != nil {
+			slog.Warn("凭据持久化后的配置无法解析，已放弃写回", "err", perr)
+			return nil
+		}
+		if werr := writeFileAtomic(app.configPath, []byte(newContent), 0o644); werr != nil {
+			slog.Warn("凭据持久化失败，重启后会换新值", "err", werr)
+			return nil
+		}
+		return nil
+	})
 }
 
 // silentLoggerMiddleware 让程序自身发出的内部请求不写访问日志。
@@ -377,7 +382,7 @@ var accessLogSensitiveQueries = []string{"token", "api_key", "code", "password"}
 
 // formatAccessLog 生成一行访问日志（与 gin 默认格式同形），凭据类参数已打码。
 func formatAccessLog(c *gin.Context, start time.Time) string {
-	path := c.Request.URL.Path
+	path := redactAccessLogPath(c.Request.URL.Path)
 	if q := c.Request.URL.Query(); len(q) > 0 {
 		for _, k := range accessLogSensitiveQueries {
 			if q.Has(k) {
@@ -391,6 +396,42 @@ func formatAccessLog(c *gin.Context, start time.Time) string {
 	return fmt.Sprintf("[GIN] %v | %3d | %13v | %15s | %-7s %s\n",
 		start.Format(LogTimeFormat), c.Writer.Status(), time.Since(start),
 		getClientIP(c), c.Request.Method, path)
+}
+
+// redactAccessLogPath 打码路径段形式的凭据。
+//
+// query 里的 token 已由 formatAccessLog 打码，但两类分享链接把凭据本身
+// 放在路径段里，query 打码覆盖不到：
+//   - /share/<分享码>/...（share_handler 有先查 store 的逻辑）
+//   - /sub/<密码>/...（加密分享，路径段即密码）
+//
+// 落盘后 /api/logs 以会话或 api-key 可读，等于把这两类凭据明文留在日志里。
+// 只打码确切的形态：/share/ 后、/sub/ 后的第一个非空段替换为 ***，
+// 其余子路径（文件名等）原样保留，排查时仍能看到是哪个文件被访问。
+// 注意 gin 会把 /share/... 请求的 URL.Path 保持为原路径，此处是纯文本替换，
+// 不走路由解析。
+func redactAccessLogPath(path string) string {
+	if strings.HasPrefix(path, "/share/") {
+		rest := strings.TrimPrefix(path, "/share/")
+		if i := strings.Index(rest, "/"); i > 0 {
+			return "/share/***/" + rest[i+1:]
+		}
+		if rest != "" {
+			return "/share/***"
+		}
+		return path
+	}
+	if strings.HasPrefix(path, "/sub/") {
+		rest := strings.TrimPrefix(path, "/sub/")
+		if i := strings.Index(rest, "/"); i > 0 {
+			return "/sub/***/" + rest[i+1:]
+		}
+		if rest != "" {
+			return "/sub/***"
+		}
+		return path
+	}
+	return path
 }
 
 // hasValidInternalCredential 判断请求是否携带了本程序的有效凭据。
@@ -461,8 +502,22 @@ func (app *App) registerShareRoutes(router *gin.Engine, outputPath string) error
 
 func corsWails(c *gin.Context) {
 	origin := c.GetHeader("Origin")
-	// 允许 Wails WebView (wails.localhost) 和本机直接访问
-	if strings.Contains(origin, "wails.localhost") || origin == "" {
+	// 允许 Wails WebView (wails.localhost) 和本机直接访问。
+	// 必须用 url.Parse 取 Host 精确比对，此前是子串判定：任何带
+	// wails.localhost 子串的 Origin（例如
+	// https://wails.localhost.evil.example/ 或
+	// https://good.example/?wails.localhost）都会拿到
+	// Access-Control-Allow-Origin 回显，等于对任意站点开放凭据跨域。
+	// 比 hostname 而不是 Host：真 Wails dev 源是 http://wails.localhost:34115
+	// （带端口），按 Host 全串比对会误拒；hostname 去掉端口后精确比对，
+	// evil 子域与 query trick 的 hostname 都不是 wails.localhost，仍被拒。
+	allowed := origin == ""
+	if !allowed {
+		if u, err := url.Parse(origin); err == nil && u != nil {
+			allowed = u.Hostname() == "wails.localhost"
+		}
+	}
+	if allowed {
 		c.Header("Access-Control-Allow-Origin", origin)
 	}
 	c.Header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -907,73 +962,85 @@ func (app *App) updateConfig(c *gin.Context) {
 
 	// ③ 还原脱敏占位符：前端读到的是掩码文本，保存时会原样带回整份内容，
 	//    直接用掩码解析会因 ***REDACTED*** 不是合法标量而失败，也会把假密钥写进磁盘。
-	onDisk, readErr := os.ReadFile(app.configPath)
-	if readErr != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取现有配置失败: " + readErr.Error()})
-		return
-	}
-	content := restoreRedactedSecrets(req.Content, string(onDisk))
+	// ③-⑤ 整段「读-还原-校验-备份-写盘」在 configWriteMu 内串行：
+	// 读回磁盘做脱敏还原，写盘又是整份替换，两步之间若有另一个写者
+	// 插进来，两边都拿各自读到的原文当底稿，后写者静默覆盖先写者。
+	// 锁只包这段读改写，重载（走 reloading CAS）在释放锁之后执行，
+	// 与回滚用的 loadConfig 也不嵌套持锁，避免两把锁顺序不一致死锁。
+	var writeErr error
+	var writeIsYAML, writeIsReject bool
+	_ = app.withConfigWrite(func() error {
+		onDisk, readErr := os.ReadFile(app.configPath)
+		if readErr != nil {
+			writeErr = fmt.Errorf("读取现有配置失败: %w", readErr)
+			return writeErr
+		}
+		content := restoreRedactedSecrets(req.Content, string(onDisk))
 
-	// ④ 解析校验。与 loadConfig 用同一套默认值打底，保证「先校验后落盘」，
-	//    不会出现写进去能过、启动时读不出来的情况。
-	probe := *config.OriginDefaultConfig
-	if err := yaml.Unmarshal([]byte(content), &probe); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "YAML格式或解析错误: " + err.Error()})
-		slog.Error("配置更新失败，YAML格式或解析错误", "error", err)
-		return
-	}
+		// ④ 解析校验。与 loadConfig 用同一套默认值打底，保证「先校验后落盘」，
+		//    不会出现写进去能过、启动时读不出来的情况。
+		probe := *config.OriginDefaultConfig
+		if err := yaml.Unmarshal([]byte(content), &probe); err != nil {
+			writeErr = err
+			writeIsYAML = true
+			return err
+		}
 
-	// ④b 订阅源 scheme 校验。
-	//
-	// 【修复 2026-12-04】组保存入口（saveGroupsHandler）会校验 URLs 协议，
-	// 但「整份配置保存」这条路没有 —— 同一个字段经两个入口得到不同的放行标准。
-	// 只在 WebUI 里直接编辑 YAML 也能把 file:// 写进 subs-urls，
-	// 而执行层的拦截要等到检测时才暴露，排查方向会被误导。
-	//
-	// 只校验组级 URLs，不校验整份文件里所有 URL：
-	// recipient-url 用的是 ntfy:// / tgram:// / bark:// 等非 HTTP 协议，
-	// 一刀切会把用户正常的通知配置直接拒掉。
-	for _, grp := range probe.Groups {
-		for _, u := range grp.URLs {
-			if !isValidSubURL(u) {
-				c.JSON(http.StatusBadRequest, gin.H{
-					"error": fmt.Sprintf("分组 %q 的订阅地址不合法（只允许 http/https 或 /group/<组>/<产物>.yaml 站内引用）: %s", grp.Name, u),
-				})
-				slog.Warn("配置更新被拒绝：订阅地址 scheme 不安全", "group", grp.Name, "url", u)
-				return
+		// ④b 订阅源 scheme 校验（与迁移写入同口径，只看组级 URLs）。
+		for _, grp := range probe.Groups {
+			for _, u := range grp.URLs {
+				if !isValidSubURL(u) {
+					writeErr = fmt.Errorf("分组 %q 的订阅地址不合法（只允许 http/https 或 /group/<组>/<产物>.yaml 站内引用）: %s", grp.Name, u)
+					writeIsReject = true
+					return writeErr
+				}
+			}
+			if msg := validateLocalContent(grp.LocalContent); msg != "" {
+				writeErr = fmt.Errorf("分组 %q %s", grp.Name, msg)
+				writeIsReject = true
+				return writeErr
+			}
+			if !config.IsKnownRulePreset(grp.RulePreset) {
+				writeErr = fmt.Errorf("分组 %q 规则预设不合法：%s（合法取值：%s）", grp.Name, grp.RulePreset, strings.Join(config.KnownRulePresets(), "/"))
+				writeIsReject = true
+				return writeErr
 			}
 		}
-		if msg := validateLocalContent(grp.LocalContent); msg != "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("分组 %q %s", grp.Name, msg)})
-			slog.Warn("配置更新被拒绝：本地内容超限", "group", grp.Name)
-			return
-		}
-		if !config.IsKnownRulePreset(grp.RulePreset) {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": fmt.Sprintf("分组 %q 规则预设不合法：%s（合法取值：%s）", grp.Name, grp.RulePreset, strings.Join(config.KnownRulePresets(), "/")),
-			})
-			slog.Warn("配置更新被拒绝：未知规则预设", "group", grp.Name, "preset", grp.RulePreset)
-			return
-		}
-	}
 
-	// ⑤ 备份 → 原子替换 → 显式重载。
-	//    备份失败不阻断（可能是只读目录），但要留日志，别静默。
-	if bakPath, err := backupConfigFile(app.configPath); err != nil {
-		slog.Warn("配置写入前备份失败，继续写入", "err", err)
-	} else if bakPath != "" {
-		slog.Info("配置已备份", "path", bakPath)
-	}
-
-	if err := writeFileAtomic(app.configPath, []byte(content), 0o644); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置文件失败: " + err.Error()})
-		slog.Error("配置写入失败", "err", err)
+		// ⑤ 备份 → 原子替换。备份失败不阻断（可能是只读目录），但要留日志。
+		if bakPath, err := backupConfigFile(app.configPath); err != nil {
+			slog.Warn("配置写入前备份失败，继续写入", "err", err)
+		} else if bakPath != "" {
+			slog.Info("配置已备份", "path", bakPath)
+		}
+		if err := writeFileAtomic(app.configPath, []byte(content), 0o644); err != nil {
+			writeErr = err
+			return err
+		}
+		writeErr = nil
+		return nil
+	})
+	if writeErr != nil {
+		msg := writeErr.Error()
+		switch {
+		case writeIsYAML:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "YAML格式或解析错误: " + msg})
+			slog.Error("配置更新失败，YAML格式或解析错误", "error", writeErr)
+		case writeIsReject:
+			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+			slog.Warn("配置更新被拒绝", "error", msg)
+		case strings.HasPrefix(msg, "读取现有配置失败"):
+			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+		default:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置文件失败: " + msg})
+			slog.Error("配置写入失败", "err", writeErr)
+		}
 		return
 	}
 
-	// 写入后显式重载。此前这里不调用 loadConfig，改动只能靠 3 秒轮询生效；
-	// 若此时正在检测，还会被记成 pendingReload 推迟到本轮结束——
-	// 表现就是「保存成功但没生效」。与 saveGroupsHandler / toggleGroupHandler 保持一致。
+	// 锁外显式重载（走 reloading CAS）。此前这里不调用 loadConfig，
+	// 改动只能靠 3 秒轮询生效；若此时正在检测，还会被记成 pendingReload
+	// 推迟到本轮结束，表现就是「保存成功但没生效」。
 	if err := app.reloadConfigAfterSave(); err != nil {
 		slog.Error("配置已写入但重载失败", "err", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -1615,79 +1682,72 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 	}
 
 	// 读取现有 yaml
-	data, err := os.ReadFile(app.configPath)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取配置文件失败: " + err.Error()})
-		return
-	}
-
-	// 不再原地改 GlobalConfig.Groups：loadConfig 是无锁整结构覆盖，而检测流程、
-	// GET /api/groups、getNodesView 都在无锁读同一片内存 —— 原地写就是 data race，
-	// 且「内存先改、磁盘后写」期间并发读会看到尚未落盘的 Enabled。
-	// 内存态统一由 ApplyConfigAfterSave → loadConfig 从磁盘替换。
-
-	// 【前置闸门】原配置必须自身可解析，否则拒绝写入。
-	//
-	// 行级替换不依赖原 YAML 的结构正确性（它只按文本定位 groups 段），
-	// 因此若不在这里拦一道，磁盘上已损坏的配置会被我们「修好」并覆盖 ——
-	// 用户的原始内容（哪怕是错的）就此丢失，且无从回滚。
-	// 磁盘配置损坏时正确做法是拒绝保存并提示，让用户去修文件，
-	// 而不是让一次 WebUI 操作悄悄改写它。
-	var origProbe map[string]interface{}
-	if err := yaml.Unmarshal(data, &origProbe); err != nil {
-		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
-		slog.Error("分组保存失败：磁盘配置已损坏，拒绝覆盖", "stage", "precheck", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容: " + err.Error(),
-		})
-		return
-	}
-
-	// 【修复 2026-12-06】改为「只替换 groups 段」的行级改写。
-	//
-	// 原实现是：yaml.Unmarshal 整份文件成 map → cfgMap["groups"] = req.Groups
-	// → yaml.Marshal(cfgMap) 覆盖写回。实测 goccy/go-yaml 的 Marshal 不保留注释：
-	// 124 字节样本重新序列化后只剩 48 字节，注释全丢。后果是用户在 WebUI 点一次
-	// 「启用/禁用某个组」或改优先级保存，config.yaml 里 400 行注释（本身即本项目的
-	// 配置文档）就永久消失，且不可恢复。
-	//
-	// 现在只重新序列化 groups 这一个段，再用 replaceTopLevelSection 嵌回原文，
-	// 其它所有行（注释、空行、别的键的排版与行尾注释）原样保留。
-	// 与 config_migrate.go 全程走行级文本操作的口径一致。
-	block, merr := marshalGroupsBlock(req.Groups)
-	if merr != nil {
-		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
-		slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", "marshal", "error", merr)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化分组失败: " + merr.Error()})
-		return
-	}
-	out := []byte(replaceTopLevelSection(string(data), "groups", block))
-
-	// 【修复 2026-12-06 追加】写入前必须用 YAML 库预检输出。
-	// 行级改写出语法错误（比如缩进错位）时，若不预检就会把坏配置落盘，
-	// 而项目启动时解析失败会直接退出——那是比丢注释严重得多的故障。
-	var probe map[string]interface{}
-	if perr := yaml.Unmarshal(out, &probe); perr != nil {
-		_ = app.loadConfig()
-		slog.Error("分组保存失败：生成的配置无法解析，已回退", "stage", "verify", "error", perr)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "生成的配置无法解析，已取消保存: " + perr.Error()})
-		return
-	}
-	// 【修复 2026-11-30】改用「写前备份 + 原子替换」，与 updateConfig 同口径。
-	//
-	// 此前是裸 os.WriteFile：磁盘写满或进程被杀会留下半截 config.yaml，
-	// 而本项目的「半截配置文件」等于下次启动解析失败、服务起不来。
-	// 更关键的是这两个 handler **从不产生 .bak**，于是 loadConfig 的
-	// tryRecoverFromBackup 自愈路径在这里恰好不可用 —— 正是 §30.2 想消灭的那条瘫痪路径。
-	if bakPath, berr := backupConfigFile(app.configPath); berr != nil {
-		slog.Warn("分组保存前备份失败，继续写入", "err", berr)
-	} else if bakPath != "" {
-		slog.Info("配置已备份", "path", bakPath)
-	}
-	if err := writeFileAtomic(app.configPath, out, 0o644); err != nil {
-		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
-		slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", "write", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "写回配置文件失败: " + err.Error()})
+	// 整段「读-改-写」在 configWriteMu 内串行，与 updateConfig /
+	// toggleGroupHandler 共用同一把锁：两边底稿都是整份原文，
+	// 无锁时后写者静默覆盖先写者的分组改动。
+	// loadConfig 回滚与 ApplyConfigAfterSave 都在释放锁之后执行，
+	// 不与 configWriteMu 嵌套，避免两把锁顺序不一致死锁。
+	var saveErr error
+	var saveStage string
+	var saveErrMsg string
+	_ = app.withConfigWrite(func() error {
+		data, err := os.ReadFile(app.configPath)
+		if err != nil {
+			saveStage = "read"
+			saveErr = err
+			return err
+		}
+		var origProbe map[string]interface{}
+		if err := yaml.Unmarshal(data, &origProbe); err != nil {
+			saveStage = "precheck"
+			saveErr = err
+			return err
+		}
+		block, merr := marshalGroupsBlock(req.Groups)
+		if merr != nil {
+			saveStage = "marshal"
+			saveErr = merr
+			return merr
+		}
+		out := []byte(replaceTopLevelSection(string(data), "groups", block))
+		var probe map[string]interface{}
+		if perr := yaml.Unmarshal(out, &probe); perr != nil {
+			saveStage = "verify"
+			saveErr = perr
+			return perr
+		}
+		if bakPath, berr := backupConfigFile(app.configPath); berr != nil {
+			slog.Warn("分组保存前备份失败，继续写入", "err", berr)
+		} else if bakPath != "" {
+			slog.Info("配置已备份", "path", bakPath)
+		}
+		if err := writeFileAtomic(app.configPath, out, 0o644); err != nil {
+			saveStage = "write"
+			saveErr = err
+			return err
+		}
+		return nil
+	})
+	if saveErr != nil {
+		_ = app.loadConfig() // 锁外回滚：把内存状态拉回已落盘值
+		switch saveStage {
+		case "read":
+			slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", saveStage, "error", saveErr)
+			saveErrMsg = "读取配置文件失败: " + saveErr.Error()
+		case "precheck":
+			slog.Error("分组保存失败：磁盘配置已损坏，拒绝覆盖", "stage", saveStage, "error", saveErr)
+			saveErrMsg = "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容: " + saveErr.Error()
+		case "marshal":
+			slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", saveStage, "error", saveErr)
+			saveErrMsg = "序列化分组失败: " + saveErr.Error()
+		case "verify":
+			slog.Error("分组保存失败：生成的配置无法解析，已回退", "stage", saveStage, "error", saveErr)
+			saveErrMsg = "生成的配置无法解析，已取消保存: " + saveErr.Error()
+		default:
+			slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", saveStage, "error", saveErr)
+			saveErrMsg = "写回配置文件失败: " + saveErr.Error()
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": saveErrMsg})
 		return
 	}
 
@@ -1755,57 +1815,47 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 		return
 	}
 
-	// 同样的静默缺陷：读、解析、序列化、写盘任一失败都必须上报，
-	// 否则前端回滚逻辑永远收不到失败信号。
-	data, err := os.ReadFile(app.configPath)
-	if err != nil {
-		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
-		// loadConfig 回滚成功会打一条「配置文件读取成功」，紧接本处 500 返回；
-		// 这条日志明确说明是回滚，避免运维误读为「读取正常却莫名失败」。
-		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", "read", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取配置文件失败: " + err.Error()})
-		return
-	}
-	// 【前置闸门】与 saveGroupsHandler 同口径：磁盘配置已损坏时拒绝覆盖。
-	// 行级替换不依赖原文件结构正确性，缺了这道闸就会把用户的损坏配置覆盖掉。
-	var origProbe map[string]interface{}
-	if perr := yaml.Unmarshal(data, &origProbe); perr != nil {
-		_ = app.loadConfig()
-		slog.Error("分组启停失败：磁盘配置已损坏，拒绝覆盖", "stage", "precheck", "error", perr)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容: " + perr.Error(),
-		})
-		return
-	}
-
-	// 【修复 2026-12-06】与 saveGroupsHandler 同口径：只替换 groups 段，
-	// 不重排整份文件，避免 Marshal 抹掉 config.yaml 里的全部注释。
-	block, merr := marshalGroupsBlock(groups)
-	if merr != nil {
-		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
-		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", "marshal", "error", merr)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化分组失败: " + merr.Error()})
-		return
-	}
-	out := []byte(replaceTopLevelSection(string(data), "groups", block))
-	// 写前预检：行级改写若产生语法错误，落盘会让下次启动解析失败、服务起不来。
-	var probe map[string]interface{}
-	if perr := yaml.Unmarshal(out, &probe); perr != nil {
-		_ = app.loadConfig()
-		slog.Error("分组启停失败：生成的配置无法解析，已回退", "stage", "verify", "error", perr)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "生成的配置无法解析，已取消保存: " + perr.Error()})
-		return
-	}
-	// 同上：写前备份 + 原子替换，避免写坏配置后无自愈路径。
-	if bakPath, berr := backupConfigFile(app.configPath); berr != nil {
-		slog.Warn("分组启停前备份失败，继续写入", "err", berr)
-	} else if bakPath != "" {
-		slog.Info("配置已备份", "path", bakPath)
-	}
-	if err := writeFileAtomic(app.configPath, out, 0o644); err != nil {
-		_ = app.loadConfig() // 失败分支：重读磁盘，把内存状态回退到已落盘值
-		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", "write", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "写回配置文件失败: " + err.Error()})
+	// 整段「读-改-写」进同一把 configWriteMu，与另外两条入口串行。
+	// loadConfig 回滚在锁外执行，不嵌套持锁；ApplyConfigAfterSave 同理。
+	var togErr error
+	var togStage, togMsg string
+	_ = app.withConfigWrite(func() error {
+		data, err := os.ReadFile(app.configPath)
+		if err != nil {
+			togStage, togErr, togMsg = "read", err, "读取配置文件失败: "+err.Error()
+			return err
+		}
+		var origProbe map[string]interface{}
+		if perr := yaml.Unmarshal(data, &origProbe); perr != nil {
+			togStage, togErr, togMsg = "precheck", perr, "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容: "+perr.Error()
+			return perr
+		}
+		block, merr := marshalGroupsBlock(groups)
+		if merr != nil {
+			togStage, togErr, togMsg = "marshal", merr, "序列化分组失败: "+merr.Error()
+			return merr
+		}
+		out := []byte(replaceTopLevelSection(string(data), "groups", block))
+		var probe map[string]interface{}
+		if perr := yaml.Unmarshal(out, &probe); perr != nil {
+			togStage, togErr, togMsg = "verify", perr, "生成的配置无法解析，已取消保存: "+perr.Error()
+			return perr
+		}
+		if bakPath, berr := backupConfigFile(app.configPath); berr != nil {
+			slog.Warn("分组启停前备份失败，继续写入", "err", berr)
+		} else if bakPath != "" {
+			slog.Info("配置已备份", "path", bakPath)
+		}
+		if err := writeFileAtomic(app.configPath, out, 0o644); err != nil {
+			togStage, togErr, togMsg = "write", err, "写回配置文件失败: "+err.Error()
+			return err
+		}
+		return nil
+	})
+	if togErr != nil {
+		_ = app.loadConfig() // 锁外回滚到已落盘值
+		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", togStage, "error", togErr)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": togMsg})
 		return
 	}
 	pending, rerr := app.ApplyConfigAfterSave()
@@ -1836,6 +1886,10 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 //   - 导出组（export）：链接与文件下载，接受会话或 X-API-Key（与 /api 下其余接口同口径）。
 func (app *App) registerAuthRoutes(router *gin.Engine, outputDir string) {
 	anon := router.Group("/api/auth")
+	// 登录已在 handleLogin 内自带 1KB MaxBytesReader + 限流前置；
+	// 登出不读 body、status 是 GET。此处不统一挂上限，避免与 login
+	// 的早限流语义重复。sess 组的 setup/change-password 是持会话后的
+	// JSON 写入口，与 login 同档挂 1KB（见下）。
 	{
 		anon.POST("/login", app.handleLogin)
 		anon.POST("/logout", app.handleLogout)
@@ -1844,6 +1898,10 @@ func (app *App) registerAuthRoutes(router *gin.Engine, outputDir string) {
 
 	sess := router.Group("/api/auth")
 	sess.Use(app.requireSessionMiddleware())
+	// 与 login 同档（1KB）：setup/change-password 的请求体只有
+	// username/password 两个字段，且都在 requireSessionMiddleware
+	// 之后执行。此前完全不限额，持被盗会话可 POST 超大 JSON 撑内存。
+	sess.Use(bodyLimitMiddleware(1 << 10))
 	{
 		sess.POST("/setup", app.handleSetup)
 		// 已初始化后的改密入口，要求提供当前密码，与会话被盗的损害边界对齐。

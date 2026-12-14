@@ -8,7 +8,7 @@ import { GroupNodesPanel } from './GroupNodesPanel';
 import { GroupSharesPanel } from './GroupSharesPanel';
 import { ExportDialog } from './ExportDialog';
 import {
-  patchGroup, getGroupName, getGroupUrls, newGroupTemplate, validateGroupName,
+  patchGroup, getGroupName, getGroupUrls, hasLocalContent, newGroupTemplate, validateGroupName,
 } from './model';
 
 interface GroupsViewProps {
@@ -162,6 +162,9 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     markDirty();
     try {
       await toggleGroup(name, checked);
+      // 成功已即时落库，与失败回滚对称地撤销这次记下的 dirty，
+      // 否则开关明明已生效却长期显示「有未保存改动」，还拦截 App 的整份刷新。
+      setDirty((n) => (n > 0 ? n - 1 : 0));
     } catch (err) {
       // 按组名回滚，不用闭包里的下标：等待期间用户可能拖拽重排或删掉靠前的组，
       // 下标已经移位，按它回滚会把相邻的另一组改回原状，随后「保存配置」写进磁盘。
@@ -307,8 +310,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     for (let i = 0; i < groups.length; i++) {
       const nameErr = validateGroupName(getGroupName(groups[i]), groups, i);
       if (nameErr) { showToast(`第 ${i + 1} 组：${nameErr}`, true); return; }
-      if (getGroupUrls(groups[i]).length === 0) {
-        showToast(`第 ${i + 1} 组：订阅源不能为空，至少保留一条`, true);
+      if (getGroupUrls(groups[i]).length === 0 && !hasLocalContent(groups[i])) {
+        showToast(`第 ${i + 1} 组：订阅源不能为空，至少保留一条订阅链接或一段本地节点文本`, true);
         return;
       }
     }

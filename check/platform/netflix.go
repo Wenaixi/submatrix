@@ -29,10 +29,11 @@ var netflixGeoBlockMarkers = []string{
 // 提示页或首页，于是「被封锁」被报成「已解锁」。这里补两条判据：最终落地
 // URL 仍是片名页，且正文不含地区封锁提示。
 func CheckNetflix(httpClient *http.Client) (bool, error) {
-	req, err := http.NewRequest("GET", netflixTitleURL, nil)
+	req, cancel, err := newPlatformRequest("GET", netflixTitleURL, nil)
 	if err != nil {
 		return false, err
 	}
+	defer cancel()
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
 	resp, err := httpClient.Do(req)
 	if err != nil {

@@ -96,12 +96,15 @@ export function SetupPage() {
     setError('')
     setNotice('')
 
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 15000)
     try {
       const resp = await fetch('/api/auth/setup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
         body: JSON.stringify({ username: name, password }),
+        signal: ctrl.signal,
       })
 
       if (resp.status === 401) {
@@ -127,6 +130,7 @@ export function SetupPage() {
     } catch {
       setError('网络请求失败')
     } finally {
+      clearTimeout(timer)
       setBusy(false)
     }
   }

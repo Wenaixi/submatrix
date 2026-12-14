@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -14,6 +15,14 @@ import (
 	"github.com/goccy/go-yaml"
 	"github.com/Wenaixi/submatrix/config"
 )
+
+// requireNetwork 是外网测试的统一门控（与 check/platform 口径一致）。
+func requireNetwork(t *testing.T) {
+	t.Helper()
+	if os.Getenv("NETWORK_TEST") == "" {
+		t.Skip("跳过外网测试（设置 NETWORK_TEST=1 启用）")
+	}
+}
 
 func TestIsDirectProxyConfig(t *testing.T) {
 	tests := []struct {
@@ -37,13 +46,16 @@ func TestIsDirectProxyConfig(t *testing.T) {
 }
 
 func TestFindGhProxy(t *testing.T) {
+	requireNetwork(t)
 	if len(GhProxies) == 0 {
 		t.Skip("GhProxies 为空，跳过测试")
 	}
-	runGhProxyDetection(t, GhProxies, "", "") // 使用默认文件名
+	dir := t.TempDir()
+	runGhProxyDetection(t, GhProxies, filepath.Join(dir, "test_gh_default.csv"), filepath.Join(dir, "test_gh_default_detail.csv"))
 }
 
 func TestFindGhProxyFromConfig(t *testing.T) {
+	requireNetwork(t)
 	data, err := os.ReadFile("../config/config.yaml.example")
 	if err != nil {
 		t.Fatalf("读取配置文件失败: %v", err)
@@ -61,7 +73,8 @@ func TestFindGhProxyFromConfig(t *testing.T) {
 	}
 
 	t.Logf("共找到 %d 个候选代理", len(cfg.GhProxyGroup))
-	runGhProxyDetection(t, cfg.GhProxyGroup, "test_gh_config.csv", "test_gh_config_detail.csv")
+	dir := t.TempDir()
+	runGhProxyDetection(t, cfg.GhProxyGroup, filepath.Join(dir, "test_gh_config.csv"), filepath.Join(dir, "test_gh_config_detail.csv"))
 }
 
 // runGhProxyDetection 并发检测候选代理，输出两个 csv 文件并设置最佳代理
@@ -138,6 +151,12 @@ func runGhProxyDetection(t *testing.T, proxies []string, listFile, detailFile st
 		return
 	}
 
+	// ponytail: 全局配置用完即还原，避免污染同进程其它用例。
+	if config.GlobalConfig == nil {
+		config.GlobalConfig = &config.Config{}
+	}
+	orig := config.GlobalConfig.GithubProxy
+	t.Cleanup(func() { config.GlobalConfig.GithubProxy = orig })
 	config.GlobalConfig.GithubProxy = best.proxy
 	slog.Info("最佳GitHub代理",
 		"githubproxy", best.proxy,

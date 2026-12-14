@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -8,6 +9,22 @@ import (
 
 	"github.com/goccy/go-json"
 )
+
+// disneyEndpoints 用变量便于 httptest 替换三步端点。
+var (
+	disneyDeviceURL  = "https://disney.api.edge.bamgrid.com/devices"
+	disneyTokenURL   = "https://disney.api.edge.bamgrid.com/token"
+	disneyGraphQLURL = "https://disney.api.edge.bamgrid.com/graph/v1/device/graphql"
+)
+
+// disneyStatusGate 统一一小步的状态码口径：
+// 429/5xx 回可重试错误，确定性 4xx 回普通失败结论，2xx 放行读正文。
+func disneyStatusGate(step string, code int) error {
+	if code >= 200 && code < 300 {
+		return nil
+	}
+	return fmt.Errorf("disney %s: http status %d", step, code)
+}
 
 func CheckDisney(httpClient *http.Client) (bool, error) {
 	// 定义常量
@@ -19,10 +36,11 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 	)
 
 	// 第一步：获取 assertion token
-	req, err := http.NewRequest("POST", "https://disney.api.edge.bamgrid.com/devices", strings.NewReader(assertion))
+	req, cancel, err := newPlatformRequest("POST", disneyDeviceURL, strings.NewReader(assertion))
 	if err != nil {
 		return false, err
 	}
+	defer cancel()
 
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Authorization", authBear)
@@ -33,6 +51,13 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 		return false, err
 	}
 	defer resp.Body.Close()
+
+	if err := disneyStatusGate("devices", resp.StatusCode); err != nil {
+		if retryableStatus(resp.StatusCode) {
+			return false, err
+		}
+		return false, nil
+	}
 
 	limitReader := io.LimitReader(resp.Body, 64*1024)
 
@@ -55,10 +80,11 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 
 	// 第二步：获取 access token
 	tokenData := strings.Replace(cookie, "DISNEYASSERTION", assertionToken, 1)
-	req, err = http.NewRequest("POST", "https://disney.api.edge.bamgrid.com/token", strings.NewReader(tokenData))
+	req, cancel2, err := newPlatformRequest("POST", disneyTokenURL, strings.NewReader(tokenData))
 	if err != nil {
 		return false, err
 	}
+	defer cancel2()
 
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Authorization", authBear)
@@ -69,6 +95,13 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 		return false, err
 	}
 	defer resp.Body.Close()
+
+	if err := disneyStatusGate("token", resp.StatusCode); err != nil {
+		if retryableStatus(resp.StatusCode) {
+			return false, err
+		}
+		return false, nil
+	}
 
 	limitReader = io.LimitReader(resp.Body, 64*1024)
 
@@ -93,12 +126,31 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 	}
 
 	// 第三步：检查区域
-	gqlQuery := `{"query":"mutation refreshToken($input: RefreshTokenInput!) {refreshToken(refreshToken: $input) {activeSession {sessionId}}}","variables":{"input":{"refreshToken":"` + refreshToken + `"}}}`
-
-	req, err = http.NewRequest("POST", "https://disney.api.edge.bamgrid.com/graph/v1/device/graphql", strings.NewReader(gqlQuery))
+	// 用结构体组装请求体，由 json.Marshal 转义，禁止字符串拼 token
+	// （token 含引号/反斜杠时会打坏 JSON 或注入变量）。
+	gqlBody, err := func() ([]byte, error) {
+		type gqlVars struct {
+			Input struct {
+				RefreshToken string `json:"refreshToken"`
+			} `json:"input"`
+		}
+		type gqlReq struct {
+			Query     string  `json:"query"`
+			Variables gqlVars `json:"variables"`
+		}
+		var v gqlVars
+		v.Input.RefreshToken = refreshToken
+		return json.Marshal(gqlReq{Query: "mutation refreshToken($input: RefreshTokenInput!) {refreshToken(refreshToken: $input) {activeSession {sessionId}}}", Variables: v})
+	}()
 	if err != nil {
 		return false, err
 	}
+
+	req, cancel3, err := newPlatformRequest("POST", disneyGraphQLURL, bytes.NewReader(gqlBody))
+	if err != nil {
+		return false, err
+	}
+	defer cancel3()
 
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Authorization", authBear)
@@ -108,6 +160,13 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 		return false, err
 	}
 	defer resp.Body.Close()
+
+	if err := disneyStatusGate("graphql", resp.StatusCode); err != nil {
+		if retryableStatus(resp.StatusCode) {
+			return false, err
+		}
+		return false, nil
+	}
 
 	limitReader = io.LimitReader(resp.Body, 64*1024)
 

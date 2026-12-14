@@ -935,7 +935,12 @@ func (pc *ProxyChecker) runAliveStage(ctx context.Context, db *maxminddb.Reader)
 
 				// 地区过滤
 				if !job.checkJobLocation(pc.grp, db, ctx) {
-					pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 未通过地区过滤，算作无伤丢弃，保留原分数
+					pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 未通过地区过滤，保留原分数
+					if job.Result.Proxy != nil {
+						job.Result.Proxy["_state"] = "skipped"
+						job.Result.Proxy["_state_reason"] = "地区不在允许列表内"
+						pc.resultChan <- job.Result
+					}
 					job.Close()
 					continue
 				}
@@ -949,19 +954,19 @@ func (pc *ProxyChecker) runAliveStage(ctx context.Context, db *maxminddb.Reader)
 				if speedON {
 					select {
 					case pc.speedChan <- job:
-
 					case <-ctx.Done():
-						job.Close()
+						pc.abandonJob(job, "交棒到测速阶段时检测取消", false)
 					}
 				} else {
-					// 无测速时：通过 alive 即可视为“可用”，确保 Available 与最终可用数量一致
-					if job.speedMarked.CompareAndSwap(false, true) {
-						pc.incrementAvailable()
-					}
 					select {
 					case pc.mediaChan <- job:
+						// 无测速时：通过 alive 即可视为“可用”，确保 Available 与最终可用数量一致。
+						// 计数必须在交棒成功后执行，否则取消时计数先于产物产生，SuccessLimit 会提前截断。
+						if job.speedMarked.CompareAndSwap(false, true) {
+							pc.incrementAvailable()
+						}
 					case <-ctx.Done():
-						job.Close()
+						pc.abandonJob(job, "交棒到媒体阶段时检测取消", false)
 					}
 				}
 			}
@@ -1079,6 +1084,8 @@ func (pc *ProxyChecker) runSpeedStage(ctx context.Context, cancel context.Cancel
 				select {
 				case pc.mediaChan <- job:
 				case <-ctx.Done():
+					// 测速成功已在上方 incrementAvailable，此处 abandon 必须配对递减。
+					pc.abandonJob(job, "交棒到媒体阶段时检测取消", true)
 				}
 			}
 		})
@@ -1125,8 +1132,8 @@ func (pc *ProxyChecker) runMediaStageAndCollect(db *maxminddb.Reader, ctx contex
 						if job.mediaMarked.CompareAndSwap(false, true) {
 							pc.pt.CountMedia()
 						}
-						pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
-						job.Close()
+						// 免测速路已在交棒成功后 incrementAvailable，此处丢弃必须配对递减。
+						pc.abandonJob(job, "媒体阶段取消丢弃", true)
 						continue
 					}
 
@@ -1295,7 +1302,16 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 		if job.NeedCF && !job.IsCfAccessible {
 			break
 		}
-		job.Result.X = true
+		var ok bool
+		err := withRetry(ctx, func() error {
+			var e error
+			ok, e = platform.CheckX(mediaClient)
+			return e
+		})
+		if err != nil {
+			break
+		}
+		job.Result.X = ok
 	case "openai":
 		if job.NeedCF && !job.IsCfAccessible {
 			break
@@ -1361,22 +1377,12 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 		ytRegion := strings.TrimSuffix(ytRaw, "⁻")
 		ytNoPremium := strings.HasSuffix(ytRaw, "⁻")
 
-		// 地区兜底：无论是否单独检测，逻辑统一
-		switch {
-		case ytRegion == "CN":
-			// CN 封锁，不设置结果
-		case ytRegion != "" && job.GoogleCountry != "" && ytRegion != job.GoogleCountry:
-			// 两者均有值但不一致，以 YouTube 自身检测为准
-			slog.Debug("YouTube地区与Google策略页不一致，以Google策略页为准",
+		// 地区判定以 YouTube 实测为准；YouTube 无结论时不拿 GoogleCountry 冒充，留空无标签。
+		if ytRegion != "" && ytRegion != "CN" && job.GoogleCountry != "" && ytRegion != job.GoogleCountry {
+			slog.Debug("YouTube地区与Google策略页不一致，以YouTube实测为准",
 				"youtube", ytRegion, "google_policy", job.GoogleCountry)
-			job.Result.Youtube = job.GoogleCountry
-		case ytRegion != "":
-			job.Result.Youtube = ytRegion
-		case job.GoogleCountry != "" && ytRaw != "CN":
-			// YouTube 检测失败，降级使用 GoogleCountry
-			slog.Debug("YouTube检测失败，降级使用GoogleCountry", "country", job.GoogleCountry)
-			job.Result.Youtube = job.GoogleCountry
 		}
+		job.Result.Youtube = resolveYoutubeRegion(ytRegion, job.GoogleCountry)
 
 		// Premium 标记附加在最终地区码上
 		if job.Result.Youtube != "" && ytNoPremium {
@@ -1685,6 +1691,17 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	// 走到 EnhancedTag 分支时 UnifyName 必为 false。
 	needLocInfo := pc.grp.ISPCheck || pc.grp.MediaCheck ||
 		(pc.grp.EnhancedTag && !pc.grp.UnifyName)
+	if !needLocInfo {
+		for _, b := range pc.grp.EffectiveNameBlocks() {
+			switch b.Type {
+			case config.NameBlockCountry, config.NameBlockCountryTag, config.NameBlockISP:
+				needLocInfo = true
+			}
+			if needLocInfo {
+				break
+			}
+		}
+	}
 	// 【修复 2026-12-13】原条件 `needLocInfo && res.Country == ""` 会让
 	// 「国家已从上一阶段（位置过滤）拿到、但 ISP 标签还是空」的节点整体跳过查询，
 	// 于是 ISPCheck 开着却始终不出 ISP 标签。
@@ -1723,7 +1740,7 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	// 下面那套旧的 switch + 顺序 append 一行都不再执行（也不调 Rename，
 	// 那个函数有全局计数器副作用，块模式下不该被触发）。
 	// 这样「有块」与「无块」是互斥的两种模式，不会互相污染。
-	if blocks := pc.grp.EffectiveNameBlocks(); blocks != nil {
+	if blocks := pc.grp.EffectiveNameBlocks(); len(blocks) > 0 {
 		res.Proxy["name"] = buildNameFromBlocks(nameBlockContext{
 			grp:        pc.grp,
 			blocks:     blocks,
@@ -2091,10 +2108,54 @@ func (c *countingConn) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// abandonJob 统一处理阶段间交棒被取消时的收尾：回收到历史池并关闭底层客户端。
+// 三处交棒取消分支共用，避免出现「只 Close 不回收」或「空体什么都不做」的分叉。
+// counted 表示该 job此前已执行过 incrementAvailable（测速成功路在交棒前已计数），
+// abandon 时必须配对递减，否则 available 与最终 results 分叉、SuccessLimit 被虚高截断。
+func (pc *ProxyChecker) abandonJob(job *ProxyJob, reason string, counted bool) {
+	if job == nil {
+		return
+	}
+	slog.Debug("交棒取消，回收节点", "reason", reason, "counted", counted)
+	if counted {
+		pc.decrementAvailable()
+	}
+	if job.Result.Proxy != nil {
+		pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil)
+	}
+	job.Close()
+}
+
 // 工具函数
 func (pc *ProxyChecker) incrementAvailable() {
 	pc.available.Add(1)
 	Available.Add(1)
+}
+
+// resolveYoutubeRegion 判定 YouTube 地区码：以 YouTube 实测为准。
+// ytRegion 为空或 CN（封锁）时返回空，不拿 googleCountry 兜底冒充。
+func resolveYoutubeRegion(ytRegion, googleCountry string) string {
+	_ = googleCountry // 仅用于不一致时的日志对比，不参与结果判定
+	if ytRegion == "" || ytRegion == "CN" {
+		return ""
+	}
+	return ytRegion
+}
+
+// decrementAvailable 与 incrementAvailable 配对：仅在已计数 job 被 abandon 时调用。
+// 包级 Available 是 Uint32，先判非零再减，防止同轮计数清零竞态下溢成天文数字；
+// 实例级 available 是有符号 Int32，直接 -1 保持与增量对称的虚高回退语义。
+func (pc *ProxyChecker) decrementAvailable() {
+	pc.available.Add(-1)
+	for {
+		cur := Available.Load()
+		if cur == 0 {
+			break
+		}
+		if Available.CompareAndSwap(cur, cur-1) {
+			break
+		}
+	}
 }
 
 // checkCtxDone 提供一个非阻塞的检查，判断上下文是否已结束或是否收到强制关闭信号。

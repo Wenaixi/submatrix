@@ -62,6 +62,17 @@ type singBoxConfigV1 struct {
 
 // migrateConfig 检测配置文件中的旧格式字段，若存在则原地升级并保存。
 func (app *App) migrateConfig() error {
+	// 整段「读-迁移改写-预检-写回」进 configWriteMu（AC-01）：
+	// 迁移在启动链路最先跑，但与此同时热重载轮询/并发保存也可能在
+	// 读同一份原文；无锁时迁移写回会静默覆盖并发写者的改动。
+	// 本函数不调用 loadConfig / reload，无嵌套持锁问题。
+	return app.withConfigWrite(func() error {
+		return app.migrateConfigLocked()
+	})
+}
+
+// migrateConfigLocked 是 migrateConfig 的锁内实现，调用方必须已持有 configWriteMu。
+func (app *App) migrateConfigLocked() error {
 	data, err := os.ReadFile(app.configPath)
 	if err != nil {
 		return nil
@@ -1429,4 +1440,3 @@ func quoteYAMLScalar(s string) string {
 	escaped := strings.ReplaceAll(s, `"`, `\"`)
 	return `"` + escaped + `"`
 }
-

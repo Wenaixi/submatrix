@@ -65,7 +65,9 @@ export function LoginPage() {
   // 版本号仅作展示；取不到时保持空白，不打断登录流程
   useEffect(() => {
     let live = true
-    fetch('/admin/version')
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 15000)
+    fetch('/admin/version', { signal: ctrl.signal })
       .then(r => r.json())
       .then(d => {
         if (live && d && d.version) setVersion(String(d.version))
@@ -73,8 +75,10 @@ export function LoginPage() {
       .catch(() => {
         /* 版本号取不到不影响登录 */
       })
+      .finally(() => clearTimeout(timer))
     return () => {
       live = false
+      ctrl.abort()
     }
   }, [])
 
@@ -91,12 +95,15 @@ export function LoginPage() {
     setBusy(true)
     setError('')
 
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 15000)
     try {
       const resp = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
         body: JSON.stringify({ username: name, password }),
+        signal: ctrl.signal,
       })
 
       // 每个失败分支都给用户一句可行动的说明，不用泛化的「登录失败」
@@ -134,6 +141,7 @@ export function LoginPage() {
     } catch {
       setError('网络请求失败')
     } finally {
+      clearTimeout(timer)
       setBusy(false)
     }
   }

@@ -97,10 +97,11 @@ func CheckGemini(client *http.Client) (GeminiStatus, error) {
 		return nil
 	}
 
-	req, err := http.NewRequest("GET", geminiURL, nil)
+	req, cancel, err := newPlatformRequest("GET", geminiURL, nil)
 	if err != nil {
 		return GeminiStatus{}, err
 	}
+	defer cancel()
 
 	// 模拟浏览器请求头，避免被 Google 识别为爬虫触发重定向
 	req.Header.Set("User-Agent", convert.RandUserAgent())

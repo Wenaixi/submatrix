@@ -85,16 +85,16 @@ func GenerateProxyKey(p map[string]any) string {
 
 	sb.WriteByte('|')
 
-	// 身份凭证 (核心 ID)
+	// 身份凭证 (核心 ID)：uuid/password 互替保留既有回退（VMess 旧节点常两者混用去重），
+	// 其余一切存在凭据无条件写入——同密码异 username 是不同账号，本会静默合并丢节点（PC-3/PC-23）。
 	foundCred := writeStringWithPrefix(&sb, p, "uuid", "id:")
 	if !foundCred {
 		foundCred = writeStringWithPrefix(&sb, p, "password", "pw:")
 	}
-	if !foundCred {
-		writeStringWithPrefix(&sb, p, "psk", "psk:")
-		writeStringWithPrefix(&sb, p, "token", "tok:")
-		writeStringWithPrefix(&sb, p, "username", "usr:")
-	}
+	writeStringWithPrefix(&sb, p, "psk", "psk:")
+	writeStringWithPrefix(&sb, p, "token", "tok:")
+	writeStringWithPrefix(&sb, p, "username", "usr:")
+	writeStringWithPrefix(&sb, p, "cipher", "cipher:")
 
 	writeStringWithPrefix(&sb, p, "auth-str", "auth:")
 	writeStringWithPrefix(&sb, p, "private-key", "pk:")
@@ -166,9 +166,22 @@ func GenerateProxyKey(p map[string]any) string {
 		sb.WriteByte('|')
 	}
 
-	// Reality 公钥
+	// Reality 公钥 + short-id（同一公钥不同 short-id 是不同入口）
 	if opts, ok := p["reality-opts"].(map[string]any); ok {
 		writeStringWithPrefix(&sb, opts, "public-key", "rea:")
+		writeStringWithPrefix(&sb, opts, "short-id", "reas:")
+	}
+	// obfs 密码：hysteria2/salamander 同服异 obfs-password 是不同连通方式
+	if opts, ok := p["obfs-opts"].(map[string]any); ok {
+		writeStringWithPrefix(&sb, opts, "password", "obfspw:")
+	}
+	// 插件：plugin 与 plugin-opts（mode/host 等配置差异影响连通）
+	writeStringWithPrefix(&sb, p, "plugin", "plugin:")
+	if opts, ok := p["plugin-opts"].(map[string]any); ok {
+		writeStringWithPrefix(&sb, opts, "mode", "plugmode:")
+		writeStringWithPrefix(&sb, opts, "host", "plughost:")
+		writeStringWithPrefix(&sb, opts, "password", "plugpw:")
+		writeStringWithPrefix(&sb, opts, "path", "plugpath:")
 	}
 
 	return sb.String()
