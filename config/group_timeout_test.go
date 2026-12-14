@@ -1,82 +1,130 @@
 package config
 
-// 本文件锁定组级超时的三态继承语义（2026-12-13）。
+// 本文件锁定三个探测参数的生效口径（2026-12-14 改版）。
 //
-// 为什么要专门测：`download-timeout` 与 `media-check-timeout` 此前只有全局
-// 一份，用户想给某个慢机场单独放宽测速超时只能改全局、连带影响所有组。
-// 新增组级覆盖后，三态语义必须和同函数的 min-speed / download-mb 一致：
-// nil 继承全局、显式值（含 0）生效。若写成 `> 0` 判断，组级填 0
-// 会被静默丢弃，回落全局值 —— 这正是 DownloadMB 曾经踩过的坑。
+// 此前它们是「组级留空 → 回落到全局 Config」，而全局那份在组抽屉里不可见，
+// 用户无法判断自己填的值会不会被覆盖；两层判空还各写过一套口径
+// （config 层按「显式 0 生效」解析，check 层又按 `<= 0` 回退），
+// 同一字段两套语义，出了问题没有任何日志可查。
+//
+// 现在只有两层：组级值、内置默认值。本文件固化这条口径。
 
 import "testing"
 
-func TestGroupTimeoutInheritance(t *testing.T) {
-	global := Config{
-		DownloadTimeout:   10,
-		MediaCheckTimeout: 15,
-	}
-
+func TestGroupTimeoutDefaults(t *testing.T) {
 	cases := []struct {
-		name       string
-		group      GroupConfig
-		wantDown   int
-		wantMedia  int
+		name      string
+		group     GroupConfig
+		wantDown  int
+		wantMedia int
+		wantMB    int
 	}{
 		{
-			name:      "组级留空则继承全局",
+			name:      "组级全空取内置默认值",
 			group:     GroupConfig{Name: "g"},
-			wantDown:  10,
-			wantMedia: 15,
+			wantDown:  GroupDefaultDownloadTimeout,
+			wantMedia: GroupDefaultMediaCheckTimeout,
+			wantMB:    GroupDefaultDownloadMB,
 		},
 		{
-			name:      "组级显式值覆盖全局",
-			group:     GroupConfig{Name: "g", DownloadTimeout: intPtr(30), MediaCheckTimeout: intPtr(45)},
+			name:      "组级显式值生效",
+			group:     GroupConfig{Name: "g", DownloadTimeout: intPtr(30), MediaCheckTimeout: intPtr(45), DownloadMB: intPtr(20)},
 			wantDown:  30,
 			wantMedia: 45,
+			wantMB:    20,
 		},
 		{
-			name:      "组级显式 0 生效，不回退全局",
-			group:     GroupConfig{Name: "g", DownloadTimeout: intPtr(0), MediaCheckTimeout: intPtr(0)},
-			wantDown:  0,
-			wantMedia: 0,
+			name:      "超时填 0 或负数落回默认值",
+			group:     GroupConfig{Name: "g", DownloadTimeout: intPtr(0), MediaCheckTimeout: intPtr(-5)},
+			wantDown:  GroupDefaultDownloadTimeout,
+			wantMedia: GroupDefaultMediaCheckTimeout,
+			wantMB:    GroupDefaultDownloadMB,
 		},
 		{
-			name:      "只覆盖其中一个，另一个仍继承",
+			// 流量上限的 0 是有效语义（不限制），不能像超时那样被默认值顶掉
+			name:      "流量上限显式 0 表示不限制",
+			group:     GroupConfig{Name: "g", DownloadMB: intPtr(0)},
+			wantDown:  GroupDefaultDownloadTimeout,
+			wantMedia: GroupDefaultMediaCheckTimeout,
+			wantMB:    0,
+		},
+		{
+			name:      "只覆盖其中一个，其余仍取默认值",
 			group:     GroupConfig{Name: "g", DownloadTimeout: intPtr(60)},
 			wantDown:  60,
-			wantMedia: 15,
+			wantMedia: GroupDefaultMediaCheckTimeout,
+			wantMB:    GroupDefaultDownloadMB,
 		},
 	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			res := ResolveGroup(c.group, global)
+			res := ResolveGroup(c.group, Config{})
 			if res.DownloadTimeout != c.wantDown {
 				t.Errorf("DownloadTimeout = %d, want %d", res.DownloadTimeout, c.wantDown)
 			}
 			if res.MediaCheckTimeout != c.wantMedia {
 				t.Errorf("MediaCheckTimeout = %d, want %d", res.MediaCheckTimeout, c.wantMedia)
 			}
+			if res.DownloadMB != c.wantMB {
+				t.Errorf("DownloadMB = %d, want %d", res.DownloadMB, c.wantMB)
+			}
 		})
 	}
 }
 
-// TestDefaultGroupTimeoutInheritance 覆盖「没有任何分组」时的兜底组：
-// 它也应当继承全局超时，否则默认组永远用 0。
-func TestDefaultGroupTimeoutInheritance(t *testing.T) {
+// TestGroupTimeoutIgnoresGlobalConfig 锁定「不再从全局配置派生」。
+// 全局里写了值也不该影响组级生效值——这正是这轮改版要消除的那层隐式覆盖。
+func TestGroupTimeoutIgnoresGlobalConfig(t *testing.T) {
 	global := Config{
-		DownloadTimeout:   20,
-		MediaCheckTimeout: 25,
+		DownloadTimeout:   99,
+		MediaCheckTimeout: 99,
+		DownloadMB:        99,
 	}
-	groups := ResolveAllGroups(global)
+	res := ResolveGroup(GroupConfig{Name: "g"}, global)
+
+	if res.DownloadTimeout != GroupDefaultDownloadTimeout {
+		t.Errorf("组级未配置时应取默认值 %d，不该继承全局的 %d", GroupDefaultDownloadTimeout, global.DownloadTimeout)
+	}
+	if res.MediaCheckTimeout != GroupDefaultMediaCheckTimeout {
+		t.Errorf("组级未配置时应取默认值 %d，不该继承全局的 %d", GroupDefaultMediaCheckTimeout, global.MediaCheckTimeout)
+	}
+	if res.DownloadMB != GroupDefaultDownloadMB {
+		t.Errorf("组级未配置时应取默认值 %d，不该继承全局的 %d", GroupDefaultDownloadMB, global.DownloadMB)
+	}
+}
+
+// TestDefaultGroupTimeoutDefaults 覆盖「没有任何分组」时的兜底组。
+func TestDefaultGroupTimeoutDefaults(t *testing.T) {
+	groups := ResolveAllGroups(Config{})
 	if len(groups) != 1 {
 		t.Fatalf("无分组时应返回 1 个兜底组，实际 %d", len(groups))
 	}
-	if groups[0].DownloadTimeout != 20 {
-		t.Errorf("兜底组 DownloadTimeout = %d, want 20", groups[0].DownloadTimeout)
+	g := groups[0]
+	if g.DownloadTimeout != GroupDefaultDownloadTimeout {
+		t.Errorf("兜底组 DownloadTimeout = %d, want %d", g.DownloadTimeout, GroupDefaultDownloadTimeout)
 	}
-	if groups[0].MediaCheckTimeout != 25 {
-		t.Errorf("兜底组 MediaCheckTimeout = %d, want 25", groups[0].MediaCheckTimeout)
+	if g.MediaCheckTimeout != GroupDefaultMediaCheckTimeout {
+		t.Errorf("兜底组 MediaCheckTimeout = %d, want %d", g.MediaCheckTimeout, GroupDefaultMediaCheckTimeout)
+	}
+	// 历史节点默认开启
+	if !g.UseHistoryResult {
+		t.Error("兜底组默认应并入历史节点池")
+	}
+}
+
+// TestUseHistoryResultDefaultOn 锁定「继承历史节点」默认开启、可显式关闭。
+func TestUseHistoryResultDefaultOn(t *testing.T) {
+	if res := ResolveGroup(GroupConfig{Name: "g"}, Config{}); !res.UseHistoryResult {
+		t.Error("未配置时默认应为开启")
+	}
+	off := false
+	if res := ResolveGroup(GroupConfig{Name: "g", UseHistoryResult: &off}, Config{}); res.UseHistoryResult {
+		t.Error("显式 false 时应关闭")
+	}
+	on := true
+	if res := ResolveGroup(GroupConfig{Name: "g", UseHistoryResult: &on}, Config{}); !res.UseHistoryResult {
+		t.Error("显式 true 时应开启")
 	}
 }
 

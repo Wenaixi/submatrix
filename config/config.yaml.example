@@ -20,13 +20,14 @@ groups:
     unify-name: false            # 统一命名：基础名取 node-prefix 或组名，自动补 -1/-2 序号
     node-prefix: ""              # 节点名前缀，加在最终名字最前
     suffix: ""                   # 追加 |后缀，只影响节点名，不参与组匹配
-    # name-blocks:               # 本组专属的块列表，留空则继承全局
+    # name-blocks:               # 本组专属的块列表；不写则用内置默认顺序
     #   - { type: groupName }
     #   - { type: index }
     #   - { type: custom, text: "免费A" }
-    # separator: ""              # 本组分隔符，留空继承全局（默认 "|"）
+    # separator: ""              # 本组分隔符；不写则用 "|"
     isp-check: false             # 是否检测出口 ISP 类型（机房/住宅/移动）
     drop-on-fail: true           # 检测失败是否淘汰
+    use-history-result: true     # 是否把上一轮历史节点并入本轮复检（默认开）
     rule-preset: pro_full        # 规则集预设：pro_full/pro_lite/acl4ssr/direct_pure/custom
     overwrite-url: ""            # rule-preset=custom 时的自定义规则模板地址
     timeout: 3000                # 单节点超时（毫秒），留空或 0 取默认 8000
@@ -138,10 +139,14 @@ concurrent: 10
 # success-limit <= success <= success-limit+concurrent
 success-limit: 100
 
-# 是否加载上次检测结果(all.yaml)
+# 注意：use-last-result 已废弃且不再有任何作用——按组架构下，
+# 上一轮的可用节点就保存在 groups/<组名>/all.yaml，客户端直接读它即可，
+# 不需要「加载上次结果」这一步。保留该键只为让老配置仍能解析。
 use-last-result: false
 
-# 是否加载并保存历史检测结果(history.yaml)
+# 注意：use-history-result 已移到**组级**配置（groups[].use-history-result），
+# 默认开启。顶层的这个键不再生效，保留只为让老配置仍能解析。
+# 想关掉某组的继承，在那个组的配置里写 use-history-result: false。
 use-history-result: false
 
 # -----------下载参数-----------
@@ -151,8 +156,9 @@ use-history-result: false
 min-speed: 128
 # 下载测试时间(s)(与下载链接大小相关，默认最大测试10s)
 download-timeout: 10
-# 单节点测速下载数据大小(MB)限制，0为不限
-download-mb: 20
+# 单节点测速下载数据大小(MB)限制，0 为不限（默认不限制）
+# 组配置里的 download-mb 会覆盖此值；组里没写时用 0，即不限制。
+download-mb: 0
 # 总下载速度速度限制(MB/s)，0为不限
 # 限制与实际情况可能会有一定误差
 total-speed-limit: 0

@@ -16,35 +16,51 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   hint,
 }) => {
   const [visible, setVisible] = useState(false);
-  const [position, setPosition] = useState<'top' | 'bottom'>('top');
-  const [align, setAlign] = useState<'center' | 'left' | 'right'>('center');
+  // 浮层用 position: fixed 按视口坐标定位，而不是 relative 父级里的 absolute。
+  //
+  // 此前是 absolute + z-index: 1000，被抽屉 body 的 overflow: hidden 裁掉左边一截：
+  // absolute 子元素超出祖先的裁剪边界只会被裁，z-index 再高也画不出去。
+  // fixed 相对视口定位，脱离所有祖先的 overflow 与层叠上下文，这是 Tooltip 的标准解法。
+  const [coords, setCoords] = useState<{ top?: number; bottom?: number; left: number }>({ left: 0 });
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const tipRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<any>(null);
 
-  // 视口边界碰撞检测，确保浮层不被屏幕边缘裁切
+  const TIP_WIDTH = 270;
+  const VIEWPORT_MARGIN = 8;
+
+  // 视口边界碰撞检测：上下翻转 + 水平夹取到视口内。
   const updatePosition = () => {
     if (!triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
     const spaceAbove = rect.top;
     const spaceBelow = window.innerHeight - rect.bottom;
 
-    // 默认上方，如果上方空间小于 160px 且下方空间充裕，自动向下翻转
-    if (spaceAbove < 160 && spaceBelow > spaceAbove) {
-      setPosition('bottom');
-    } else {
-      setPosition('top');
-    }
+    // 水平：默认与触发按钮居中对齐，贴近左右边界时夹取
+    let left = rect.left + rect.width / 2 - TIP_WIDTH / 2;
+    left = Math.max(VIEWPORT_MARGIN, Math.min(left, window.innerWidth - TIP_WIDTH - VIEWPORT_MARGIN));
 
-    // 水平方向：靠右边界时向左对齐，靠左边界时向右对齐
-    if (rect.left < 140) {
-      setAlign('left');
-    } else if (window.innerWidth - rect.right < 140) {
-      setAlign('right');
+    // 垂直：上方空间不足且下方更宽裕时向下展开
+    const openDownward = spaceAbove < 160 && spaceBelow > spaceAbove;
+    if (openDownward) {
+      setCoords({ top: rect.bottom + 6, left });
     } else {
-      setAlign('center');
+      // 用 bottom 定位向上展开：浮层高度不定，用 bottom 才能贴着按钮底边
+      setCoords({ bottom: window.innerHeight - rect.top + 6, left });
     }
   };
+
+  // 滚动与缩放时重新定位。capture 阶段监听，能捕获抽屉内部滚动容器的滚动事件。
+  useEffect(() => {
+    if (!visible) return;
+    const reposition = () => updatePosition();
+    window.addEventListener('scroll', reposition, true);
+    window.addEventListener('resize', reposition);
+    return () => {
+      window.removeEventListener('scroll', reposition, true);
+      window.removeEventListener('resize', reposition);
+    };
+  }, [visible]);
 
   const showTooltip = () => {
     clearTimeout(timerRef.current);
@@ -141,14 +157,11 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
           onMouseEnter={() => clearTimeout(timerRef.current)}
           onMouseLeave={hideTooltip}
           style={{
-            position: 'absolute',
-            [position === 'top' ? 'bottom' : 'top']: 'calc(100% + 6px)',
-            ...(align === 'center'
-              ? { left: '50%', transform: 'translateX(-50%)' }
-              : align === 'left'
-              ? { left: 0 }
-              : { right: 0 }),
-            width: '270px',
+            position: 'fixed',
+            ...(coords.top !== undefined ? { top: coords.top } : { bottom: coords.bottom }),
+            left: coords.left,
+            width: `${TIP_WIDTH}px`,
+            maxWidth: `calc(100vw - ${VIEWPORT_MARGIN * 2}px)`,
             background: 'var(--surface-0)',
             color: 'var(--text-primary)',
             border: '1px solid var(--border-black)',

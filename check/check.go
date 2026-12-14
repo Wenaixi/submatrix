@@ -346,6 +346,27 @@ func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, err
 	slog.Info("已获取节点", "数量", rawCount)
 	slog.Info("去重后节点", "数量", len(proxies))
 
+	// 并入上一轮的历史节点池（组配置 use-history-result，默认开启）。
+	//
+	// 位置必须在乱序与分发之前：历史节点要走完整的测活/测速流程，
+	// 和不经检测直接放行的 skipped 节点是两回事。
+	//
+	// 历史池此前只写不读——history.yaml 每轮都落盘，但没有任何代码
+	// 把它读回来，于是「继承历史节点」这条链路实际是断的，
+	// use-history-result 开关也只进日志、不产生行为。
+	if grp.UseHistoryResult {
+		if hist := loadGroupHistory(grp.Name); len(hist) > 0 {
+			before := len(proxies)
+			proxies = mergeHistoryPool(proxies, hist)
+			if added := len(proxies) - before; added > 0 {
+				// 进度条的总数要跟着涨，否则前端会停在 100% 之后继续跑
+				Progress.Store(uint32(len(proxies)))
+				ProxyCount.Store(uint32(rawCount + added))
+				slog.Info("并入历史节点后的候选池", "数量", len(proxies), "新增", added)
+			}
+		}
+	}
+
 	proxyutils.ClearCache()
 
 	debug.FreeOSMemory()
