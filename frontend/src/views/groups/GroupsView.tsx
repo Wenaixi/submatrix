@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Save } from 'lucide-react';
-import { GroupItem, getConfig, saveGroups, toggleGroup } from '../../api/client';
+import { GroupItem, getConfig, saveGroups, toggleGroup, triggerGroupCheck } from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { GroupsTable } from './GroupsTable';
 import { GroupDetailDrawer } from './GroupDetailDrawer';
@@ -173,6 +173,18 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       // 用函数式更新并夹到 0，避免与其它并发改动叠加后减成负数。
       setDirty((n) => (n > 0 ? n - 1 : 0));
       showToast(`切换失败: ${err instanceof Error ? err.message : String(err)}`, true);
+    }
+  };
+
+  // 单组启动拉取节点：只跑该组，不等整轮全量。按钮禁用态由表格侧 hidden 承担，
+  // 这里负责调接口、toast 结果；409（已有检测在跑）走同一 toast 通道。
+  const handleTriggerGroupCheck = async (idx: number) => {
+    const name = getGroupName(groups[idx]);
+    try {
+      await triggerGroupCheck(name);
+      showToast(`已启动「${name}」的单组拉取，完成后订阅自动更新`);
+    } catch (err) {
+      showToast(`启动失败: ${err instanceof Error ? err.message : String(err)}`, true);
     }
   };
 
@@ -394,6 +406,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
           setNodesIdx(closing ? null : i);
         }}
         onOpenShares={(i) => { openName.current.shares = getGroupName(groups[i]); setSharesIdx(i); }}
+        onTriggerGroupCheck={handleTriggerGroupCheck}
         onDelete={handleDelete}
         onMove={handleMove}
         onDragStart={setDragIdx}

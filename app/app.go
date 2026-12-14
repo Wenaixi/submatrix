@@ -507,7 +507,7 @@ func (app *App) triggerCheck() {
 		}
 	}()
 
-	if err := app.checkProxies(); err != nil {
+	if err := app.checkProxies(""); err != nil {
 		check.CurrentStepName.Store("检测失败")
 		slog.Error("检测代理失败", "error", err)
 	}
@@ -554,6 +554,32 @@ func (app *App) triggerCheck() {
 	released = true
 }
 
+// triggerGroupCheck 单组启动：与全量轮共用同一把 checking 互斥
+//（CAS 失败即已有检测在跑，handler 据此回 409），跑完同样走
+// releaseMemory + applyPendingReload + 释放，绝不与全量轮并发。
+func (app *App) triggerGroupCheck(onlyGroup string) bool {
+	if !app.checking.CompareAndSwap(false, true) {
+		slog.Warn("已有检测正在进行，跳过单组触发", "组", onlyGroup)
+		return false
+	}
+	released := false
+	defer func() {
+		if !released {
+			app.checking.Store(false)
+		}
+	}()
+	if err := app.checkProxies(onlyGroup); err != nil {
+		check.CurrentStepName.Store("检测失败")
+		slog.Error("单组检测失败", "组", onlyGroup, "error", err)
+	}
+	check.CurrentStepName.Store("检测完成")
+	releaseMemory()
+	app.applyPendingReload()
+	app.checking.Store(false)
+	released = true
+	return true
+}
+
 // checkAborted 报告本轮检测是否已被要求中止。
 //
 // 两个来源都要认：check.ForceClose（WebUI「强制关闭」按钮）与
@@ -567,8 +593,10 @@ func (app *App) checkAborted() bool {
 	return app.ctx != nil && app.ctx.Err() != nil
 }
 
-// checkProxies 执行代理检测
-func (app *App) checkProxies() error {
+// checkProxies 执行代理检测。onlyGroup 为空 = 全量；非空 = 只跑该组
+//（单组启动复用同一条流水线：收尾的全量报告合并、SubStats 清空与
+// lastCheck 全量计数只在全量轮执行，单组轮只更新目标组产物，见下方分流）。
+func (app *App) checkProxies(onlyGroup string) error {
 	// 【修复 2026-11-30】在这里初始化代理环境，否则 system-proxy 永不生效。
 	//
 	// proxy.InitEnvironment 会设置 utils.IsSysProxyAvailable / IsGhProxyAvailable，
@@ -594,9 +622,12 @@ func (app *App) checkProxies() error {
 
 	loadHistoricalCheckRate() // 注入历史速率后再开始检测
 
-	// 每轮完整检测开始时清空全局节点集合，避免上一轮的节点残留在本轮报告里
-	check.ResetGlobalAliveNodes()
-	check.ResetGlobalSubAnalysis()
+	// 每轮完整检测开始时清空全局节点集合，避免上一轮的节点残留在本轮报告里。
+	// 单组轮不清空：全局报告是全量口径，单组重跑不清它（下面收尾也跳过合并重写）。
+	if onlyGroup == "" {
+		check.ResetGlobalAliveNodes()
+		check.ResetGlobalSubAnalysis()
+	}
 
 	check.StartProgress()
 	defer check.StopProgress()
@@ -623,6 +654,10 @@ func (app *App) checkProxies() error {
 	check.ForceClose.Store(false)
 
 	for _, grp := range groups {
+		// 单组轮：只跑目标组，其余组（含其产物）完全不动。
+		if onlyGroup != "" && grp.Name != onlyGroup {
+			continue
+		}
 		if !grp.Enabled {
 			slog.Info("跳过禁用组", "组", grp.Name)
 			continue
@@ -665,6 +700,14 @@ func (app *App) checkProxies() error {
 
 		// 让组产物即时对外可用（网关 /group/<name>/* ）
 		utils.UpdateSubs()
+	}
+
+	// 单组轮收尾：组产物已在循环内落盘（save.SaveGroup），全局口径的
+	// lastCheck / 全局报告 / SubStats 清空都跳过——那是全量口径，
+	// 单组数据冒充全量会把监控数字写错（988% 存活率的前科在此）。
+	if onlyGroup != "" {
+		slog.Info("单组检测完成", "组", onlyGroup, "可用节点", totalResults)
+		return nil
 	}
 
 	// 所有组处理完，汇总计数

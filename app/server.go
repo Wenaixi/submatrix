@@ -607,6 +607,7 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 		api.GET("/groups", app.getGroupsHandler)
 		api.POST("/groups", app.saveGroupsHandler)
 		api.POST("/groups/preview", app.previewGroupHandler)
+		api.POST("/groups/:name/check", app.triggerGroupCheckHandler)
 		api.POST("/groups/toggle", app.toggleGroupHandler)
 		api.POST("/notify/test", app.notifyTestHandler)
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pencil, Eye, Trash2, ArrowUp, ArrowDown, Link2 } from 'lucide-react';
+import { Pencil, Eye, Trash2, ArrowUp, ArrowDown, Link2, Play } from 'lucide-react';
 import { GroupItem } from '../../api/client';
 import { Switch } from '../../components/Switch';
 import { NumericSpinner } from './NumericSpinner';
@@ -17,6 +17,7 @@ interface GroupsTableProps {
   onOpenDetail: (idx: number) => void;
   onOpenNodes: (idx: number) => void;
   onOpenShares: (idx: number) => void;
+  onTriggerGroupCheck: (idx: number) => void;
   onDelete: (idx: number) => void;
   // 键盘可达的重排出口：与拖拽共用同一重编号逻辑
   onMove: (from: number, to: number) => void;
@@ -115,6 +116,17 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                   {/* 分享入口：点开底部面板管理该组的分享码，取代原侧栏「分享管理」页 */}
                   <button className="btn-ghost" style={{ padding: '4px 6px', marginLeft: '4px' }} onClick={() => p.onOpenShares(idx)} aria-label={`管理分组 ${name} 的分享链接`}>
                     <Link2 size={13} aria-hidden="true" />
+                  </button>
+                  {/* 单组拉取：只重跑这一组，不等整轮全量；禁用组灰掉不可点 */}
+                  <button
+                    className="btn-ghost"
+                    style={{ padding: '4px 6px', marginLeft: '4px', opacity: enabled ? 1 : 0.4 }}
+                    onClick={() => p.onTriggerGroupCheck(idx)}
+                    disabled={!enabled}
+                    aria-label={`拉取分组 ${name}`}
+                    title={enabled ? '单独启动本组拉取节点检测' : '分组已禁用'}
+                  >
+                    <Play size={13} aria-hidden="true" />
                   </button>
                   {/* 键盘可达的重排：替代不可访问的双击与拖拽 */}
                   <button className="btn-ghost" style={{ padding: '4px 6px', marginLeft: '4px' }} onClick={() => p.onMove(idx, idx - 1)} disabled={idx === 0} aria-label={`上移分组 ${name}`}>

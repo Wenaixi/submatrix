@@ -94,6 +94,7 @@ export interface TelemetryStatus {
 
 export const getStatus = () => apiRequest<TelemetryStatus>("/api/status");
 export const triggerCheck = () => apiRequest<{ message: string }>("/api/trigger-check", { method: "POST" });
+export const triggerGroupCheck = (name: string) => apiRequest<{ message: string; group: string }>(`/api/groups/${encodeURIComponent(name)}/check`, { method: "POST" });
 export const forceClose = () => apiRequest<{ message: string }>("/api/force-close", { method: "POST" });
 
 // 2. 分组管理
