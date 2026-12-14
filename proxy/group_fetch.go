@@ -12,6 +12,83 @@ import (
 	"github.com/Wenaixi/submatrix/utils"
 )
 
+// ProbeResult 是单条来源试拉预检的结果（供 app 层预检接口原样透出）。
+type ProbeResult struct {
+	Kind  string `json:"kind"` // url | local
+	Ref   string `json:"ref"`  // 远程为净地址（已剥 token），本地为 local://<组名>
+	OK    bool   `json:"ok"`
+	Nodes int    `json:"nodes"`
+	Error string `json:"error,omitempty"`
+}
+
+// ProbeGroupSources 对一组的全部来源（远程 URLs + 本地内容）逐条试拉：
+// 远程复用 FetchSubsDataWithProxy 策略链（SSRF/重定向/体积防护不变），
+// 本地直接走 fetchGroupLocalContent。只读，不写统计、不写产物。
+func ProbeGroupSources(grp config.ResolvedGroupConfig) []ProbeResult {
+	var results []ProbeResult
+	for _, rawURL := range grp.URLs {
+		u := strings.TrimSpace(rawURL)
+		if u == "" || strings.HasPrefix(u, "#") {
+			continue
+		}
+		fetchURL, err := expandGroupRelativeURL(u)
+		if err != nil {
+			results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(u), Error: err.Error()})
+			continue
+		}
+		data, err := FetchSubsDataWithProxy(fetchURL, grp.FetchProxy)
+		if err != nil {
+			results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), Error: redactErrURL(err).Error()})
+			continue
+		}
+		nodes, err := fetchGroupSubscription(data, fetchURL)
+		if err != nil {
+			results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), Error: "解析失败: " + err.Error()})
+			continue
+		}
+		results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), OK: true, Nodes: len(nodes)})
+	}
+	if strings.TrimSpace(grp.LocalContent) != "" {
+		localKey := "local://" + grp.Name
+		nodes, err := fetchGroupLocalContent(grp.LocalContent, localKey)
+		if err != nil {
+			results = append(results, ProbeResult{Kind: "local", Ref: localKey, Error: "解析失败: " + err.Error()})
+		} else {
+			results = append(results, ProbeResult{Kind: "local", Ref: localKey, OK: true, Nodes: len(nodes)})
+		}
+	}
+	return results
+}
+
+// fetchGroupLocalContent 解析本地导入文本：现有解析器一次只认一种格式
+//（命中即返回），本地内容支持多段混写（节点 URI 多行 + Base64 段 + YAML 片段），
+// 因此按空行切段逐段走 fetchGroupSubscription 再合并。全程无状态，不碰远程链路。
+func fetchGroupLocalContent(content, subURL string) ([]map[string]any, error) {
+	var all []map[string]any
+	var lastErr error
+	segments := 0
+	for _, seg := range strings.Split(content, "\n\n") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		segments++
+		nodes, err := fetchGroupSubscription([]byte(seg), subURL)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		all = append(all, nodes...)
+	}
+	if len(all) == 0 {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("本地内容无可识别节点（共 %d 段）", segments)
+	}
+	return all, nil
+}
+
 // fetchGroupSubscription 解析组订阅：优先走流式解析（避免完整 AST 峰值内存放大，
 // 修掉 50MB 订阅 → 4.5GB 内存的 DoS）；流式未识别格式时回退到整体解析，行为与改动前一致。
 func fetchGroupSubscription(data []byte, subURL string) ([]map[string]any, error) {
@@ -39,8 +116,8 @@ func fetchGroupSubscription(data []byte, subURL string) ([]map[string]any, error
 //
 // 返回节点列表与原始节点计数（去重前）。
 func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, error) {
-	if len(grp.URLs) == 0 {
-		return nil, 0, fmt.Errorf("组 %s 没有配置任何订阅 URL", grp.Name)
+	if len(grp.URLs) == 0 && strings.TrimSpace(grp.LocalContent) == "" {
+		return nil, 0, fmt.Errorf("组 %s 没有配置任何订阅来源（URL 与本地内容皆为空）", grp.Name)
 	}
 
 	var all []map[string]any
@@ -80,6 +157,14 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 		if err != nil {
 			slog.Warn("组订阅解析失败，跳过", "组", grp.Name, "url", stripQuery(fetchURL), "err", err)
 			lastErr = err
+			// 与拉取失败分支对称留痕：否则报告里该源只剩 0 节点，
+			// 无法区分「源挂了」还是「格式不认识」。
+			statKey := stripQuery(fetchURL)
+			SubStatsMutex.Lock()
+			st := SubStats[statKey]
+			st.ErrMsg = redactErrURL(err).Error()
+			SubStats[statKey] = st
+			SubStatsMutex.Unlock()
 			continue
 		}
 
@@ -133,6 +218,57 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 		SubStatsMutex.Unlock()
 
 		slog.Info("组订阅已拉取", "组", grp.Name, "url", stripQuery(fetchURL), "节点数", valid)
+	}
+
+	// 本地内容一路：与远程结果走同一清洗/统计/去重口径。本地来源键用
+	// local://<组名>，与任何远程 URL 不碰撞，报告里也能独立成行。
+	if strings.TrimSpace(grp.LocalContent) != "" {
+		localKey := "local://" + grp.Name
+		localNodes, perr := fetchGroupLocalContent(grp.LocalContent, localKey)
+		if perr != nil {
+			slog.Warn("组本地内容解析失败，跳过", "组", grp.Name, "err", perr)
+			lastErr = perr
+			SubStatsMutex.Lock()
+			st := SubStats[localKey]
+			st.ErrMsg = redactErrURL(perr).Error()
+			SubStats[localKey] = st
+			SubStatsMutex.Unlock()
+		} else {
+			valid := 0
+			for _, node := range localNodes {
+				rawCount++
+				if node == nil {
+					continue
+				}
+				typ := strings.ToLower(fmt.Sprintf("%v", node["type"]))
+				if typ == "" || typ == "invalid" {
+					continue
+				}
+				if grp.MatchesProtocol(typ) {
+					node["skipped"] = true
+					node["_state"] = "skipped"
+					node["_state_reason"] = "协议 " + typ + " 在过滤列表内"
+				}
+				if !parse.NormalizeNode(node) {
+					continue
+				}
+				node["sub_url"] = localKey
+				all = append(all, node)
+				valid++
+			}
+			SubStatsMutex.Lock()
+			st := SubStats[localKey]
+			if valid > st.Total {
+				st.Total = valid
+			}
+			if len(grp.LocalContent) > st.Size {
+				st.Size = len(grp.LocalContent)
+			}
+			st.ErrMsg = ""
+			SubStats[localKey] = st
+			SubStatsMutex.Unlock()
+			slog.Info("组本地内容已解析", "组", grp.Name, "节点数", valid)
+		}
 	}
 
 	if len(all) == 0 {

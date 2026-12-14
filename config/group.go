@@ -98,6 +98,29 @@ const (
 	RulePresetMinimal = "minimal" // 极简：零第三方依赖，只用内置 GEOIP/GEOSITE
 )
 
+// KnownRulePresets 返回合法 rule-preset 取值全集（空值不算，保存时回退默认）。
+func KnownRulePresets() []string {
+	return []string{
+		RulePresetProFull, RulePresetProLite, RulePresetACL4SSR,
+		RulePresetDirectPure, RulePresetCustom,
+		RulePresetMRS, RulePresetSukka, RulePresetMinimal,
+	}
+}
+
+// IsKnownRulePreset 判断预设标识是否合法（大小写/空白不敏感；空值视为合法，走默认回退）。
+func IsKnownRulePreset(preset string) bool {
+	p := strings.ToLower(strings.TrimSpace(preset))
+	if p == "" {
+		return true
+	}
+	for _, k := range KnownRulePresets() {
+		if p == k {
+			return true
+		}
+	}
+	return false
+}
+
 // IsRulePackPreset 判断预设是否走「骨架 + 规则包」的新路径。
 func IsRulePackPreset(preset string) bool {
 	switch strings.ToLower(strings.TrimSpace(preset)) {
@@ -110,6 +133,20 @@ func IsRulePackPreset(preset string) bool {
 // GroupDefaultTimeout 是组级测活连接超时的默认值（毫秒）。
 // 组级 timeout <= 0 时统一取该值；全局 Config.Timeout 已废弃，不再参与计算。
 const GroupDefaultTimeout = 8000
+
+// 三个探测参数的默认值。
+//
+// 它们取代了原先「组级留空就回落到全局 Config」的语义：全局那份在组抽屉里
+// 不可见，用户无法判断自己填的值最终会不会被覆盖。现在每个组只有
+// 「组级值」与「这里的默认值」两层，看到什么就是什么。
+//
+// 流量上限的 0 是有效语义（不限制，speed.go 的 networkLimitedReader 对 0 不限速）；
+// 两个超时的 0 不是有效语义（会立刻超时把所有节点判失败），故回落判据不同。
+const (
+	GroupDefaultDownloadTimeout   = 10 // 测速下载超时（秒）
+	GroupDefaultMediaCheckTimeout = 10 // 流媒体检测超时（秒）
+	GroupDefaultDownloadMB        = 0  // 单节点测速流量上限（MB），0 = 不限制
+)
 
 // 节点名块类型。节点名不再由「统一命名 / 增强角标 / 前缀」三选一的 switch
 // 决定形态，而是由一串有序的块拼出来：块放在哪，它的产物就落在名的哪个位置，
@@ -150,46 +187,68 @@ type NameBlock struct {
 
 // GroupConfig 代表用户在 config.yaml 的 groups 节点下定义的单组配置
 type GroupConfig struct {
-	Name               string   `json:"name" yaml:"name"`
-	Remark             string   `json:"remark" yaml:"remark"`
-	Enabled            *bool    `json:"enabled" yaml:"enabled"`
-	CheckAlive         *bool    `json:"check_alive" yaml:"check-alive"`
-	CheckSpeed         *bool    `json:"check_speed" yaml:"check-speed"`
-	MinSpeed           *int     `json:"min_speed" yaml:"min-speed"`
-	MediaCheck         *bool    `json:"media_check" yaml:"media-check"`
-	EnhancedTag        *bool    `json:"enhanced_tag" yaml:"enhanced-tag"`
-	NodePrefix         *string  `json:"node_prefix" yaml:"node-prefix"`
-	Suffix             *string  `json:"suffix" yaml:"suffix"`
+	Name        string  `json:"name" yaml:"name"`
+	Remark      string  `json:"remark" yaml:"remark"`
+	Enabled     *bool   `json:"enabled" yaml:"enabled"`
+	CheckAlive  *bool   `json:"check_alive" yaml:"check-alive"`
+	CheckSpeed  *bool   `json:"check_speed" yaml:"check-speed"`
+	MinSpeed    *int    `json:"min_speed" yaml:"min-speed"`
+	MediaCheck  *bool   `json:"media_check" yaml:"media-check"`
+	EnhancedTag *bool   `json:"enhanced_tag" yaml:"enhanced-tag"`
+	NodePrefix  *string `json:"node_prefix" yaml:"node-prefix"`
+	Suffix      *string `json:"suffix" yaml:"suffix"`
 	// UnifyName 统一命名：开启后同组所有节点都用同一个基础名（取 node-prefix 或组名），
 	// 由 RenameDuplicateNodes 自动追加 -1 / -2 序号。
 	// 与 NodePrefix 的区别：前缀只是加在 Rname(国家,角标) 前面，
 	// 统一命名则完全丢弃国家/角标，得到 mtf-1、mtf-2 这种整齐的名字。
 	UnifyName *bool `json:"unify_name" yaml:"unify-name"`
-	ISPCheck           *bool    `json:"isp_check" yaml:"isp-check"`
+	ISPCheck  *bool `json:"isp_check" yaml:"isp-check"`
 	// ISPMode 组级 ISP 检测模式覆盖（auto/local/off），留空继承全局。
-	ISPMode *string `json:"isp_mode" yaml:"isp-mode"`
-	DropOnFail         *bool    `json:"drop_on_fail" yaml:"drop-on-fail"`
-	RulePreset         string   `json:"rule_preset" yaml:"rule-preset"`
-	OverwriteURL       string   `json:"overwrite_url" yaml:"overwrite-url"`
-	Timeout            int      `json:"timeout" yaml:"timeout"`
+	ISPMode      *string `json:"isp_mode" yaml:"isp-mode"`
+	DropOnFail   *bool   `json:"drop_on_fail" yaml:"drop-on-fail"`
+	RulePreset   string  `json:"rule_preset" yaml:"rule-preset"`
+	OverwriteURL string  `json:"overwrite_url" yaml:"overwrite-url"`
+	Timeout      int     `json:"timeout" yaml:"timeout"`
 	// DownloadTimeout 与 MediaCheckTimeout 是组级覆盖项。
 	// 全局 Config 里已有同名字段；这里用指针三态：nil 继承全局，
 	// 显式 0 表示「用 0」（即不额外等待），组级值有意覆盖时才生效。
-	DownloadTimeout    *int     `json:"download_timeout" yaml:"download-timeout"`
-	MediaCheckTimeout  *int     `json:"media_check_timeout" yaml:"media-check-timeout"`
-	URLs               []string `json:"urls" yaml:"urls"`
-	Proxy              string   `json:"proxy" yaml:"proxy"`
-	FetchProxy         string   `json:"fetch_proxy" yaml:"fetch-proxy"`
-	FilterProtocols    []string `json:"filter_protocols" yaml:"filter-protocols"`
-	SuccessLimit       *int32   `json:"success_limit" yaml:"success-limit"`
-	DownloadMB         *int     `json:"download_mb" yaml:"download-mb"`
-	Priority           int      `json:"priority" yaml:"priority,omitempty"`
+	DownloadTimeout   *int     `json:"download_timeout" yaml:"download-timeout"`
+	MediaCheckTimeout *int     `json:"media_check_timeout" yaml:"media-check-timeout"`
+	URLs              []string `json:"urls" yaml:"urls"`
+	// LocalContent 本地导入文本：节点 URI 多行 / Base64 / 整份 YAML 混写。
+	// 空 = 无本地来源；检测时与 URLs 一起喂给同一解析编排。
+	LocalContent    string   `json:"local_content" yaml:"local-content"`
+	Proxy           string   `json:"proxy" yaml:"proxy"`
+	FetchProxy      string   `json:"fetch_proxy" yaml:"fetch-proxy"`
+	FilterProtocols []string `json:"filter_protocols" yaml:"filter-protocols"`
+	SuccessLimit    *int32   `json:"success_limit" yaml:"success-limit"`
+	DownloadMB      *int     `json:"download_mb" yaml:"download-mb"`
+	// UseHistoryResult 决定本轮检测是否并入上一轮的历史节点池
+	// （groups/<组名>/history.yaml）。三态：nil 用默认（开）、显式 false 关闭。
+	//
+	// 历史池里是「上一轮测过、有健康分但没出线」的节点：可能是那轮网络抖动、
+	// 也可能只是速度略低于门槛。它们值得再给一次机会，所以默认开启。
+	UseHistoryResult *bool `json:"use_history_result" yaml:"use-history-result"`
+	Priority         int   `json:"priority" yaml:"priority,omitempty"`
 
 	// NameBlocks 有序节点名块列表。留空（nil）表示继承全局配置；
 	// 显式写成 `name-blocks: []` 表示本组不用块，回退旧命名规则。
 	NameBlocks []NameBlock `json:"name_blocks" yaml:"name-blocks"`
 	// Separator 块之间的分隔符，留空（nil）表示继承全局，默认 "|"。
 	Separator *string `json:"separator" yaml:"separator"`
+	// RuleOverrides 每组规则覆盖：providers 按名浅合并进预设的 rule-providers，
+	// rules 非空整段替换预设 rules。两者皆空 = 用预设默认（nil 与显式空同口径）。
+	RuleOverrides *RuleOverrides `json:"rule_overrides" yaml:"rule-overrides"`
+}
+
+// RuleOverrides 是每组规则覆盖的结构契约（spec 4.1 写死）：
+//   - Providers: provider 名 → 部分字段，渲染时与预设同名条目浅合并
+//     （只允许 type/behavior/format/url/interval/proxy/path/header 字段，
+//     未知字段在装配期报错，不静默塞进产物）。
+//   - Rules: 完整规则行列表，非空时整段替换预设 rules。
+type RuleOverrides struct {
+	Providers map[string]map[string]any `json:"providers" yaml:"providers"`
+	Rules     []string                  `json:"rules" yaml:"rules"`
 }
 
 // EffectiveNameBlocks 返回本组实际生效的块列表。
@@ -204,7 +263,7 @@ func (r ResolvedGroupConfig) EffectiveNameBlocks() []NameBlock {
 	for _, b := range r.NameBlocks {
 		switch b.Type {
 		case NameBlockCountry, NameBlockCountryTag, NameBlockGroupName, NameBlockRawName,
-		NameBlockSpeed, NameBlockPlatform, NameBlockISP, NameBlockIndex, NameBlockCustom:
+			NameBlockSpeed, NameBlockPlatform, NameBlockISP, NameBlockIndex, NameBlockCustom:
 			valid = append(valid, b)
 		}
 	}
@@ -221,28 +280,32 @@ func (r ResolvedGroupConfig) EffectiveSeparator() string {
 
 // ResolvedGroupConfig 级联继承全局配置后的最终可执行组配置
 type ResolvedGroupConfig struct {
-	Name               string
-	Remark             string
-	Enabled            bool
-	CheckAlive         bool
-	CheckSpeed         bool
-	MinSpeed           int
-	MediaCheck         bool
-	EnhancedTag        bool
-	DropOnFail         bool
-	RulePreset         string
-	OverwriteURL       string
-	Timeout            int
-	URLs               []string
-	Proxy              string
-	FetchProxy         string
-	FilterProtocols    []string
-	SuccessLimit       int32
-	DownloadMB         int
-	// 组级继承的全局超时（秒）。与 DownloadMB 同口径：组级非 nil 即采纳。
-	DownloadTimeout    int
-	MediaCheckTimeout  int
-	Priority           int
+	Name            string
+	Remark          string
+	Enabled         bool
+	CheckAlive      bool
+	CheckSpeed      bool
+	MinSpeed        int
+	MediaCheck      bool
+	EnhancedTag     bool
+	DropOnFail      bool
+	RulePreset      string
+	OverwriteURL    string
+	Timeout         int
+	URLs            []string
+	LocalContent    string
+	Proxy           string
+	FetchProxy      string
+	FilterProtocols []string
+	SuccessLimit    int32
+	DownloadMB      int
+	// 测速下载超时与流媒体检测超时的生效值（秒）。
+	// 两者不再从全局配置派生，各自只有「组级配置」与「内置默认值」两层。
+	DownloadTimeout   int
+	MediaCheckTimeout int
+	// UseHistoryResult 生效值：本轮是否并入上一轮的历史节点池。
+	UseHistoryResult bool
+	Priority         int
 
 	// 组级继承的全局字段（检测层参数化所需）
 	SpeedTestURL string
@@ -258,6 +321,8 @@ type ResolvedGroupConfig struct {
 	NameBlocks []NameBlock
 	// Separator 生效的块分隔符
 	Separator string
+	// RuleOverrides 本组规则覆盖（nil = 用预设默认）
+	RuleOverrides *RuleOverrides
 }
 
 // MatchesProtocol 检查指定协议是否属于本组配置过滤排除的协议
@@ -309,6 +374,7 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 		OverwriteURL:    g.OverwriteURL,
 		Timeout:         GroupDefaultTimeout,
 		URLs:            g.URLs,
+		LocalContent:    g.LocalContent,
 		Proxy:           proxy,
 		FetchProxy:      fetchProxy,
 		FilterProtocols: filterProtocols,
@@ -321,8 +387,9 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 		ISPCheck:     global.ISPCheck,
 		ISPMode:      global.ISPMode,
 		// 块列表走继承：全局配了就一直生效，组级可整体替换
-		NameBlocks: global.NameBlocks,
-		Separator:  global.Separator,
+		NameBlocks:    global.NameBlocks,
+		Separator:     global.Separator,
+		RuleOverrides: g.RuleOverrides,
 	}
 
 	if g.CheckAlive != nil {
@@ -376,25 +443,31 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 	if g.SuccessLimit != nil {
 		res.SuccessLimit = *g.SuccessLimit
 	}
-	res.DownloadMB = global.DownloadMB
-	// 【修复 2026-11-30】与同函数其它三态字段口径统一：非 nil 即采纳，显式 0 生效。
-	//
-	// 此前写的是 `if g.DownloadMB != nil && *g.DownloadMB > 0`，
-	// 于是组级 `download-mb: 0`（意图「本组不限制下载量」）被静默丢弃、回落全局值，
-	// 而同一函数里的 min-speed / success-limit / check-speed 等全部用 `!= nil` 三态
-	// （显式 0 生效）。同一份配置里两种语义并存，用户无法通过组级关闭下载限制。
+	// 测速流量上限：组级非 nil 即采纳（显式 0 表示不限制，是有效值）。
+	// 未配置时用内置默认值 0，不再从全局配置派生——全局那份在界面上看不到，
+	// 保留它只会让「我明明填了 0 却还在限速」这类问题无从排查。
+	res.DownloadMB = GroupDefaultDownloadMB
 	if g.DownloadMB != nil {
 		res.DownloadMB = *g.DownloadMB
 	}
 
-	// 两个超时同样是三态：nil 继承全局，显式值（含 0）生效。
-	res.DownloadTimeout = global.DownloadTimeout
-	if g.DownloadTimeout != nil {
+	// 两个超时：组级填正值即采纳；未配置、填 0 或填负数都落回内置默认值。
+	// 超时的 0 不是有效语义（会立刻超时把所有节点判失败），因此这里与流量上限
+	// 的「显式 0 生效」不同，必须按 > 0 判定。
+	res.DownloadTimeout = GroupDefaultDownloadTimeout
+	if g.DownloadTimeout != nil && *g.DownloadTimeout > 0 {
 		res.DownloadTimeout = *g.DownloadTimeout
 	}
-	res.MediaCheckTimeout = global.MediaCheckTimeout
-	if g.MediaCheckTimeout != nil {
+	res.MediaCheckTimeout = GroupDefaultMediaCheckTimeout
+	if g.MediaCheckTimeout != nil && *g.MediaCheckTimeout > 0 {
 		res.MediaCheckTimeout = *g.MediaCheckTimeout
+	}
+
+	// 历史节点池默认开启：它让「上一轮只是抖动/略慢」的节点有机会复检，
+	// 不并入的话每次检测都从订阅源重新开始，跨轮次的评分积累就白费了。
+	res.UseHistoryResult = true
+	if g.UseHistoryResult != nil {
+		res.UseHistoryResult = *g.UseHistoryResult
 	}
 
 	// 测速地址为空时必须关闭测速，否则测速环节会构造空 URL 请求并必然失败。
@@ -413,28 +486,29 @@ func ResolveAllGroups(global Config) []ResolvedGroupConfig {
 		cleanUrls := filterCleanUrls(global.SubUrls)
 		return []ResolvedGroupConfig{
 			{
-				Name:               "default",
-				Remark:             "默认组",
-				Enabled:            true, // 必须显式写：布尔零值是 false，app/app.go 会跳过禁用组
-				CheckAlive:         true,
+				Name:       "default",
+				Remark:     "默认组",
+				Enabled:    true, // 必须显式写：布尔零值是 false，app/app.go 会跳过禁用组
+				CheckAlive: true,
 				// 与 ResolveGroup 保持一致：测速地址为空时不得开启测速，
 				// 否则测速环节会构造空 URL 请求并必然失败，把可用节点全判成 speed_fail。
-				CheckSpeed:         strings.TrimSpace(global.SpeedTestURL) != "",
-				MinSpeed:           global.MinSpeed,
-				Timeout:            GroupDefaultTimeout,
-				DropOnFail:         true,
-				MediaCheck:         global.MediaCheck,
-				EnhancedTag:        global.EnhancedTag,
-				RulePreset:         RulePresetACL4SSR,
-				OverwriteURL:       "",
-				URLs:               cleanUrls,
-				Proxy:              "",
-				FetchProxy:         global.SystemProxy,
-				FilterProtocols:    []string{"http"},
-				SuccessLimit:       global.SuccessLimit,
-				DownloadMB:         global.DownloadMB,
-				DownloadTimeout:    global.DownloadTimeout,
-				MediaCheckTimeout:  global.MediaCheckTimeout,
+				CheckSpeed:        strings.TrimSpace(global.SpeedTestURL) != "",
+				MinSpeed:          global.MinSpeed,
+				Timeout:           GroupDefaultTimeout,
+				DropOnFail:        true,
+				MediaCheck:        global.MediaCheck,
+				EnhancedTag:       global.EnhancedTag,
+				RulePreset:        RulePresetACL4SSR,
+				OverwriteURL:      "",
+				URLs:              cleanUrls,
+				Proxy:             "",
+				FetchProxy:        global.SystemProxy,
+				FilterProtocols:   []string{"http"},
+				SuccessLimit:      global.SuccessLimit,
+				DownloadMB:        GroupDefaultDownloadMB,
+				DownloadTimeout:   GroupDefaultDownloadTimeout,
+				MediaCheckTimeout: GroupDefaultMediaCheckTimeout,
+				UseHistoryResult:  true,
 				// 组级继承（default 组等价于全局配置）
 				SpeedTestURL: global.SpeedTestURL,
 				Platforms:    global.Platforms,
@@ -460,7 +534,6 @@ func sortResolvedGroups(groups []ResolvedGroupConfig) {
 		return groups[i].Priority < groups[j].Priority
 	})
 }
-
 
 func filterCleanUrls(raw []string) []string {
 	out := make([]string, 0, len(raw))
@@ -495,4 +568,3 @@ func FindGroupByTagOrURL(tag, subURL string) ResolvedGroupConfig {
 	}
 	return ResolveGroup(GroupConfig{}, cfg)
 }
-

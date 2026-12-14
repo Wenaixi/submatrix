@@ -209,24 +209,38 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 	})
 }
 
-// providerTokenPattern 只匹配 token 参数的值部分（不含分隔符与前导 ?/&），
-// 因此替换后参数顺序、#片段 与引号原样保留。
-var providerTokenPattern = regexp.MustCompile(`token=[^&"'\s#]*`)
+// providerURLPattern 从一行里提取 URL 值（引号可选：模板落盘后
+// goccy 序列化无引号纯 URL，126 模板源文件则带引号，两种形态都要命中）。
+var providerURLPattern = regexp.MustCompile(`"?(https?://[^"\s]+)"?`)
 
-// rewriteOwnProviderTokens 把「指向自身 /group/ 的 provider 直链」里的 token 参数
-// 改写为当前订阅凭据；其它行（第三方 provider）原样返回。
+// rewriteOwnProviderTokens 把「指向自身 /group/ 的 provider 直链」注入当前订阅凭据：
+// 盘上已有 token 时替换值；盘上无 token 时同样追加（产物落盘不含凭据是既定取舍，
+// 凭据只能在网关下载期出现）。其它行（第三方 provider）原样返回。
 //
 // marker 是 baseURL + "/group/"：上面的地址替换已把所有自身直链归一成 baseURL
-// 前缀，因此用 marker 定位即可 —— 不需要解析 URL，也不会误伤第三方 URL 自带的
-// token 参数（那类行的 host 不是本服务）。
+// 前缀，因此用 marker 定位即可，不会误伤第三方 URL 自带的 token 参数
+//（那类行的 host 不是本服务）。注入用结构化解析（url.Parse + Query().Set），
+// 因此参数编码、#片段（订阅链接的组名标记）天然保留。
 func rewriteOwnProviderTokens(content, marker, token string) string {
 	lines := strings.Split(content, "\n")
-	escaped := url.QueryEscape(token)
 	for i, line := range lines {
-		if !strings.Contains(line, marker) || !strings.Contains(line, "token=") {
+		if !strings.Contains(line, marker) {
 			continue
 		}
-		lines[i] = providerTokenPattern.ReplaceAllString(line, "token="+escaped)
+		m := providerURLPattern.FindStringSubmatch(line)
+		if m == nil {
+			// 引号形态异常：保留原行不注入，避免裸正则误改第三方参数。
+			continue
+		}
+		rawURL := m[1]
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			continue
+		}
+		q := u.Query()
+		q.Set("token", token)
+		u.RawQuery = q.Encode()
+		lines[i] = strings.Replace(line, rawURL, u.String(), 1)
 	}
 	return strings.Join(lines, "\n")
 }

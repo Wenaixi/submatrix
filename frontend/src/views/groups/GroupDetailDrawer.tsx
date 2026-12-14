@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { GroupItem } from '../../api/client';
+import { GroupItem, ProbeSourceResult, previewGroup } from '../../api/client';
 import { Switch } from '../../components/Switch';
 import { InfoTooltip } from '../../components/InfoTooltip';
 import {
-  getGroupName, getGroupUrls, validateGroupName, patchGroup,
+  getGroupName, getGroupUrls, getLocalContent, hasLocalContent, validateGroupName, patchGroup,
 } from './model';
 import {
   previewNodeNames, namingFieldsFromDraft, sampleTags,
@@ -26,6 +26,17 @@ interface GroupDetailDrawerProps {
 const LABEL: React.CSSProperties = {
   fontSize: '11px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '6px',
 };
+
+// 三个探测参数的默认值。
+//
+// 这些参数不再有「留空就沿用别处配置」的语义：输入框永远给具体值，
+// 用户看到什么就是什么。此前留空要靠后端再走一次回退，多一层口径就多一处不一致。
+//   - 测速下载超时 10 秒（够慢速免费节点读完测试文件）
+//   - 流媒体检测超时 10 秒（与 check 层 mediaTimeout 的兜底值一致）
+//   - 测速流量上限 0 = 不限制（speed.go 的 networkLimitedReader 对 0 不做限速）
+const DEFAULT_DOWNLOAD_TIMEOUT_SEC = 10;
+const DEFAULT_MEDIA_TIMEOUT_SEC = 10;
+const DEFAULT_DOWNLOAD_MB = 0;
 
 // 分区目录：抽屉左侧的锚点导航，点击滚动到对应区块。
 const SECTIONS = [
@@ -133,6 +144,14 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
    * 回车与空行都能正常保留。
    */
   const [urlsText, setUrlsText] = useState('');
+  // 预检结果：逐条来源的试拉回显（null = 还没测过）。
+  const [probe, setProbe] = useState<ProbeSourceResult[] | null>(null);
+  const [mihomoPreview, setMihomoPreview] = useState<string | null>(null);
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const previewDialogRef = useRef<HTMLDialogElement | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [baseline, setBaseline] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [active, setActive] = useState('basic');
@@ -165,6 +184,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     setDraft(init);
     // 同步初始化文本框原始内容（不能让它停留在上一组的文本）
     setUrlsText(getGroupUrls(init as GroupItem).join('\n'));
+    setProbe(null);
     setBaseline(JSON.stringify(init));
     setErr(null);
     setWarn(false);
@@ -239,6 +259,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const mediaCheck = (draft.MediaCheck ?? draft.media_check ?? draft.mediaCheck) === true;
   const ispCheck = (draft.ISPCheck ?? draft.isp_check ?? draft.ispCheck) === true;
   const dropOnFail = (draft.DropOnFail ?? draft.drop_on_fail ?? draft.dropOnFail) !== false;
+  // 默认开启：未显式关掉就当 true，与后端 ResolveGroup 的默认值一致
+  const useHistoryResult = (draft.UseHistoryResult ?? draft.use_history_result ?? draft.useHistoryResult) !== false;
   const unifyName = (draft.UnifyName ?? draft.unify_name ?? draft.unifyName) === true;
   const enhancedTag = (draft.EnhancedTag ?? draft.enhanced_tag ?? draft.enhancedTag) === true;
 
@@ -288,7 +310,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   dirtyRef.current = dirty;
 
   const probeCount = checkAlive
-    ? [checkSpeed, mediaCheck, ispCheck, dropOnFail].filter(Boolean).length
+    ? [checkSpeed, mediaCheck, ispCheck, dropOnFail, useHistoryResult].filter(Boolean).length
     : 0;
   // 徽标反映「用户是否真的配置过块」：effectiveBlocks 有默认回退恒非空，
   // 用它的长度永远是 1，没有信息量。真正的事实来源是 nameBlocks（草稿里
@@ -304,7 +326,35 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   };
   const nameBlocksOrDefault = () => (nameBlocks.length > 0 ? nameBlocks : []);
   const removeBlock = (idx: number) => {
-    setBlocks((nameBlocks.length > 0 ? nameBlocks : []).filter((_, i) => i !== idx));
+    const list = nameBlocks.length > 0 ? nameBlocks : [];
+    // ISP 块由开关驱动，不允许在这里删（删了会出现块已移除但开关仍开着的半生效状态）
+    if (list[idx]?.type === 'isp') return;
+    setBlocks(list.filter((_, i) => i !== idx));
+  };
+
+  // ISP 类型打标与「isp」块是同一个能力的两个面：开关决定要不要查，
+  // 块决定标签落在名字的哪个位置。因此由开关联动块列表，而不是让用户
+  // 既点开关又手动加块（漏点一处就会出现「开了开关但名字里没标签」）。
+  //
+  // 规则：打开时补上 isp 块（没有才补），关闭时移除它；该块不给删除按钮，
+  // 想删就关开关——否则会出现「块还在但开关关了」的半生效状态。
+  const toggleISPCheck = (on: boolean) => {
+    const base = nameBlocks.length > 0
+      ? nameBlocks
+      : DEFAULT_NAME_BLOCKS.map((t) => ({ type: t }));
+    const hasISP = base.some((b) => b.type === 'isp');
+    let next = base;
+    if (on && !hasISP) {
+      // 落在默认位置：普通标签与自定义文本之间
+      const customIdx = next.findIndex((b) => b.type === 'custom');
+      next = customIdx >= 0
+        ? [...next.slice(0, customIdx), { type: 'isp' as NameBlockKind }, ...next.slice(customIdx)]
+        : [...next, { type: 'isp' as NameBlockKind }];
+    } else if (!on && hasISP) {
+      next = next.filter((b) => b.type !== 'isp');
+    }
+    setBlocks(next);
+    set({ isp_check: on });
   };
   const updateBlockText = (idx: number, text: string) => {
     const base = nameBlocks.length > 0 ? nameBlocks : [];
@@ -326,6 +376,44 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     setBlocks(next);
   };
 
+  const runProbe = async () => {
+    setProbing(true);
+    try {
+      const res = await previewGroup(draft);
+      setProbe(res.sources);
+      setRenderError(res.renderError ?? null);
+      setMihomoPreview(res.mihomoYaml ?? null);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '预检失败');
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const openMihomoPreview = async () => {
+    await runProbe();
+    const d = previewDialogRef.current;
+    if (d && !d.open) d.showModal();
+  };
+
+  const setLocalFromText = (text: string) => {
+    set({ local_content: text });
+    setProbe(null);
+  };
+
+  const onPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (f) setLocalFromText(await f.text());
+  };
+
+  const onDropFile = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const f = e.dataTransfer.files?.[0];
+    if (f) setLocalFromText(await f.text());
+  };
+
   const apply = () => {
     const errNow = validateGroupName(name, groups, selfIdx);
     if (errNow) {
@@ -335,8 +423,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
         ?.querySelector('input')?.focus();
       return;
     }
-    if (getGroupUrls(draft).length === 0) {
-      setErr('订阅源不能为空，至少保留一条');
+    if (getGroupUrls(draft).length === 0 && !hasLocalContent(draft)) {
+      setErr('订阅源不能为空，至少保留一条订阅链接或一段本地节点文本');
       document.querySelector<HTMLTextAreaElement>('#sec-sources textarea')?.focus();
       return;
     }
@@ -464,20 +552,38 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   <Field label="测速下载超时（秒）" tip={
                     <InfoTooltip
                       title="测速下载超时 (Download Timeout)"
-                      text="测速时下载测试文件的超时时间。"
-                      hint="留空继承全局；网络差可放宽到 15 秒。"
+                      text="测速时下载测试文件最多等多久，超时就判这次测速失败。"
+                      hint={`默认 ${DEFAULT_DOWNLOAD_TIMEOUT_SEC} 秒；网络差可放宽到 15 秒。`}
                     />
                   }>
-                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.DownloadTimeout ?? draft.download_timeout ?? ''} onChange={(e) => { const v = e.target.value.trim(); set({ download_timeout: v === '' ? null : (parseInt(v, 10) || 0) }); }} placeholder="继承全局" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="-?[0-9]*"
+                      value={draft.DownloadTimeout ?? draft.download_timeout ?? DEFAULT_DOWNLOAD_TIMEOUT_SEC}
+                      onChange={(e) => {
+                        const v = parseInt(e.target.value.trim(), 10);
+                        set({ download_timeout: Number.isFinite(v) && v > 0 ? v : DEFAULT_DOWNLOAD_TIMEOUT_SEC });
+                      }}
+                    />
                   </Field>
                   <Field label="流媒体检测超时（秒）" tip={
                     <InfoTooltip
                       title="流媒体检测超时 (Media Check Timeout)"
-                      text="检测 YouTube/Netflix/AI 等服务解锁时的超时时间。"
-                      hint="留空继承全局；默认 10 秒。"
+                      text="检测 YouTube、Netflix、AI 等服务能否解锁时的超时时间。"
+                      hint={`默认 ${DEFAULT_MEDIA_TIMEOUT_SEC} 秒；节点多且慢时可放宽。`}
                     />
                   }>
-                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.MediaCheckTimeout ?? draft.media_check_timeout ?? ''} onChange={(e) => { const v = e.target.value.trim(); set({ media_check_timeout: v === '' ? null : (parseInt(v, 10) || 0) }); }} placeholder="继承全局" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="-?[0-9]*"
+                      value={draft.MediaCheckTimeout ?? draft.media_check_timeout ?? DEFAULT_MEDIA_TIMEOUT_SEC}
+                      onChange={(e) => {
+                        const v = parseInt(e.target.value.trim(), 10);
+                        set({ media_check_timeout: Number.isFinite(v) && v > 0 ? v : DEFAULT_MEDIA_TIMEOUT_SEC });
+                      }}
+                    />
                   </Field>
                   <SwitchField
                     label="带宽测速"
@@ -498,12 +604,22 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     onChange={(c) => set({ drop_on_fail: c })}
                   />
                   <SwitchField
-                    label="ISP 类型打标"
-                    tip={<InfoTooltip title="ISP 类型打标 (ISP Check)" text="查节点出口 IP 属于家宽还是机房，并在名字上标出来。" hint="需要住宅 IP（比如解锁流媒体）时开启。" />}
-                    checked={ispCheck}
-                    onChange={(c) => set({ isp_check: c })}
+                    label="继承历史节点"
+                    tip={<InfoTooltip
+                      title="继承历史节点 (Use History Result)"
+                      text="把上一轮测过、有健康分但没出线的节点重新并入本轮，再检测一次。"
+                      hint="默认开启。上一轮的失败可能只是网络抖动或速度略低于门槛，关掉则每轮都从订阅源从头开始。"
+                    />}
+                    checked={useHistoryResult}
+                    onChange={(c) => set({ use_history_result: c })}
                   />
-                  <Field label="最低下载速度门槛（KB/s，留空继承全局，0 表示不过滤）" tip={
+                  <SwitchField
+                    label="ISP 类型打标"
+                    tip={<InfoTooltip title="ISP 类型打标 (ISP Check)" text="查节点出口 IP 属于住宅、移动网络、商业还是机房，并在名字上标出来。" hint="开启后会自动在命名块里加一个 ISP 块；关闭则自动移除。" />}
+                    checked={ispCheck}
+                    onChange={toggleISPCheck}
+                  />
+                  <Field label="最低下载速度门槛（KB/s，0 表示不过滤）" tip={
                     <InfoTooltip title="最低下载速度门槛 (Min Speed)" text="测速低于这个值的节点直接淘汰。" hint="填 1024 就是要求至少 1MB/s；填 0 或不填则不看速度。" />
                   }>
                     <input
@@ -517,13 +633,21 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       }}
                     />
                   </Field>
-                  <Field label="单节点测速流量上限（MB）" tip={
-                    <InfoTooltip title="单节点测速流量上限 (Download MB)" text="每个节点测速时最多下多少流量，够了就停，别白白耗带宽。" hint="默认 20MB；机场流量紧张可调到 10MB。" />
+                  <Field label="单节点测速流量上限（MB，0 表示不限）" tip={
+                    <InfoTooltip title="单节点测速流量上限 (Download MB)" text="每个节点测速时最多下多少流量，够了就停，避免白白耗带宽与机场流量。" hint="默认不限制；机场流量紧张时填 10 或 20。" />
                   }>
-                    {/* 三态：留空写 null（继承全局），填值（含 0）才生效。
-                        此前空值一律写 0，把「继承全局」静默压成显式 0，
-                        与同区其它三态字段（min_speed 等）口径不一致。 */}
-                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={draft.DownloadMB ?? draft.download_mb ?? ''} onChange={(e) => { const v = e.target.value.trim(); set({ download_mb: v === '' ? null : (parseInt(v, 10) || 0) }); }} placeholder="继承全局" />
+                    {/* 0 是有效值（不限制），所以这里不能用「空 → 默认」的写法，
+                        必须原样保留 0。speed.go 的 networkLimitedReader 只对 >0 限速。 */}
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="-?[0-9]*"
+                      value={draft.DownloadMB ?? draft.download_mb ?? DEFAULT_DOWNLOAD_MB}
+                      onChange={(e) => {
+                        const v = parseInt(e.target.value.trim(), 10);
+                        set({ download_mb: Number.isFinite(v) && v > 0 ? v : DEFAULT_DOWNLOAD_MB });
+                      }}
+                    />
                   </Field>
                   <Field label="单组最大保留节点数（0 表示不限）" tip={
                     <InfoTooltip title="单组最大保留节点数量 (Success Limit)" text="这组最终最多导出多少个节点，超出的按质量从低到高砍掉。" hint="留空或 0 不限制；节点太多客户端会卡，填 50 到 100 比较合适。" />
@@ -540,19 +664,24 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
             </Section>
 
             <Section id="naming" title="命名与打标" count={namingCount}>
-              {/* 块快捷按钮：点一下就追加一块到列表末尾。
-                  排好顺序后名字形态就定了——块放在哪，产物就落在哪个位置。 */}
+              {/* 快捷按钮只保留两类「纯文本」块。
+                 国家/角标/序号/速度/平台/ISP 这些是由探测与开关驱动的：
+                 它们该不该出现由对应的开关决定，不该靠用户手动加一个块来猜。
+                   - ISP 块由上方「ISP 类型打标」开关自动增删
+                   - 其余标签由探测结果决定，开关控制要不要测
+                 而「节点原名」与「自定义文本」没有对应开关，用户想加才有，
+                 所以只有这两个留作手动添加。 */}
               <div className="span-full" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <span style={LABEL}>
                   节点名由这些块按顺序拼成
                   <InfoTooltip
                     title="命名块列表 (Name Blocks)"
                     text="名字按块的顺序拼出来。把「序号」放在组名后面，就得到 mtf-1；放在最后就得到 mtf|免费A-1。"
-                    hint="拖动块可以调整顺序；取不到值的块会自动跳过，不会留下多余的分隔符。"
+                    hint="拖动块可以调整顺序；取不到值的块会自动跳过，不会留下多余的分隔符。国家、角标、速度、平台、ISP 等块由探测开关决定，这里只能加节点原名与自定义文本。"
                   />
                 </span>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                  {(['country', 'countryTag', 'groupName', 'index', 'speed', 'platform', 'isp', 'rawName', 'custom'] as NameBlockKind[]).map((t) => (
+                  {(['rawName', 'custom'] as NameBlockKind[]).map((t) => (
                     <button
                       key={t}
                       type="button"
@@ -618,15 +747,27 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                           style={{ flex: 1, minWidth: '120px' }}
                         />
                       )}
-                      <button
-                        type="button"
-                        className="btn-ghost"
-                        onClick={() => removeBlock(idx)}
-                        aria-label={`删除第 ${idx + 1} 个块（${BLOCK_LABELS[b.type] || b.type}）`}
-                        style={{ padding: '2px 6px', fontSize: '11px', marginLeft: 'auto' }}
-                      >
-                        删除
-                      </button>
+                      {/* ISP 块不给删除按钮：它的存在由上方「ISP 类型打标」开关决定，
+                          想移除就关开关。否则会出现「块还在、开关关了」的半生效状态，
+                          用户看到块以为有标签，产物里却没有。 */}
+                      {b.type === 'isp' ? (
+                        <span
+                          style={{ marginLeft: 'auto', fontSize: '10px', color: 'var(--text-secondary)' }}
+                          title="由「探测与质检」里的 ISP 类型打标开关控制，关闭开关即可移除"
+                        >
+                          由开关控制
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          onClick={() => removeBlock(idx)}
+                          aria-label={`删除第 ${idx + 1} 个块（${BLOCK_LABELS[b.type] || b.type}）`}
+                          style={{ padding: '2px 6px', fontSize: '11px', marginLeft: 'auto' }}
+                        >
+                          删除
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -714,6 +855,38 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   <input type="text" value={draft.OverwriteURL ?? draft.overwrite_url ?? ''} onChange={(e) => set({ overwrite_url: e.target.value.trim() })} />
                 </Field>
               )}
+              <Field full label="自定义分流规则（选填，留空用预设默认，每行一条）" tip={
+                <InfoTooltip title="规则覆盖" text="一行一条 Mihomo 规则，如 DOMAIN-SUFFIX,example.com,DIRECT。填了会整段替换预设自带规则；留空保持预设默认。" hint="只想加一两条时先删掉无关行再粘贴，避免顺序错乱。" />
+              }>
+                <textarea
+                  rows={4}
+                  value={(draft.RuleOverrides?.rules ?? draft.rule_overrides?.rules ?? []).join('\n')}
+                  spellCheck={false}
+                  style={{ whiteSpace: 'pre', overflowX: 'auto', width: '100%', fontFamily: 'var(--font-mono)' }}
+                  placeholder="DOMAIN-SUFFIX,example.com,DIRECT"
+                  onChange={(e) => {
+                    const lines = e.target.value.split('\n').map((s) => s.trim()).filter(Boolean);
+                    set({
+                      rule_overrides: lines.length > 0
+                        ? { ...(draft.RuleOverrides ?? draft.rule_overrides ?? {}), rules: lines }
+                        : (draft.RuleOverrides?.providers || draft.rule_overrides?.providers ? { providers: draft.RuleOverrides?.providers ?? draft.rule_overrides?.providers ?? {} } : null),
+                    });
+                  }}
+                />
+                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                  <button
+                    type="button"
+                    disabled={probing}
+                    onClick={openMihomoPreview}
+                    style={{ padding: '5px 10px', fontSize: 12, cursor: probing ? 'wait' : 'pointer', border: '1px solid var(--border-black)', background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-fg)', borderRadius: 6 }}
+                  >
+                    {probing ? '渲染中…' : '预览生成配置'}
+                  </button>
+                </div>
+                {renderError && (
+                  <div style={{ marginTop: 8, fontSize: 12, color: '#dc2626' }}>渲染校验未通过：{renderError}</div>
+                )}
+              </Field>
             </Section>
 
             <Section id="sources" title="订阅源与代理">
@@ -735,6 +908,68 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     set({ urls: lines });
                   }}
                 />
+              </Field>
+              <Field full label="本地节点文本（选填，可混写多种格式，空行分段）" tip={
+                <InfoTooltip title="本地导入" text="节点链接（每行一条）、Base64 订阅、或完整 Clash YAML 片段都可以直接粘贴进来，系统按空行分段逐段识别。" hint="几十个节点一次粘贴即可，不必起临时服务。" />
+              }>
+                <div
+                  onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+                  onDragLeave={() => setDragOver(false)}
+                  onDrop={onDropFile}
+                  style={{
+                    border: dragOver ? '1px dashed var(--text-primary)' : '1px dashed transparent',
+                    borderRadius: 6, padding: dragOver ? 6 : 0,
+                  }}
+                >
+                  <textarea
+                    rows={5}
+                    value={getLocalContent(draft)}
+                    spellCheck={false}
+                    style={{ whiteSpace: 'pre', overflowX: 'auto', width: '100%' }}
+                    placeholder="ss://…#节点名\nvless://…#节点名\n\n（或整段 Base64，或 proxies: 开头的 YAML 片段）"
+                    onChange={(e) => { set({ local_content: e.target.value }); setProbe(null); }}
+                  />
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".yaml,.yml,.json,.txt,.conf"
+                    style={{ display: 'none' }}
+                    onChange={onPickFile}
+                    aria-label="从文件导入本地节点文本"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    style={{ padding: '5px 10px', fontSize: 12, cursor: 'pointer', border: '1px solid var(--border)', background: 'var(--surface-1)', color: 'var(--text-secondary)', borderRadius: 6 }}
+                  >
+                    从文件导入
+                  </button>
+                  <button
+                    type="button"
+                    disabled={probing}
+                    onClick={runProbe}
+                    style={{ padding: '5px 10px', fontSize: 12, cursor: probing ? 'wait' : 'pointer', border: '1px solid var(--border-black)', background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-fg)', borderRadius: 6 }}
+                  >
+                    {probing ? '测试中…' : '测试导入'}
+                  </button>
+                  {probe && (
+                    <span style={{ fontSize: 12, color: 'var(--text-secondary)', alignSelf: 'center' }}>
+                      共识别 {probe.reduce((n, s) => n + (s.ok ? s.nodes : 0), 0)} 个节点
+                    </span>
+                  )}
+                </div>
+                {probe && (
+                  <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 12, lineHeight: 1.7 }}>
+                    {probe.map((s, i) => (
+                      <li key={i} style={{ color: s.ok ? 'var(--text-secondary)' : '#dc2626' }}>
+                        {s.kind === 'local' ? '本地文本' : s.ref}
+                        {s.ok ? ` — 可拉取 ${s.nodes} 节点` : ` — ${s.error ?? '失败'}`}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </Field>
               <Field label="检测代理（选填）" tip={
                 <InfoTooltip title="检测代理 (Check Proxy)" text="测活和测速走哪个代理出去，只管检查，不影响生成的订阅。" hint="要在指定出口测活时填，比如 http://127.0.0.1:10808。" />
@@ -828,6 +1063,35 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
             <button type="button" className="btn-primary" onClick={apply}>保存本组</button>
           </div>
         </div>
+
+        {/* 生成配置预览：原生 dialog 始终挂载，内容纯文本渲染（禁止 HTML 注入） */}
+        <dialog
+          ref={previewDialogRef}
+          aria-labelledby="mihomo-preview-title"
+          style={{ width: 'min(720px, 92vw)', maxHeight: '80vh', padding: 0 }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
+            <strong id="mihomo-preview-title" style={{ fontSize: 14 }}>生成配置预览</strong>
+            <button
+              type="button"
+              className="btn-ghost"
+              aria-label="关闭预览"
+              onClick={() => previewDialogRef.current?.close()}
+            >
+              <X size={16} aria-hidden />
+            </button>
+          </div>
+          <div style={{ padding: '12px 16px', overflow: 'auto' }}>
+            {renderError ? (
+              <div role="alert" style={{ color: '#dc2626', fontSize: 13 }}>渲染校验未通过：{renderError}</div>
+            ) : (
+              <pre style={{ margin: 0, fontSize: 12, lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{mihomoPreview ?? '（暂无预览内容）'}</pre>
+            )}
+            <div style={{ marginTop: 10, fontSize: 11, color: 'var(--text-secondary)' }}>
+              预览形态与真实下载一致（含当前订阅凭据直链）；凭据只在条件满足时出现。
+            </div>
+          </div>
+        </dialog>
     </dialog>
   );
 };

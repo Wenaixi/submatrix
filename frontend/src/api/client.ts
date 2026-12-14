@@ -109,6 +109,7 @@ export interface GroupItem {
   OverwriteURL?: string;
   Timeout?: number;
   URLs?: string[];
+  LocalContent?: string;
   Proxy?: string;
   FetchProxy?: string;
   FilterProtocols?: string[];
@@ -125,10 +126,14 @@ export interface GroupItem {
   UnifyName?: boolean | null;
   ISPCheck?: boolean | null;
   ISPMode?: string | null;
+  /** 本轮是否并入上一轮的历史节点池（默认开启） */
+  UseHistoryResult?: boolean | null;
   // 有序节点名块列表：块放在哪，产物就落在名字的哪个位置
   NameBlocks?: Array<{ type: string; text?: string }>;
   // 块之间的分隔符，留空取默认 "|"
   Separator?: string;
+  // 每组规则覆盖：providers 按名浅合并，rules 非空整段替换
+  RuleOverrides?: { providers?: Record<string, Record<string, unknown>>; rules?: string[] } | null;
   // 健全容错兼容字段
   name?: string;
   remark?: string;
@@ -147,6 +152,8 @@ export interface GroupItem {
   overwriteUrl?: string;
   timeout?: number;
   urls?: string[];
+  local_content?: string;
+  localContent?: string;
   proxy?: string;
   fetch_proxy?: string;
   fetchProxy?: string;
@@ -154,6 +161,8 @@ export interface GroupItem {
   filterProtocols?: string[];
   rule_preset?: string;
   rulePreset?: string;
+  rule_overrides?: { providers?: Record<string, Record<string, unknown>>; rules?: string[] } | null;
+  ruleOverrides?: { providers?: Record<string, Record<string, unknown>>; rules?: string[] } | null;
   success_limit?: number;
   successLimit?: number;
   download_mb?: number | null;
@@ -171,6 +180,8 @@ export interface GroupItem {
   nodePrefix?: string;
   isp_check?: boolean;
   ispMode?: string | null;
+  use_history_result?: boolean | null;
+  useHistoryResult?: boolean | null;
   isp_mode?: string | null;
   ispCheck?: boolean;
   name_blocks?: Array<{ type: string; text?: string }>;
@@ -203,6 +214,25 @@ export const saveGroups = (groups: GroupItem[], renames?: GroupRename[]) => apiR
 export const toggleGroup = (name: string, enabled: boolean) => apiRequest("/api/groups/toggle", {
   method: "POST",
   body: JSON.stringify({ name, enabled })
+});
+
+// 导入预检：逐条试拉来源并回显状态，不落盘。
+export interface ProbeSourceResult {
+  kind: "url" | "local";
+  ref: string;
+  ok: boolean;
+  nodes: number;
+  error?: string;
+}
+export interface GroupPreviewResponse {
+  sources: ProbeSourceResult[];
+  totalNodes: number;
+  mihomoYaml?: string;
+  renderError?: string;
+}
+export const previewGroup = (group: GroupItem) => apiRequest<GroupPreviewResponse>("/api/groups/preview", {
+  method: "POST",
+  body: JSON.stringify({ group })
 });
 
 // 3. 运行日志

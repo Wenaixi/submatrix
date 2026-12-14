@@ -15,10 +15,12 @@ const DUAL_KEYS: Array<[keyof GroupItem, keyof GroupItem, keyof GroupItem]> = [
   ['overwrite_url', 'OverwriteURL', 'overwriteUrl'],
   ['timeout', 'Timeout', 'timeout'],
   ['urls', 'URLs', 'urls'],
+  ['local_content', 'LocalContent', 'localContent'],
   ['proxy', 'Proxy', 'proxy'],
   ['fetch_proxy', 'FetchProxy', 'fetchProxy'],
   ['filter_protocols', 'FilterProtocols', 'filterProtocols'],
   ['rule_preset', 'RulePreset', 'rulePreset'],
+  ['rule_overrides', 'RuleOverrides', 'ruleOverrides'],
   ['success_limit', 'SuccessLimit', 'successLimit'],
   ['download_mb', 'DownloadMB', 'downloadMB'],
   ['download_timeout', 'DownloadTimeout', 'downloadTimeout'],
@@ -29,6 +31,7 @@ const DUAL_KEYS: Array<[keyof GroupItem, keyof GroupItem, keyof GroupItem]> = [
   ['unify_name', 'UnifyName', 'unifyName'],
   ['isp_check', 'ISPCheck', 'ispCheck'],
   ['isp_mode', 'ISPMode', 'ispMode'],
+  ['use_history_result', 'UseHistoryResult', 'useHistoryResult'],
   ['name_blocks', 'NameBlocks', 'nameBlocks'],
   ['separator', 'Separator', 'separator'],
   ['priority', 'Priority', 'priority'],
@@ -73,6 +76,14 @@ export function isGroupEnabled(g: GroupItem): boolean {
 export function getGroupUrls(g: GroupItem): string[] {
   const urls = g.URLs ?? g.urls ?? [];
   return Array.isArray(urls) ? urls : [];
+}
+
+export function getLocalContent(g: GroupItem): string {
+  return g.LocalContent ?? g.local_content ?? g.localContent ?? '';
+}
+
+export function hasLocalContent(g: GroupItem): boolean {
+  return getLocalContent(g).trim() !== '';
 }
 
 export function getCheckAlive(g: GroupItem): boolean {
@@ -141,6 +152,7 @@ export function newGroupTemplate(name: string): GroupItem {
     Proxy: '', proxy: '',
     FetchProxy: '', fetch_proxy: '', fetchProxy: '',
     URLs: [], urls: [],
+    LocalContent: '', local_content: '', localContent: '',
     Priority: 0, priority: 0,
   };
 }

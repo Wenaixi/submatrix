@@ -440,6 +440,57 @@ func embeddedTemplate(filename string) ([]byte, bool) {
 	return nil, false
 }
 
+// allowedOverrideProviderFields 是 rule-providers 覆盖允许的字段白名单。
+var allowedOverrideProviderFields = map[string]bool{
+	"type": true, "behavior": true, "format": true, "url": true,
+	"interval": true, "proxy": true, "path": true, "header": true,
+}
+
+// applyRuleOverrides 把组级规则覆盖应用到渲染结果上。
+// providers 按名与预设条目浅合并（同名字段覆盖、其余保留）；
+// rules 非空整段替换。未知字段报错指名，不静默放行。
+func applyRuleOverrides(content []byte, ov *config.RuleOverrides) ([]byte, error) {
+	var m map[string]any
+	if err := yaml.Unmarshal(content, &m); err != nil {
+		return nil, fmt.Errorf("规则覆盖应用失败（渲染结果不可解析）: %w", err)
+	}
+	if len(ov.Providers) > 0 {
+		rps, _ := m["rule-providers"].(map[string]any)
+		if rps == nil {
+			rps = map[string]any{}
+			m["rule-providers"] = rps
+		}
+		for name, fields := range ov.Providers {
+			base, _ := rps[name].(map[string]any)
+			if base == nil {
+				base = map[string]any{}
+			}
+			for k, v := range fields {
+				if !allowedOverrideProviderFields[k] {
+					return nil, fmt.Errorf("规则覆盖包含未知 provider 字段 %q（provider %s）", k, name)
+				}
+				base[k] = v
+			}
+			rps[name] = base
+		}
+	}
+	if len(ov.Rules) > 0 {
+		rules := make([]any, len(ov.Rules))
+		for i, r := range ov.Rules {
+			rules[i] = r
+		}
+		m["rules"] = rules
+	}
+	return yaml.Marshal(m)
+}
+
+// BuildGroupMihomoYAMLPreview 渲染组 mihomo.yaml 预览（不落盘）。
+// 供 app 层预检接口调用：渲染形态与落盘一致，含规则覆盖与引用校验；
+// 凭据由调用方按下载期口径注入（本函数产物直链不含凭据）。
+func BuildGroupMihomoYAMLPreview(grp config.ResolvedGroupConfig) ([]byte, error) {
+	return buildGroupMihomoYAML(grp, nil)
+}
+
 // buildGroupMihomoYAML 将单组节点合并进组专属或内置的 Mihomo 规则模板中
 func buildGroupMihomoYAML(grp config.ResolvedGroupConfig, proxies []map[string]any) ([]byte, error) {
 	templateData, err := fetchTemplateByPreset(grp.RulePreset, grp.OverwriteURL)
@@ -454,7 +505,29 @@ func buildGroupMihomoYAML(grp config.ResolvedGroupConfig, proxies []map[string]a
 	// 落盘时替换为"本组的公网产物地址"（public-url 或本机兜底），
 	// 使 ProviderALL 等始终指向当前组自身的产物。
 	content = strings.ReplaceAll(content, "{{ProviderURL}}", groupProviderURL(grp))
-	return mergeMihomoTemplate([]byte(content), proxies)
+	// 残留检查：拼写/大小写出入或 public-url 异常都会让占位符留到客户端
+	// 变成字面量 URL 拉取失败且服务端无感知，必须在落盘前拦下。
+	if strings.Contains(content, "{{") {
+		return nil, fmt.Errorf("模板占位符残留未替换（检查 {{ProviderURL}} 拼写与 public-url）")
+	}
+	merged, mErr := mergeMihomoTemplate([]byte(content), proxies)
+	if mErr != nil {
+		return nil, mErr
+	}
+	// 规则覆盖（Task 4）：在替换占位符后的模板上、合并 proxies 之前应用——
+	// 这里合并已发生，故再解析回 map 做覆盖（providers 浅合并、rules 整段替换）。
+	if grp.RuleOverrides != nil {
+		merged, err = applyRuleOverrides(merged, grp.RuleOverrides)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// 引用完整性校验：悬空 RULE-SET / provider 引用在落盘前拦下并指名条目，
+	// 不再把坏模板分发给客户端才暴露（Task 4）。
+	if err := validateRenderedTemplate(merged); err != nil {
+		return nil, err
+	}
+	return merged, nil
 }
 
 // providerTokenPatternStrict 匹配 provider 直链里的 token 查询参数，用于落盘剥离。
@@ -470,8 +543,9 @@ var providerTokenPatternStrict = regexp.MustCompile(`(\?|&)token=[^&"'\s#]*`)
 // 那些模板里完全可能有 {{ProviderURL}} 或写死带 token 的直链。
 //
 // 因此在这里无条件剥掉一次：命中即删整个 token 参数，保留 ? / & 的合法性。
-// 删掉之后客户端仍能拉 all.yaml 吗？不能 —— 这正是明确的设计取舍：
-// 产物内不出现凭据，代价是需要拉节点时改走 /share 或重新导出。
+// 剥的只是磁盘文件：客户端经 /group 下载时网关按当前订阅凭据重新注入
+// （app/gateway.go rewriteOwnProviderTokens），因此剥除与可刷新不矛盾。
+// 分享出口走 /share 没有网关注入层，出门前由 serveShareFile 再剥一次兜底。
 func stripProviderTokens(content string) (string, bool) {
 	// 先做廉价的快速排除，再以「替换后是否真的变化」为准。
 	//
@@ -492,60 +566,22 @@ func groupProviderURL(grp config.ResolvedGroupConfig) string {
 		// 未配置 public-url 时退回本机（仅用于本地导入场景）
 		base = config.LocalBaseURL()
 	}
+	// 凭据只在网关下载期注入（app/gateway.go rewriteOwnProviderTokens），
+	// 落盘直链永不含凭据：这是「产物绝不内嵌凭据」取舍与客户端可刷新的唯一
+	// 不矛盾形态——此前落盘拼 token 再被 stripProviderTokens 剥掉、网关又
+	// 只替换已有值不追加，盘上 token 恒为空、客户端刷新必 401。
 	providerURL := base + "/group/" + grp.Name + "/all.yaml"
-	// 走 config.SubscriptionToken() 而非直接读 APIKey：
-	// 该函数会在配置了 subscription-key 时优先用它，
-	// 避免把管理凭据写进每一份发出去的订阅产物。
-	//
-	// 【修复 2026-11-30】token 必须 URL 编码后再拼接。
-	// 这个字符串最终会落进 assets/Mihomo-Rules-126.yaml 的
-	// `url: "{{ProviderURL}}"`（双引号内）。若 token 含 `"`，
+	// 【历史修复 2026-11-30】直链曾在此拼 token 后 URL 编码；拼进
+	// assets/Mihomo-Rules-126.yaml 的 `url: "{{ProviderURL}}"` 时若 token 含 `"`，
 	// 落盘后的 YAML 直接解析失败 → mergeMihomoTemplate 报错 →
 	// 命中降级分支写成纯节点列表，**29 个策略组与全部分流规则静默消失**，
 	// 而日志只有一条 Warn、前端仍显示「检测成功」。
 	// api-key / subscription-key 由用户手填，没有字符集约束，必须在这里兜住。
-	if token := config.SubscriptionToken(); token != "" {
-		providerURL += "?token=" + url.QueryEscape(token)
-	}
 	return providerURL
 }
 
-// replaceProviderToken 把内容里本组 provider 直链的 token 换成给定值。
-// token 为空时移除整个查询串，避免留下 token= 空值。
-func replaceProviderToken(content, groupName, token string) (string, bool) {
-	suffix := "/group/" + groupName + "/all.yaml"
-	re := regexp.MustCompile(regexp.QuoteMeta(suffix) + `\?token=[^"'\s]*`)
-	replacement := suffix
-	if token != "" {
-		replacement += "?token=" + url.QueryEscape(token)
-	}
-	out := re.ReplaceAllString(content, replacement)
-	return out, out != content
-}
-
-// refreshProviderToken 把磁盘上 mihomo.yaml 里本组 provider 直链的 token 换成当前订阅凭据。
-//
-// 【修复 2026-12-12】零可用轮次会跳过 mihomo.yaml 的重写（保护上一份可用订阅），
-// 而 mihomo.yaml 是唯一内嵌 provider token 的产物：管理员轮换 api-key /
-// subscription-key 后，磁盘上那份仍带着旧 token，客户端拉 provider 恒 401，
-// 直到出现一轮有 alive 节点的检测才自愈。
-//
-// 这里刻意**不**复用 writeGroupYAML：那会重新渲染规则模板，
-// 模板拉取或解析失败时走降级分支写裸节点列表，29 个策略组与全部分流规则静默消失，
-// 比留着旧 token 更糟。纯文本替换只动 provider 直链的查询串。
-func refreshProviderToken(path, groupName string) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	out, changed := replaceProviderToken(string(raw), groupName, config.SubscriptionToken())
-	if !changed {
-		return
-	}
-	if writeGroupFile(path, []byte(out)) {
-		slog.Info("已刷新 mihomo.yaml 的 provider token", "path", path)
-	}
-}
+// 旧版曾有 replaceProviderToken/refreshProviderToken：落盘拼 token、
+// 零可用轮次再刷盘。凭据链改为「盘上不落、网关注入」后两者失去对象，已删。
 
 // validGroupName 是组名白名单的最后一道防线。
 //
@@ -733,8 +769,7 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	}
 	if skipPrimaryArtifacts && allYamlExists {
 		slog.Warn("已有 all.yaml 且本轮无可用节点，保留其磁盘现状不覆盖", "组", grp.Name)
-		// 节点列表保持不变，但 provider 直链里的订阅凭据必须是当前值。
-		refreshProviderToken(filepath.Join(groupDir, "mihomo.yaml"), grp.Name)
+		// 盘上 mihomo.yaml 不再含凭据（凭据只在网关下载期注入），轮换凭据无需刷盘。
 	} else {
 		if writeGroupYAML(grp, proxiesList) {
 			slog.Info("组产物已落盘", "组", grp.Name, "节点", len(proxiesList), "历史", len(historyPool))
@@ -967,6 +1002,17 @@ func toStringField(v any) string {
 // 一个写出半截，另一个 rename 走它，落盘内容可能是两次写入的混合。
 // 固定名还让崩溃残留的 .tmp 被下一次写入直接覆盖，无法区分。
 func writeGroupFile(path string, data []byte) bool {
+	// 写盘前留最近 2 版备份（.prev / .prev2），与配置文件的 .bak 语义区分；
+	// 备份失败不阻断主写入（产物仍要分发），但留 Warn 不静默。
+	if _, err := os.Stat(path); err == nil {
+		_ = os.Remove(path + ".prev2")
+		_ = os.Rename(path+".prev", path+".prev2")
+		if bak, rerr := os.ReadFile(path); rerr == nil {
+			if werr := os.WriteFile(path+".prev", bak, 0644); werr != nil {
+				slog.Warn("组产物备份失败（继续写入主产物）", "path", path, "err", werr)
+			}
+		}
+	}
 	tmp := fmt.Sprintf("%s.tmp.%d", path, rand.Uint64())
 	if err := os.WriteFile(tmp, data, 0644); err != nil {
 		slog.Error("组产物写入失败", "path", path, "err", err)
@@ -1048,10 +1094,17 @@ func writeGroupYAML(grp config.ResolvedGroupConfig, proxiesList []map[string]any
 	case err == nil && len(mihomoData) > 0:
 		return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), mihomoData) && allOK
 	case err != nil:
-		// 模板加载/解析失败：必须记录并降级，否则客户端拿不到 mihomo.yaml 而日志毫无线索
+		// 模板渲染/校验失败：旧产物在则保留它并打明确 Warn（不覆盖、不降级），
+		// 避免坏模板下一轮把上一份可用订阅冲掉；不存在才降级写裸节点列表。
+		mihomoPath := filepath.Join(groupDir, "mihomo.yaml")
+		if _, statErr := os.Stat(mihomoPath); statErr == nil {
+			slog.Warn("合并组规则模板失败，保留磁盘旧 mihomo.yaml 不覆盖",
+				"group", grp.Name, "preset", grp.RulePreset, "err", err)
+			return allOK
+		}
 		slog.Warn("合并组规则模板失败，降级保存纯节点列表",
 			"group", grp.Name, "preset", grp.RulePreset, "err", err)
-		return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), allYamlData) && allOK
+		return writeGroupFile(mihomoPath, allYamlData) && allOK
 	default:
 		// err == nil 且模板为空：仅纯节点模式（direct_pure 已提前 return），视为异常但可降级
 		slog.Warn("规则模板为空，降级保存纯节点列表", "group", grp.Name, "preset", grp.RulePreset)

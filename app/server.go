@@ -606,6 +606,7 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 		api.POST("/proxy/check-github", app.checkGhProxyHandler)
 		api.GET("/groups", app.getGroupsHandler)
 		api.POST("/groups", app.saveGroupsHandler)
+		api.POST("/groups/preview", app.previewGroupHandler)
 		api.POST("/groups/toggle", app.toggleGroupHandler)
 		api.POST("/notify/test", app.notifyTestHandler)
 
@@ -935,11 +936,23 @@ func (app *App) updateConfig(c *gin.Context) {
 		for _, u := range grp.URLs {
 			if !isValidSubURL(u) {
 				c.JSON(http.StatusBadRequest, gin.H{
-					"error": fmt.Sprintf("分组 %q 的订阅地址不合法（只允许 http/https 或 / 开头的站内引用）: %s", grp.Name, u),
+					"error": fmt.Sprintf("分组 %q 的订阅地址不合法（只允许 http/https 或 /group/<组>/<产物>.yaml 站内引用）: %s", grp.Name, u),
 				})
 				slog.Warn("配置更新被拒绝：订阅地址 scheme 不安全", "group", grp.Name, "url", u)
 				return
 			}
+		}
+		if msg := validateLocalContent(grp.LocalContent); msg != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("分组 %q %s", grp.Name, msg)})
+			slog.Warn("配置更新被拒绝：本地内容超限", "group", grp.Name)
+			return
+		}
+		if !config.IsKnownRulePreset(grp.RulePreset) {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": fmt.Sprintf("分组 %q 规则预设不合法：%s（合法取值：%s）", grp.Name, grp.RulePreset, strings.Join(config.KnownRulePresets(), "/")),
+			})
+			slog.Warn("配置更新被拒绝：未知规则预设", "group", grp.Name, "preset", grp.RulePreset)
+			return
 		}
 	}
 
@@ -1478,11 +1491,28 @@ var windowsReservedNames = map[string]bool{
 	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
 }
 
+// groupArtifactRelPattern 匹配系统内引用允许的相对路径形态：只认本程序产物
+// /group/<组名>/<产物文件>（all/all-raw/mihomo），与 proxy 层 groupArtifactPath
+// 同口径的产物集合；保存口径与执行口径必须一致，治「能存却拉不到」。
+var groupArtifactRelPattern = regexp.MustCompile(`^/group/[A-Za-z0-9_-]+/(all|all-raw|mihomo)\.yaml$`)
+
+// maxLocalContentBytes 与 proxy/parse 整体解析上限对齐：本地内容整段喂给
+// 解析编排，超过上限后只能靠分块/行级兜底，保存时先拦给出明确原因。
+const maxLocalContentBytes = 8 << 20
+
+// validateLocalContent 校验组本地导入文本。空串合法（无本地来源）。
+func validateLocalContent(content string) string {
+	if len(content) > maxLocalContentBytes {
+		return "本地内容超过 8MB 上限（请拆分多个组或改用远程订阅链接）"
+	}
+	return ""
+}
+
 // isValidSubURL 判断订阅源地址的协议是否安全。
 //
 // 两类放行：
 //   - 绝对地址：必须以 http:// 或 https:// 开头（大小写不敏感）
-//   - 系统内引用：以 / 开头，由 expandGroupRelativeURL 拼成当前服务的产物地址
+//   - 系统内引用：仅 /group/<组名>/<产物>.yaml，由 expandGroupRelativeURL 拼地址
 //
 // 其余一律拒绝。重点是 file:// ——它会让「订阅源」变成「读本地任意文件」，
 // 虽然在执行层已被拦，但在配置层就拒绝能给出更直接的反馈。
@@ -1492,7 +1522,7 @@ func isValidSubURL(raw string) bool {
 		return false
 	}
 	if strings.HasPrefix(u, "/") {
-		return true // 系统内相对引用，不是外部协议
+		return groupArtifactRelPattern.MatchString(u)
 	}
 	lower := strings.ToLower(u)
 	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
@@ -1552,10 +1582,10 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 		}
 		seen[trimmed] = true
 
-		// 完整性守卫：组必须至少一个订阅 URL。
+		// 完整性守卫：组必须至少一个订阅来源（URL 或本地内容）。
 		// 防「只发部分字段的 payload」把整个 groups 列表覆盖成空壳（渗透确认的高危）。
-		if len(g.URLs) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "组必须包含至少一个订阅 URL: " + trimmed})
+		if len(g.URLs) == 0 && strings.TrimSpace(g.LocalContent) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "组必须包含至少一个订阅来源（URL 或本地内容）: " + trimmed})
 			return
 		}
 
@@ -1566,10 +1596,20 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 		for _, u := range g.URLs {
 			if !isValidSubURL(u) {
 				c.JSON(http.StatusBadRequest, gin.H{
-					"error": "订阅 URL 必须以 http:// 或 https:// 开头，或以 / 开头的系统内引用: " + u,
+					"error": "订阅 URL 必须以 http:// 或 https:// 开头，或以 /group/<组>/<产物>.yaml 系统内引用: " + u,
 				})
 				return
 			}
+		}
+		if msg := validateLocalContent(g.LocalContent); msg != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+			return
+		}
+		if !config.IsKnownRulePreset(g.RulePreset) {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "规则预设不合法: " + g.RulePreset + "（合法取值：" + strings.Join(config.KnownRulePresets(), "/") + "）",
+			})
+			return
 		}
 	}
 
