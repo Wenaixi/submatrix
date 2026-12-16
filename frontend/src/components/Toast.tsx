@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
 import { Check, AlertCircle } from 'lucide-react';
 
 interface ToastContextType {
@@ -41,16 +41,20 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }, 2200);
   }, []);
 
+  // 卸载时清掉未触发的定时器，避免卸载后 setState（r8frontui-8）。
+  useEffect(() => () => {
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+  }, []);
+
   return (
     <ToastContext.Provider value={{ showToast }}>
       {children}
       {toast && (
         // 视觉提示对读屏软件隐藏，避免与下方 live region 重复播报
-        <div className="matrix-toast-center" aria-hidden="true" style={{
-          backgroundColor: toast.isError ? '#18181b' : '#000000',
-          borderColor: toast.isError ? '#dc2626' : '#000000'
-        }}>
-          {toast.isError ? <AlertCircle size={15} color="#ef4444" /> : <Check size={15} color="#ffffff" />}
+        <div className="matrix-toast-center" aria-hidden="true" style={
+          toast.isError ? { borderColor: 'var(--danger,#dc2626)' } : undefined
+        }>
+          {toast.isError ? <AlertCircle size={15} color="currentColor" /> : <Check size={15} color="currentColor" />}
           <span>{toast.msg}</span>
         </div>
       )}

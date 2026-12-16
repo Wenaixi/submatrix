@@ -29,7 +29,7 @@ export const BLOCK_TYPES = {
   custom: 'custom',
 };
 
-// 默认顺序，与后端首次迁移生成的结构一致。
+// 默认顺序，与后端 OriginDefaultConfig 全局默认一致。
 export const DEFAULT_NAME_BLOCKS = [
   BLOCK_TYPES.country,
   BLOCK_TYPES.countryTag,
@@ -120,46 +120,55 @@ export function speedLabel(speed) {
   return (Math.round((speed / 1024) * 10) / 10).toFixed(1) + 'MB/s';
 }
 
-// 生成示例标签（速度 / 平台 / ISP）。这些是探测结果，预览只能用示例值。
+// 生成示例标签（速度 / 平台 / ISP）。这些是编造的示例值，不是探测结果。
 //
-// 返回值 { tags: string[], fromProbe: boolean[] }，后者标记每个标签是否来自真实探测，
-// 供界面在示例值旁加「示意」提示。
+// 返回值 { tags: string[], fromProbe: boolean[] }，后者标记每个标签是否来自真实探测。
+// 预览没有真实探测数据，编造的示例值一律标 false，避免界面把示意值当真值展示；
+// 调用方再用总括文案（「速度、平台、ISP 是探测结果，预览里是示例值」）统一说明来源。
 export function sampleTags(input) {
   const s = input.sample || {};
   const tags = [];
   const fromProbe = [];
 
-  // ① 速度标签
+  // 速度/ISP 缺失按后端零值：speedLabel(<=0)=''、ISPCheck 无标签则不产。
+  // 显式 DEMO_SAMPLE 仍带示例值（fromProbe=false 披露），此处不虚构缺失项。
   if (input.checkSpeed) {
-    const speed = typeof s.speed === 'number' ? s.speed : 2560;
+    const speed = typeof s.speed === 'number' ? s.speed : 0;
     const label = speedLabel(speed);
     if (label) {
       tags.push(label);
-      fromProbe.push(true);
+      fromProbe.push(false);
     }
   }
 
-  // ② 平台标签。后端在 MediaCheck 打开时按 Platforms 顺序逐个追加。
+  // 平台标签：baseName 取预览实际前缀（sample.baseName 缺省用 countryCodeTag/rawName 兜底），
+  // 使 X 的 ⁻¹/🏴‍☠️ 抑制与真正拼块路径一致，而不是空串恒不抑制。
   if (input.mediaCheck) {
-    for (const t of platformTagsFor(input)) {
+    const baseName = typeof s.baseName === 'string' ? s.baseName
+      : (input.countryCodeTag || input.rawName || '');
+    for (const t of platformTagsFor(input, baseName)) {
       tags.push(t);
-      fromProbe.push(true);
+      fromProbe.push(false);
     }
   }
 
-// ③ ISP 标签
   if (input.ispCheck) {
-    const isp = typeof s.ispTag === 'string' && s.ispTag ? s.ispTag : '机房';
-    tags.push(isp);
-    fromProbe.push(true);
+    const isp = typeof s.ispTag === 'string' ? s.ispTag.trim() : '';
+    if (isp) {
+      tags.push(isp);
+      fromProbe.push(false);
+    }
   }
 
   return { tags, fromProbe };
 }
 
 // 只算平台块产出的标签（不含速度与 ISP）。
-// 与后端 platformTagsFor 对齐：MediaCheck 关闭时不产出任何平台标签。
-export function platformTagsFor(input) {
+// 与后端 platformTagsFor 对齐：MediaCheck 关闭时不产出任何平台标签；
+// sample.unlocked 未明确给出的项按后端零值处理（false/空），不虚构解锁。
+// baseName 须为「拼平台块之前的已拼前缀」：后端 X 标签在 baseName 含
+// 「⁻¹」或「🏴‍☠️」时不产出（国家角标为封锁标记、或未知地区占位）。
+export function platformTagsFor(input, baseName = '') {
   if (!input.mediaCheck) return [];
   const tags = [];
   const s = input.sample || {};
@@ -171,28 +180,23 @@ export function platformTagsFor(input) {
       case 'openai':
         if (unlocked.openai === true) tags.push('GPT⁺');
         else if (unlocked.openai === false && unlocked.openaiWeb === true) tags.push('GPT');
-        else if (unlocked.openai === undefined) tags.push('GPT⁺');
         break;
       case 'copilot':
-        if (unlocked.copilot && unlocked.copilotAPI) tags.push('CP');
-        else if (unlocked.copilot) tags.push('CP⁻');
-        else if (unlocked.copilot === undefined) tags.push('CP');
+        if (unlocked.copilot === true && unlocked.copilotAPI) tags.push('CP');
+        else if (unlocked.copilot === true) tags.push('CP⁻');
         break;
       case 'x':
-        if (unlocked.x !== false) tags.push('X');
+        if (unlocked.x === true && !baseName.includes('⁻¹') && !baseName.includes('🏴‍☠️')) tags.push('X');
         break;
       case 'netflix':
-        if (unlocked.netflix !== false) tags.push('NF');
+        if (unlocked.netflix === true) tags.push('NF');
         break;
       case 'disney':
-        if (unlocked.disney !== false) tags.push('D+');
+        if (unlocked.disney === true) tags.push('D+');
         break;
       case 'youtube': {
         const yt = typeof unlocked.youtube === 'string' ? unlocked.youtube : '';
-        if (yt === '') {
-          tags.push('YT');
-          break;
-        }
+        if (yt === '') break;
         const noPremium = yt.endsWith('⁻');
         const region = noPremium ? yt.slice(0, -1) : yt;
         let tag = 'YT';
@@ -202,27 +206,26 @@ export function platformTagsFor(input) {
         break;
       }
       case 'gemini': {
-        const g = typeof unlocked.gemini === 'string' ? unlocked.gemini : 'normal';
+        const g = typeof unlocked.gemini === 'string' ? unlocked.gemini : '';
+        // 后端只认 AccessNormal/Blocked/Suspect；样例枚举外（含未知串）不产。
+        if (g !== 'normal' && g !== 'eu' && g !== 'suspect' && g !== 'blocked') break;
         if (g === 'blocked') break;
-        if (g === 'suspect') {
-          tags.push('GMˀ');
-          break;
-        }
-        let tag = g === 'eu' ? 'GM⁻' : 'GM';
         const gRegion = typeof unlocked.geminiRegion === 'string' ? unlocked.geminiRegion : '';
-        if (gRegion && gRegion !== input.country) tag += '-' + gRegion;
-        tags.push(tag);
+        // 后端：g.Region 为空直接 continue，此样例入参等价：显式 region 缺失则不产出。
+        if (!gRegion) break;
+        if (g === 'suspect') { tags.push('GMˀ'); break; }
+        const tag = g === 'eu' ? 'GM⁻' : 'GM';
+        tags.push(gRegion !== input.country ? tag + '-' + gRegion : tag);
         break;
       }
       case 'iprisk': {
         const risk = typeof unlocked.ipRisk === 'string' ? unlocked.ipRisk : '';
-        tags.push(risk || '0%');
+        if (risk) tags.push(risk);
         break;
       }
       case 'tiktok': {
         const tk = typeof unlocked.tiktok === 'string' ? unlocked.tiktok : '';
-        if (!tk || tk === input.country) tags.push('TK');
-        else tags.push('TK-' + tk);
+        if (tk) tags.push(tk === input.country ? 'TK' : 'TK-' + tk);
         break;
       }
     }
@@ -257,8 +260,6 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
 
   const sample = input.sample || {};
   const segments = [];
-  let platformTags = null; // 惰性：只有遇到 platform 块才需要
-
   // 与后端一致：角标块只在上一块**真的产出过国家文本**时才生效。
   // 国家取不到值时它不产生任何文本，右侧角标随之失效，避免输出
   // 一个不带国旗的孤立 HK²。
@@ -298,31 +299,29 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
         break;
       case 'speed': {
         if (input.checkSpeed) {
-          const speed = typeof sample.speed === 'number' ? sample.speed : 2560;
+          const speed = typeof sample.speed === 'number' ? sample.speed : 0;
           join(speedLabel(speed));
         }
         break;
       }
       case 'platform': {
-        if (platformTags === null) {
-          platformTags = platformTagsFor(input);
-        }
-        for (const t of platformTags) join(t);
+        const prefix = segments.join(sep);
+        for (const t of platformTagsFor(input, prefix)) join(t);
         break;
       }
       case 'isp':
         if (input.ispCheck) {
-          join(typeof sample.ispTag === 'string' && sample.ispTag ? sample.ispTag : '机房');
+          join(typeof sample.ispTag === 'string' ? sample.ispTag : '');
         }
         break;
       case 'index':
-        // 序号接在上一段后面，用短横线连接（mtf-1）
+        // 序号接在上一段后面，用短横线连接（mtf-1）。
+        // 无上一段时只是占位：普通形态不塞段，等 fallback 在兜底名后补；编辑器形态塞 [n]。
         if (showPlaceholders) {
           if (segments.length > 0) segments[segments.length - 1] += '[' + n + ']';
-          else segments.push('[' + n + ']');
+          else segments.push('[' + n + ']'); // 兜底时 fallbackEmptyName 会改写
         } else {
           if (segments.length > 0 && n > 1) segments[segments.length - 1] += '-' + (n - 1);
-          else if (segments.length === 0 && n > 1) segments.push(String(n - 1));
         }
         break;
       case 'custom':
@@ -337,7 +336,26 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
     // countryTag 自身在这里失效就够了：下一个非 country 块看到的 prev 恒 false。
     prevCountryProduced = false;
   }
-  return segments.join(sep);
+  // 空名判定剥掉「无段 index」的裸占位 [n]（编辑器形态）：普通形态无段时本为空串。
+  const joined = segments.join(sep);
+  const hasIndexBlock = blocks.some(b => (typeof b === 'string' ? b : b.type) === 'index');
+  const isBareIndexPlaceholder = showPlaceholders && /^\[\d+\]$/.test(joined.trim());
+  const effectiveName = isBareIndexPlaceholder ? '' : joined;
+  return fallbackEmptyName(effectiveName, input.rawName, input.groupName, showPlaceholders, n, hasIndexBlock);
+}
+
+// 块模式空名兜底：与后端 fallbackEmptyName 对齐（raw_name → 组名，保留 index 占位）。
+// 预览形态：showPlaceholders=true 时 index 块已渲染为 [n]，无段时补在兜底名后；
+function fallbackEmptyName(name, rawName, groupName, showPlaceholders, n, hasIndex) {
+  if (name.trim()) return name;
+  let fb = String(rawName || '').trim();
+  if (!fb) fb = String(groupName || '').trim();
+  if (!fb) return name;
+  if (showPlaceholders) {
+    return hasIndex ? fb + '[' + (n || 1) + ']' : fb;
+  }
+  if (hasIndex && n > 1) return fb + '-' + (n - 1);
+  return fb;
 }
 
 /**
@@ -393,7 +411,7 @@ export function previewBranch(input) {
 }
 
 // 旧规则等价预览（与后端 check/check.go 的 switch + 标签拼接对齐）。
-// 后端三态：显式空块 → 走旧 switch；未配块 → 继承全局/迁移默认块。
+// 后端三态：显式空块 → 走旧 switch；未配块 → 继承 OriginDefaultConfig 默认七块（迁移已写块的配置整体覆盖）。
 // 前端 undefined 未配 → 默认块预览；[] 显式空 → 本函数，绝不回填默认七块。
 // legacy 字段（unifyName/enhancedTag/nodePrefix/suffix）由 namingFieldsFromDraft 从草稿补齐；
 // 直接调用本模块的脚本未传时按全关处理（保持原始名）。
@@ -429,19 +447,20 @@ export function legacyName(input, n, showPlaceholders) {
   const tags = [];
   const sample = input.sample || {};
   if (input.checkSpeed) {
-    const speed = typeof sample.speed === 'number' ? sample.speed : 2560;
+    const speed = typeof sample.speed === 'number' ? sample.speed : 0;
     const label = speedLabel(speed);
     if (label) tags.push(label);
   }
   if (input.mediaCheck) {
-    for (const t of platformTagsFor(input)) tags.push(t);
+    for (const t of platformTagsFor(input, name)) tags.push(t);
   }
   if (!input.unifyName && input.suffix) {
     const s = String(input.suffix).trim();
     if (s) tags.push(s);
   }
   if (input.ispCheck) {
-    tags.push(typeof sample.ispTag === 'string' && sample.ispTag ? sample.ispTag : '机房');
+    const _isp = typeof sample.ispTag === 'string' ? sample.ispTag.trim() : '';
+    if (_isp) tags.push(_isp);
   }
   if (tags.length > 0) name += '|' + tags.join('|');
   return name;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { getConfig, saveConfig } from '../api/client';
 import { Save, RefreshCw, Code2, Settings, ChevronDown, ChevronRight } from 'lucide-react';
 import { useToast } from '../components/Toast';
@@ -313,6 +313,9 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [dirty, setDirty] = useState(false);
+  // 打开时（及上次保存后）的 yamlContent 基线串。dirty 全量派生为当前值与基线比较，
+  // 不再靠各处手动 markDirty(true) 置位——手动置位只进不出，改回去仍显示未保存。
+  const [baselineYaml, setBaselineYaml] = useState('');
   // 脏标记同步出去给 App 层：主壳据此决定 beforeunload 是否拦截。
   // 用同步回调而非 effect，避免保存后 effect 滞后一拍把已干净状态又报成脏。
   const markDirty = (v: boolean) => { setDirty(v); onDirtyChange?.(v); };
@@ -326,13 +329,34 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
   const [minuteText, setMinuteText] = useState<string | null>(null);
   const [monthdayText, setMonthdayText] = useState<string | null>(null);
 
+  // F2：同步镜像最新 yamlContent + 保存重入锁。state 在 await 后是闭包旧值，
+  // 拿它比对快照会把在途编辑误判为未变；ref 每次渲染同步，await 后读到的才是最新值。
+  const yamlContentRef = useRef('');
+  yamlContentRef.current = yamlContent;
+  const savingRef = useRef(false);
+
+  // dirty 全量派生：当前 YAML 与打开基线不同，或任一草稿非空（expr/interval/hour/
+  // minute/monthday 未 flush 的输入同样算未保存），即 dirty。改回去会自动变干净。
+  useEffect(() => {
+    const derived = yamlContent !== baselineYaml
+      || exprDraft !== null || intervalText !== null
+      || hourText !== null || minuteText !== null || monthdayText !== null;
+    setDirty(derived);
+    onDirtyChange?.(derived);
+  }, [yamlContent, baselineYaml, exprDraft, intervalText, hourText, minuteText, monthdayText]);
+
+  // r8frontviews-09 顺手防御：并发 loadConfig 只认最新 seq，慢的旧响应不覆盖新结果。
+  const loadSeqRef = useRef(0);
   const loadConfig = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const res = await getConfig();
+      if (seq !== loadSeqRef.current) return;
       // 测速地址缺省由后端 migrateConfig 在启动时补齐（见 ensureSpeedTestURL），
       // 前端不再重复处理，避免页面一打开就显示「未保存」。
       setYamlContent(res.content || '');
+      setBaselineYaml(res.content || '');
       markDirty(false);
       // 重新载入时让「检测调度」回到按 YAML 反推，清掉用户手选的模式覆盖
       setPinnedMode(null);
@@ -342,9 +366,10 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
       setMinuteText(null);
       setMonthdayText(null);
     } catch (e: any) {
+      if (seq !== loadSeqRef.current) return;
       showToast(`加载配置失败: ${e.message}`, true);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 
@@ -420,14 +445,30 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
         }
       }
     }
+    // F2：同步重入锁。此处之前 flush 全是同步代码（校验失败的 return 都在锁外），
+    // 锁只罩 await 段——双击的第二下必在第一下抵达 await 之后才进来，正好被挡。
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
+    // r8frontviews-06：记已发快照，成功后仅当当前 yamlContent 仍等于快照才回写，
+    // 否则只更新 baseline 保留在途编辑并保持 dirty（dirty 由 effect 派生）。
+    // F2：比对必须读 yamlContentRef（最新值），不能读闭包里的 yamlContent（发起时旧值）。
+    const sentSnapshot = content;
     try {
       await saveConfig(content);
-      markDirty(false);
+      setBaselineYaml(sentSnapshot);
+      if (yamlContentRef.current === sentSnapshot) {
+        setYamlContent(sentSnapshot);
+        markDirty(false);
+      }
+      // 草稿不在此清：保存前 flush 已把提交用的草稿落进 snapshot；
+      // await 期间新建的草稿（逐字输入 cron 等）不是本次提交的内容，
+      // 清掉等于丢在途编辑，保留它并由 dirty 派生 effect 报未保存。
       showToast("配置文件已成功保存并即时热重载");
     } catch (e: any) {
       showToast(`保存失败: ${e.message}`, true);
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

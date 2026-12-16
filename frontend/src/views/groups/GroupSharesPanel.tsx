@@ -28,6 +28,11 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
   const [statsDetail, setStatsDetail] = useState<Record<string, ShareIPHit[]>>({});
   // 请求序号：快速连续切换组时，只接受最后一次发起的那轮响应，防止旧组数据覆盖新组。
   const reqSeq = useRef(0);
+  // 最新组名的 ref：操作发起时记组名，await 后用它校验当前组名未变才写状态/刷新。
+  // groupName prop 在闭包里是发起那一刻的旧值，直接拿它刷新会污染已切换到的新组面板。
+  const groupNameRef = useRef(groupName);
+  groupNameRef.current = groupName;
+  const isCurrentGroup = (name: string) => groupNameRef.current === name;
 
   // 新建表单：三项全留空即「全部文件、永不过期、无备注」，最省事的默认值。
   const [newNote, setNewNote] = useState('');
@@ -37,6 +42,8 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
   // 打开时清空上一组的残留状态，重新拉取列表。
   useEffect(() => {
     if (!open) return;
+    // r8frontviews-07：切组先清旧列表，loading 期间不渲染上一组的分享。
+    setShares([]);
     setShowCreate(false);
     setExpanded(null);
     setStatsDetail({});
@@ -62,6 +69,7 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
       const res = await getShares();
       // 只接受本次发起的响应；组名也再校验一次，双保险。
       if (seq !== reqSeq.current) return;
+      if (!isCurrentGroup(targetGroup)) return;
       // /api/shares 返回全部分享，这里按组名过滤；后端无需新增按组查询接口。
       setShares((res.shares || []).filter((s) => s.group === targetGroup));
     } catch (e: any) {
@@ -73,9 +81,10 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
   };
 
   const handleCreate = async () => {
+    const targetGroup = groupNameRef.current;
     try {
       await createShare({
-        group: groupName,
+        group: targetGroup,
         note: newNote.trim() || undefined,
         // datetime-local 输出 2026-11-26T18:30（无秒、无时区），
         // 后端 ExpiresAt 是 time.Time，只认 RFC3339，原样发会 400。
@@ -83,7 +92,8 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
         expires_at: newExpires ? new Date(newExpires).toISOString() : undefined,
         files: newFiles.length > 0 ? newFiles : undefined,
       });
-      showToast(`已为 ${groupName} 创建分享`);
+      if (!isCurrentGroup(targetGroup)) return;
+      showToast(`已为 ${targetGroup} 创建分享`);
       setShowCreate(false);
       setNewNote('');
       setNewExpires('');
@@ -95,22 +105,28 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
   };
 
   const handleToggle = async (s: ShareItem) => {
+    const targetGroup = groupNameRef.current;
     try {
       await toggleShare(s.id, !s.enabled);
+      if (!isCurrentGroup(targetGroup)) return;
       showToast(s.enabled ? `分享 ${s.id} 已停用` : `分享 ${s.id} 已启用`);
       load();
     } catch (e: any) {
+      if (!isCurrentGroup(targetGroup)) return;
       showToast(`操作失败: ${e.message}`, true);
     }
   };
 
   const handleDelete = async (s: ShareItem) => {
     if (!confirm(`确定删除分享 [${s.id}]？删除后该链接立即失效，拉取统计一并清除。`)) return;
+    const targetGroup = groupNameRef.current;
     try {
       await deleteShare(s.id);
+      if (!isCurrentGroup(targetGroup)) return;
       showToast('分享已删除');
       load();
     } catch (e: any) {
+      if (!isCurrentGroup(targetGroup)) return;
       showToast(`删除失败: ${e.message}`, true);
     }
   };
@@ -123,10 +139,13 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
     setExpanded(s.id);
     // 已有缓存不重复请求；统计会随时间变化，但展开动作足够频繁，不做额外失效策略。
     if (statsDetail[s.id]) return;
+    const targetGroup = groupNameRef.current;
     try {
       const st = await getShareStats(s.id);
+      if (!isCurrentGroup(targetGroup)) return;
       setStatsDetail((prev) => ({ ...prev, [s.id]: st.ip_history || [] }));
     } catch (e: any) {
+      if (!isCurrentGroup(targetGroup)) return;
       // 失败不写缓存：空数组也是 truthy，写了会让展开守卫永远不再重试。
       showToast(`加载拉取统计失败: ${e?.message ?? e}`, true);
     }
@@ -274,7 +293,7 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
           </div>
         )}
 
-        {shares.map((s) => {
+        {!loading && shares.map((s) => {
           const isExpanded = expanded === s.id;
           return (
             <div key={s.id} style={{ border: '1px solid var(--border)', background: 'var(--surface-1)', padding: '12px 14px' }}>

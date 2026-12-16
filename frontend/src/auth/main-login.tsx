@@ -8,6 +8,7 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { LoginPage } from './LoginPage'
+import { ErrorBoundary } from '../components/ErrorBoundary'
 import { applyTheme, readPreference, resolveTheme } from './theme'
 import './auth.css'
 
@@ -15,6 +16,8 @@ applyTheme(resolveTheme(readPreference()))
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <LoginPage />
+    <ErrorBoundary>
+      <LoginPage />
+    </ErrorBoundary>
   </React.StrictMode>
 )

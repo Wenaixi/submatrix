@@ -31,9 +31,20 @@ interface WorldMapProps {
 }
 
 export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
+  // 与画布内 entries 同口径（仅保留有坐标的国家），供徽章计数与 canvas 无障碍摘要共用，避免写死数字与渲染不一致。
+  const mapEntries = Object.entries(distribution || {}).filter(([k]) => GEO_COUNTRY_COORDS[k]);
+  const mapTotal = mapEntries.reduce((sum, [, v]) => sum + v, 0);
+  const mapTop = [...mapEntries].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const canvasAriaLabel = mapEntries.length === 0
+    ? '全球节点分布地图，暂无国家或地区数据'
+    : `全球节点分布地图，覆盖 ${mapEntries.length} 个国家或地区，共 ${mapTotal} 个可用节点`
+      + (mapTop.length > 0 ? `，节点最多的地区：${mapTop.map(([code, count]) => `${code} ${count} 个`).join('、')}` : '');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [tooltip, setTooltip] = useState<{ x: number; y: number; text: string } | null>(null);
+  // 键盘轮显的当前点位：聚焦 canvas 后用方向键逐个点位浏览，aria-live 同步播报。
+  const [kbIndex, setKbIndex] = useState(-1);
+  const [kbAnnouncement, setKbAnnouncement] = useState('');
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -43,8 +54,19 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animId: number;
+    let animId: number | null = null;
+    let rafRunning = false;
+    let inView = true;
+    // r8frontui-2：动效偏好改为实时监听，系统开关翻转时立即切换单帧/动画。
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let reducedMotion = motionQuery.matches;
     const dpr = window.devicePixelRatio || 1;
+
+    const stopRaf = () => {
+      if (animId !== null) cancelAnimationFrame(animId);
+      animId = null;
+      rafRunning = false;
+    };
 
     // 调度中心：中国/香港沿海核心
     const origin = { lon: 114.17, lat: 22.32 };
@@ -57,6 +79,8 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
 
     let { W, H } = getDimensions();
 
+    // r8frontui-2：尺寸变化后须重算 arcs（投影依赖 W/H）并重绘（含 reduced-motion 分支），
+    // 而非只改画布像素——此前 RO 回调只 resize()，arcs 仍是旧尺寸坐标，resize 后航线错位。
     const resize = () => {
       const dims = getDimensions();
       W = dims.W;
@@ -66,8 +90,11 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       canvas.style.width = W + 'px';
       canvas.style.height = H + 'px';
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      computeArcs();
+      draw(performance.now());
+      if (animId !== null) rafRunning = true;
     };
-    resize();
+    // 初始 resize() 延到 computeArcs/draw 定义之后（见启动处）：此处同步调用会命中 TDZ。
 
     const ro = new ResizeObserver(() => resize());
     ro.observe(container);
@@ -84,46 +111,62 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
     const entries = Object.entries(distribution || {}).filter(([k]) => GEO_COUNTRY_COORDS[k]);
     const maxCount = Math.max(...entries.map(([, v]) => v), 1);
 
-    // 航线计算
-    const [ox, oy] = proj(origin.lon, origin.lat);
-    const arcs = entries.map(([code, count], idx) => {
-      const [lon, lat] = GEO_COUNTRY_COORDS[code];
-      const [dx, dy] = proj(lon, lat);
-      const ratio = count / maxCount;
-      const dist = Math.hypot(dx - ox, dy - oy);
-      const lift = Math.min(dist * 0.35, H * 0.4);
-      const cpx = (ox + dx) / 2;
-      const cpy = (oy + dy) / 2 - lift;
-      return {
-        code,
-        count,
-        ratio,
-        ox, oy,
-        cpx, cpy,
-        dx, dy,
-        period: 2600 + idx * 160
-      };
-    });
+    // r8frontui-2：航线抽为可重算——proj 依赖当前 W/H，resize 后必须按新尺寸重算，
+    // 否则悬停命中与绘制仍用旧坐标。arcs/ox/oy 用 let 供 render 与鼠标处理共享当前值。
+    let ox = 0, oy = 0;
+    let arcs: Array<{
+      code: string; count: number; ratio: number;
+      ox: number; oy: number; cpx: number; cpy: number; dx: number; dy: number; period: number;
+    }> = [];
+    const computeArcs = () => {
+      [ox, oy] = proj(origin.lon, origin.lat);
+      arcs = entries.map(([code, count], idx) => {
+        const [lon, lat] = GEO_COUNTRY_COORDS[code];
+        const [dx, dy] = proj(lon, lat);
+        const ratio = count / maxCount;
+        const dist = Math.hypot(dx - ox, dy - oy);
+        const lift = Math.min(dist * 0.35, H * 0.4);
+        const cpx = (ox + dx) / 2;
+        const cpy = (oy + dy) / 2 - lift;
+        return {
+          code,
+          count,
+          ratio,
+          ox, oy,
+          cpx, cpy,
+          dx, dy,
+          period: 2600 + idx * 160
+        };
+      });
+    };
+    computeArcs();
 
-    // 鼠标悬停交互
-    const handleMouseMove = (e: MouseEvent) => {
+    // 悬停/点按命中同一套判定：触摸没有 hover，只能靠 pointerdown 取明细；
+    // canvas 本身可聚焦（tabIndex）后，键盘用户至少能停在地图上读 aria-label 摘要。
+    const pickTooltip = (clientX: number, clientY: number) => {
       const rect = canvas.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
-      let hovered = null;
-
+      const mx = clientX - rect.left;
+      const my = clientY - rect.top;
       for (const arc of arcs) {
         if (Math.hypot(mx - arc.dx, my - arc.dy) < 14) {
-          hovered = {
+          return {
             x: arc.dx,
             y: arc.dy,
             text: `${arc.code}: ${arc.count} 个可用节点`
           };
-          break;
         }
       }
+      return null;
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const hovered = pickTooltip(e.clientX, e.clientY);
       setTooltip(hovered);
       canvas.style.cursor = hovered ? 'pointer' : 'default';
+    };
+
+    const handlePointerDown = (e: PointerEvent) => {
+      setTooltip(pickTooltip(e.clientX, e.clientY));
     };
 
     const handleMouseLeave = () => {
@@ -131,8 +174,41 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       canvas.style.cursor = 'default';
     };
 
+    // 键盘逐点浏览（最小等价路径）：聚焦 canvas 后 ArrowLeft/Right/Home/End
+    // 循环已有坐标点位，唤起与悬停同一份 tooltip，并经 aria-live 播报当前国家计数。
+    // 画布绘制循环读不到 React state，故把当前代码同步到 dataset 供每帧高亮读取。
+    const showKeyboardArc = (idx: number) => {
+      if (arcs.length === 0) return;
+      const arc = arcs[idx];
+      canvas.dataset.kbCode = arc.code;
+      setTooltip({ x: arc.dx, y: arc.dy, text: `${arc.code}: ${arc.count} 个可用节点` });
+      setKbAnnouncement(`${arc.code}，${arc.count} 个可用节点（第 ${idx + 1} / ${arcs.length} 个）`);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (arcs.length === 0) return;
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+      e.preventDefault();
+      setKbIndex((prev) => {
+        let next = prev;
+        if (e.key === 'ArrowRight') next = prev < 0 ? 0 : (prev + 1) % arcs.length;
+        else if (e.key === 'ArrowLeft') next = prev < 0 ? arcs.length - 1 : (prev - 1 + arcs.length) % arcs.length;
+        else if (e.key === 'Home') next = 0;
+        else next = arcs.length - 1;
+        showKeyboardArc(next);
+        return next;
+      });
+    };
+    const handleBlur = () => {
+      delete canvas.dataset.kbCode;
+      setKbIndex(-1);
+      setKbAnnouncement('');
+    };
+
     canvas.addEventListener('mousemove', handleMouseMove);
+    canvas.addEventListener('pointerdown', handlePointerDown);
     canvas.addEventListener('mouseleave', handleMouseLeave);
+    canvas.addEventListener('keydown', handleKeyDown);
+    canvas.addEventListener('blur', handleBlur);
 
     // 绘制真实各大洲版图
     const drawContinents = (isDark: boolean) => {
@@ -192,8 +268,8 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       ctx.setLineDash([]);
     };
 
-    // 动画主循环
-    const render = (time: number) => {
+    // 动画主循环（r8frontui-2：抽 draw(t)，resize/主题/动效变化统一走此入口重绘）
+    const draw = (time: number) => {
       const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
       ctx.clearRect(0, 0, W, H);
 
@@ -243,6 +319,15 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
         ctx.lineWidth = 1.2;
         ctx.stroke();
 
+        // 键盘当前点位加一圈描边（dataset 由 handleKeyDown 同步，画布循环每帧可读）
+        if (canvas.dataset.kbCode === arc.code) {
+          ctx.beginPath();
+          ctx.arc(arc.dx, arc.dy, 8, 0, Math.PI * 2);
+          ctx.strokeStyle = isDark ? '#ffffff' : '#000000';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+
         // 国家代码标签
         // canvas 的 font 不认 CSS var()，须先量出具体字体栈再拼
         const mono = getComputedStyle(canvas).getPropertyValue('--font-mono').trim()
@@ -264,16 +349,70 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      animId = requestAnimationFrame(render);
+      // 减少动效偏好或离屏时不续帧：前者只保留静态单帧，后者滚动回来再续。
+      if (!reducedMotion && inView) {
+        animId = requestAnimationFrame(draw);
+      } else {
+        animId = null;
+        rafRunning = false;
+      }
     };
 
-    animId = requestAnimationFrame(render);
+    // 初始尺寸/坐标/首帧：延到此处（computeArcs、draw 均已定义），再按动效偏好续帧。
+    resize();
+
+    // 尊重减少动效偏好：命中时只画一帧静态图，不启动持续动画。
+    if (reducedMotion) {
+      draw(0);
+    } else {
+      rafRunning = true;
+      animId = requestAnimationFrame(draw);
+    }
+
+    // 离屏暂停、入屏恢复：地图滚出视口后继续跑 rAF 纯属白烧 CPU。
+    const io = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        inView = entry.isIntersecting;
+        if (reducedMotion) continue;
+        if (!inView) {
+          stopRaf();
+        } else if (!rafRunning) {
+          rafRunning = true;
+          animId = requestAnimationFrame(draw);
+        }
+      }
+    });
+    io.observe(container);
+
+    // r8frontui-2：data-theme 变化（深浅模式切换）时重绘，颜色不依赖整页重挂载。
+    const themeObserver = new MutationObserver(() => draw(performance.now()));
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+    // r8frontui-2：系统减少动效偏好实时变化时切换——开则停帧只留静态单帧，
+    // 关则入屏时恢复动画；此前仅挂载时取一次快照。
+    const onMotionChange = (e: MediaQueryListEvent) => {
+      reducedMotion = e.matches;
+      if (reducedMotion) {
+        stopRaf();
+        draw(0);
+      } else if (inView && !rafRunning) {
+        rafRunning = true;
+        animId = requestAnimationFrame(draw);
+      }
+    };
+    motionQuery.addEventListener('change', onMotionChange);
 
     return () => {
-      cancelAnimationFrame(animId);
+      stopRaf();
+      io.disconnect();
       ro.disconnect();
+      themeObserver.disconnect();
+      motionQuery.removeEventListener('change', onMotionChange);
       canvas.removeEventListener('mousemove', handleMouseMove);
+      canvas.removeEventListener('pointerdown', handlePointerDown);
       canvas.removeEventListener('mouseleave', handleMouseLeave);
+      canvas.removeEventListener('keydown', handleKeyDown);
+      canvas.removeEventListener('blur', handleBlur);
     };
   }, [distribution]);
 
@@ -303,7 +442,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
           全球节点分布地图
         </span>
         <span className="badge" style={{ fontSize: '10px' }}>
-          真实陆地版图 · 16国连通覆盖
+          真实陆地版图 · {mapEntries.length}国连通覆盖
         </span>
       </div>
 
@@ -319,7 +458,13 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
         ● 调度中心 · 发射流光光斑表示测活连通链路 · 悬停可查看目标国家详情
       </div>
 
-      <canvas ref={canvasRef} style={{ display: 'block' }} />
+      {/* 地图本身无逐点 DOM：键盘等价路径有两条——聚焦 canvas 后方向键轮显上方每个点位
+          （aria-live 播报当前国家与计数），或继续 Tab 到下方全量国家列表逐项查看。 */}
+      <canvas ref={canvasRef} role="img" aria-label={canvasAriaLabel} aria-describedby="worldmap-kb-hint" tabIndex={0} style={{ display: 'block' }} />
+      <span id="worldmap-kb-hint" className="visually-hidden">
+        聚焦地图后可用左右方向键逐个查看国家节点数，Home 与 End 跳到首个和最后一个点位。
+      </span>
+      <span role="status" aria-live="polite" className="visually-hidden">{kbAnnouncement}</span>
 
       {tooltip && (
         <div style={{

@@ -94,6 +94,11 @@ export function getPriority(g: GroupItem): number {
   return g.Priority ?? g.priority ?? 0;
 }
 
+/** 规则预设读取：三键兜底，缺失回退默认 pro_full（r8frontui-7，抽屉与摘要共用）。 */
+export function getRulePreset(g: GroupItem): string {
+  return g.RulePreset ?? g.rule_preset ?? g.rulePreset ?? 'pro_full';
+}
+
 // 摘要徽章：由若干布尔与枚举推导，不含副作用。
 export function describeGroup(g: GroupItem): string[] {
   const out: string[] = [];
@@ -105,7 +110,7 @@ export function describeGroup(g: GroupItem): string[] {
   if ((g.UnifyName ?? g.unify_name ?? g.unifyName) === true) out.push('统一命名');
   if ((g.EnhancedTag ?? g.enhanced_tag ?? g.enhancedTag) === true) out.push('角标');
   if ((g.DropOnFail ?? g.drop_on_fail ?? g.dropOnFail) !== false) out.push('丢失败');
-  const preset = g.RulePreset ?? g.rule_preset ?? 'pro_full';
+  const preset = getRulePreset(g);
   out.push(
     preset === 'mrs' ? 'MRS' :
     preset === 'sukka' ? 'SukkA' :
@@ -113,7 +118,8 @@ export function describeGroup(g: GroupItem): string[] {
     preset === 'acl4ssr' ? 'ACL4SSR' :
     preset === 'pro_lite' ? 'PRO-Lite' :
     preset === 'direct_pure' ? '纯节点' :
-    preset === 'custom' ? '自定义模板' : 'PRO全量'
+    preset === 'custom' ? '自定义模板' :
+    preset === 'pro_full' ? 'PRO全量' : preset
   );
   return out;
 }
@@ -133,26 +139,53 @@ export function validateGroupName(name: string, list: GroupItem[], selfIdx: numb
 
 export function newGroupTemplate(name: string): GroupItem {
   const remark = '新分组 ' + name.replace('group-', '');
+  // r8frontviews-10：补齐全部 31 字段三键。取值口径：
+  //   - 本地生效默认（ResolveGroup）：CheckAlive=true, DropOnFail=true,
+  //     Timeout=8000(GroupDefaultTimeout), DownloadTimeout=10, MediaCheckTimeout=10,
+  //     DownloadMB=0(GroupDefaultDownloadMB), UseHistoryResult=true。
+  //   - 全局继承类（ResolveGroup 取 global，OriginDefaultConfig 零值即默认）：
+  //     CheckSpeed/MediaCheck/EnhancedTag/UnifyName/ISPCheck=false,
+  //     MinSpeed/SuccessLimit=null(继承全局), ISPMode=null,
+  //     NodePrefix/Suffix/Separator='' (全局默认空),
+  //     NameBlocks=undefined(继承全局, null 与 undefined 在保存 JSON 里
+  //     同样省略/变 null, 后端 nil 继承——不写默认七块免得把全局块压死)。
+  //   其余字符串/列表按后端零值默认显式写满，避免保存后组级字段缺键回落不一致。
+  // 注：RulePreset 取 'pro_full' 与既有行为一致（ResolveGroup 空值回落 acl4ssr，
+  // 此处显式 pro_full 是产品默认选择，不是后端默认）。
   return {
     Name: name, name,
     Remark: remark, remark,
     Enabled: true, enabled: true,
     CheckAlive: true, check_alive: true, checkAlive: true,
     CheckSpeed: false, check_speed: false, checkSpeed: false,
-    DropOnFail: true, drop_on_fail: true, dropOnFail: true,
+    MinSpeed: null, min_speed: null, minSpeed: undefined,
     MediaCheck: false, media_check: false, mediaCheck: false,
-    MinSpeed: null, min_speed: null,
-    // 测活超时默认值必须与后端 config.GroupDefaultTimeout 一致（8000ms）。
-    // 此前写 3000 会随新组保存显式写进配置，覆盖掉后端的 8000，
-    // 使慢节点的握手更容易被误判失败——这是实际的功能影响，不是数字美观问题。
-    Timeout: 8000, timeout: 8000,
+    EnhancedTag: false, enhanced_tag: false, enhancedTag: false,
+    NodePrefix: '', node_prefix: '', nodePrefix: '',
+    Suffix: '', suffix: '',
+    UnifyName: false, unify_name: false, unifyName: false,
+    ISPCheck: false, isp_check: false, ispCheck: false,
+    ISPMode: null, isp_mode: null, ispMode: null,
+    DropOnFail: true, drop_on_fail: true, dropOnFail: true,
     OverwriteURL: '', overwrite_url: '', overwriteUrl: '',
-    RulePreset: 'pro_full', rule_preset: 'pro_full', rulePreset: 'pro_full',
-    FilterProtocols: ['http'], filter_protocols: ['http'], filterProtocols: ['http'],
-    Proxy: '', proxy: '',
-    FetchProxy: '', fetch_proxy: '', fetchProxy: '',
+    // 测活超时默认值必须与后端 config.GroupDefaultTimeout 一致（8000ms）。
+    Timeout: 8000, timeout: 8000,
+    DownloadTimeout: 10, download_timeout: 10, downloadTimeout: 10,
+    MediaCheckTimeout: 10, media_check_timeout: 10, mediaCheckTimeout: 10,
     URLs: [], urls: [],
     LocalContent: '', local_content: '', localContent: '',
+    Proxy: '', proxy: '',
+    // FetchProxy 后端是 *string 三态：新组用 undefined 表示未触碰，避免空串被当成显式直连。
+    FetchProxy: undefined, fetch_proxy: undefined, fetchProxy: undefined,
+    FilterProtocols: ['http'], filter_protocols: ['http'], filterProtocols: ['http'],
+    RulePreset: 'pro_full', rule_preset: 'pro_full', rulePreset: 'pro_full',
+    RuleOverrides: null, rule_overrides: null, ruleOverrides: null,
+    SuccessLimit: null, success_limit: null, successLimit: undefined,
+    DownloadMB: 0, download_mb: 0, downloadMB: 0,
+    UseHistoryResult: true, use_history_result: true, useHistoryResult: true,
     Priority: 0, priority: 0,
+    // NameBlocks 故意留空：undefined 表示继承全局块列表（后端 nil 语义）。
+    NameBlocks: undefined, name_blocks: undefined, nameBlocks: undefined,
+    Separator: '', separator: '',
   };
 }

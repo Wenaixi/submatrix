@@ -2,6 +2,7 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { SharePage } from './SharePage'
+import { ErrorBoundary } from '../components/ErrorBoundary'
 import { applyTheme, readPreference, resolveTheme } from './theme'
 import './auth.css'
 
@@ -10,6 +11,8 @@ applyTheme(resolveTheme(readPreference()))
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <SharePage />
+    <ErrorBoundary>
+      <SharePage />
+    </ErrorBoundary>
   </React.StrictMode>
 )

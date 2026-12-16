@@ -7,7 +7,7 @@ export default defineConfig({
   build: {
     outDir: path.resolve(__dirname, '../webui/static/dist'),
     // 多入口共享同一个输出目录，不能清空——否则后构建的入口会清掉前一个的产物
-    emptyOutDir: false,
+    emptyOutDir: true,
     rollupOptions: {
       input: {
         app: path.resolve(__dirname, 'index.html'),

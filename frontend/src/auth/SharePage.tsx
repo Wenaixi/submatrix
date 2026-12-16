@@ -26,6 +26,11 @@ import {
 
 /** 后端注入的页面数据，字段与 Go 的 SharePageData 一一对应 */
 interface ShareData {
+  // r8frontui-9 不变量：HeaderIcon / Description / ExtraHint 三个 HTML 片段仅由后端
+  // Go 常量（svg* / template.HTML 字面量，见 app/share_utils.go、share_handler.go）
+  // 填充，不变量是「仅常量不变量」——后端不得把用户输入、配置值或组名拼进这三个字段；
+  // 前端只按可信模板产物做 dangerouslySetInnerHTML，后端填充处须保持常量来源，
+  // 若后端已有注释则只补断言守卫，前端不改渲染方式。
   HeaderIcon?: string
   HeaderTitle?: string
   Description?: string

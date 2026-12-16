@@ -27,6 +27,20 @@ interface GroupsViewProps {
  */
 const DEFAULT_PLATFORMS = ['iprisk', 'openai', 'gemini', 'youtube'];
 
+// F4 演示样例：预览节点是编造的示例节点，只在显式给出 unlocked 时核心才产标签，
+// 因此这里须传齐已解锁项而不能靠 undefined 缺省虚构。YT/HK 与预览国家同码走裸 YT。
+const DEMO_SAMPLE = {
+  speed: 2560,
+  ispTag: '机房',
+  unlocked: {
+    openai: true, openaiWeb: false,
+    copilot: true, copilotAPI: true,
+    x: true, netflix: true, disney: true,
+    youtube: 'HK', gemini: 'normal', geminiRegion: 'HK',
+    tiktok: 'HK', ipRisk: '0%',
+  },
+} as const;
+
 /**
  * 从 config.yaml 原文里解析 platforms 列表。
  *
@@ -71,6 +85,13 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   // 分享面板当前瞄准的组下标，null 表示面板关闭
   const [sharesIdx, setSharesIdx] = useState<number | null>(null);
   const [dirty, setDirty] = useState(0);
+  // F1：dirty 同步镜像。保存结算读 dirtyRef 而非在 setDirty updater 里回填外变量——
+  // 后者依赖 React eager 求值，有并发更新时读到的 remaining 不可靠。
+  const dirtyRef = useRef(0);
+  const bumpDirty = (delta: number) => {
+    dirtyRef.current = Math.max(0, dirtyRef.current + delta);
+    setDirty(dirtyRef.current);
+  };
   // 导出面板当前瞄准的组名，null 表示面板关闭
   const [exportGroup, setExportGroup] = useState<string | null>(null);
   /**
@@ -97,13 +118,16 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     };
   }, []);
 
-  const markDirty = () => setDirty((n) => n + 1);
+  const markDirty = () => bumpDirty(1);
 
   // 把「有未保存改动」上报给 App：App 的 loadData 会在页面切回前台、保存后刷新时
   // 整体替换 groups，覆盖会让这里的编辑静默回到磁盘值，而 dirty 标记还亮着。
+  // 抽屉草稿 dirty 并入本页上报：App.loadData 靠 onDirtyChange 的值决定能否整份覆盖
+  // groups，抽屉未保存时列表可能没动、dirty 计数为 0，必须把抽屉态一并报上去。
+  const [drawerDirty, setDrawerDirty] = useState(false);
   useEffect(() => {
-    onDirtyChange?.(dirty > 0);
-  }, [dirty]);
+    onDirtyChange?.(dirty > 0 || drawerDirty);
+  }, [dirty, drawerDirty]);
 
   // 改名清单：旧组名 → 新组名。
   //
@@ -128,6 +152,10 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   // 保存重入锁。saving 是异步 state，第一次点击后到重新渲染前按钮仍可点，
   // 光靠 disabled 拦不住连点导致的并发保存。ref 是同步的，判定立即生效。
   const savingRef = useRef(false);
+
+  // 行内启用开关的在途序号（按组名）：快速连点时只认最新一次请求的成败，
+  // 旧请求的失败回滚若晚于新请求落地会把已翻对的开关改回去。
+  const toggleSeqByGroup = useRef<Map<string, number>>(new Map());
 
   // 记录一次改名（含链式收敛与「改一圈回原点即整条撤销」）。
   const recordRename = (oldName: string, newName: string) => {
@@ -158,23 +186,29 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   const handleToggleEnabled = async (idx: number, checked: boolean) => {
     const g = groups[idx];
     const name = getGroupName(g);
-    setGroups((prev) => patchGroup(prev, idx, { enabled: checked }));
+    const seq = (toggleSeqByGroup.current.get(name) ?? 0) + 1;
+    toggleSeqByGroup.current.set(name, seq);
+    const isLatest = () => toggleSeqByGroup.current.get(name) === seq;
+    setGroups((prev) => prev.map((gg) => (
+      getGroupName(gg) === name ? patchGroup([gg], 0, { enabled: checked })[0] : gg
+    )));
     markDirty();
+    // r8frontviews-04：每笔 markDirty 无论是否最新都要在 settle 时配对 -1，
+    // 否则非最新请求 settle 时直接 return 会漏减，dirty 永远多算而拦截整份刷新。
+    // 仅回滚/toast 用 isLatest 守卫。
+    const settleDirty = () => bumpDirty(-1);
     try {
       await toggleGroup(name, checked);
-      // 成功已即时落库，与失败回滚对称地撤销这次记下的 dirty，
-      // 否则开关明明已生效却长期显示「有未保存改动」，还拦截 App 的整份刷新。
-      setDirty((n) => (n > 0 ? n - 1 : 0));
+      settleDirty();
+      if (!isLatest()) return;
     } catch (err) {
+      settleDirty();
+      if (!isLatest()) return;
       // 按组名回滚，不用闭包里的下标：等待期间用户可能拖拽重排或删掉靠前的组，
       // 下标已经移位，按它回滚会把相邻的另一组改回原状，随后「保存配置」写进磁盘。
       setGroups((prev) => prev.map((g) => (
         getGroupName(g) === name ? patchGroup([g], 0, { enabled: !checked })[0] : g
       )));
-      // 回滚字段的同时也要撤销这次改动记下的 dirty，否则磁盘状态没变
-      // 界面却一直显示「有未保存改动」，用户会反复点保存却什么也不会发生。
-      // 用函数式更新并夹到 0，避免与其它并发改动叠加后减成负数。
-      setDirty((n) => (n > 0 ? n - 1 : 0));
       showToast(`切换失败: ${err instanceof Error ? err.message : String(err)}`, true);
     }
   };
@@ -326,12 +360,15 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       .map(([old, next]) => ({ old, new: next }));
     savingRef.current = true;
     setSaving(true);
+    // F1：基数读同步镜像而非渲染期捕获的 dirty state（后者在并发更新时可能已过期）。
+    const dirtyAtSave = dirtyRef.current;
     try {
       await saveGroups(groups, renames);
       pendingRenames.current.clear();
-      setDirty(0);
+      bumpDirty(-dirtyAtSave);
+      const remaining = dirtyRef.current;
       showToast('配置已保存并立即生效');
-      onRefresh();
+      if (remaining === 0) onRefresh();
     } catch (err) {
       // 保存失败时保留未保存状态，不清 dirty，也不清 renames（下次重试还要用）。
       showToast(`保存失败: ${err instanceof Error ? err.message : String(err)}`, true);
@@ -382,7 +419,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
             {groupsError
               ? <span style={{ color: 'var(--danger, #dc2626)' }}>{groupsError}，保存已禁用，避免覆盖磁盘配置</span>
               : '管理节点分组与测活改名规则，分流或聚合订阅。'}
-            {!groupsError && dirty > 0 && <span style={{ color: 'var(--accent)', marginLeft: '8px' }}>有未保存改动</span>}
+            {!groupsError && (dirty > 0 || drawerDirty) && <span style={{ color: 'var(--accent)', marginLeft: '8px' }}>有未保存改动</span>}
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -434,11 +471,14 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         open={detailPos >= 0}
         groups={groups}
         selfIdx={detailPos >= 0 ? detailPos : 0}
+        openName={openName.current.detail}
+        onDirtyChange={setDrawerDirty}
         onClose={() => setDetailIdx(null)}
         onApply={handleApplyDetail}
         // 删除同样按组名定位，避免删掉占位的那一组
         onDelete={() => { const i = findByName(openName.current.detail); if (i >= 0) handleDelete(i); }}
         platforms={platforms}
+        sample={DEMO_SAMPLE}
       />
 
       {/* 导出面板同样始终挂载：卸载节点会让 dialog 的 close() 无处调用，

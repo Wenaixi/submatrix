@@ -30,7 +30,7 @@ import {
 // 名字由一串有序块拼成。块放在哪，产物就落在哪个位置；
 // index 块接在上一段后面（短横线），真实序号由去重逻辑决定，预览只展示形态。
 
-export type { NameBlockShape, NameBlockType };
+export type { NameBlockShape, NameBlockType, PreviewSample };
 export { BLOCK_LABELS, BLOCK_TYPES, DEFAULT_NAME_BLOCKS };
 
 /** 节点名块类型（编辑器用的联合类型）。 */
@@ -72,45 +72,45 @@ export interface PreviewInput {
   sample?: PreviewSample;
 }
 
-/** 命名分支标识。 */
-export type PreviewBranch = 'blocks' | 'raw';
+/** 命名分支标识。与 namingPreviewCore.d.ts 的 PreviewBranch 对齐。 */
+export type PreviewBranch = 'blocks' | 'legacy' | 'raw';
 
 /** 预览最终节点的名字。 */
 export function previewNodeNames(input: PreviewInput): string[] {
-  return corePreviewNodeNames(input as any);
+  return corePreviewNodeNames(input);
 }
 
 /** 判断当前草稿走的是哪条分支。 */
 export function previewBranch(input: PreviewInput): PreviewBranch {
-  return corePreviewBranch(input as any) as PreviewBranch;
+  return corePreviewBranch(input);
 }
 
 /** 生成示例标签与来源标记，供界面分辨哪些是探测结果。 */
 export function sampleTags(input: PreviewInput): SampleTagsResult {
-  return coreSampleTags(input as any);
+  return coreSampleTags(input);
 }
 
 /** 按块拼装单节点预览（showPlaceholders 控制是否显示方括号占位）。 */
 export function previewNameFromBlocks(input: PreviewInput, n = 1, showPlaceholders = false): string {
-  return corePreviewNameFromBlocks(input as any, n, showPlaceholders);
+  return corePreviewNameFromBlocks(input, n, showPlaceholders);
 }
 
 /** 编辑器显示形态：块用 [方括号] 标识未替换的占位。 */
 export function editorPreview(input: PreviewInput, n = 1): string {
-  return coreEditorPreview(input as any, n);
+  return coreEditorPreview(input, n);
 }
 
 /** 块列表规范化：接受字符串或对象，统一成类型数组。undefined 未配 → 默认七块；[] 显式空 → 空（走旧规则）。 */
 export function resolveBlockTypes(blocks: Array<EditorBlock | NameBlockKind> | undefined): NameBlockKind[] {
   if (blocks === undefined || blocks === null) {
-    return coreResolveBlocks({} as any) as NameBlockKind[];
+    return coreResolveBlocks({ groupName: '', rawName: '', country: '', countryCodeTag: '', blocks: undefined });
   }
-  return coreResolveBlocks({ blocks } as any) as NameBlockKind[];
+  return coreResolveBlocks({ groupName: '', rawName: '', country: '', countryCodeTag: '', blocks });
 }
 
 /** 旧规则等价预览（显式空块时与后端 switch 对齐）。 */
 export function legacyName(input: PreviewInput, n = 1, showPlaceholders = false): string {
-  return coreLegacyName(input as any, n, showPlaceholders);
+  return coreLegacyName(input, n, showPlaceholders);
 }
 
 /** 从抽屉草稿里取出预览需要的全部字段（走双键兜底链）。 */

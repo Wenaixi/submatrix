@@ -64,6 +64,10 @@ html[data-theme="dark"] .brand-mark-sm {
   text-decoration: none;
   transition: color 0.15s ease;
   border-radius: 2px;
+  /* 链接不在通用 min-* 触控规则内（那条只覆盖表单控件），这里单独补齐触控目标 */
+  min-block-size: var(--target-size);
+  min-inline-size: var(--target-size);
+  justify-content: center;
 }
 
 .github-mark-link:hover,
@@ -414,8 +418,8 @@ input, textarea, select {
   font-size: 13px;
 }
 
-/* 原生 dialog 模态：右侧抽屉形态。
-   overscroll-behavior 阻止抽屉内滚动传给背后的页面；
+/* 原生 dialog 模态基线：只管滚动隔离；
+   右侧抽屉形态收敛到 .group-drawer-dialog，避免绑架底部导出 sheet 与居中预览窗的自有形态。
    ::backdrop 必须设 overflow: hidden 才成为滚动容器并遵守 overscroll。 */
 dialog {
   border: 0;
@@ -427,6 +431,9 @@ dialog {
 
 dialog:modal {
   overscroll-behavior: contain;
+}
+
+dialog.group-drawer-dialog:modal {
   margin: 0 0 0 auto;
   inset-block: 0;
   inset-inline-end: 0;
@@ -547,3 +554,18 @@ dialog::backdrop {
 h1, h2, h3 { text-wrap: balance; }
 p, li { text-wrap: pretty; }
 body { overflow-wrap: break-word; }
+
+/* 窄屏侧栏折叠为图标条（720px 以下）。
+   侧栏内联样式只给宽度，打折叠标记后集中在这里覆盖，窄屏时只剩图标，
+   导航按钮靠 title + aria-label 认名，品牌文字与端口信息隐藏，避免挤压主工作区。 */
+@media (max-width: 720px) {
+  .app-sidebar { width: 60px !important; }
+  .app-sidebar-brand { padding: 16px 0 !important; justify-content: center !important; }
+  .app-sidebar-brand-text { display: none !important; }
+  .app-sidebar-nav { padding: 12px 8px !important; }
+  .app-sidebar-nav-item { justify-content: center !important; padding: 9px 0 !important; }
+  .app-sidebar-label { display: none !important; }
+  .app-sidebar-footer { padding: 16px 0 !important; align-items: center !important; }
+  .app-sidebar-port { display: none !important; }
+  .github-mark-link svg:last-child { display: none !important; }
+}

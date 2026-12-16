@@ -8,16 +8,20 @@ export const AnalysisView: React.FC = () => {
   const { showToast } = useToast();
   const [report, setReport] = useState<AnalysisReportResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  // F3：顶层加载序号，与本文件 NodeDetailSection 的 seqRef 同模式。
+  const loadSeqRef = useRef(0);
 
   const loadData = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const data = await getAnalysisReport();
+      if (seq !== loadSeqRef.current) return;
       setReport(data);
     } catch (e: any) {
-      showToast(`加载分析报告失败: ${e.message}`, true);
+      if (seq === loadSeqRef.current) showToast(`加载分析报告失败: ${e.message}`, true);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 
@@ -27,15 +31,25 @@ export const AnalysisView: React.FC = () => {
 
   const copyUrl = (url: string) => {
     if (navigator.clipboard) {
-      navigator.clipboard.writeText(url).then(() => showToast("订阅地址已复制"));
+      navigator.clipboard.writeText(url)
+        .then(() => showToast("订阅地址已复制"))
+        .catch(() => showToast("复制失败，请手动选中", true));
     } else {
       const inp = document.createElement("input");
       inp.value = url;
       document.body.appendChild(inp);
       inp.select();
-      document.execCommand("copy");
-      inp.remove();
-      showToast("订阅地址已复制");
+      try {
+        if (document.execCommand("copy")) {
+          showToast("订阅地址已复制");
+        } else {
+          showToast("当前环境不支持自动复制，请手动选中", true);
+        }
+      } catch {
+        showToast("当前环境不支持自动复制，请手动选中", true);
+      } finally {
+        inp.remove();
+      }
     }
   };
 
@@ -154,10 +168,10 @@ export const AnalysisView: React.FC = () => {
             <Database size={13} color="var(--text-secondary)" />
           </div>
           <div style={{ fontSize: '24px', fontWeight: 500, fontFamily: 'var(--font-mono)', marginTop: '4px' }}>
-            {totalNodes.toLocaleString()}
+            {effectiveGroup ? '—' : totalNodes.toLocaleString()}
           </div>
           <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-            {effectiveGroup ? '全部组口径（本组没有单独的拉取量）' : `总计拉取池容量 ${checkInfo?.total_subs_size || '-'}`}
+            {effectiveGroup ? '该组未记录探测总量' : `总计拉取池容量 ${checkInfo?.total_subs_size || '-'}`}
           </div>
         </div>
 
@@ -493,6 +507,8 @@ const NodeDetailSection: React.FC<{
 
   const load = async (g: string) => {
     const seq = ++seqRef.current;
+    // r8frontviews-11：切组先清旧数据，避免 loading 期间头部计数仍按上一组显示。
+    setData(null);
     setLoading(true);
     try {
       const d = await getNodesView(g);
@@ -507,14 +523,20 @@ const NodeDetailSection: React.FC<{
     }
   };
 
-  useEffect(() => { load(selectedGroup); }, [selectedGroup]);
+  useEffect(() => {
+    // r8frontviews-08（降级）：切组重置筛选，与组内面板对齐。
+    setKeyword('');
+    setStateFilter('all');
+    load(selectedGroup);
+  }, [selectedGroup]);
 
   const nodes = data?.nodes || [];
   const filtered = nodes.filter((n) => {
     if (stateFilter !== 'all' && n.state !== stateFilter) return false;
     if (keyword) {
       const k = keyword.toLowerCase();
-      if (!n.name.toLowerCase().includes(k) && !(n.server || '').toLowerCase().includes(k)) return false;
+      // r8frontviews-12：并入 raw_name，与组内面板搜索口径对齐。
+      if (!n.name.toLowerCase().includes(k) && !(n.server || '').toLowerCase().includes(k) && !(n.raw_name || '').toLowerCase().includes(k)) return false;
     }
     return true;
   });
@@ -538,7 +560,7 @@ const NodeDetailSection: React.FC<{
         flexWrap: 'wrap',
       }}>
         <h3 style={{ fontSize: '15px', fontWeight: 500 }}>节点明细</h3>
-        {data && (
+        {!loading && data && (
           <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
             共 {data.total} 个 · 活跃 {data.alive} · 禁用 {data.skipped + data.slow}
           </span>

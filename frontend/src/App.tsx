@@ -118,6 +118,10 @@ export const App: React.FC = () => {
   // 否则后到的陈旧数据会盖掉先到的新数据；轮询期间新一轮直接跳过。
   const loadSeqRef = useRef(0);
   const loadInflightRef = useRef(false);
+  // 快速检测专用序号：只丢弃自己过期的 getStatus，不能与 loadSeqRef 共用。
+  // 共用递增会作废在途 loadData/轮询响应，而被作废那轮的 finally 因 stale 不清
+  // loadInflightRef，轮询入口又会因 inflight=true 一直跳过 —— 轮询就卡死了。
+  const quickCheckSeqRef = useRef(0);
   const [telemetry, setTelemetry] = useState<TelemetryStatus | null>(null);
   /**
    * 上次检测的落盘结果。
@@ -287,10 +291,15 @@ export const App: React.FC = () => {
   }, []);
 
   const handleQuickCheck = async () => {
+    // 只用独立序号丢弃「自己这条链上已过期」的 getStatus（连点两次时后一次为准）；
+    // 不碰 loadSeqRef/loadInflightRef，那一家子只由 loadData 与轮询推进，
+    // 这样作废逻辑不会让在途 loadData 的 inflight 悬空、轮询不会被卡住。
+    const seq = ++quickCheckSeqRef.current;
     try {
       await triggerCheck();
       showToast("已启动节点测活任务");
       const s = await getStatus();
+      if (seq !== quickCheckSeqRef.current) return;
       setTelemetry(s);
     } catch (e: any) {
       showToast(`检测启动失败: ${e.message}`, true);
@@ -317,8 +326,8 @@ export const App: React.FC = () => {
       >
         跳到主内容
       </a>
-      {/* 1. 左侧纯白/全黑侧边栏 */}
-      <aside style={{
+      {/* 1. 左侧纯白/全黑侧边栏：窄屏由 index.css 的 @media (max-width: 720px) 折叠为图标条 */}
+      <aside className="app-sidebar" style={{
         width: '260px',
         flexShrink: 0,
         background: 'var(--surface-0)',
@@ -333,7 +342,7 @@ export const App: React.FC = () => {
         <div>
           {/* 品牌标识。标志是透明底折纸图形，深色主题下由 CSS 反转为白色，
               与登录页、分享页共用同一份资源，避免各处硬编码出现不一致。 */}
-          <div style={{ padding: '24px 20px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div className="app-sidebar-brand" style={{ padding: '24px 20px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: '12px' }}>
             <img
               src="/static/icon/brand-mark.png"
               alt=""
@@ -342,22 +351,25 @@ export const App: React.FC = () => {
               className="brand-mark-sm"
               aria-hidden="true"
             />
-            <div>
+            <div className="app-sidebar-brand-text">
               <h1 style={{ fontSize: '18px', fontWeight: 500, color: 'var(--text-primary)', letterSpacing: '0.04em' }}>SubMatrix</h1>
               <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>节点分组与订阅管理</div>
             </div>
           </div>
 
           {/* 导航菜单 */}
-          <nav aria-label="主导航" style={{ padding: '12px 10px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
+          <nav aria-label="主导航" className="app-sidebar-nav" style={{ padding: '12px 10px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
             {navItems.map(item => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
               return (
                 <button
                   key={item.id}
+                  className="app-sidebar-nav-item"
+                  title={item.label}
                   onClick={() => switchTab(item.id)}
                   aria-current={isActive ? 'page' : undefined}
+                  aria-label={item.label}
                   style={{
                     width: '100%',
                     display: 'flex',
@@ -372,7 +384,7 @@ export const App: React.FC = () => {
                   }}
                 >
                   <Icon size={16} strokeWidth={1.7} aria-hidden="true" />
-                  <span style={{ fontSize: '13px', fontWeight: 500, color: isActive ? 'var(--btn-primary-fg)' : 'var(--text-primary)' }}>{item.label}</span>
+                  <span className="app-sidebar-label" style={{ fontSize: '13px', fontWeight: 500, color: isActive ? 'var(--btn-primary-fg)' : 'var(--text-primary)' }}>{item.label}</span>
                 </button>
               );
             })}
@@ -380,8 +392,8 @@ export const App: React.FC = () => {
         </div>
 
         {/* 底部信息 */}
-        <div style={{ padding: '16px 20px', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px' }}>
+        <div className="app-sidebar-footer" style={{ padding: '16px 20px', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div className="app-sidebar-port" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px' }}>
             <span style={{ color: 'var(--text-secondary)' }}>端口: {listenPort.replace(':', '')}</span>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>

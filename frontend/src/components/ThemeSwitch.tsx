@@ -55,8 +55,6 @@ const ICONS: Record<ThemePreference, () => JSX.Element> = {
 interface ThemeSwitchProps {
   value: ThemePreference
   onChange: (next: ThemePreference) => void
-  /** 紧凑模式保留兼容，圆按钮本身尺寸已固定 */
-  compact?: boolean
 }
 
 export function ThemeSwitch({ value, onChange }: ThemeSwitchProps) {

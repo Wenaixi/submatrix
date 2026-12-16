@@ -5,23 +5,29 @@ import { Switch } from '../../components/Switch';
 import { InfoTooltip } from '../../components/InfoTooltip';
 import { useToast } from '../../components/Toast';
 import {
-  getGroupName, getGroupUrls, getLocalContent, hasLocalContent, validateGroupName, patchGroup,
+  getGroupName, getGroupUrls, getLocalContent, hasLocalContent, validateGroupName, patchGroup, getRulePreset,
 } from './model';
 import {
   previewNodeNames, namingFieldsFromDraft, sampleTags,
   editorPreview, resolveDraftBlocks, BLOCK_LABELS, DEFAULT_NAME_BLOCKS,
-  EditorBlock, NameBlockKind,
+  EditorBlock, NameBlockKind, PreviewSample,
 } from './namingPreview';
 
 interface GroupDetailDrawerProps {
   open: boolean;
   groups: GroupItem[];
   selfIdx: number;
+  /** 本次打开的组名（父组件 GroupsView 的 openName.detail）；用它判初始化而非下标 */
+  openName?: string;
   onClose: () => void;
   onApply: (next: GroupItem) => void;
   onDelete: () => void;
+  /** 抽屉草稿 dirty 上报父级（并进 App 的 loadData 覆盖门） */
+  onDirtyChange?: (dirty: boolean) => void;
   /** 全局平台清单（config.yaml 的 platforms），供命名预览生成平台标签 */
   platforms?: string[];
+  /** 演示用示例探测数据（sample.unlocked 须显式给出已解锁项）；未传时预览不虚构平台标签 */
+  sample?: PreviewSample;
 }
 
 const LABEL: React.CSSProperties = {
@@ -167,7 +173,7 @@ const RULE_PRESETS = [
   { id: 'custom', name: '自定义外部直链' },
 ];
 
-export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, onClose, onApply, onDelete, platforms = [] }) => {
+export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, openName: openNameProp, onClose, onApply, onDelete, onDirtyChange, platforms = [], sample }) => {
   const { showToast } = useToast();
   const [draft, setDraft] = useState<GroupItem>({ Name: '', name: '' });
   /**
@@ -183,6 +189,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
    * 回车与空行都能正常保留。
    */
   const [urlsText, setUrlsText] = useState('');
+  // 规则覆盖文本框的原始文本，与 urlsText 同口径：只在解析时规范化，不回写文本框，
+  // 否则每次按键 trim/filter 一轮会吃掉刚按下的回车。
+  const [rulesText, setRulesText] = useState('');
   // 预检结果：逐条来源的试拉回显（null = 还没测过）。
   const [probe, setProbe] = useState<ProbeSourceResult[] | null>(null);
   const [mihomoPreview, setMihomoPreview] = useState<string | null>(null);
@@ -194,6 +203,11 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const [baseline, setBaseline] = useState('');
   // 数字字段文本草稿：逐键只改这里，失焦/保存时才解析写数值 draft（F-11）
   const [numTexts, setNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }));
+  // 数字草稿基线：打开时文本，用于 dirty 对比（未提交的数字改动同样算未保存，
+  // 否则只改数字不失焦就关抽屉，Esc/遮罩拦截与「未保存」标记都看不出来）
+  const [baselineNumTexts, setBaselineNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }));
+  // 预检序号：草稿变更即递增作废在途结果（与清结果同口径）
+  const probeSeqRef = useRef(0);
   const [err, setErr] = useState<string | null>(null);
   const [active, setActive] = useState('basic');
   const [warn, setWarn] = useState(false);
@@ -202,14 +216,15 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const warnRef = useRef<HTMLDivElement | null>(null);
   // dirty 的最新值供事件监听闭包读取；effect 不希望因 dirty 变化重挂监听。
   const dirtyRef = useRef(false);
-  // 记录「本次打开已为哪个下标初始化过草稿」。
+  // 记录「本次打开已为哪个组初始化过草稿」，用组名而非下标判初始化。
   //
   // 不能靠依赖数组来控制初始化时机：父组件 GroupsView 每次改动组（切启用开关、
   // 改优先级、拖拽排序、批量启停）都会 setGroups 产生新引用，若 effect 依赖 groups，
   // 抽屉打开期间这些操作会让 effect 重跑，把正在编辑的草稿覆盖成磁盘值，
   // 同时 baseline 被重置使 dirty 归零——未保存内容丢失且「未保存」提示失效。
   // 这里用 ref 显式判定「只在打开或切换到另一组时初始化一次」，与数组引用无关。
-  const initKeyRef = useRef<number | null>(null);
+  // 用组名不用下标：排序/删组让 selfIdx 漂移时，下标会误判成「换了一组」从而重置草稿。
+  const initKeyRef = useRef<string | null>(null);
   const groupsRef = useRef(groups);
   groupsRef.current = groups;
 
@@ -219,23 +234,31 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
       initKeyRef.current = null;
       return;
     }
-    if (initKeyRef.current === selfIdx) return;
-    initKeyRef.current = selfIdx;
+    // 初始化键用组名：父级 openName 已有现成组名；取不到时回退到当前组数据的组名。
+    const key = openNameProp || getGroupName(groupsRef.current[selfIdx]) || `#idx:${selfIdx}`;
+    if (initKeyRef.current === key) return;
+    initKeyRef.current = key;
     const init = JSON.parse(JSON.stringify(groupsRef.current[selfIdx] ?? { Name: '', name: '' }));
     setDraft(init);
     // 同步初始化文本框原始内容（不能让它停留在上一组的文本）
     setUrlsText(getGroupUrls(init as GroupItem).join('\n'));
+    setRulesText((init.RuleOverrides?.rules ?? init.rule_overrides?.rules ?? []).join('\n'));
     setNumTexts(numTextsFromDraft(init as GroupItem));
+    setBaseline(JSON.stringify(init));
+    setBaselineNumTexts(numTextsFromDraft(init as GroupItem));
     setProbe(null);
     setMihomoPreview(null);
     setRenderError(null);
-    setBaseline(JSON.stringify(init));
+    // r8frontviews-02 / -03：初始化处作废在途预检并复位 probing，
+    // 否则上一组预检的 finally（seq 守卫）不会复位，按钮永远卡「测试中…」。
+    probeSeqRef.current++;
+    setProbing(false);
     setErr(null);
     setWarn(false);
     setActive('basic');
     // 打开时把滚动位置复位，避免上一组的滚动位置残留。
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [open, selfIdx]);
+  }, [open, selfIdx, openNameProp]);
 
   // 原生 dialog 打开：showModal() 自带顶层渲染、背景 inert、焦点限制与 Esc 关闭，
   // 无需手写遮罩、焦点陷阱或 z-index 竞争。
@@ -290,14 +313,26 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 原生 dialog 的模态状态由浏览器持有，节点被卸载后 close() 就无处调用，
   // 模态遮罩会残留在页面上。始终挂载、只用 showModal()/close() 控制显隐。
 
+  // r8frontviews-02/-03：预检作废的统一出口。递增序号使在途响应失效，
+  // 并同步 setProbing(false) —— 否则在途 finally 的 seq 守卫不会复位，
+  // 编辑后按钮永远卡在「测试中…」。
+  const invalidateProbe = () => {
+    probeSeqRef.current++;
+    setProbing(false);
+    setProbe(null);
+    setMihomoPreview(null);
+    setRenderError(null);
+  };
+
   const set = (patch: Partial<GroupItem>) => {
     // 抽屉内只改草稿；双键同步复用 patchGroup 的映射逻辑（ESM 顶层 import，不能用 require）。
+    invalidateProbe();
     setDraft((d) => patchGroup([{ ...d }], 0, patch)[0]);
   };
 
   const name = getGroupName(draft);
   const urls = getGroupUrls(draft);
-  const preset = draft.RulePreset ?? draft.rule_preset ?? 'pro_full';
+  const preset = getRulePreset(draft);
   const checkAlive = (draft.CheckAlive ?? draft.check_alive ?? draft.checkAlive) !== false;
   const checkSpeed = (draft.CheckSpeed ?? draft.check_speed ?? draft.checkSpeed) === true;
   const mediaCheck = (draft.MediaCheck ?? draft.media_check ?? draft.mediaCheck) === true;
@@ -309,7 +344,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const enhancedTag = (draft.EnhancedTag ?? draft.enhanced_tag ?? draft.enhancedTag) === true;
 
   // 命名块编辑器：草稿里的块列表是唯一事实来源。
-  // 没配块时用默认顺序（与后端迁移生成的结构一致），但**不写回草稿**——
+  // 没配块时用默认顺序（与后端 OriginDefaultConfig 全局默认一致），但**不写回草稿**——
   // 只在用户真的动了块之后才把列表落到配置里，避免每个组都被填上默认块。
   // 三态（FU-05）：undefined 未配 → 默认预览；[] 显式空 → 旧规则等价预览，不回填默认七块。
   const rawBlocks = resolveDraftBlocks(draft);
@@ -325,6 +360,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // country 传两字母代码 "HK"：后端 res.Country 就是这个形态，见 namingPreviewCore.js。
   // platforms 来自全局配置（config.yaml 的 platforms 项），组级不可配，故由 props 传入。
   const previewFields = namingFieldsFromDraft(draft, platforms);
+  // 仅当演示样例显式给出 unlocked 时才透传；缺失即不传 sample，核心按后端零值不产标签。
+  const demoSample = sample?.unlocked ? sample : undefined;
   const previewNodes: string[] = previewNodeNames({
     ...previewFields,
     blocks: effectiveBlocks,
@@ -332,6 +369,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     country: 'HK',
     countryCodeTag: 'HK¹',
     count: 3,
+    sample: demoSample,
   });
   // 编辑器形态：块用 [方括号] 标识尚未换成真实数据的位置
   const editorLine = editorPreview({
@@ -340,6 +378,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     rawName: 'HK-hy2-01',
     country: 'HK',
     countryCodeTag: 'HK¹',
+    sample: demoSample,
   });
   // 标签来源：哪些是探测结果、哪些是配置值。界面据此标注「示意」。
   const tagInfo = sampleTags({
@@ -348,21 +387,33 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     rawName: 'HK-hy2-01',
     country: 'HK',
     countryCodeTag: 'HK¹',
+    sample: demoSample,
   });
 
   // 组名校验：不在键入过程中报错，只在 blur 或提交时暴露。
   // nameErr 表示「当前值是否非法」，用于字段错误提示；按钮始终可点。
   const nameErr = validateGroupName(name, groups, selfIdx);
-  const dirty = JSON.stringify(draft) !== baseline;
+  // dirty 并入数字草稿：未失焦提交的数字文本改动也要算未保存，
+  // 数字与打开时基线文本逐项比，任一不同即 dirty（关闭拦截才不会绕过它）。
+  const numDirty = (Object.keys(NUM_FIELD_PATCH) as NumKey[]).some((k) => numTexts[k] !== baselineNumTexts[k]);
+  const baselineDraft: GroupItem | null = baseline ? (JSON.parse(baseline) as GroupItem) : null;
+  const rulesDirty = baselineDraft ? rulesText !== ((baselineDraft.RuleOverrides?.rules ?? baselineDraft.rule_overrides?.rules ?? []) as string[]).join('\n') : false;
+  const dirty = JSON.stringify(draft) !== baseline || numDirty || rulesDirty;
   dirtyRef.current = dirty;
+
+  // 抽屉 dirty 上报父级 GroupsView → App 的 loadData 覆盖门：
+  // 只靠 GroupsView 列表的 dirty 计数拦不住「列表没变、抽屉草稿在改」的情形，
+  // App.loadData 整份替换 groups 会让抽屉草稿被静默覆盖。
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
 
   const probeCount = checkAlive
     ? [checkSpeed, mediaCheck, ispCheck, dropOnFail, useHistoryResult].filter(Boolean).length
     : 0;
-  // 徽标反映「用户是否真的配置过块」：effectiveBlocks 有默认回退恒非空，
-  // 用它的长度永远是 1，没有信息量。真正的事实来源是 nameBlocks（草稿里
-  // 用户显式配置的列表，未配置时为空）。
-  const namingCount = nameBlocks.length > 0 ? 1 : 0;
+  // 徽标按生效块计：未配走全局默认七块，与编辑器一致；显式 [] 才为 0。
+  const namingCount = effectiveBlocks.length > 0 ? 1 : 0;
 
   // 写块列表：只有用户真的操作过才落配置
   const setBlocks = (next: EditorBlock[]) => {
@@ -461,6 +512,14 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 不能只靠 blur（点击触发的 blur 与 click 同批，闭包里的 draft 仍是旧值）。
   const buildCommittedDraft = (base: GroupItem): GroupItem => {
     let next = base;
+    // 规则覆盖：从原始文本解析规范化后写进草稿（文本框本身不回写）。
+    const ruleLines = rulesText.split('\n').map((s) => s.trim()).filter(Boolean);
+    const curRO = (next.RuleOverrides ?? next.rule_overrides ?? {}) as { providers?: unknown };
+    next = patchGroup([next], 0, {
+      rule_overrides: ruleLines.length > 0
+        ? { ...curRO, rules: ruleLines }
+        : (curRO.providers ? curRO : null),
+    } as any)[0];
     const texts = { ...numTexts };
     (Object.keys(NUM_FIELD_PATCH) as NumKey[]).forEach((k) => {
       const r = parseNumField(k, numTexts[k]);
@@ -473,20 +532,24 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   };
 
   const runProbe = async () => {
+    const seq = ++probeSeqRef.current;
     setProbing(true);
     try {
       const res = await previewGroup(buildCommittedDraft(draft));
+      // 草稿变更已递增 seq 作废：旧结果直接丢，不写状态
+      if (seq !== probeSeqRef.current) return;
       setProbe(res.sources);
       setRenderError(res.renderError ?? null);
       setMihomoPreview(res.mihomoYaml ?? null);
     } catch (e) {
+      if (seq !== probeSeqRef.current) return;
       // 预检失败不得保留旧结果（F-03）：与 URL 编辑同一口径清空。
       setProbe(null);
       setMihomoPreview(null);
       setRenderError(null);
       setErr(e instanceof Error ? e.message : '预检失败');
     } finally {
-      setProbing(false);
+      if (seq === probeSeqRef.current) setProbing(false);
     }
   };
 
@@ -509,9 +572,6 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   };
   const setLocalFromText = (text: string) => {
     set({ local_content: text });
-    setProbe(null);
-    setMihomoPreview(null);
-    setRenderError(null);
   };
 
   const onPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -557,6 +617,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   return (
     <dialog
       ref={dialogRef}
+      className="group-drawer-dialog"
       closedby="any"
       aria-labelledby="group-drawer-title"
       onClose={onClose}
@@ -662,7 +723,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       hint="常用 5000ms；免费节点握手慢可以放宽，留空或填 0 用默认 8000ms。"
                     />
                   }>
-                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={numTexts.timeout} onChange={(e) => setNumTexts((t) => ({ ...t, timeout: e.target.value }))} onBlur={() => commitNum('timeout')} />
+                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={numTexts.timeout} onChange={(e) => { setNumTexts((t) => ({ ...t, timeout: e.target.value })); invalidateProbe(); }} onBlur={() => commitNum('timeout')} />
                   </Field>
                   <Field label="测速下载超时（秒）" tip={
                     <InfoTooltip
@@ -676,7 +737,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       inputMode="numeric"
                       pattern="-?[0-9]*"
                       value={numTexts.downloadTimeout}
-                      onChange={(e) => setNumTexts((t) => ({ ...t, downloadTimeout: e.target.value }))}
+                      onChange={(e) => { setNumTexts((t) => ({ ...t, downloadTimeout: e.target.value })); invalidateProbe(); }}
                       onBlur={() => commitNum('downloadTimeout')}
                     />
                   </Field>
@@ -692,7 +753,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       inputMode="numeric"
                       pattern="-?[0-9]*"
                       value={numTexts.mediaTimeout}
-                      onChange={(e) => setNumTexts((t) => ({ ...t, mediaTimeout: e.target.value }))}
+                      onChange={(e) => { setNumTexts((t) => ({ ...t, mediaTimeout: e.target.value })); invalidateProbe(); }}
                       onBlur={() => commitNum('mediaTimeout')}
                     />
                   </Field>
@@ -738,7 +799,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       inputMode="numeric"
                       pattern="-?[0-9]*"
                       value={numTexts.minSpeed}
-                      onChange={(e) => setNumTexts((t) => ({ ...t, minSpeed: e.target.value }))}
+                      onChange={(e) => { setNumTexts((t) => ({ ...t, minSpeed: e.target.value })); invalidateProbe(); }}
                       onBlur={() => commitNum('minSpeed')}
                     />
                   </Field>
@@ -752,14 +813,14 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       inputMode="numeric"
                       pattern="-?[0-9]*"
                       value={numTexts.downloadMb}
-                      onChange={(e) => setNumTexts((t) => ({ ...t, downloadMb: e.target.value }))}
+                      onChange={(e) => { setNumTexts((t) => ({ ...t, downloadMb: e.target.value })); invalidateProbe(); }}
                       onBlur={() => commitNum('downloadMb')}
                     />
                   </Field>
                   <Field label="单组最大保留节点数（0 表示不限）" tip={
                     <InfoTooltip title="单组最大保留节点数量 (Success Limit)" text="这组最终最多导出多少个节点，超出的按质量从低到高砍掉。" hint="留空或 0 不限制；节点太多客户端会卡，填 50 到 100 比较合适。" />
                   }>
-                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={numTexts.successLimit} onChange={(e) => setNumTexts((t) => ({ ...t, successLimit: e.target.value }))} onBlur={() => commitNum('successLimit')} />
+                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={numTexts.successLimit} onChange={(e) => { setNumTexts((t) => ({ ...t, successLimit: e.target.value })); invalidateProbe(); }} onBlur={() => commitNum('successLimit')} />
                   </Field>
                 </>
               ) : (
@@ -771,6 +832,11 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
             </Section>
 
             <Section id="naming" title="命名与打标" count={namingCount}>
+              {!checkAlive ? (
+                <div className="span-full" style={{ fontSize: '11px', color: 'var(--text-secondary)', background: 'var(--surface-1)', border: '1px solid var(--border)', padding: '10px 12px' }}>
+                  免检模式仅直连放行节点，命名与打标不生效
+                </div>
+              ) : (<>
               {/* 快捷按钮只保留两类「纯文本」块。
                  国家/角标/序号/速度/平台/ISP 这些是由探测与开关驱动的：
                  它们该不该出现由对应的开关决定，不该靠用户手动加一个块来猜。
@@ -951,6 +1017,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   </div>
                 </div>
               </div>
+              </>)}
+
             </Section>
             <Section id="rules" title="分流模板">
               <Field full label="分流规则模板（客户端导入订阅时生效）" tip={
@@ -988,17 +1056,15 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
               }>
                 <textarea
                   rows={4}
-                  value={(draft.RuleOverrides?.rules ?? draft.rule_overrides?.rules ?? []).join('\n')}
+                  value={rulesText}
                   spellCheck={false}
                   style={{ whiteSpace: 'pre', overflowX: 'auto', width: '100%', fontFamily: 'var(--font-mono)' }}
                   placeholder="DOMAIN-SUFFIX,example.com,DIRECT"
                   onChange={(e) => {
-                    const lines = e.target.value.split('\n').map((s) => s.trim()).filter(Boolean);
-                    set({
-                      rule_overrides: lines.length > 0
-                        ? { ...(draft.RuleOverrides ?? draft.rule_overrides ?? {}), rules: lines }
-                        : (draft.RuleOverrides?.providers || draft.rule_overrides?.providers ? { providers: draft.RuleOverrides?.providers ?? draft.rule_overrides?.providers ?? {} } : null),
-                    });
+                    // 照 urlsText 同口径：文本框持有原始文本（含回车/空行），
+                    // 不 trim/filter 回写；规范化只在下面的解析动作里做。
+                    setRulesText(e.target.value);
+                    invalidateProbe();
                   }}
                 />
                 <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
@@ -1012,7 +1078,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   </button>
                 </div>
                 {renderError && (
-                  <div style={{ marginTop: 8, fontSize: 12, color: '#dc2626' }}>渲染校验未通过：{renderError}</div>
+                  <div style={{ marginTop: 8, fontSize: 12, color: 'var(--danger,#dc2626)' }}>渲染校验未通过：{renderError}</div>
                 )}
               </Field>
             </Section>
@@ -1034,7 +1100,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     setUrlsText(raw);
                     const lines = raw.split('\n').map((s) => s.trim()).filter(Boolean);
                     set({ urls: lines });
-                    // URL 编辑让旧预检结果失效（F-03），与本地文本路径一致
+                    // URL 编辑让旧预检结果失效（F-03）：序号递增已收进 set 统一出口，
+                    // 这里保留清结果语义即可。
                     setProbe(null);
                     setMihomoPreview(null);
                     setRenderError(null);
@@ -1094,12 +1161,20 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                 </div>
                 {probe && (
                   <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 12, lineHeight: 1.7 }}>
-                    {probe.map((s, i) => (
-                      <li key={i} style={{ color: s.ok ? 'var(--text-secondary)' : '#dc2626' }}>
+                    {probe.map((s, i) => {
+                      // B 口径：ok=true 且 failedNodes>0 或 error 非空 = 部分坏，橙字（含失败数/类型），不纯绿。
+                      const partial = s.ok && ((s.failedNodes ?? 0) > 0 || !!s.error?.trim());
+                      return (
+                      <li key={i} style={{ color: !s.ok ? 'var(--danger,#dc2626)' : partial ? 'var(--warning,#d97706)' : 'var(--text-secondary)' }}>
                         {s.kind === 'local' ? '本地文本' : s.ref}
-                        {s.ok ? ` — 可拉取 ${s.nodes} 节点` : ` — ${s.error ?? '失败'}`}
+                        {!s.ok
+                          ? ` — ${s.error ?? '失败'}`
+                          : partial
+                            ? ` — 可拉取 ${s.nodes} 节点，${s.failedNodes ?? 0} 个节点失败${s.failKind ? `（${s.failKind}）` : ''}${s.error ? `：${s.error}` : ''}`
+                            : ` — 可拉取 ${s.nodes} 节点`}
                       </li>
-                    ))}
+                      );
+                    })}
                   </ul>
                 )}
               </Field>
@@ -1215,7 +1290,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
           </div>
           <div style={{ padding: '12px 16px', overflow: 'auto' }}>
             {renderError ? (
-              <div role="alert" style={{ color: '#dc2626', fontSize: 13 }}>渲染校验未通过：{renderError}</div>
+              <div role="alert" style={{ color: 'var(--danger,#dc2626)', fontSize: 13 }}>渲染校验未通过：{renderError}</div>
             ) : (
               <pre style={{ margin: 0, fontSize: 12, lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{mihomoPreview ?? '（暂无预览内容）'}</pre>
             )}

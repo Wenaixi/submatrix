@@ -146,7 +146,7 @@ html[data-theme='dark'] .auth-mark {
 }
 
 .auth-field > input:focus {
-  outline: none;
+  /* r8frontui-10：不再 outline:none，焦点环归全局规则；此处仅保留边框变色 */
   border-color: var(--border-black);
 }
 
@@ -168,7 +168,7 @@ html[data-theme='dark'] .auth-mark {
 
 .auth-error {
   font-size: 12px;
-  color: #dc2626;
+  color: var(--danger,#dc2626);
   line-height: 1.5;
 }
 
@@ -278,7 +278,7 @@ html[data-theme='dark'] .auth-mark {
 }
 
 .share-badge.is-success { border-color: #16a34a; color: #16a34a; }
-.share-badge.is-danger  { border-color: #dc2626; color: #dc2626; }
+.share-badge.is-danger  { border-color: var(--danger,#dc2626); color: var(--danger,#dc2626); }
 .share-badge.is-warning { border-color: #d97706; color: #d97706; }
 
 .share-title {

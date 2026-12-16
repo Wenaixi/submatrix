@@ -21,6 +21,11 @@ export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) 
 
   React.useEffect(() => {
     let cancelled = false;
+    setKeyword('');
+    setStateFilter('all');
+    setPage(0);
+    // r8frontviews-11：切组先清数据，loading 期间不显示上一组计数。
+    setData(null);
     setLoading(true);
     getNodesView(groupName)
       .then((d) => { if (!cancelled) setData(d); })
@@ -48,7 +53,7 @@ export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) 
       {/* 控制条 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
         <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-          {data ? `共 ${data.total} 个 · 活跃 ${data.alive} · 禁用 ${data.skipped + data.slow}` : '加载中…'}
+          {!loading && data ? `共 ${data.total} 个 · 活跃 ${data.alive} · 禁用 ${data.skipped + data.slow}` : '加载中…'}
         </span>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
           <select value={stateFilter} aria-label="按状态筛选" onChange={(e) => { setStateFilter(e.target.value as any); setPage(0); }}

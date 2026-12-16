@@ -122,7 +122,8 @@ await check('front-ui-new-02', '实心底配白字的两处改用 --btn-primary-
 // ---------- front-ui-03 / 07：节点统计 ----------
 await check('front-ui-03', '选单组时存活率不拿全局分母硬算', async () => {
   const src = read('src/views/AnalysisView.tsx');
-  assert(/const aliveRate = selectedGroup\s*\n?\s*\? '—'/.test(src) || /const aliveRate = selectedGroup \? '—'/.test(src), 'aliveRate 未按选组分支');
+  assert(/const effectiveGroup = perGroup\[selectedGroup\] \? selectedGroup : ''/.test(src), '未派生 effectiveGroup(组消失回落全部)');
+  assert(/const aliveRate = effectiveGroup\s*\n\s*\? '—'\s*\n\s*: \(totalNodes > 0 \? \(\(aliveNodes \/ totalNodes\) \* 100\)/.test(src), 'aliveRate 未按生效组分支(选组不显示比例)');
   assert(/\{aliveRate\}\{aliveRate === '—' \? '' : '%'\}/.test(src), '选组时仍拼 % 号');
 });
 
@@ -192,7 +193,9 @@ await check('front-views-01', '有未保存改动时 loadData 不覆盖 groups',
   assert(!/^\s+setGroups\(gRes\.groups \|\| \[\]\);$/m.test(src), '仍存在无条件整份覆盖');
   assert(src.includes('onDirtyChange={handleGroupsDirty}'), 'GroupsView 未上报未保存状态');
   const gv = read('src/views/groups/GroupsView.tsx');
-  assert(/onDirtyChange\?\.\(dirty > 0\)/.test(gv), 'GroupsView 未在 dirty 变化时上报');
+  assert(/const \[drawerDirty, setDrawerDirty\] = useState\(false\)/.test(gv), '抽屉 dirty 未并入本页状态');
+  assert(/onDirtyChange\?\.\(dirty > 0 \|\| drawerDirty\)/.test(gv), 'GroupsView 未在组/抽屉 dirty 变化时上报');
+  assert(/\}, \[dirty, drawerDirty\]\);/.test(gv), '上报 effect 未依赖 drawerDirty');
 });
 
 await check('front-views-02', '切标签不再卸载节点分组与系统设置', async () => {
@@ -267,7 +270,80 @@ await check('front-views-17', 'apiRequest 有超时与 abort', async () => {
   assert(/new AbortController\(\)/.test(src), '缺少 AbortController');
   assert(/controller\.abort\(\)/.test(src), '没有触发 abort');
   assert(/请求超时/.test(src), '超时未转成可读错误');
-  assert(/finally \{\s*clearTimeout\(timer\);\s*\}/.test(src), '定时器未清理');
+  assert(/finally \{\s*clearTimeout\(timer\);\s*cleanupForward\(\);\s*\}/.test(src), '定时器/信号转发未在 finally 清理');
+});
+
+// ---------- 本轮 6 条（fix-front-ui） ----------
+await check('fix1-worldmap', 'canvas 可聚焦且 pointerdown 命中切换', async () => {
+  const src = read('src/components/WorldMap.tsx');
+  assert(/tabIndex=\{0\}/.test(src), 'canvas 无 tabIndex');
+  assert(/addEventListener\('pointerdown', handlePointerDown\)/.test(src), '无 pointerdown 命中');
+  assert(/removeEventListener\('pointerdown', handlePointerDown\)/.test(src), 'pointerdown 未清理');
+});
+
+await check('fix1b-worldmap-kb', 'canvas 键盘方向键轮显并 aria-live 播报', async () => {
+  const src = read('src/components/WorldMap.tsx');
+  assert(/addEventListener\('keydown', handleKeyDown\)/.test(src), '无键盘轮显监听');
+  assert(/removeEventListener\('keydown', handleKeyDown\)/.test(src), 'keydown 未清理');
+  assert(/e\.key !== 'ArrowRight'/.test(src) && /e\.key !== 'ArrowLeft'/.test(src), '未处理左右方向键');
+  assert(/role="status" aria-live="polite"/.test(src), '缺 aria-live 播报区');
+  assert(/kbAnnouncement/.test(src), '未同步播报当前国家计数');
+  assert(/canvas\.dataset\.kbCode/.test(src), '画布未高亮键盘当前点位');
+});
+
+await check('fix2-quickcheck', 'handleQuickCheck 用独立序号守卫不碰 loadSeq 族', async () => {
+  const src = read('src/App.tsx');
+  const fn = src.slice(src.indexOf('const handleQuickCheck'), src.indexOf('// 人性化纯中文导航项'));
+  const code = fn.replace(/\/\/.*$/gm, '');
+  assert(/const quickCheckSeqRef = useRef\(0\)/.test(src), '缺少独立 quickCheckSeqRef');
+  assert(/const seq = \+\+quickCheckSeqRef\.current/.test(code), '未取独立序号');
+  assert(/if \(seq !== quickCheckSeqRef\.current\) return;/.test(code), '未校验独立序号');
+  assert(!/loadSeqRef/.test(code), '仍共用 loadSeqRef，会作废在途 loadData 卡住轮询');
+  assert(!/loadInflightRef/.test(code), '不应碰 loadInflightRef');
+});
+
+await check('fix3-dialog-shape', '抽屉形态收敛到专用类', async () => {
+  const css = read('src/styles/index.css');
+  const base = block(css, 'dialog:modal {');
+  assert(/overscroll-behavior: contain/.test(base), 'dialog:modal 缺 overscroll');
+  assert(!/margin: 0 0 0 auto/.test(base), '全局 dialog:modal 仍绑抽屉形态');
+  assert(!/height: 100dvh/.test(base), '全局 dialog:modal 仍绑抽屉形态');
+  assert(/dialog\.group-drawer-dialog:modal/.test(css), '缺少抽屉专用类');
+  const drawer = read('src/views/groups/GroupDetailDrawer.tsx');
+  assert(/className="group-drawer-dialog"/.test(drawer), '抽屉 dialog 未挂专用类');
+});
+
+await check('fix4-github-target', 'GitHub 链接补触控目标尺寸', async () => {
+  const css = read('src/styles/index.css');
+  const b = block(css, '.github-mark-link {');
+  assert(/min-block-size: var\(--target-size\)/.test(b), '缺 min-block-size');
+  assert(/min-inline-size: var\(--target-size\)/.test(b), '缺 min-inline-size');
+});
+
+await check('fix5-tooltip-outside', '外部点击只关闭不回焦', async () => {
+  const src = read('src/components/InfoTooltip.tsx');
+  const fn = src.slice(src.indexOf('const handleOutsideClick'), src.indexOf('if (visible) {')).replace(/\/\/.*$/gm, '');
+  assert(!/closeAndRefocus\(\)/.test(fn), '外部点击仍回焦');
+  assert(/setVisible\(false\)/.test(fn), '外部点击未关闭');
+  assert(/closeAndRefocus\(\)/.test(src), 'Esc/关闭钮回焦已丢失');
+});
+
+await check('fix6-timeout-passthrough', '错误体读取透传超时 AbortError', async () => {
+  const src = read('src/api/client.ts');
+  assert(/if \(timedOut \|\| \(bodyErr && bodyErr\.name === "AbortError"\)\) throw bodyErr/.test(src), '未透传 AbortError');
+});
+
+await check('probe-partial-three-state', '预检三态:纯绿/部分坏橙/全坏红', async () => {
+  const client = read('src/api/client.ts');
+  assert(/failKind\?: string/.test(client), 'client 缺 failKind');
+  assert(/failedNodes\?: number/.test(client), 'client 缺 failedNodes');
+  const drawer = read('src/views/groups/GroupDetailDrawer.tsx');
+  assert(/const partial = s\.ok && \(\(s\.failedNodes \?\? 0\) > 0 \|\| !!s\.error\?\.trim\(\)\)/.test(drawer), '缺部分坏判定');
+  assert(/!s\.ok \? 'var\(--danger,#dc2626\)' : partial \? 'var\(--warning,#d97706\)'/.test(drawer), '缺三态颜色(红/橙/灰)');
+  assert(/个节点失败/.test(drawer), '橙态缺失败数文案');
+  assert(/s\.failKind/.test(drawer), '橙态缺 FailKind 文案');
+  assert(/` — 可拉取 \$\{s\.nodes\} 节点`/.test(drawer), '灰态文案丢失(须保留裸可拉取)');
+  assert(/!s\.ok\s*\n\s*\? ` — \$\{s\.error \?\? '失败'\}`/.test(drawer), '红态 error 文案丢失');
 });
 
 console.log('');

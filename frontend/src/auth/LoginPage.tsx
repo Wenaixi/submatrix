@@ -151,7 +151,7 @@ export function LoginPage() {
       title="SubMatrix"
       subtitle="订阅检测与分发管理"
       footer={version || undefined}
-      topRight={<ThemeSwitch value={themePref} onChange={setThemePref} compact />}
+      topRight={<ThemeSwitch value={themePref} onChange={setThemePref} />}
     >
       <form className="auth-form" onSubmit={submit} noValidate>
         <div className="auth-field">

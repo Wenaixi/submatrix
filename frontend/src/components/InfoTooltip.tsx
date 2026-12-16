@@ -105,18 +105,39 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   // 用 React.useId 稳定生成：此前每次渲染随机拼新 id，aria-describedby 与浮层 id 对不齐。
   const tooltipId = `tooltip-${reactId.replace(/:/g, '')}-${title.replace(/\s+/g, '-')}`;
 
-  // 点击外部自动关闭
+  // 关闭浮层并把焦点送回触发钮。卸载路径只清定时器、不回焦（回焦会抢别的焦点）。
+  const closeAndRefocus = () => {
+    clearTimeout(timerRef.current);
+    setVisible(false);
+    triggerRef.current?.focus();
+  };
+
+  // 卸载时清掉未触发的显隐定时器，避免卸载后 setState。
+  useEffect(() => () => clearTimeout(timerRef.current), []);
+
+  // 点击外部自动关闭；浮层本身内的点击不算外部（里面的关闭按钮要能正常工作）。
   useEffect(() => {
+    // Escape 关闭并回焦：键盘路径关闭浮层后焦点不能留在已卸载的节点上。
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeAndRefocus();
+    };
     const handleOutsideClick = (e: MouseEvent) => {
-      if (triggerRef.current && !triggerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (tipRef.current?.contains(target)) return;
+      if (triggerRef.current && !triggerRef.current.contains(target)) {
+        // 外部点击只关闭、不回焦：用户点的是别处元素，焦点应落去向处；
+        // Esc 与关闭钮才走 closeAndRefocus 把焦点送回触发钮。
+        clearTimeout(timerRef.current);
         setVisible(false);
       }
     };
     if (visible) {
       document.addEventListener('mousedown', handleOutsideClick);
+      document.addEventListener('keydown', handleKeyDown);
     }
     return () => {
       document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
     };
   }, [visible]);
 
@@ -131,6 +152,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
         onFocus={focusShow}
         onBlur={blurHide}
         aria-label={`说明: ${title}`}
+        aria-expanded={visible}
         aria-describedby={visible ? tooltipId : undefined}
         style={{
           background: 'transparent',
@@ -152,6 +174,12 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
       </button>
 
       {visible && (
+        // 取舍（r8frontui-1）：浮层主语义用 role=tooltip 而非 dialog——内容是触发钮的说明文本，
+        // 经 aria-describedby 关联，读屏聚焦时可读到；tooltip 规范上不承载焦点元素，而浮层内
+        // 的「关闭说明」钮是键盘用户必须能 Tab 到的关闭入口，故保留为可聚焦按钮：它不进
+        // tooltip 描述文本（读屏朗读说明时不会把按钮名混进去），仅靠自身 aria-label 命名；
+        // 触发钮 blur 时若焦点落在该按钮上不收起（见 blurHide），按钮可达性优先于
+        // tooltip「不可交互」的纯形态。若以后改原生 Popover 可连此取舍一并去掉。
         <div
           ref={tipRef}
           id={tooltipId}
@@ -185,7 +213,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
               type="button"
               // 按下鼠标会先抢走焦点触发上面的 blurHide，这里拦住，让点击正常生效
               onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => { e.stopPropagation(); setVisible(false); triggerRef.current?.focus(); }}
+              onClick={(e) => { e.stopPropagation(); closeAndRefocus(); }}
               aria-label={`关闭说明：${title}`}
               style={{ background: 'transparent', border: 'none', padding: '1px', cursor: 'pointer', color: 'var(--text-secondary)' }}
             >

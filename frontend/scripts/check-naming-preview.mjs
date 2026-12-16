@@ -173,9 +173,10 @@ check('测速关闭 → 速度块不产出',
   }, 1, false),
   'HK-hy2-01');
 
-check('流媒体开启 + platforms 含 openai → 平台块产出 GPT⁺',
+check('显式 unlocked.openai=true → 平台块产出 GPT⁺',
   previewNameFromBlocks({
     ...base, mediaCheck: true, platforms: ['openai'],
+    sample: { unlocked: { openai: true, openaiWeb: false } },
     blocks: [{ type: 'rawName' }, { type: 'platform' }],
   }, 1, false),
   'HK-hy2-01|GPT⁺');
@@ -183,6 +184,41 @@ check('流媒体开启 + platforms 含 openai → 平台块产出 GPT⁺',
 check('流媒体关闭 → 平台块不产出',
   previewNameFromBlocks({
     ...base, mediaCheck: false, platforms: ['openai', 'netflix'],
+    sample: { unlocked: { openai: true, netflix: true } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01');
+
+check('F4 未知（无 sample）+ 流媒体开启 → 不虚构任何平台标签',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true,
+    platforms: ['openai', 'copilot', 'x', 'netflix', 'disney', 'youtube', 'gemini', 'iprisk', 'tiktok'],
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01');
+
+check('F4 显式 false/空 → 后端零值不产标签',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true,
+    platforms: ['openai', 'copilot', 'x', 'netflix', 'disney', 'youtube', 'gemini', 'iprisk', 'tiktok'],
+    sample: { unlocked: { openai: false, openaiWeb: false, copilot: false, x: false, netflix: false, disney: false, youtube: '', gemini: '', geminiRegion: '', ipRisk: '', tiktok: '' } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01');
+
+check('F4 X 前缀含 ⁻¹ 时不产出',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['x'],
+    countryCodeTag: 'HK⁻¹',
+    sample: { unlocked: { x: true } },
+    blocks: [{ type: 'country' }, { type: 'custom', text: 'HK⁻¹' }, { type: 'platform' }],
+  }, 1, false),
+  '🇭🇰 香港|HK⁻¹');
+
+check('F4 gemini normal 无显式 region → 不产出（后端 Region 空 continue）',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['gemini'],
+    sample: { unlocked: { gemini: 'normal' } },
     blocks: [{ type: 'rawName' }, { type: 'platform' }],
   }, 1, false),
   'HK-hy2-01');
@@ -190,6 +226,7 @@ check('流媒体关闭 → 平台块不产出',
 check('多平台按 platforms 顺序拼接',
   previewNameFromBlocks({
     ...base, mediaCheck: true, platforms: ['openai', 'netflix', 'gemini'],
+    sample: { unlocked: { openai: true, netflix: true, gemini: 'normal', geminiRegion: 'HK' } },
     blocks: [{ type: 'rawName' }, { type: 'platform' }],
   }, 1, false),
   'HK-hy2-01|GPT⁺|NF|GM');
@@ -238,12 +275,12 @@ check('全块顺序：国家→角标→序号→速度→平台→ISP→自定�
   }, 2, false),
   '🇭🇰 香港|HK¹-1|2.5MB/s|YT-US|机房|免费A');
 
-// 十四、sampleTags 的 fromProbe 标记
-const tagRes = sampleTags({ ...base, ispCheck: true, checkSpeed: true, sample: { speed: 2560 } });
-check('sampleTags 含速度与 ISP',
+// 十四、sampleTags 的 fromProbe 标记：预览编造的示例值一律标 false，不得假装来自探测
+const tagRes = sampleTags({ ...base, ispCheck: true, checkSpeed: true, sample: { speed: 2560, ispTag: '机房' } });
+check('sampleTags 含显式速度与 ISP',
   tagRes.tags, ['2.5MB/s', '机房']);
-check('sampleTags 全部标记为探测来源',
-  tagRes.fromProbe, [true, true]);
+check('sampleTags 示例值全部标记为非探测来源',
+  tagRes.fromProbe, [false, false]);
 
 // 十五、resolveBlocks 与分支判断
 check('resolveBlocks 返回类型数组',
@@ -304,6 +341,83 @@ check('显式空块：score 分支标记为 legacy（不回退默认块）',
 check('未配块（无 blocks 字段）仍回退默认七块',
   resolveBlocks({ ...base }),
   DEFAULT_NAME_BLOCKS);
+
+// 十八、F5 块模式空名兜底：与后端 fallbackEmptyName（raw_name → 组名，保留 index 占位）对齐
+check('F5 块全空 → 回退 raw_name',
+  previewNameFromBlocks({
+    ...base, country: '', rawName: 'RAW-9',
+    blocks: [{ type: 'country' }, { type: 'custom', text: '' }],
+  }, 1, false),
+  'RAW-9');
+check('F5 块全空且 rawName 空 → 回退组名',
+  previewNameFromBlocks({
+    ...base, country: '', rawName: '', groupName: 'mtf',
+    blocks: [{ type: 'country' }, { type: 'custom', text: '' }],
+  }, 1, false),
+  'mtf');
+check('F5 空名+index 块：第二个节点兜底名后带序号',
+  previewNameFromBlocks({
+    ...base, country: '', rawName: 'RAW-9',
+    blocks: [{ type: 'country' }, { type: 'index' }],
+  }, 2, false),
+  'RAW-9-1');
+check('F5 编辑器形态空名+index → 兜底名带 [n]',
+  editorPreview({
+    ...base, country: '', rawName: 'RAW-9',
+    blocks: [{ type: 'country' }, { type: 'index' }],
+  }, 2),
+  'RAW-9[2]');
+check('F5 含真实段时不回退',
+  previewNameFromBlocks({
+    ...base, country: '', rawName: 'RAW-9',
+    blocks: [{ type: 'custom', text: 'X' }],
+  }, 1, false),
+  'X');
+
+// 十九、speed/isp 缺失按后端零值（undefined 与显式 0/"" 一致），不虚构 2560/机房
+check('speed=undefined 与 speed=0 一致（不产标签）',
+  [
+    previewNameFromBlocks({ ...base, checkSpeed: true, blocks: [{ type: 'rawName' }, { type: 'speed' }] }, 1, false),
+    previewNameFromBlocks({ ...base, checkSpeed: true, sample: { speed: 0 }, blocks: [{ type: 'rawName' }, { type: 'speed' }] }, 1, false),
+  ],
+  ['HK-hy2-01', 'HK-hy2-01']);
+check('ispTag=undefined 与 ispTag="" 一致（不产标签）',
+  [
+    previewNameFromBlocks({ ...base, ispCheck: true, blocks: [{ type: 'rawName' }, { type: 'isp' }] }, 1, false),
+    previewNameFromBlocks({ ...base, ispCheck: true, sample: { ispTag: '' }, blocks: [{ type: 'rawName' }, { type: 'isp' }] }, 1, false),
+  ],
+  ['HK-hy2-01', 'HK-hy2-01']);
+check('仅 speed 块且无速度 → 回退 raw_name',
+  previewNameFromBlocks({
+    ...base, checkSpeed: true, rawName: 'RAW-9',
+    blocks: [{ type: 'speed' }],
+  }, 1, false),
+  'RAW-9');
+check('仅 speed 块无速度且 rawName 空 → 回退组名',
+  previewNameFromBlocks({
+    ...base, checkSpeed: true, rawName: '', groupName: 'mtf',
+    blocks: [{ type: 'speed' }],
+  }, 1, false),
+  'mtf');
+check('sampleTags 无 speed/isp 时不虚构',
+  sampleTags({ ...base, checkSpeed: true, ispCheck: true }).tags, []);
+check('sampleTags X 受 ⁻¹ 前缀抑制（实际 baseName）',
+  sampleTags({ ...base, mediaCheck: true, platforms: ['x'], countryCodeTag: 'HK⁻¹', sample: { unlocked: { x: true } } }).tags, []);
+check('sampleTags X 受 🏴‍☠️ 前缀抑制',
+  sampleTags({ ...base, mediaCheck: true, platforms: ['x'], rawName: '🏴‍☠️', countryCodeTag: '', sample: { unlocked: { x: true } } }).tags, []);
+check('legacy 全名口径：标记在首|之后仍抑制 X',
+  previewNameFromBlocks({
+    ...base, blocks: [], rawName: 'A|HK⁻¹',
+    mediaCheck: true, platforms: ['x'], sample: { unlocked: { x: true } },
+  }, 1, false),
+  'A|HK⁻¹');
+check('gemini 未知字符串不产 GM（后端枚举外）',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['gemini'],
+    sample: { unlocked: { gemini: 'weird', geminiRegion: 'HK' } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01');
 
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
 if (failed > 0) process.exit(1);

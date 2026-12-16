@@ -100,7 +100,25 @@ export const MonitorView: React.FC = () => {
   const copyLogs = () => {
     const text = logs.join("\n");
     if (navigator.clipboard) {
-      navigator.clipboard.writeText(text).then(() => showToast("全部日志已复制"));
+      navigator.clipboard.writeText(text)
+        .then(() => showToast("全部日志已复制"))
+        .catch(() => showToast("复制失败，请手动选中", true));
+    } else {
+      const inp = document.createElement("input");
+      inp.value = text;
+      document.body.appendChild(inp);
+      inp.select();
+      try {
+        if (document.execCommand("copy")) {
+          showToast("全部日志已复制");
+        } else {
+          showToast("当前环境不支持自动复制，请手动选中", true);
+        }
+      } catch {
+        showToast("当前环境不支持自动复制，请手动选中", true);
+      } finally {
+        inp.remove();
+      }
     }
   };
 

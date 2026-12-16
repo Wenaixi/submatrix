@@ -81,13 +81,23 @@ export async function apiRequest<T = any>(endpoint: string, options: ApiRequestO
         } catch {
           errText = body;
         }
-      } catch {
+      } catch (bodyErr: any) {
+        // 超时已触发时正文可能读到一半被 abort：透传给外层转「请求超时」，
+        // 不能吞掉后误报成 HTTP 状态码（502 等）。
+        if (timedOut || (bodyErr && bodyErr.name === "AbortError")) throw bodyErr;
         errText = "";
       }
       throw new Error(errText || res.statusText || `HTTP ${res.status}`);
     }
     const text = await res.text();
-    return (text ? JSON.parse(text) : null) as T;
+    if (!text) return null as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      // 与错误路径同口径：成功状态但正文不是合法 JSON（多为代理返回 HTML 错误页）时，
+      // 给出可读提示而不是把裸 SyntaxError 抛给调用方当业务错误展示。
+      throw new Error("服务器返回了无法解析的响应，请稍后重试");
+    }
   } catch (e: any) {
     if (e && e.name === "AbortError" && timedOut) throw new Error("请求超时，请稍后重试");
     throw e;
@@ -138,10 +148,10 @@ export interface GroupItem {
   URLs?: string[];
   LocalContent?: string;
   Proxy?: string;
-  FetchProxy?: string;
+  FetchProxy?: string | null;
   FilterProtocols?: string[];
   RulePreset?: string;
-  SuccessLimit?: number;
+  SuccessLimit?: number | null;
   DownloadMB?: number | null;
   DownloadTimeout?: number | null;
   MediaCheckTimeout?: number | null;
@@ -170,7 +180,7 @@ export interface GroupItem {
   check_speed?: boolean;
   checkSpeed?: boolean;
   min_speed?: number | null;
-  minSpeed?: number;
+  minSpeed?: number | null;
   media_check?: boolean;
   mediaCheck?: boolean;
   drop_on_fail?: boolean;
@@ -182,16 +192,16 @@ export interface GroupItem {
   local_content?: string;
   localContent?: string;
   proxy?: string;
-  fetch_proxy?: string;
-  fetchProxy?: string;
+  fetch_proxy?: string | null;
+  fetchProxy?: string | null;
   filter_protocols?: string[];
   filterProtocols?: string[];
   rule_preset?: string;
   rulePreset?: string;
   rule_overrides?: { providers?: Record<string, Record<string, unknown>>; rules?: string[] } | null;
   ruleOverrides?: { providers?: Record<string, Record<string, unknown>>; rules?: string[] } | null;
-  success_limit?: number;
-  successLimit?: number;
+  success_limit?: number | null;
+  successLimit?: number | null;
   download_mb?: number | null;
   download_timeout?: number | null;
   media_check_timeout?: number | null;
@@ -250,6 +260,9 @@ export interface ProbeSourceResult {
   ok: boolean;
   nodes: number;
   error?: string;
+  // proxy.ProbeResult 的 json tag: failKind/failedNodes（B 口径下 ok=true 亦可带失败提示）
+  failKind?: string;
+  failedNodes?: number;
 }
 export interface GroupPreviewResponse {
   sources: ProbeSourceResult[];

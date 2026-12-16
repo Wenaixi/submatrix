@@ -25,7 +25,10 @@ export interface NameBlockShape {
 export interface PreviewSample {
   /** 示例速度（KB/s）。<100 显示 KB/s，>=100 显示 MB/s。 */
   speed?: number;
-  /** 示例解锁情况。未提供的项按「已解锁」生成示例标签。 */
+  /** 供 sampleTags 判 X 抑制的实际块前缀；缺省用 countryCodeTag/rawName。 */
+  baseName?: string;
+  /** 示例解锁情况。未提供的项按后端零值（未解锁）处理，不虚构标签；
+   *  演示样例须显式给出 true 的项才产出标签。 */
   unlocked?: {
     openai?: boolean;
     openaiWeb?: boolean;
@@ -69,6 +72,12 @@ export interface PreviewInputShape {
   ispCheck?: boolean;
   /** 示例探测数据，覆盖默认的示意值。 */
   sample?: PreviewSample;
+
+  /** 旧规则四字段：显式空块走旧规则预览时由 namingFieldsFromDraft 补齐（r8frontui-6）。 */
+  unifyName?: boolean;
+  enhancedTag?: boolean;
+  nodePrefix?: string;
+  suffix?: string;
 }
 
 /** 命名分支标识。blocks = 块模式；legacy = 显式空块走旧规则；raw 保留兼容。 */
@@ -114,8 +123,8 @@ export function speedLabel(speed: number): string;
 /** 生成示例标签，供界面展示与标注。 */
 export function sampleTags(input: PreviewInputShape): SampleTagsResult;
 
-/** 只算平台块产出的标签（不含速度与 ISP）。 */
-export function platformTagsFor(input: PreviewInputShape): string[];
+/** 只算平台块产出的标签（不含速度与 ISP）。baseName 为拼平台块前的实际前缀，判 X 抑制。 */
+export function platformTagsFor(input: PreviewInputShape, baseName?: string): string[];
 
 /** 按块拼装预览名（showPlaceholders 控制是否显示 [方括号] 占位）。 */
 export function previewNameFromBlocks(
