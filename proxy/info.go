@@ -11,10 +11,10 @@ import (
 
 	"github.com/goccy/go-json"
 
+	"github.com/Wenaixi/submatrix/config"
 	"github.com/metacubex/mihomo/common/convert"
 	"github.com/oschwald/maxminddb-golang/v2"
 	"github.com/sinspired/checkip/pkg/ipinfo"
-	"github.com/Wenaixi/submatrix/config"
 )
 
 var ipAPIs = []string{
@@ -103,7 +103,7 @@ func GetProxyCountry(httpClient *http.Client, db *maxminddb.Reader, getAnalyzedC
 func GetProxyCountryWithMode(httpClient *http.Client, db *maxminddb.Reader, getAnalyzedCtx context.Context, cfLoc string, cfIP string, groupISPCheck bool, ispMode string) (loc, ip, countryCodeTag, ispTag string, err error) {
 	isOn := ISPModeOf(groupISPCheck, ispMode)
 	finish := func(loc, ip, code, tag string) (string, string, string, string, error) {
-		return finalizeAnalysis(httpClient, isOn, loc, ip, code, tag)
+		return finalizeAnalysis(getAnalyzedCtx, httpClient, isOn, loc, ip, code, tag)
 	}
 
 	// 【并发隐患】原实现在这里 os.Setenv("SUBS-CHECK-PRO-CALL", ...) 并用 defer 清除。

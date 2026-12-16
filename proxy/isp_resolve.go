@@ -10,12 +10,15 @@ import (
 
 // ISP 检测模式。
 //
-// 设计取舍：用户可能只想用零密钥的本地判定（省流量、离线可用），也可能
-// 想完全关掉 ISP 打标（节点多、检测要快）。因此三档而非一个布尔开关。
+// r8glue-11（本地 ASN 降级整段删除后口径）：本地 GeoLite2-ASN 库的更新与
+// LookupASN 本地降级路径已删除，只留在线判定——auto 与 local 都是在线路径
+// 的别名（local 历史含义「只用本地库」已失效，保留该值只为存量配置兼容，
+// 实际与 auto 同样走在线源）。off 仍是完全不查。三档保留是为兼容旧配置，
+// 不再承诺任何离线判定能力。
 const (
-	// ISPModeAuto 在线优先、失败降级本地 ASN。默认值。
+	// ISPModeAuto 在线判定（默认值）。
 	ISPModeAuto = "auto"
-	// ISPModeLocal 只用本地 ASN 库粗判，不发任何外部请求。
+	// ISPModeLocal 历史值，本地降级删除后与 auto 等价（都走在线源），仅兼容存量配置。
 	ISPModeLocal = "local"
 	// ISPModeOff 完全不查 ISP 类型，节点名不出现 ISP 标签。
 	ISPModeOff = "off"
@@ -53,12 +56,12 @@ func ISPModeOf(ispCheckEnabled bool, mode string) string {
 // 混合检测成功、两者都失败）。把「Local ISP 修复」和「ISP 优先级」
 // 写在这个唯一出口，才能保证每个返回路径行为一致——否则修补的往往只是
 // 用户碰巧走到的那一条分支。
-func finalizeAnalysis(httpClient *http.Client, ispMode, loc, ip, countryCodeTag, ispTag string) (string, string, string, string, error) {
+func finalizeAnalysis(ctx context.Context, httpClient *http.Client, ispMode, loc, ip, countryCodeTag, ispTag string) (string, string, string, string, error) {
 	code := fixLocalISPCountryTag(countryCodeTag, loc)
 	if ispMode == ISPModeOff {
 		return loc, ip, code, "", nil
 	}
-	return loc, ip, code, resolveISPTag(httpClient, ispMode, ip, ispTag), nil
+	return loc, ip, code, resolveISPTag(ctx, httpClient, ispMode, ip, ispTag), nil
 }
 
 // fixLocalISPCountryTag 修掉上游 CN 分支返回的 "Local ISP" 假国家码。
@@ -126,32 +129,28 @@ func isTwoASCIILetters(s string) bool {
 	return true
 }
 
-// resolveISPTag 决定最终 ISP 标签。
+// resolveISPTag 决定最终 ISP 标签（只留在线判定，r8glue-11）。
 //
-// 优先级（对应 isp-mode）：
-//
-//	auto  ：在线六源竞速 → 全失败降级本地 ASN → 再失败用上游 checkip 结果
-//	local ：只用本地 ASN
-//	off   ：返回空（由调用方保证不会走到这里）
+// 优先级：auto/local 都走「在线五源竞速 → 再失败用上游 checkip 结果」；
+// 本地 ASN 降级路径已整段删除（见 assets/asn_db.go 顶部注释），
+// auto 不再有任何本地兜底，全失败时返回上游归一化结果（通常为空，不打标签）。
+// off 由调用方保证不会走到这里。
 //
 // 关于上游 ispTag：它是依赖包在用户配置了付费 key 时的结果，格式为
 // "[原生|机房]" 这类方括号串。它排在在线免费源之后，因为绝大多数部署
 // 根本没配 key（恒为空）；一旦有值，说明做了更精确的判定，值得采用。
 //
-// 【为何 ip 为空仍要查】六个源里 ident.me 等本来就是「查询请求方自己出口」，
+// 【为何 ip 为空仍要查】五源里 ident.me 等本来就是「查询请求方自己出口」，
 // 不需要 IP 参数；探测请求又总是经节点代理发出，所以「我的 IP 是多少」
 // 天然等于节点出口 IP。若因为没有外部 IP 就完全不查，会让一多半节点
 // 白白丢掉 ISP 标签——而这正是零密钥方案的价值所在。
-func resolveISPTag(httpClient *http.Client, ispMode, ip, upstreamTag string) string {
-	if ispMode == ISPModeLocal {
-		return localISPTag(ip)
+func resolveISPTag(ctx context.Context, httpClient *http.Client, ispMode, ip, upstreamTag string) string {
+	_ = ispMode // 本地降级删除后 auto/local 同路，不再分派（保留入参兼容调用方）
+	if ctx == nil {
+		ctx = context.Background()
 	}
-
-	if online := queryISPOnline(context.Background(), httpClient, ip); online != "" {
+	if online := queryISPOnline(ctx, httpClient, ip); online != "" {
 		return online
-	}
-	if local := localISPTag(ip); local != "" {
-		return local
 	}
 	return normalizeUpstreamISPTag(upstreamTag)
 }
@@ -207,14 +206,3 @@ func normalizeUpstreamISPTag(raw string) string {
 	return ""
 }
 
-// localISPTag 用内嵌/已下载的 ASN 库做零成本粗判。
-//
-// 库缺失、IP 非法、无记录时返回空串，绝不报错——本地库是降级路径，
-// 它的缺席不应该让一次节点检测失败。
-func localISPTag(ip string) string {
-	_, org, ok := assets.LookupASN(nil, ip)
-	if !ok {
-		return ""
-	}
-	return assets.ClassifyOrgByASN(org)
-}

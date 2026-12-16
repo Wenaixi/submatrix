@@ -101,7 +101,7 @@ func TestLocalISPNotInNodeName(t *testing.T) {
 // 无论走哪条返回路径，假国家码都会被修掉；off 模式不产出 ISP 标签。
 func TestFinalizeAnalysisFixesLocalISPAndMode(t *testing.T) {
 	// off 模式：不查 ISP，标签必须为空，但国家码仍被修复。
-	loc, ip, code, tag, err := finalizeAnalysis(nil, ISPModeOff, "CN", "1.2.3.4", "Local ISP", "[原生|机房]")
+	loc, ip, code, tag, err := finalizeAnalysis(context.Background(), nil, ISPModeOff, "CN", "1.2.3.4", "Local ISP", "[原生|机房]")
 	if err != nil {
 		t.Fatalf("不应返回错误: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestFinalizeAnalysisFixesLocalISPAndMode(t *testing.T) {
 	}
 
 	// 空 IP 的 auto 模式：无源可查，退回上游结果（若上游有值）。
-	_, _, code2, tag2, _ := finalizeAnalysis(nil, ISPModeAuto, "", "", "Local ISP", "[原生|机房]")
+	_, _, code2, tag2, _ := finalizeAnalysis(context.Background(), nil, ISPModeAuto, "", "", "Local ISP", "[原生|机房]")
 	if code2 != "" {
 		t.Errorf("无 loc 时假角标应留空，得到 %q", code2)
 	}
