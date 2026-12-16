@@ -178,13 +178,13 @@ type Config struct {
 	// ISPCheck 是否开启出口 ISP 类型检测（机房/住宅/移动/商宽/教育/政府/银行等）
 	//
 	// 语义（2026-12-13 起）：它只是「是否在节点名里显示 ISP 标签」的开关，
-	// 不再隐含「必须有付费 API key」。零密钥的在线免费源与本地 ASN 库
-	// 都不依赖任何 key。
+	// 不再隐含「必须有付费 API key」。判定只走零密钥的在线免费源
+	//（本地 ASN 库更新与降级路径已删除，见 r8glue-11）。
 	ISPCheck bool `yaml:"isp-check"`
 
 	// ISPMode 决定 ISP 判定走哪条路径：
-	//   auto（默认）：在线免费源优先，全部失败后降级本地 ASN 库
-	//   local       ：只用本地 ASN 库，不发任何外部请求（省流量/离线可用）
+	//   auto（默认）：在线免费源判定
+	//   local       ：历史值，本地降级删除后与 auto 等价（仅兼容存量配置）
 	//   off         ：完全不查 ISP 类型
 	ISPMode string `yaml:"isp-mode"`
 
@@ -226,14 +226,13 @@ type Config struct {
 	// NameBlocks 全局默认的节点名块列表（组级可整体覆盖）。
 	// 为空表示沿用下面这些旧字段决定的命名规则，直到配置迁移完成。
 	NameBlocks []NameBlock `yaml:"name-blocks"`
-	// Separator 块之间的分隔符，留空取默认 "|"
-	Separator string `yaml:"separator"`
+	// Separator 块之间的分隔符，留空取默认 "|"（全局层普通 string 无法区分
+	// 未配与显式空，显式空只能由组级 *string 表达，见 SeparatorExplicit）。
+	Separator   string   `yaml:"separator"`
 	NodeType    []string `yaml:"node-type"`
 	NodeLoc     []string `yaml:"node-loc"`
 	EnableWebUI bool     `yaml:"enable-web-ui"`
 	// APIKey 是管理凭据（机器可调用 /api，也能被脚本用作 X-API-Key）。
-	// 它同时是订阅 token 的默认值——那会让「拿到订阅链接 = 拿到管理权限」，
-	// 见 SubscriptionKey 的说明。
 	APIKey string `yaml:"api-key"`
 	// SubscriptionKey 是只用于订阅下发的低权限凭据。
 	//
@@ -241,12 +240,10 @@ type Config struct {
 	// 一个 token 客户端才能拉到 all.yaml，这个值天然会外泄给每个订阅使用者。
 	// 若它就是 APIKey，则拿到任意一条订阅链接即可重写整份服务器配置。
 	//
-	// 语义：
-	//   - 留空：订阅下发退回用 APIKey（与改造前完全一致，现有部署无需更换链接）
-	//   - 非空：订阅产物只写它，/group/* 只认它；APIKey 在订阅端被拒，
-	//     而它永远无法通过 /api 的管理中间件
-	//
-	// 配置它即可把「订阅泄露」的影响面从「整台服务器」收窄到「只能读订阅」。
+	// 语义：不回退、留空自动生成、未配时失败关闭。
+	//   - 永不回退到 APIKey：SubscriptionToken() 只返回本字段。
+	//   - 留空时由 ensureCredentials 在启动与热重载时自动生成并落盘。
+	//   - 未配置（生成前）订阅端点失败关闭，不做任何静默降级。
 	SubscriptionKey string `yaml:"subscription-key"`
 	SharePassword   string `yaml:"share-password"`
 
@@ -337,6 +334,16 @@ var OriginDefaultConfig = &Config{
 		NodeSplit:       false,
 		RegexFilterKeep: true, // 默认白名单
 		SubInfo:         false,
+	},
+
+	NameBlocks: []NameBlock{
+		{Type: NameBlockCountry},
+		{Type: NameBlockCountryTag},
+		{Type: NameBlockIndex},
+		{Type: NameBlockSpeed},
+		{Type: NameBlockPlatform},
+		{Type: NameBlockISP},
+		{Type: NameBlockCustom},
 	},
 
 	ISPTimeout: 5, // 默认 5 秒，最高 15 秒

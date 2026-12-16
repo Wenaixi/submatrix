@@ -115,21 +115,8 @@ func TestResolveAllGroupsPriorityEdge(t *testing.T) {
 	}
 }
 
-func TestFindGroupByTagOrURLNoMatch(t *testing.T) {
-	// 极端：无匹配的 tag/URL 应回退第一个组而非 panic
-	cfg := Config{
-		Groups: []GroupConfig{
-			{Name: "g1", URLs: []string{"https://g1"}},
-		},
-	}
-	GlobalConfig = &cfg
-	defer func() { GlobalConfig = &Config{} }()
-
-	got := FindGroupByTagOrURL("不存在", "https://nope")
-	if got.Name != "g1" {
-		t.Fatalf("无匹配应回退第一个组 g1, 实际 %s", got.Name)
-	}
-}
+// 【r8proxyconf-5 删除】原 TestFindGroupByTagOrURLNoMatch 锁定了「未匹配回退第一个组」
+// 的外溢语义；函数已删，此测试一并删除（潜伏解除，见 group.go 删除说明）。
 
 // TestResolveGroupEnhancedTagInheritance 校验 enhanced-tag 的组级继承：
 // 未配置时跟随全局；显式 true 可打开；显式 false 必须能覆盖全局的 true。
@@ -220,6 +207,31 @@ func TestValidateGroupNameAndSubURL(t *testing.T) {
 		if err := ValidateSubURL(u); err == nil {
 			t.Errorf("ValidateSubURL(%q) 应报错", u)
 		}
+	}
+}
+
+// TestValidateSubURLPROXY4 回归 PROXY-4：回环拒绝、fragment/query 放行、history 定死不一致拒绝。
+func TestValidateSubURLPROXY4(t *testing.T) {
+	for _, u := range []string{
+		"http://127.0.0.1:8199/group/x/all.yaml",
+		"http://localhost:8199/group/x/all.yaml",
+		"http://[::1]:8199/group/x/all.yaml",
+	} {
+		if err := ValidateSubURL(u); err == nil {
+			t.Errorf("ValidateSubURL(%q) 应拒绝回环绝对地址", u)
+		}
+	}
+	for _, u := range []string{
+		"/group/x/all.yaml#tag",
+		"/group/x/all.yaml?foo=1",
+		"https://mirror.example.com/group/x/history.yaml",
+	} {
+		if err := ValidateSubURL(u); err != nil {
+			t.Errorf("ValidateSubURL(%q) 不应报错: %v", u, err)
+		}
+	}
+	if err := ValidateSubURL("/group/x/history.yaml"); err == nil {
+		t.Error("相对 history 应被拒绝（与运行时一致）")
 	}
 }
 

@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/netip"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -100,6 +102,37 @@ const (
 	RulePresetMinimal = "minimal" // 极简：零第三方依赖，只用内置 GEOIP/GEOSITE
 )
 
+// DefaultRulePreset 是 rule-preset 缺省值，全仓唯一出处：ResolveGroup、
+// ResolveAllGroups 与 subctl 展示共用它，禁止再手写字面量各说各话。
+const DefaultRulePreset = RulePresetACL4SSR
+
+// EffectiveRulePreset 返回 preset 的生效值：去空白转小写，空值回落 DefaultRulePreset。
+func EffectiveRulePreset(preset string) string {
+	p := strings.ToLower(strings.TrimSpace(preset))
+	if p == "" {
+		return DefaultRulePreset
+	}
+	return p
+}
+
+// 已知 ISP 检测模式（与 proxy 层 ISPModeOf 的三档口径一致；config 不能反向
+// import proxy，故在此收敛名单供 validate/set 校验，空值视为未配置走默认）。
+func KnownISPModes() []string { return []string{"auto", "local", "off"} }
+
+// IsKnownISPMode 判断 isp-mode 是否合法（大小写/空白不敏感，空值视为合法）。
+func IsKnownISPMode(mode string) bool {
+	p := strings.ToLower(strings.TrimSpace(mode))
+	if p == "" {
+		return true
+	}
+	for _, k := range KnownISPModes() {
+		if p == k {
+			return true
+		}
+	}
+	return false
+}
+
 // KnownRulePresets 返回合法 rule-preset 取值全集（空值不算，保存时回退默认）。
 func KnownRulePresets() []string {
 	return []string{
@@ -169,6 +202,24 @@ const (
 // DefaultNameSeparator 是块之间的默认分隔符。
 const DefaultNameSeparator = "|"
 
+// KnownNameBlockTypes 返回合法块类型全集。
+func KnownNameBlockTypes() []string {
+	return []string{
+		NameBlockCountry, NameBlockCountryTag, NameBlockGroupName, NameBlockRawName,
+		NameBlockSpeed, NameBlockPlatform, NameBlockISP, NameBlockIndex, NameBlockCustom,
+	}
+}
+
+// IsKnownNameBlockType 判断块类型是否合法。
+func IsKnownNameBlockType(t string) bool {
+	for _, k := range KnownNameBlockTypes() {
+		if t == k {
+			return true
+		}
+	}
+	return false
+}
+
 // NameIndexPlaceholder 是 index 块在拼装阶段的占位符。
 //
 // check 层不知道一个节点最终会排第几（那取决于整组有几个同形态节点，
@@ -219,9 +270,11 @@ type GroupConfig struct {
 	URLs              []string `json:"urls" yaml:"urls"`
 	// LocalContent 本地导入文本：节点 URI 多行 / Base64 / 整份 YAML 混写。
 	// 空 = 无本地来源；检测时与 URLs 一起喂给同一解析编排。
-	LocalContent    string   `json:"local_content" yaml:"local-content"`
-	Proxy           string   `json:"proxy" yaml:"proxy"`
-	FetchProxy      string   `json:"fetch_proxy" yaml:"fetch-proxy"`
+	LocalContent string `json:"local_content" yaml:"local-content"`
+	Proxy        string `json:"proxy" yaml:"proxy"`
+	// FetchProxy 三态：nil = 继承全局（走默认策略链）；
+	// 非 nil（含空串）= 组级显式（空串表示强制直连，只认 "" 为直连，不走全局 system-proxy）。
+	FetchProxy      *string  `json:"fetch_proxy" yaml:"fetch-proxy"`
 	FilterProtocols []string `json:"filter_protocols" yaml:"filter-protocols"`
 	SuccessLimit    *int32   `json:"success_limit" yaml:"success-limit"`
 	DownloadMB      *int     `json:"download_mb" yaml:"download-mb"`
@@ -254,6 +307,9 @@ type RuleOverrides struct {
 }
 
 // EffectiveNameBlocks 返回本组实际生效的块列表。
+// 静默过滤仅作运行时兜底（防拼装层空段）：入口校验（subctl set/validate、
+// WebUI 保存）须先以 IsKnownNameBlockType 拦截未知类型，禁止坏值靠这里
+// 被悄悄丢弃——兜底是最后防线，不是校验的替代。
 // nil / 空列表都视为「没配块」——这与「配了但全是无效块」在拼装层是同一个结果，
 // 调用方据此决定是否回退旧命名逻辑。
 func (r ResolvedGroupConfig) EffectiveNameBlocks() []NameBlock {
@@ -276,9 +332,11 @@ func (r ResolvedGroupConfig) EffectiveNameBlocks() []NameBlock {
 	return valid
 }
 
-// EffectiveSeparator 返回生效的块分隔符，未配置时取默认 "|"。
+// EffectiveSeparator 返回生效的块分隔符。
+// 未显式配置（SeparatorExplicit=false）且值为空时取默认 "|"；
+// 组级显式空串（SeparatorExplicit=true、Separator=""）表示不要分隔符，原样返回空串。
 func (r ResolvedGroupConfig) EffectiveSeparator() string {
-	if r.Separator == "" {
+	if r.Separator == "" && !r.SeparatorExplicit {
 		return DefaultNameSeparator
 	}
 	return r.Separator
@@ -286,25 +344,29 @@ func (r ResolvedGroupConfig) EffectiveSeparator() string {
 
 // ResolvedGroupConfig 级联继承全局配置后的最终可执行组配置
 type ResolvedGroupConfig struct {
-	Name            string
-	Remark          string
-	Enabled         bool
-	CheckAlive      bool
-	CheckSpeed      bool
-	MinSpeed        int
-	MediaCheck      bool
-	EnhancedTag     bool
-	DropOnFail      bool
-	RulePreset      string
-	OverwriteURL    string
-	Timeout         int
-	URLs            []string
-	LocalContent    string
-	Proxy           string
-	FetchProxy      string
-	FilterProtocols []string
-	SuccessLimit    int32
-	DownloadMB      int
+	Name         string
+	Remark       string
+	Enabled      bool
+	CheckAlive   bool
+	CheckSpeed   bool
+	MinSpeed     int
+	MediaCheck   bool
+	EnhancedTag  bool
+	DropOnFail   bool
+	RulePreset   string
+	OverwriteURL string
+	Timeout      int
+	URLs         []string
+	LocalContent string
+	Proxy        string
+	FetchProxy   string
+	// FetchProxyExplicit 区分三态：true = 组级显式 fetch-proxy（只走该代理）；
+	// false = 继承全局（走默认策略链含直连兜底）。显式空串时 FetchProxy="" 且 Explicit=true，
+	// 表示强制直连（不走 system-proxy），与「未配置」严格区分。
+	FetchProxyExplicit bool
+	FilterProtocols    []string
+	SuccessLimit       int32
+	DownloadMB         int
 	// 测速下载超时与流媒体检测超时的生效值（秒）。
 	// 两者不再从全局配置派生，各自只有「组级配置」与「内置默认值」两层。
 	DownloadTimeout   int
@@ -327,6 +389,9 @@ type ResolvedGroupConfig struct {
 	NameBlocks []NameBlock
 	// Separator 生效的块分隔符
 	Separator string
+	// SeparatorExplicit 仿 FetchProxyExplicit：组级/全局显式配置过 separator 时为 true，
+	// 显式空串据此不再被 EffectiveSeparator 压成默认 "|"。
+	SeparatorExplicit bool
 	// RuleOverrides 本组规则覆盖（nil = 用预设默认）
 	RuleOverrides *RuleOverrides
 }
@@ -349,41 +414,43 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 		enabled = *g.Enabled
 	}
 	proxy := strings.TrimSpace(g.Proxy)
-	// 拉取代理（fetch-proxy）与检测代理（proxy）相互独立：
-	// 组内显式配置优先，未配置时回退全局 system-proxy，保持旧行为不变。
-	fetchProxy := strings.TrimSpace(g.FetchProxy)
-	if fetchProxy == "" {
-		fetchProxy = strings.TrimSpace(global.SystemProxy)
+	// 拉取代理（fetch-proxy）与检测代理（proxy）相互独立，三态区分：
+	// 组级显式值只走该代理（含空串强制直连）；nil（未配置）则继承全局，走默认策略链（含直连兜底），
+	// 不在这里提前压平为全局 system-proxy。
+	fetchProxy := ""
+	fetchProxyExplicit := false
+	if g.FetchProxy != nil {
+		fetchProxy = strings.TrimSpace(*g.FetchProxy)
+		// 显式空串 = 强制直连的合法显式值，不得被判成「未配置」。
+		fetchProxyExplicit = true
 	}
 	filterProtocols := []string{"http"} // 默认过滤 http 协议
 	if g.FilterProtocols != nil {
 		filterProtocols = g.FilterProtocols
 	}
 
-	rulePreset := strings.TrimSpace(g.RulePreset)
-	if rulePreset == "" {
-		rulePreset = RulePresetACL4SSR // 默认使用 ACL4SSR 经典分流（与首尔部署一致）
-	}
+	rulePreset := EffectiveRulePreset(g.RulePreset)
 
 	res := ResolvedGroupConfig{
-		Name:            g.Name,
-		Remark:          g.Remark,
-		Enabled:         enabled,
-		CheckAlive:      true,
-		CheckSpeed:      global.SpeedTestURL != "",
-		MinSpeed:        global.MinSpeed,
-		MediaCheck:      global.MediaCheck,
-		Priority:        g.Priority,
-		EnhancedTag:     global.EnhancedTag,
-		DropOnFail:      true,
-		RulePreset:      rulePreset,
-		OverwriteURL:    g.OverwriteURL,
-		Timeout:         GroupDefaultTimeout,
-		URLs:            g.URLs,
-		LocalContent:    g.LocalContent,
-		Proxy:           proxy,
-		FetchProxy:      fetchProxy,
-		FilterProtocols: filterProtocols,
+		Name:               g.Name,
+		Remark:             g.Remark,
+		Enabled:            enabled,
+		CheckAlive:         true,
+		CheckSpeed:         global.SpeedTestURL != "",
+		MinSpeed:           global.MinSpeed,
+		MediaCheck:         global.MediaCheck,
+		Priority:           g.Priority,
+		EnhancedTag:        global.EnhancedTag,
+		DropOnFail:         true,
+		RulePreset:         rulePreset,
+		OverwriteURL:       g.OverwriteURL,
+		Timeout:            GroupDefaultTimeout,
+		URLs:               g.URLs,
+		LocalContent:       g.LocalContent,
+		Proxy:              proxy,
+		FetchProxy:         fetchProxy,
+		FetchProxyExplicit: fetchProxyExplicit,
+		FilterProtocols:    filterProtocols,
 		// 组级继承的全局字段（检测层参数化所需）
 		SpeedTestURL: global.SpeedTestURL,
 		Platforms:    global.Platforms,
@@ -392,7 +459,9 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 		UnifyName:    global.UnifyName,
 		ISPCheck:     global.ISPCheck,
 		ISPMode:      global.ISPMode,
-		// 块列表走继承：全局配了就一直生效，组级可整体替换
+		// 块列表走继承：全局配了就一直生效，组级可整体替换。
+		// 全局 Separator 是普通 string，无从区分未配与显式空，沿用旧口径：
+		// 空 = 未配走默认，非空原样继承；显式空只能由组级 *string 表达。
 		NameBlocks:    global.NameBlocks,
 		Separator:     global.Separator,
 		RuleOverrides: g.RuleOverrides,
@@ -438,6 +507,7 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 	}
 	if g.Separator != nil {
 		res.Separator = *g.Separator
+		res.SeparatorExplicit = true
 	}
 	if g.DropOnFail != nil {
 		res.DropOnFail = *g.DropOnFail
@@ -498,23 +568,24 @@ func ResolveAllGroups(global Config) []ResolvedGroupConfig {
 				CheckAlive: true,
 				// 与 ResolveGroup 保持一致：测速地址为空时不得开启测速，
 				// 否则测速环节会构造空 URL 请求并必然失败，把可用节点全判成 speed_fail。
-				CheckSpeed:        strings.TrimSpace(global.SpeedTestURL) != "",
-				MinSpeed:          global.MinSpeed,
-				Timeout:           GroupDefaultTimeout,
-				DropOnFail:        true,
-				MediaCheck:        global.MediaCheck,
-				EnhancedTag:       global.EnhancedTag,
-				RulePreset:        RulePresetACL4SSR,
-				OverwriteURL:      "",
-				URLs:              cleanUrls,
-				Proxy:             "",
-				FetchProxy:        global.SystemProxy,
-				FilterProtocols:   []string{"http"},
-				SuccessLimit:      global.SuccessLimit,
-				DownloadMB:        GroupDefaultDownloadMB,
-				DownloadTimeout:   GroupDefaultDownloadTimeout,
-				MediaCheckTimeout: GroupDefaultMediaCheckTimeout,
-				UseHistoryResult:  true,
+				CheckSpeed:         strings.TrimSpace(global.SpeedTestURL) != "",
+				MinSpeed:           global.MinSpeed,
+				Timeout:            GroupDefaultTimeout,
+				DropOnFail:         true,
+				MediaCheck:         global.MediaCheck,
+				EnhancedTag:        global.EnhancedTag,
+				RulePreset:         DefaultRulePreset,
+				OverwriteURL:       "",
+				URLs:               cleanUrls,
+				Proxy:              "",
+				FetchProxy:         "",
+				FetchProxyExplicit: false,
+				FilterProtocols:    []string{"http"},
+				SuccessLimit:       global.SuccessLimit,
+				DownloadMB:         GroupDefaultDownloadMB,
+				DownloadTimeout:    GroupDefaultDownloadTimeout,
+				MediaCheckTimeout:  GroupDefaultMediaCheckTimeout,
+				UseHistoryResult:   true,
 				// 组级继承（default 组等价于全局配置）
 				SpeedTestURL: global.SpeedTestURL,
 				Platforms:    global.Platforms,
@@ -565,7 +636,59 @@ var windowsReservedConfig = map[string]bool{
 	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
 }
 
-var groupArtifactRelConfig = regexp.MustCompile(`^/group/[A-Za-z0-9_-]+/(all|all-raw|mihomo)\.yaml$`)
+// GroupArtifactRelPath 是全仓唯一的相对产物路径判定（PROXY-4 收敛）：
+// 仅 /group/<组名>/(all|all-raw|mihomo).yaml，history 不算可引用产物路径
+// （它含上游 sub_url，禁止对外分发，相对引用 history 在保存与运行时一致拒绝）。
+// 可带可选 ?query 与 #fragment，与 appendSubscriptionToken 保留 fragment 对齐。
+var GroupArtifactRelPath = regexp.MustCompile(`^/group/[A-Za-z0-9_-]+/(all|all-raw|mihomo)\.yaml([?#].*)?$`)
+
+var groupArtifactRelConfig = GroupArtifactRelPath
+
+// IsLoopbackLiteralURL 纯文本判断 URL 是否指向回环字面量，不做 DNS 解析（PROXY-4）。
+// 集合与 proxy 包 isLoopbackLiteral 一致：localhost / 127.0.0.0/8 / ::1 / 0.0.0.0/::，
+// 含整数/十六进制与 v4-mapped 形态。import 方向 config 被 utils 依赖，
+// 故回环判定落在 config，utils.IsLoopbackLiteralURL 转调此处同口径。
+func IsLoopbackLiteralURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		if u2, err2 := url.Parse("http://" + raw); err2 == nil {
+			u = u2
+		} else {
+			return false
+		}
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "localhost" {
+		return true
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		return addr.IsLoopback() || addr.IsUnspecified()
+	}
+	s := host
+	base := 10
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		base = 16
+		s = s[2:]
+	}
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if base == 10 && (c < '0' || c > '9') {
+			return false
+		}
+		if base == 16 && !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	n, err := strconv.ParseUint(s, base, 64)
+	if err != nil || n > 0xffffffff {
+		return false
+	}
+	ip := netip.AddrFrom4([4]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)})
+	return ip.IsLoopback() || ip.IsUnspecified()
+}
 
 // ValidateGroupName 校验组名：^[A-Za-z0-9_-]+$ 且非 Windows 保留名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）。
 func ValidateGroupName(name string) error {
@@ -596,30 +719,16 @@ func ValidateSubURL(raw string) error {
 	}
 	lower := strings.ToLower(u)
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		if IsLoopbackLiteralURL(u) {
+			return fmt.Errorf("订阅 URL 不允许指向本机回环地址（组间引用请写相对路径 /group/<组名>/all.yaml）: %s", u)
+		}
 		return nil
 	}
 	return fmt.Errorf("订阅 URL 仅允许 http/https 或 /group/<组名>/<产物>.yaml 相对路径: %s", u)
 }
 
-// FindGroupByTagOrURL 在所有有效分组中匹配所属组，若未匹配则返回全局默认组配置
-func FindGroupByTagOrURL(tag, subURL string) ResolvedGroupConfig {
-	cfg := Config{}
-	if GlobalConfig != nil {
-		cfg = *GlobalConfig
-	}
-	groups := ResolveAllGroups(cfg)
-	for _, g := range groups {
-		if tag != "" && g.Name == tag {
-			return g
-		}
-		for _, u := range g.URLs {
-			if u == subURL {
-				return g
-			}
-		}
-	}
-	if len(groups) > 0 {
-		return groups[0]
-	}
-	return ResolveGroup(GroupConfig{}, cfg)
-}
+// 【r8proxyconf-5 删除】FindGroupByTagOrURL 原未匹配回退到 priority 最高的真实组，
+// 会把该组的检测代理/协议过滤套到无关订阅上（潜伏外溢）。其唯一调用点位于已
+// 无调用者的旧全局入口死链上，当前不可达。已删除函数本身（及锁定回退语义的测试），
+// 潜伏外溢随之解除；后续若需组归属判定，应直接按组名/URL 精确匹配并在未匹配时
+// 返回空组（默认配置），不得回退真实组。

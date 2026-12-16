@@ -34,7 +34,7 @@ groups:
     success-limit: 0             # 本组最多保留节点数，0 = 不限制
     download-mb: 10              # 测速下载上限（MB）
     proxy: ""                    # 本组测活测速走的前置代理（如 http://127.0.0.1:7890）
-    fetch-proxy: ""              # 本组订阅拉取走的前置代理；留空回退全局 system-proxy
+    fetch-proxy: ""              # 本组订阅拉取走的前置代理；留空（不写该键）继承全局走策略链，显式空串 "" = 强制直连
     # 协议过滤：命中的协议不参与检测，但仍落盘到 all-raw.yaml
     # 默认过滤 http 明文协议；置空 [] 则全部节点都检测
     filter-protocols:
@@ -233,7 +233,7 @@ enable-web-ui: true
 # 配置文件为空时，支持使用环境变量设置 API_KEY
 api-key: ''
 
-# 订阅专用凭据（可选）。留空则订阅产品沿用上面的 api-key，行为与旧版一致。
+# 订阅专用凭据（可选）。留空时启动会自动生成独立凭据并写回配置，永不回退到上面的 api-key。
 #
 # 为什么建议单独配一个：订阅文件（mihomo.yaml 的 proxy-providers 直链）必须
 # 内嵌一个 token 客户端才能拉到 all.yaml，这个值天然会外泄给每个订阅使用者。
@@ -344,13 +344,13 @@ drop-bad-cf-nodes: false
 # 是否在节点名里显示 ISP 类型标签（住宅/移动网络/商业/机房）
 #
 # 自 2026-12-13 起，本项不再隐含「必须配置付费 API key」：
-# 判定默认走六个免费公共 API（零密钥），全部失败才降级本地 ASN 库。
+# 判定只走六个免费公共 API（零密钥），本地 ASN 库已删除不再有本地降级。
 # 默认关闭，设置为 true 开启
 isp-check: false
 
 # ISP 判定模式（组级可用 isp-mode 覆盖）：
-#   auto  在线免费源优先，全部失败后降级本地 GeoLite2-ASN 库（默认）
-#   local 只用本地 ASN 库粗判，不发任何外部请求（离线可用、省流量）
+#   auto  在线免费源判定（默认）
+#   local 历史值：本地降级已删除，与 auto 等价（仅兼容存量配置）
 #   off   完全不查 ISP 类型（即使 isp-check 为 true 也不显示标签）
 isp-mode: auto
 

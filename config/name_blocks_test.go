@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/goccy/go-yaml"
+)
 
 // 本文件固化 name-blocks / separator 的组级继承语义：
 //   - nil 表示继承全局
@@ -62,6 +66,36 @@ func TestResolveGroupSeparator(t *testing.T) {
 	got = ResolveGroup(GroupConfig{Name: "g", Separator: &sep}, Config{Separator: "-"})
 	if got.EffectiveSeparator() != "_" {
 		t.Errorf("组级分隔符应覆盖全局，实际 %q", got.EffectiveSeparator())
+	}
+}
+
+func TestOriginDefaultNameBlocks(t *testing.T) {
+	want := []string{
+		NameBlockCountry, NameBlockCountryTag, NameBlockIndex,
+		NameBlockSpeed, NameBlockPlatform, NameBlockISP, NameBlockCustom,
+	}
+	got := ResolveGroup(GroupConfig{Name: "g"}, *OriginDefaultConfig)
+	eff := got.EffectiveNameBlocks()
+	if len(eff) != len(want) {
+		t.Fatalf("未配块应继承默认七块，实际 %+v", eff)
+	}
+	for i, w := range want {
+		if eff[i].Type != w {
+			t.Errorf("默认块[%d]应为 %q，实际 %q", i, w, eff[i].Type)
+		}
+	}
+	// 组级显式 [] 仍覆盖为 nil（旧规则）
+	empty := []NameBlock{}
+	if got := ResolveGroup(GroupConfig{Name: "g", NameBlocks: empty}, *OriginDefaultConfig); got.EffectiveNameBlocks() != nil {
+		t.Error("显式空列表应覆盖默认七块为 nil")
+	}
+	// 自定义 YAML 覆盖默认，不追加叠加
+	cfgCopy := *OriginDefaultConfig
+	if err := yaml.Unmarshal([]byte("name-blocks:\n  - type: groupName\n  - type: index\n"), &cfgCopy); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if len(cfgCopy.NameBlocks) != 2 || cfgCopy.NameBlocks[0].Type != NameBlockGroupName {
+		t.Errorf("自定义块应整体覆盖默认，实际 %+v", cfgCopy.NameBlocks)
 	}
 }
 

@@ -75,8 +75,19 @@ func loadConfig(path string) (*config.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取配置文件失败: %w", err)
 	}
-	// 与 app 的 loadConfig 保持一致：默认值打底
+	// 与 app 的 loadConfig 保持一致：默认值打底。
+	// 浅拷贝后须深拷贝默认非空切片：底层数组与 OriginDefaultConfig 共享，
+	// set 直接改元素（如 platforms.0 / name-blocks.0.type）会污染进程内
+	// 默认底数组（后续 loadConfig 全继承坏值）。
+	// Platforms 为 []string（元素为普通 string，无指针/切片字段），值拷贝足够；
+	// NameBlocks 元素为值类型 struct，值拷贝同样足够。
 	cfg := *config.OriginDefaultConfig
+	if cfg.NameBlocks != nil {
+		cfg.NameBlocks = append([]config.NameBlock(nil), cfg.NameBlocks...)
+	}
+	if cfg.Platforms != nil {
+		cfg.Platforms = append([]string(nil), cfg.Platforms...)
+	}
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("解析配置文件失败: %w", err)
 	}
@@ -89,26 +100,51 @@ func loadConfig(path string) (*config.Config, error) {
 // 此前是裸 os.WriteFile：写一半时进程被杀或磁盘满会留下半截 YAML，
 // 而这个项目的「半截配置文件」意味着下次启动解析失败、服务起不来。
 //
+// GLUE-9 第一步（本轮）：补 Sync（文件 Sync + rename 后目录 Sync）、
+// 备份名改唯一（加纳秒后缀）、备份读取失败在目标存在时显式报错中止保存，
+// 不再静默跳过。落盘顺序与 app/atomicfile.go 同序：Write → Sync → Close → Rename → 目录 Sync。
+//
 // 已知限制（未根治）：goccy 的 yaml.Marshal 不保留注释与键序，
 // 所以这个命令仍会把配置文件的注释抹掉。根治需要改成行级改键
 // （参照 app/config_migrate.go 的 renameKeyLine），属独立工作量。
 // 在做到那一步之前，至少保证「不会写坏文件」。
 func saveConfig(path string, cfg *config.Config) error {
+	// C8：结构体 Marshal 往返会丢未知键。低成本 map 合并需重写整条
+	// 写盘链（键序/注释已注记既有损失），本轮不做——改在写前比对：
+	// 磁盘原文含结构体不认识的顶层键即报错中止，禁止静默丢键假成功。
+	// 判定口径：原文件顶层键集合 ⊄ Marshal(cfg) 顶层键集合。
+	if raw, rerr := os.ReadFile(path); rerr == nil {
+		if unknown := unknownTopLevelKeys(raw, cfg); len(unknown) > 0 {
+			return fmt.Errorf("原配置文件含未知顶层键 %v，subctl 结构体往返会丢失它们，已中止保存（请先删除未知键或改用文本编辑）", unknown)
+		}
+	}
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return fmt.Errorf("序列化配置失败: %w", err)
 	}
-
-	// 1. 备份：保留一份改前的原文，便于人工恢复
-	if raw, rerr := os.ReadFile(path); rerr == nil {
-		bakPath := fmt.Sprintf("%s.bak.%s", path, time.Now().Format("20060102-150405"))
-		if werr := os.WriteFile(bakPath, raw, 0o600); werr != nil {
-			return fmt.Errorf("写入备份失败: %w", werr)
-		}
+	data, err = dropNilNameBlocksKeys(data, cfg.Groups)
+	if err != nil {
+		return fmt.Errorf("序列化配置失败: %w", err)
 	}
 
-	// 2. 原子替换：同目录唯一临时文件（0600）+ rename，绝不留下半截目标文件。
-	// 同目录保证 rename 同卷；唯一名避免并发写固定 .tmp 互相覆盖。
+	// 1. 备份：保留一份改前的原文，便于人工恢复。
+	// GLUE-9：备份名唯一（纳秒粒度，两份同秒生成不互覆）；目标存在却读不到备份源时
+	// 显式报错中止保存（静默跳过等于没有恢复点还写坏了配置）。
+	if _, serr := os.Stat(path); serr == nil {
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return fmt.Errorf("读取待备份配置失败，已中止保存: %w", rerr)
+		}
+		bakPath := fmt.Sprintf("%s.bak.%s", path, time.Now().Format("20060102-150405.000000000"))
+		if werr := writeFileSync(bakPath, raw, 0o600); werr != nil {
+			return fmt.Errorf("写入备份失败: %w", werr)
+		}
+	} else if !os.IsNotExist(serr) {
+		return fmt.Errorf("检查配置文件失败，已中止保存: %w", serr)
+	}
+
+	// 2. 原子替换：同目录唯一临时文件（0600）+ Sync + rename + 目录 Sync，
+	// 与 app/atomicfile.go 同序同语义，绝不留下半截/空内容目标文件。
 	dir := filepath.Dir(path)
 	if dir == "" {
 		dir = "."
@@ -127,11 +163,101 @@ func saveConfig(path string, cfg *config.Config) error {
 		tmp.Close()
 		return fmt.Errorf("写入临时文件失败: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("同步临时文件失败: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("写入临时文件失败: %w", err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("替换配置文件失败: %w", err)
 	}
+	// 让目录项本身也落盘（Windows 上 Sync 目录会失败，忽略——见 app/atomicfile.go 同口径）。
+	if d, derr := os.Open(dir); derr == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 	return nil
+}
+
+// unknownTopLevelKeys 返回磁盘原文顶层键中、Marshal(cfg) 不包含的键名。
+// 解析失败返回 nil（按无未知键处理，真正的解析错误由 loadConfig 负责报错）。
+func unknownTopLevelKeys(raw []byte, cfg *config.Config) []string {
+	var disk map[string]any
+	if err := yaml.Unmarshal(raw, &disk); err != nil {
+		return nil
+	}
+	out, err := yaml.Marshal(cfg)
+	if err != nil {
+		return nil
+	}
+	var keep map[string]any
+	if err := yaml.Unmarshal(out, &keep); err != nil {
+		return nil
+	}
+	var unknown []string
+	for k := range disk {
+		if _, ok := keep[k]; !ok {
+			unknown = append(unknown, k)
+		}
+	}
+	return unknown
+}
+
+// dropNilNameBlocksKeys 与 app 的同名函数同口径：把整份 Marshal 输出中
+// NameBlocks==nil 的组删掉 name-blocks 键。字段 tag 无 omitempty 时 goccy
+// 把 nil 写成 `name-blocks: []`，重载后 nil 变非 nil 空，ResolveGroup 不再
+// 继承全局默认块。显式空与自定义原样保留；无 nil 组时原样返回。
+func dropNilNameBlocksKeys(out []byte, groups []config.GroupConfig) ([]byte, error) {
+	hasNil := false
+	for _, g := range groups {
+		if g.NameBlocks == nil {
+			hasNil = true
+			break
+		}
+	}
+	if !hasNil {
+		return out, nil
+	}
+	var probe map[string]any
+	if err := yaml.Unmarshal(out, &probe); err != nil {
+		return nil, err
+	}
+	// goccy 把 map[string]any 里的序列解成 []any（元素 map[string]any），
+	// 不是 app 侧 struct 探针那样强类型 []map[string]any。
+	rawGroups, ok := probe["groups"].([]any)
+	// C8：探针与组数不符 = Marshal 输出不可信，继续删键或原样写都会坏三态，
+	// 必须报错中止保存，禁止假成功。
+	if !ok || len(rawGroups) != len(groups) {
+		return nil, fmt.Errorf("序列化探针与组数不符（探针=%v 组数=%d），已中止保存", len(rawGroups), len(groups))
+	}
+	for i, g := range groups {
+		if g.NameBlocks == nil {
+			m, ok := rawGroups[i].(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("序列化探针第 %d 组不是 map，已中止保存", i)
+			}
+			delete(m, "name-blocks")
+		}
+	}
+	probe["groups"] = rawGroups
+	return yaml.Marshal(probe)
+}
+
+// writeFileSync 写单个小文件并 Sync（备份用；原子性由唯一备份名保证，不走 rename）。
+func writeFileSync(path string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
