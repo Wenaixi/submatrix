@@ -46,13 +46,6 @@ func SetupMihomoDNS() {
 		cfg.Default = parsedDefaults
 	}
 
-	// 用一个 main 为空的 resolver 注入 DefaultResolver，随后立刻被下面这个
-	// （带 Default 兜底的）覆盖——纯属无意义的两步。且空 main 的解析器
-	// 一旦真被用到只会返回错误，比没有兜底更危险。直接建正确的那个。
-	bootstrapResolvers := dns.NewResolver(cfg)
-	resolver.DefaultResolver = bootstrapResolvers.Resolver
-	resolver.SystemResolver = bootstrapResolvers.Resolver
-
 	// 2. 解析 nameserver (主 DNS)
 	if len(config.GlobalConfig.NameServer) > 0 {
 		if parsedMain, err := dns.ParseNameServer(config.GlobalConfig.NameServer); err == nil {
@@ -118,9 +111,9 @@ func SetupMihomoDNS() {
 	// 实例化并将构造好的 Resolver 注入
 	finalResolvers := dns.NewResolver(cfg)
 
-	// 主 DNS / 系统 DNS
+	// 只写一次：DefaultResolver 与节点专属解析器。绝不覆写 SystemResolver
+	// （CHECK-06，与 CLAUDE 第 10 节固化结论一致：系统解析器由 mihomo init 保证）。
 	resolver.DefaultResolver = finalResolvers.Resolver
-	resolver.SystemResolver = finalResolvers.Resolver
 
 	// 节点专属 DNS：精准识别并赋值给真正处理 Policy 的 ProxyResolver
 	// Mihomo 的 .Invalid() 命名比较怪异，实际上返回 true 代表“有配置且可用”

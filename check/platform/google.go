@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 )
@@ -30,7 +31,7 @@ func CheckAliveWithFallback(httpClient *http.Client, ctx context.Context) (bool,
 		return true, nil
 	}
 	// 回退 Cloudflare 端点（cp.cloudflare.com 国内可达）
-	ok2, err2 := checkCFEndpoint(ctx, httpClient, "http://cp.cloudflare.com/generate_204", 204)
+	ok2, err2 := checkCFEndpoint(ctx, httpClient, "https://cp.cloudflare.com/generate_204", 204)
 	if err2 == nil && ok2 {
 		return true, nil
 	}
@@ -61,7 +62,10 @@ func CheckAliveWithFallback(httpClient *http.Client, ctx context.Context) (bool,
 // 若只认状态码，这类节点会被判 alive，在 check-speed: false 的配置下
 // （alive 即计入可用、直接进产物，见 check.go:898-902）会一路进 all.yaml。
 // generate_204 的正常响应恒为空体，因此「2xx 且空体」是区分「改写」与「劫持」
-// 的最低成本信号：分块传输拿不到长度时（ContentLength=-1）放行以保守兼容。
+// 的最低成本信号：不看 ContentLength（劫持页多用 chunked、无长度头，旧实现
+// 对 ContentLength==-1 放行，等于对劫持页无条件放行），改为限量实际读体前 1KB，
+// 字节数为 0 才判空体成功。权衡：只读 1KB，劫持页若先回空窗再灌正文仍能漏过，
+// 但读满再判既费流量又把真空体拖成超时；其余 2xx 改写场景不受影响。
 func checkGoogleEndpoint(httpClient *http.Client, ctx context.Context, url string, statusCode int) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
@@ -83,10 +87,15 @@ func checkGoogleEndpoint(httpClient *http.Client, ctx context.Context, url strin
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false, nil
 	}
-	// ContentLength == -1 表示长度未知（分块传输），此时无法判断，
-	// 按宽松原则放行；明确的非零长度说明响应带正文，判为劫持/提示页。
-	if resp.ContentLength > 0 {
-		slog.Debug("测活响应带正文，疑似劫持页或提示页", "url", url, "length", resp.ContentLength)
+	// 限量实际读体：只读前 1KB 判空，不看 ContentLength。
+	// chunked 劫持页 ContentLength==-1，读前字节即露馅；真空体读到 0 字节才放行。
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	if readErr != nil && len(body) == 0 {
+		// 读体本身出错且一字节未读：不冒充空体成功，带错出去由上层合并判定。
+		return false, readErr
+	}
+	if len(body) > 0 {
+		slog.Debug("测活响应带正文，疑似劫持页或提示页", "url", url, "length", len(body))
 		return false, nil
 	}
 	return true, nil

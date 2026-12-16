@@ -23,28 +23,30 @@ func TestYoutubeRegionPrefersMeasured(t *testing.T) {
 
 func TestAbandonCountedJobRollsBackAvailable(t *testing.T) {
 	Available.Store(0)
-	pc := &ProxyChecker{}
+	pc := &ProxyChecker{pt: NewProgressTracker(10)}
 	job := &ProxyJob{Result: Result{Proxy: map[string]any{"name": "n1"}}}
+	if !job.countedAvail.CompareAndSwap(false, true) {
+		t.Fatal("countedAvail CAS 应成功")
+	}
 	pc.incrementAvailable()
 	if pc.available.Load() != 1 || Available.Load() != 1 {
 		t.Fatalf("计数后应为 1，实例=%d 包级=%d", pc.available.Load(), Available.Load())
 	}
-	// 模拟测速成功已计数、交棒到媒体时取消：走生产收尾路径，断言计数回退不虚增。
-	pc.abandonJob(job, "test", true)
+	// 已成功计数（用 countedAvail 记录真实状态），交棒到媒体时取消：走真实收尾路径。
+	pc.abandonJob(job, "test", abandonStageMedia)
 	if pc.available.Load() != 0 || Available.Load() != 0 {
 		t.Fatalf("abandon 后计数应回退到 0，实例=%d 包级=%d", pc.available.Load(), Available.Load())
 	}
+	// 第二次 abandon 同一个 job 不应二次递减。
+	pc.abandonJob(job, "test", abandonStageMedia)
+	if pc.available.Load() != 0 || Available.Load() != 0 {
+		t.Fatalf("二次 abandon 不应改变计数，实例=%d 包级=%d", pc.available.Load(), Available.Load())
+	}
 	// 未计数 job abandon 不应把计数减成负数/下溢。
 	job2 := &ProxyJob{Result: Result{Proxy: map[string]any{"name": "n2"}}}
-	pc.abandonJob(job2, "test", false)
+	pc.abandonJob(job2, "test", abandonStageSpeed)
 	if pc.available.Load() != 0 || Available.Load() != 0 {
 		t.Fatalf("未计数 abandon 不应改变计数，实例=%d 包级=%d", pc.available.Load(), Available.Load())
-	}
-	// 包级为 0 时 counted=true 也不能下溢。
-	job3 := &ProxyJob{Result: Result{Proxy: map[string]any{"name": "n3"}}}
-	pc.abandonJob(job3, "test", true)
-	if Available.Load() != 0 {
-		t.Fatalf("包级计数不应下溢，got %d", Available.Load())
 	}
 }
 

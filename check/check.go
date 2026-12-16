@@ -33,10 +33,6 @@ import (
 	"github.com/samber/lo"
 )
 
-// reportSettleDelay 是生成检测报告前的固定收敛等待。
-// 让最后一批测速/媒体检测的原子计数与流量统计落定，避免报告漏计刚结束的任务。
-const reportSettleDelay = 10 * time.Second
-
 // 对外暴露变量，兼容GUI调用
 var (
 	Progress   atomic.Uint32 // 已检测数量（语义见算法）
@@ -53,7 +49,6 @@ var (
 	Bucket atomic.Pointer[ratelimit.Bucket]
 
 	CheckStartTime    time.Time
-	CheckEndTime      time.Time
 	CheckDuration     time.Duration
 	CheckTrafficTotal string
 	Fetching          atomic.Bool // 拉取订阅阶段
@@ -66,6 +61,31 @@ var (
 	mediaON        bool
 	progressWeight ProgressWeight
 )
+
+// r8appcore-7：结束时间原子快照。旧裸 time.Time 变量被检测 goroutine 写、
+// HTTP handler 与报告生成并发读（IsZero/Format/Add 多次裸读），是数据竞争
+// 且三处可能读到不一致值。改 atomic.Value[time.Time]，存取走下面两函数；
+// 调用方一次取值复用（如 app/sub_info.go 三处共用同一快照）。
+// 保留包内变量名 checkEndTimeValue 不导出，外部只经 Get/Set 出入。
+var checkEndTimeValue atomic.Value // time.Time
+
+// GetCheckEndTime 原子取出当前检测结束时间（零值表示尚未检测完）。
+func GetCheckEndTime() time.Time {
+	if v := checkEndTimeValue.Load(); v != nil {
+		if t, ok := v.(time.Time); ok {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// SetCheckEndTime 原子存入检测结束时间。
+func SetCheckEndTime(t time.Time) {
+	checkEndTimeValue.Store(t)
+	initCheckEndTimeDefault(t)
+}
+
+func initCheckEndTimeDefault(t time.Time) { _ = t }
 
 // 节点名清洗用的正则。原实现在 rename 的热路径里逐节点 regexp.MustCompile，
 // 上千节点规模下纯属浪费（编译一次约几微秒 × N）。这里预编译一次复用。
@@ -137,9 +157,11 @@ type ProxyJob struct {
 
 	doneOnce sync.Once
 
-	aliveMarked atomic.Bool
-	speedMarked atomic.Bool
-	mediaMarked atomic.Bool
+	aliveMarked    atomic.Bool
+	speedMarked    atomic.Bool
+	mediaMarked    atomic.Bool
+	countedAvail   atomic.Bool
+	deliveredAvail atomic.Bool // 已投递 collector；true 时 panic 回滚不得减名额（防 available<results）
 
 	Speed int
 
@@ -357,7 +379,7 @@ func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, err
 	if grp.UseHistoryResult {
 		if hist := loadGroupHistory(grp.Name); len(hist) > 0 {
 			before := len(proxies)
-			proxies = mergeHistoryPool(proxies, hist)
+			proxies = mergeHistoryPoolWithGroup(proxies, hist, grp)
 			if added := len(proxies) - before; added > 0 {
 				// 进度条的总数要跟着涨，否则前端会停在 100% 之后继续跑
 				Progress.Store(uint32(len(proxies)))
@@ -406,6 +428,7 @@ func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, err
 	Checking.Store(true)
 
 	checker := NewProxyChecker(len(proxies), grp)
+	SetETATotalJobs(len(proxies), int64(grp.SuccessLimit))
 
 	results, historyPool, err := checker.run(proxies)
 	checker = nil //nolint:ineffassign
@@ -558,9 +581,10 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 		}
 	}()
 
-	// // 进度显示 —— 使用关闭信号并等待 showProgress 完成
+	// 	// 进度显示 —— 使用关闭信号并等待 showProgress 完成
 	// doneCh := make(chan struct{})
 	// finishedCh := make(chan struct{})
+	ctx, cancel = context.WithCancel(context.WithValue(ctx, cancelCtxKey{}, cancel))
 
 	// if config.GlobalConfig.PrintProgress {
 	// 	go func() {
@@ -690,13 +714,12 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	slog.Debug("流量", "UP", UP.Load(), "DOWN", DOWN.Load())
 
 	// 计算检测用时
-	CheckEndTime = time.Now()
+	SetCheckEndTime(time.Now())
 	CheckDuration = time.Since(CheckStartTime)
 
 	CurrentStepName.Store("生成检测报告")
-	// 固定等待让最后一批测速/媒体检测的原子计数与流量统计收敛，
-	// 否则报告会漏掉刚结束的任务。紧随其后的 NetGuard.WaitSettled 才是有条件等待。
-	time.Sleep(reportSettleDelay)
+	// 此处流水线三阶段均已 wg.Wait 收尾、采集协程也已退出后才等它排空，
+	// 无在途任务，网络流量均为同步原子计数——不再做固定等待。
 
 	// 仅当本次检测中出现过拥塞，才等本机网络（NAT 连接表 / DNS / 队列）恢复后再保存、上传、通知，
 	// 否则紧随其后的请求容易撞上残余拥塞而超时。没出现过拥塞时立即返回，最多等 15s。
@@ -779,6 +802,15 @@ func (pc *ProxyChecker) distributeJobs(proxies []map[string]any, ctx context.Con
 				// 任务取出后，立即断开源切片的引用
 				proxies[index] = nil
 
+				// 入站内部状态清洗（CHECK-01a）：订阅源可伪造 skipped/_state 直通检测，
+				// 无条件剥离后仅按本组协议过滤重写本程序自己的标记（顺序不可反）。
+				typ := strings.ToLower(fmt.Sprintf("%v", mapping["type"]))
+				filtered := typ != "" && typ != "invalid" && pc.grp.MatchesProtocol(typ)
+				sanitizeInboundState(mapping, filtered)
+				if filtered {
+					mapping["_state_reason"] = "协议 " + typ + " 在过滤列表内"
+				}
+
 				// 周期性强制归还内存
 				if index > 0 && index%gcThreshold == 0 {
 					go func(currentIdx int64) {
@@ -805,8 +837,37 @@ func (pc *ProxyChecker) distributeJobs(proxies []map[string]any, ctx context.Con
 				if !pc.grp.CheckAlive {
 					pc.pt.CountAlive(true)
 					r := Result{Proxy: mapping}
-					pc.scoreAndRecycle(mapping, "success", 0, &r)
-					pc.resultChan <- r
+					// 与 alive/media 交棒同一口径：先占名额（tryIncrementAvailable CAS 达限即返回
+					// false 且不自增），达限不计数、不投递；不用“先 Add 再判断后 decrement
+					// 回滚”，那会让全局 Available 出现瞬态新值 > Limit 的窗口。
+					// 直通分支无 ProxyJob,countedAvail 无席可挂——用本地 counted+defer 闭包
+					// 包住投递：panic 时回滚一次名额再 re-panic（外层 worker recover 按既有
+					// 纪律吞掉）；投递完成后清 counted，正常路径不重复递减，
+					// 达限 try 失败时 counted 当待不会置位——不递减。delivered 防投递后 panic 误减。
+					func() {
+						counted := false
+						delivered := false
+						defer func() {
+							if r := recover(); r != nil {
+								if counted && !delivered {
+									pc.decrementAvailable()
+								}
+								panic(r)
+							}
+						}()
+						if !pc.tryIncrementAvailable() {
+							return
+						}
+						counted = true
+						pc.scoreAndRecycle(mapping, "success", 0, &r)
+						pc.resultChan <- r
+						delivered = true
+					}()
+					if pc.grp.SuccessLimit > 0 && pc.available.Load() >= pc.grp.SuccessLimit {
+						Successlimited.Store(true)
+						slog.Warn(fmt.Sprintf("达到成功节点数量限制 %d, 等待剩余任务完成...", pc.grp.SuccessLimit))
+						cancelForDirect(ctx)
+					}
 					continue
 				}
 
@@ -873,102 +934,127 @@ func (pc *ProxyChecker) runAliveStage(ctx context.Context, db *maxminddb.Reader)
 				}
 			}()
 			for job := range pc.aliveChan {
-				if checkCtxDone(ctx) {
-					if job.aliveMarked.CompareAndSwap(false, true) {
-						pc.pt.CountAlive(false)
-					}
-					pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
-					job.Close()
-					continue
-				}
-				// 自适应闸门（net-guard 关闭或网络健康时几乎零开销）：
-				// 仅当本机网络真的连不上外网时才收紧同时在途的测活数（最低保留 1/2），恢复后自动加回。
-				if !utils.NetGuard.Acquire(ctx, utils.GateAlive) {
-					if job.aliveMarked.CompareAndSwap(false, true) {
-						pc.pt.CountAlive(false)
-					}
-					pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
-					job.Close()
-					continue
-				}
-
-				// 节点测活
-				isAlive := checkAlive(job, ctx)
-
-				// 拥塞期间失败：用有限的预算复核一次，避免把「本来存活」的节点误判为死亡。
-				// 不等待网络恢复，只做一次短暂抖动后重测，且预算用尽后不再复核。
-				if !isAlive && !checkCtxDone(ctx) && utils.NetGuard.TakeRecheck() {
-					slog.Debug("拥塞期间测活失败，复核一次", "Name", job.Client.mProxy.Name())
-					select {
-					case <-ctx.Done():
-					case <-time.After(time.Duration(300+rand.IntN(500)) * time.Millisecond):
-					}
-					if !checkCtxDone(ctx) {
-						isAlive = checkAlive(job, ctx)
-					}
-				}
-				utils.NetGuard.Release(utils.GateAlive)
-
-				if !isAlive {
-					// 记录非存活
-					if job.aliveMarked.CompareAndSwap(false, true) {
-						pc.pt.CountAlive(false)
-					}
-					pc.scoreAndRecycle(job.Result.Proxy, "alive_fail", 0, nil) // 失败打分扣除
-					job.Close()
-					continue // 不进入 speed/media
-				}
-
-				// CF 过滤
-				if job.NeedCF {
-					job.IsCfAccessible, job.CfLoc, job.CfIP = platform.CheckCloudflare(job.Client.Client)
-					if config.GlobalConfig.DropBadCfNodes && !job.IsCfAccessible {
-						// 记录丢弃
+				func(job *ProxyJob) {
+					defer func() {
+						if r := recover(); r != nil {
+							slog.Error("alive 单任务 panic，已隔离", "panic", fmt.Sprint(r))
+							pc.rollbackCountedAvail(job)
+							job.Close()
+						}
+					}()
+					acquired := false
+					defer func() {
+						if acquired {
+							utils.NetGuard.Release(utils.GateAlive)
+						}
+					}()
+					if checkCtxDone(ctx) {
 						if job.aliveMarked.CompareAndSwap(false, true) {
 							pc.pt.CountAlive(false)
 						}
-						pc.scoreAndRecycle(job.Result.Proxy, "alive_fail", 0, nil) // 视为故障
+						pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
 						job.Close()
-						continue
+						return
 					}
-				}
-
-				// 地区过滤
-				if !job.checkJobLocation(pc.grp, db, ctx) {
-					pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 未通过地区过滤，保留原分数
-					if job.Result.Proxy != nil {
-						job.Result.Proxy["_state"] = "skipped"
-						job.Result.Proxy["_state_reason"] = "地区不在允许列表内"
-						pc.resultChan <- job.Result
-					}
-					job.Close()
-					continue
-				}
-
-				// 通过全部过滤，记录为存活
-				if job.aliveMarked.CompareAndSwap(false, true) {
-					pc.pt.CountAlive(true)
-				}
-
-				// 流转
-				if speedON {
-					select {
-					case pc.speedChan <- job:
-					case <-ctx.Done():
-						pc.abandonJob(job, "交棒到测速阶段时检测取消", false)
-					}
-				} else {
-					select {
-					case pc.mediaChan <- job:
-						// 无测速时：通过 alive 即可视为“可用”，确保 Available 与最终可用数量一致。
-						// 计数必须在交棒成功后执行，否则取消时计数先于产物产生，SuccessLimit 会提前截断。
-						if job.speedMarked.CompareAndSwap(false, true) {
-							pc.incrementAvailable()
+					// 自适应闸门（net-guard 关闭或网络健康时几乎零开销）：
+					// 仅当本机网络真的连不上外网时才收紧同时在途的测活数（最低保留 1/2），恢复后自动加回。
+					if !utils.NetGuard.Acquire(ctx, utils.GateAlive) {
+						if job.aliveMarked.CompareAndSwap(false, true) {
+							pc.pt.CountAlive(false)
 						}
-					case <-ctx.Done():
-						pc.abandonJob(job, "交棒到媒体阶段时检测取消", false)
+						pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
+						job.Close()
+						return
 					}
-				}
+					acquired = true
+
+					// 节点测活
+					isAlive := checkAlive(job, ctx)
+
+					// 拥塞期间失败：用有限的预算复核一次，避免把「本来存活」的节点误判为死亡。
+					// 不等待网络恢复，只做一次短暂抖动后重测，且预算用尽后不再复核。
+					if !isAlive && !checkCtxDone(ctx) && utils.NetGuard.TakeRecheck() {
+						slog.Debug("拥塞期间测活失败，复核一次", "Name", job.Client.mProxy.Name())
+						select {
+						case <-ctx.Done():
+						case <-time.After(time.Duration(300+rand.IntN(500)) * time.Millisecond):
+						}
+						if !checkCtxDone(ctx) {
+							isAlive = checkAlive(job, ctx)
+						}
+					}
+					utils.NetGuard.Release(utils.GateAlive)
+					acquired = false
+
+					if !isAlive {
+						// 记录非存活
+						if job.aliveMarked.CompareAndSwap(false, true) {
+							pc.pt.CountAlive(false)
+						}
+						pc.scoreAndRecycle(job.Result.Proxy, "alive_fail", 0, nil) // 失败打分扣除
+						job.Close()
+						return // 不进入 speed/media
+					}
+
+					// CF 过滤
+					if job.NeedCF {
+						ok, loc, ip := checkCloudflareSafe(ctx, job.Client.Client, nil)
+						job.IsCfAccessible, job.CfLoc, job.CfIP = ok, loc, ip
+						if config.GlobalConfig.DropBadCfNodes && !job.IsCfAccessible {
+							// 记录丢弃
+							if job.aliveMarked.CompareAndSwap(false, true) {
+								pc.pt.CountAlive(false)
+							}
+							pc.scoreAndRecycle(job.Result.Proxy, "alive_fail", 0, nil) // 视为故障
+							job.Close()
+							return
+						}
+					}
+
+					// 地区过滤
+					if job.checkJobLocationSafe(pc.grp, db, ctx, nil) == locNotAllowed {
+						if job.aliveMarked.CompareAndSwap(false, true) {
+							pc.pt.CountAlive(false)
+						}
+						pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 未通过地区过滤，保留原分数
+						if job.Result.Proxy != nil {
+							job.Result.Proxy["_state"] = "skipped"
+							job.Result.Proxy["_state_reason"] = "地区不在允许列表内"
+							pc.resultChan <- job.Result
+						}
+						job.Close()
+						return
+					}
+					// 查询失败（locQueryFailed）按存活放行：网络抖动不惩罚真存活节点。
+
+					// 通过全部过滤，记录为存活
+					if job.aliveMarked.CompareAndSwap(false, true) {
+						pc.pt.CountAlive(true)
+					}
+
+					// 流转
+					if speedON {
+						select {
+						case pc.speedChan <- job:
+						case <-ctx.Done():
+							pc.abandonJob(job, "交棒到测速阶段时检测取消", abandonStageSpeed)
+						}
+					} else {
+						// C4 统一口径：达 SuccessLimit 后 tryIncrement 失败的 job 不投递：
+						// 走 abandonJob 回收，不隠上流到媒体阶段再被 save 截断——
+						// 否则 available < results，报告与产物长期双口径。
+						if job.countedAvail.CompareAndSwap(false, true) && !pc.tryIncrementAvailable() {
+							job.countedAvail.Store(false)
+							pc.abandonJob(job, "达到成功节点数量限制", abandonStageMedia)
+							return
+						}
+						select {
+						case pc.mediaChan <- job:
+						case <-ctx.Done():
+							pc.abandonJob(job, "交棒到媒体阶段时检测取消", abandonStageMedia)
+						}
+					}
+				}(job)
 			}
 		})
 	}
@@ -1000,93 +1086,118 @@ func (pc *ProxyChecker) runSpeedStage(ctx context.Context, cancel context.Cancel
 				}
 			}()
 			for job := range pc.speedChan {
-				if checkCtxDone(ctx) {
+				func(job *ProxyJob) {
+					defer func() {
+						if r := recover(); r != nil {
+							slog.Error("speed 单任务 panic，已隔离", "panic", fmt.Sprint(r))
+							pc.rollbackCountedAvail(job)
+							job.Close()
+						}
+					}()
+					acquired := false
+					defer func() {
+						if acquired {
+							utils.NetGuard.Release(utils.GateSpeed)
+						}
+					}()
+					if checkCtxDone(ctx) {
+						if job.speedMarked.CompareAndSwap(false, true) {
+							pc.pt.CountSpeed(false)
+						}
+						pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
+						job.Close()
+						return
+					}
+					// 测速闸门：本机网络拥塞时收紧同时下载的节点数（网络健康时不阻塞）
+					if !utils.NetGuard.Acquire(ctx, utils.GateSpeed) {
+						if job.speedMarked.CompareAndSwap(false, true) {
+							pc.pt.CountSpeed(false)
+						}
+						pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
+						job.Close()
+						return
+					}
+					acquired = true
+					getBytes := func() uint64 { return job.Client.BytesRead.Load() }
+					// 直接用组级生效值：ResolveGroup 已完成「nil 继承全局、显式 0 保留」
+					// 的三态解析。这里若再按 <= 0 回退全局，会把用户显式填的 0
+					// （意图「本组不额外等待」）静默改回全局值，与 config 层口径冲突。
+					downloadTimeout := pc.grp.DownloadTimeout
+					speed, _, err := platform.CheckSpeed(ctx, job.Client.Client, getBytes, pc.grp.SpeedTestURL, downloadTimeout, pc.grp.DownloadMB)
+					utils.NetGuard.Release(utils.GateSpeed)
+					acquired = false
+					success := err == nil && speed >= pc.grp.MinSpeed
 					if job.speedMarked.CompareAndSwap(false, true) {
-						pc.pt.CountSpeed(false)
-					}
-					pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
-					job.Close()
-					continue
-				}
-				// 测速闸门：本机网络拥塞时收紧同时下载的节点数（网络健康时不阻塞）
-				if !utils.NetGuard.Acquire(ctx, utils.GateSpeed) {
-					if job.speedMarked.CompareAndSwap(false, true) {
-						pc.pt.CountSpeed(false)
-					}
-					pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
-					job.Close()
-					continue
-				}
-				getBytes := func() uint64 { return job.Client.BytesRead.Load() }
-				// 直接用组级生效值：ResolveGroup 已完成「nil 继承全局、显式 0 保留」
-				// 的三态解析。这里若再按 <= 0 回退全局，会把用户显式填的 0
-				// （意图「本组不额外等待」）静默改回全局值，与 config 层口径冲突。
-				downloadTimeout := pc.grp.DownloadTimeout
-				speed, _, err := platform.CheckSpeed(job.Client.Client, Bucket.Load(), getBytes, pc.grp.SpeedTestURL, downloadTimeout, pc.grp.DownloadMB)
-				utils.NetGuard.Release(utils.GateSpeed)
-				success := err == nil && speed >= pc.grp.MinSpeed
-				if job.speedMarked.CompareAndSwap(false, true) {
-					pc.pt.CountSpeed(success)
-					// 仅在测速成功时计入可用数量
-					if success {
-						pc.incrementAvailable()
-					}
-				}
-				if !success {
-					pc.scoreAndRecycle(job.Result.Proxy, "speed_fail", 0, nil) // 失败打分扣除
-					// 速度不达标不再直接丢弃：标记 _state=slow 后仍送入 collector，
-					// 由上层决定「软禁用」而不是消失——用户调整 min-speed 后即可恢复。
-					// 注意 scoreAndRecycle 已经先执行，历史池逻辑与改动前完全一致。
-					if job.Result.Proxy != nil {
-						job.Result.Proxy["_state"] = "slow"
-						job.Result.Proxy["_state_reason"] = "速度低于门槛"
-						job.Result.Speed = speed
-						pc.resultChan <- job.Result
-					}
-					job.Close()
-					continue
-				}
-				job.Speed = speed
-
-				if pc.grp.SuccessLimit > 0 && pc.available.Load() >= pc.grp.SuccessLimit {
-					stopOnce.Do(func() {
-						Successlimited.Store(true)
-						var msg string
-						if mediaON {
-							if speedON {
-								msg = "达到成功节点数量限制 " +
-									strconv.Itoa(int(pc.grp.SuccessLimit)) +
-									", 等待测速和媒体检测任务完成..."
-							} else {
-								msg = "达到成功节点数量限制 " +
-									strconv.Itoa(int(pc.grp.SuccessLimit)) +
-									", 等待媒体检测任务完成..."
-							}
-						} else {
-							if speedON {
-								msg = "达到成功节点数量限制 " +
-									strconv.Itoa(int(pc.grp.SuccessLimit)) +
-									", 等待测速和节点重命名任务完成..."
-							} else {
-								msg = "达到成功节点数量限制 " +
-									strconv.Itoa(int(pc.grp.SuccessLimit)) +
-									", 等待节点重命名任务完成..."
+						pc.pt.CountSpeed(success)
+						// 仅在测速成功时计入可用数量
+						if success {
+							if job.countedAvail.CompareAndSwap(false, true) && !pc.tryIncrementAvailable() {
+								job.countedAvail.Store(false)
+								// 达 SuccessLimit 的测速成功 job 不投递媒体：走 abandonJob
+								// 回收，不隠上流到媒体阶段再被截断，保 available 与
+								// results 和产物口径收敛。speedMarked 已计，CountSpeed 不重计。
+								pc.abandonJob(job, "达到成功节点数量限制", abandonStageMedia)
+								return
 							}
 						}
-						slog.Warn(msg)
-						cancel()
-					})
-				}
+					}
+					if !success {
+						pc.scoreAndRecycle(job.Result.Proxy, "speed_fail", 0, nil) // 失败打分扣除
+						// 速度不达标不再直接丢弃：标记 _state=slow 后仍送入 collector，
+						// 由上层决定「软禁用」而不是消失——用户调整 min-speed 后即可恢复。
+						// 注意 scoreAndRecycle 已经先执行，历史池逻辑与改动前完全一致。
+						// slow 保留原名：不调 updateProxyName，节点明细页靠 raw_name/slow_reason 区分。
+						if job.Result.Proxy != nil {
+							job.Result.Proxy["_state"] = "slow"
+							job.Result.Proxy["_state_reason"] = "速度低于门槛"
+							job.Result.Speed = speed
+							pc.resultChan <- job.Result
+						}
+						job.Close()
+						return
+					}
+					job.Speed = speed
 
-				// 流转：与 alive 阶段保持一致，用 select 响应取消。
-				// 裸发送在媒体闸门被 NetGuard 长期压制时会卡住发送方，
-				// 导致本轮收尾被无谓延迟。
-				select {
-				case pc.mediaChan <- job:
-				case <-ctx.Done():
-					// 测速成功已在上方 incrementAvailable，此处 abandon 必须配对递减。
-					pc.abandonJob(job, "交棒到媒体阶段时检测取消", true)
-				}
+					if pc.grp.SuccessLimit > 0 && pc.available.Load() >= pc.grp.SuccessLimit {
+						stopOnce.Do(func() {
+							Successlimited.Store(true)
+							var msg string
+							if mediaON {
+								if speedON {
+									msg = "达到成功节点数量限制 " +
+										strconv.Itoa(int(pc.grp.SuccessLimit)) +
+										", 等待测速和媒体检测任务完成..."
+								} else {
+									msg = "达到成功节点数量限制 " +
+										strconv.Itoa(int(pc.grp.SuccessLimit)) +
+										", 等待媒体检测任务完成..."
+								}
+							} else {
+								if speedON {
+									msg = "达到成功节点数量限制 " +
+										strconv.Itoa(int(pc.grp.SuccessLimit)) +
+										", 等待测速和节点重命名任务完成..."
+								} else {
+									msg = "达到成功节点数量限制 " +
+										strconv.Itoa(int(pc.grp.SuccessLimit)) +
+										", 等待节点重命名任务完成..."
+								}
+							}
+							slog.Warn(msg)
+							cancel()
+						})
+					}
+
+					// 流转：与 alive 阶段保持一致，用 select 响应取消。
+					// 裸发送在媒体闸门被 NetGuard 长期压制时会卡住发送方，
+					// 导致本轮收尾被无谓延迟。
+					select {
+					case pc.mediaChan <- job:
+					case <-ctx.Done():
+						// 测速成功已在上方 incrementAvailable，此处 abandon 必须配对递减。
+						pc.abandonJob(job, "交棒到媒体阶段时检测取消", abandonStageMedia)
+					}
+				}(job)
 			}
 		})
 	}
@@ -1125,58 +1236,76 @@ func (pc *ProxyChecker) runMediaStageAndCollect(db *maxminddb.Reader, ctx contex
 				}
 			}()
 			for job := range pc.mediaChan {
-				if !speedON {
-					// 只在没开启测速时接受媒体检测停止信号
-					// 丢弃结果
-					if checkCtxDone(ctx) {
-						if job.mediaMarked.CompareAndSwap(false, true) {
-							pc.pt.CountMedia()
+				func(job *ProxyJob) {
+					defer func() {
+						if r := recover(); r != nil {
+							slog.Error("media 单任务 panic，已隔离", "panic", fmt.Sprint(r))
+							pc.rollbackCountedAvail(job)
+							job.Close()
 						}
-						// 免测速路已在交棒成功后 incrementAvailable，此处丢弃必须配对递减。
-						pc.abandonJob(job, "媒体阶段取消丢弃", true)
-						continue
-					}
-
-					// 设置成功数量限制
-					if pc.grp.SuccessLimit > 0 && pc.available.Load() >= pc.grp.SuccessLimit {
-						stopOnce.Do(func() {
-							Successlimited.Store(true)
-							pc.pt.FinishAliveStage()
-							if mediaON {
-								Successlimited.Store(true)
-								slog.Warn(fmt.Sprintf("达到成功节点数量限制 %d, 等待媒体检测任务完成...", pc.grp.SuccessLimit))
-								slog.Warn("测活模式将丢弃多余结果")
-							} else {
-								Successlimited.Store(true)
-								slog.Warn(fmt.Sprintf("达到成功节点数量限制 %d, 等待节点重命名任务完成...", pc.grp.SuccessLimit))
-								slog.Warn("测活模式将丢弃多余结果")
+					}()
+					if !speedON {
+						// 只在没开启测速时接受媒体检测停止信号
+						// 丢弃结果
+						if checkCtxDone(ctx) {
+							if job.mediaMarked.CompareAndSwap(false, true) {
+								pc.pt.CountMedia()
 							}
+							// 免测速路已在交棒成功后 incrementAvailable，此处丢弃必须配对递减。
+							pc.abandonJob(job, "媒体阶段取消丢弃", abandonStageMedia)
+							return
+						}
 
-							cancel()
-						})
+						// 设置成功数量限制
+						if pc.grp.SuccessLimit > 0 && pc.available.Load() >= pc.grp.SuccessLimit {
+							stopOnce.Do(func() {
+								Successlimited.Store(true)
+								if mediaON {
+									Successlimited.Store(true)
+									slog.Warn(fmt.Sprintf("达到成功节点数量限制 %d, 等待媒体检测任务完成...", pc.grp.SuccessLimit))
+									slog.Warn("测活模式将丢弃多余结果")
+								} else {
+									Successlimited.Store(true)
+									slog.Warn(fmt.Sprintf("达到成功节点数量限制 %d, 等待节点重命名任务完成...", pc.grp.SuccessLimit))
+									slog.Warn("测活模式将丢弃多余结果")
+								}
+
+								cancel()
+							})
+						}
 					}
-				}
 
-				if mediaON && !checkCtxDone(ctx) {
-					pc.mediaCheck(job, db, ctx)
-				}
+					if mediaON && !checkCtxDone(ctx) {
+						pc.mediaCheck(job, db, ctx)
+					}
 
-				pc.updateProxyName(&job.Result, job.Client, job.Speed, db, job.CfLoc, job.CfIP, ctx)
+					// 投递前复查取消：与 alive/speed 交棒同一口径——ctx 已取消走
+					// abandonJob 配对递减回收，不投递。否则取消后入队 job 仍改名投递，
+					// 报告 Total 会超过 SuccessLimit，而 save 侧 all.yaml 按 SuccessLimit 截断，两边对不上。
+					// abandonJob 的 CAS 防重复递减，此处与入口 CountMedia 口径一致。
+					if checkCtxDone(ctx) {
+						pc.abandonJob(job, "媒体阶段取消丢弃", abandonStageMedia)
+						return
+					}
 
-				// 记录节点下载速度
-				job.Result.Speed = job.Speed
+					pc.updateProxyName(&job.Result, job.Client, job.Speed, db, job.CfLoc, job.CfIP, ctx)
 
-				// 成功节点打分并入池
-				pc.scoreAndRecycle(job.Result.Proxy, "success", job.Speed, &job.Result)
+					// 记录节点下载速度
+					job.Result.Speed = job.Speed
 
-				// 将结果发送到 collector
-				pc.resultChan <- job.Result
+					// 成功节点打分并入池
+					pc.scoreAndRecycle(job.Result.Proxy, "success", job.Speed, &job.Result)
 
-				if job.mediaMarked.CompareAndSwap(false, true) {
-					pc.pt.CountMedia()
-				}
+					// 将结果发送到 collector
+					pc.resultChan <- job.Result
+					job.deliveredAvail.Store(true)
 
-				job.Close()
+					if job.mediaMarked.CompareAndSwap(false, true) {
+						pc.pt.CountMedia()
+					}
+
+					job.Close()
+				}(job)
 			}
 		})
 	}
@@ -1192,10 +1321,104 @@ func (pc *ProxyChecker) runMediaStageAndCollect(db *maxminddb.Reader, ctx contex
 }
 
 // collectResults 收集检测结果
+// 入口 recover 与既有 worker 恢复纪律一致：裸发送（836/845/1003/1123/1259）本身
+// 在 collector 持续排空时不卡死（两遍复核证伪死锁，close 在 wg.Wait 之后），
+// 此处只防收集协程自身 panic 导致消费者死亡后集体卡死，不做全量 select 改造。
 func (pc *ProxyChecker) collectResults() {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("结果收集协程 panic，已恢复", "panic", fmt.Sprint(r))
+		}
+	}()
 	for result := range pc.resultChan {
 		pc.results = append(pc.results, result)
 	}
+}
+
+// checkCloudflareSafe 隔离 CheckCloudflare 的 panic：单节点异常只判该节点，
+// 不让 worker 退出（照 checkAlive 模式）。
+// fn 为 nil 时用真实的 platform.CheckCloudflareCtx，测试用它注入 panic 函数。
+// 生产调用走 Ctx 版并把本轮 ctx 透传，不再经无 ctx 旧包装串行重连
+// （CheckCloudflareCtx 内部退避已 ctx 感知，父取消立即收敛）。
+func checkCloudflareSafe(ctx context.Context, client *http.Client, fn func(context.Context, *http.Client) (bool, string, string)) (ok bool, loc, ip string) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("Cloudflare 检测 panic，该节点判为不可达", "panic", fmt.Sprint(r))
+			ok, loc, ip = false, "", ""
+		}
+	}()
+	if fn != nil {
+		return fn(ctx, client)
+	}
+	return platform.CheckCloudflareCtx(ctx, client)
+}
+
+// locVerdict 地区过滤三态：通过 / 不在允许列表 / 查询失败。
+// 查询失败与不在名单绝不能混为一态（CHECK-04）：前者放行，后者才软禁用。
+type locVerdict int
+
+const (
+	locPass locVerdict = iota
+	locNotAllowed
+	locQueryFailed
+)
+
+// sanitizeInboundState 剥离入站节点伪造的内部状态键，再按本组协议过滤写入本程序标记。
+// 调用点须在 distributeJobs 的 skipped 判定与组 Proxy 合法注入（group_proxy）之前，
+// 否则伪造值会被当成本程序标记使用。
+func sanitizeInboundState(m map[string]any, filtered bool) {
+	delete(m, "_state")
+	delete(m, "_state_reason")
+	delete(m, "skipped")
+	// 入站可伪造并直读的内部键：
+	// history_score 被 scoreAndRecycle 直读计入历史池，伪造顶格分会污染评分；
+	// group_proxy 在组未配 Proxy 时经 CreateClient 被选作拨号器，伪造等于未授权任意代理；
+	// raw_name 仅在缺失时才回填，伪造值会被保留并顶替真实原始名回填 name。
+	delete(m, "history_score")
+	delete(m, "group_proxy")
+	delete(m, "raw_name")
+	// sub_url 不删：上游 group_fetch 已无条件覆写为本组拉取 URL，伪造值在第一遍
+	// 不存活，故不宣称主漏洞；此处删了会误杀拉取层写入的合法 sub_url，
+	// 破坏流量归属与报告分组。本函数只删 history_score/group_proxy/raw_name 三键。
+	if filtered {
+		m["skipped"] = true
+		m["_state"] = "skipped"
+		m["_state_reason"] = "协议在过滤列表内"
+	}
+}
+
+// fallbackEmptyName 块模式空名兜底：raw_name → 组名，保留 index 占位符。
+func fallbackEmptyName(name, rawName, groupName string) string {
+	if strings.TrimSpace(strings.ReplaceAll(name, config.NameIndexPlaceholder, "")) != "" {
+		return name
+	}
+	hasIndex := strings.Contains(name, config.NameIndexPlaceholder)
+	fb := strings.TrimSpace(rawName)
+	if fb == "" {
+		fb = strings.TrimSpace(groupName)
+	}
+	if fb == "" {
+		return name
+	}
+	if hasIndex {
+		return fb + config.NameIndexPlaceholder
+	}
+	return fb
+}
+
+// checkJobLocationSafe 隔离 GetProxyCountry 的 panic：panic 按查询失败放行。
+// fn 为 nil 时用真实的 checkJobLocation（其内部调 GetProxyCountry）。
+func (job *ProxyJob) checkJobLocationSafe(grp config.ResolvedGroupConfig, db *maxminddb.Reader, ctx context.Context, fn func(*ProxyJob, config.ResolvedGroupConfig, *maxminddb.Reader, context.Context) locVerdict) (verdict locVerdict) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("节点位置查询 panic，按查询失败放行", "panic", fmt.Sprint(r))
+			verdict = locQueryFailed
+		}
+	}()
+	if fn != nil {
+		return fn(job, grp, db, ctx)
+	}
+	return job.checkJobLocation(grp, db, ctx)
 }
 
 // checkAlive 使用谷歌服务执行基本的存活检测。
@@ -1270,7 +1493,7 @@ func (pc *ProxyChecker) mediaCheck(job *ProxyJob, db *maxminddb.Reader, ctx cont
 		}
 	}
 	if needGoogleCountry {
-		if country, err := platform.GetGoogleCountry(mediaClient); err == nil && country != "" {
+		if country, err := platform.GetGoogleCountry(ctx, mediaClient); err == nil && country != "" {
 			job.GoogleCountry = country
 		}
 	}
@@ -1285,14 +1508,41 @@ func (pc *ProxyChecker) mediaCheck(job *ProxyJob, db *maxminddb.Reader, ctx cont
 					slog.Error("platform worker panic，已恢复", "platform", plat, "panic", fmt.Sprint(r))
 				}
 			}()
-			// 媒体闸门：按「单平台任务」限制全局并发。这里刻意用 Background 而不是 ctx：
-			// 达到成功数量上限后 ctx 会被取消，但已进入媒体阶段的节点仍要完整检测完，不能被闸门跳过。
-			utils.NetGuard.Acquire(context.Background(), utils.GateMedia)
+			// 媒体闸门：按「单平台任务」限制全局并发。不再用 context.Background()：
+			// 取消后排队任务不可中断会拖尾。改派生带预算超时的子 ctx（组
+			// MediaCheckTimeout + 缓冲 5s，子 ctx 与父交集，父取消即中断排队）；已进入
+			// 媒体阶段的节点靠缓冲拿到预算后仍完整检测完。排队超时拿不到许可
+			// 属正常跳过，并按返回值决定是否 Release——Acquire 返回 false 时未占用许可，
+			// Release 会误放行他人许可（Acquire 文档契约）。
+			gateCtx, gateCancel := context.WithTimeout(ctx, time.Duration(mediaTimeout)*time.Second+5*time.Second)
+			acquired := utils.NetGuard.Acquire(gateCtx, utils.GateMedia)
+			gateCancel()
+			if !acquired {
+				return
+			}
 			defer utils.NetGuard.Release(utils.GateMedia)
 			checkOnePlatform(job, plat, mediaClient, db, ctx)
 		})
 	}
 	wg.Wait()
+}
+
+// applyOpenAIResult 按子检测已得布尔写 OpenAI 标签（r8checkplat-8）。
+//
+// 子检测 err 时仍按已有 clientOK/cookiesOK 写标签，不因一侧 err 整项丢弃：
+// 例如 client 侧 429 回 (false, ErrRetryableStatus)，但 cookies 侧已拿到
+// true 时仍应记 OpenaiWeb。仅当两侧都未拿到正向证据且 err 非 nil 时
+// 无结论（不写标签），与原 break 语义等价。
+// 抽成纯函数是为了能单测 err 与布尔的四种组合，不依赖整轮 mediaCheck。
+func applyOpenAIResult(job *ProxyJob, cookiesOK, clientOK bool, err error) {
+	if err != nil && !clientOK && !cookiesOK {
+		return
+	}
+	if clientOK && cookiesOK {
+		job.Result.Openai = true
+	} else if clientOK || cookiesOK {
+		job.Result.OpenaiWeb = true
+	}
 }
 
 // mediaCheck 根据平台类型分发到相应的检测函数。
@@ -1305,12 +1555,12 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 		var ok bool
 		err := withRetry(ctx, func() error {
 			var e error
-			ok, e = platform.CheckX(mediaClient)
+			var cur bool
+			cur, e = platform.CheckX(ctx, mediaClient)
+			ok = mergeRetryBool(ok, cur, e)
 			return e
 		})
-		if err != nil {
-			break
-		}
+		_ = err
 		job.Result.X = ok
 	case "openai":
 		if job.NeedCF && !job.IsCfAccessible {
@@ -1319,17 +1569,15 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 		var cookiesOK, clientOK bool
 		err := withRetry(ctx, func() error {
 			var e error
-			cookiesOK, clientOK, e = platform.CheckOpenAI(mediaClient)
+			var cCookies, cClient bool
+			cCookies, cClient, e = platform.CheckOpenAI(ctx, mediaClient)
+			cookiesOK = mergeRetryBool(cookiesOK, cCookies, e)
+			clientOK = mergeRetryBool(clientOK, cClient, e)
 			return e
 		})
-		if err != nil {
-			break
-		}
-		if clientOK && cookiesOK {
-			job.Result.Openai = true
-		} else if clientOK || cookiesOK {
-			job.Result.OpenaiWeb = true
-		}
+		// 子检测 err 时仍按已有 clientOK/cookiesOK 写标签，不因一侧 err
+		// 整项丢弃（r8checkplat-8），见 applyOpenAIResult。
+		applyOpenAIResult(job, cookiesOK, clientOK, err)
 	case "copilot":
 		if job.NeedCF && !job.IsCfAccessible {
 			break
@@ -1337,18 +1585,19 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 		var homeOK, apiOK bool
 		err := withRetry(ctx, func() error {
 			var e error
-			homeOK, apiOK, e = platform.CheckCopilot(mediaClient)
+			var cHome, cAPI bool
+			cHome, cAPI, e = platform.CheckCopilot(ctx, mediaClient)
+			homeOK = mergeRetryBool(homeOK, cHome, e)
+			apiOK = mergeRetryBool(apiOK, cAPI, e)
 			return e
 		})
-		if err != nil {
-			break
-		}
+		_ = err
 		job.Result.Copilot, job.Result.CopilotAPI = homeOK, apiOK
 	case "netflix":
 		var ok bool
 		withRetry(ctx, func() error { //nolint:errcheck
 			var e error
-			ok, e = platform.CheckNetflix(mediaClient)
+			ok, e = platform.CheckNetflix(ctx, mediaClient)
 			return e
 		})
 		if ok {
@@ -1358,7 +1607,7 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 		var ok bool
 		withRetry(ctx, func() error { //nolint:errcheck
 			var e error
-			ok, e = platform.CheckDisney(mediaClient)
+			ok, e = platform.CheckDisney(ctx, mediaClient)
 			return e
 		})
 		if ok {
@@ -1368,7 +1617,7 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 		var ytRaw string
 		withRetry(ctx, func() error { //nolint:errcheck
 			var e error
-			ytRaw, e = platform.CheckYoutube(mediaClient)
+			ytRaw, e = platform.CheckYoutube(ctx, mediaClient)
 			return e
 		})
 
@@ -1394,7 +1643,7 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 		var status platform.GeminiStatus
 		err := withRetry(ctx, func() error {
 			var e error
-			status, e = platform.CheckGemini(mediaClient)
+			status, e = platform.CheckGemini(ctx, mediaClient)
 			return e
 		})
 
@@ -1402,6 +1651,13 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 		case err == nil && status.Region != "":
 			// 完全成功
 			job.Result.Gemini = status
+		case errors.Is(err, platform.ErrGeminiRegionBlocked):
+			// 451 确定性地区封锁：与 bot 检测同走 CheckGeminiByCountry 降级，
+			// 只区分 Normal/Blocked（无法识别 Suspect）。GoogleCountry 为空则不设结论。
+			if job.GoogleCountry != "" {
+				job.Result.Gemini = platform.CheckGeminiByCountry(job.GoogleCountry)
+				slog.Debug("Gemini 451 地区封锁，降级判断", "country", job.GoogleCountry)
+			}
 		case errors.Is(err, platform.ErrGeminiBotDetected):
 			// bot 拦截：不代表地区封锁，降级判断
 			// 只能区分 Normal/Blocked，无法识别 Suspect
@@ -1420,7 +1676,7 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 		var region string
 		withRetry(ctx, func() error { //nolint:errcheck
 			var e error
-			region, e = platform.CheckTikTok(mediaClient)
+			region, e = platform.CheckTikTok(ctx, mediaClient)
 			return e
 		})
 		if region != "" {
@@ -1442,7 +1698,7 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 		var risk string
 		err := withRetry(ctx, func() error {
 			var e error
-			risk, e = platform.CheckIPRisk(mediaClient, job.Result.IP)
+			risk, e = platform.CheckIPRisk(ctx, mediaClient, job.Result.IP)
 			return e
 		})
 		if err == nil {
@@ -1549,7 +1805,7 @@ func buildNameFromBlocks(c nameBlockContext) string {
 		// 角标只允许紧贴在国家之后。
 		prevCountryProduced = false
 	}
-	return strings.Join(segments, c.separator)
+	return fallbackEmptyName(strings.Join(segments, c.separator), c.rawName, c.groupName)
 }
 
 // speedLabel 把 KB/s 为单位的测速结果格式化成节点名里的速度标签。
@@ -1741,7 +1997,7 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	// 那个函数有全局计数器副作用，块模式下不该被触发）。
 	// 这样「有块」与「无块」是互斥的两种模式，不会互相污染。
 	if blocks := pc.grp.EffectiveNameBlocks(); len(blocks) > 0 {
-		res.Proxy["name"] = buildNameFromBlocks(nameBlockContext{
+		built := buildNameFromBlocks(nameBlockContext{
 			grp:        pc.grp,
 			blocks:     blocks,
 			separator:  pc.grp.EffectiveSeparator(),
@@ -1754,6 +2010,8 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 			res:        res,
 			platforms:  pc.grp.Platforms,
 		})
+		rawSaved, _ := res.Proxy["raw_name"].(string)
+		res.Proxy["name"] = fallbackEmptyName(built, rawSaved, pc.grp.Name)
 		return
 	}
 
@@ -2108,16 +2366,43 @@ func (c *countingConn) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// abandonJob 统一处理阶段间交棒被取消时的收尾：回收到历史池并关闭底层客户端。
-// 三处交棒取消分支共用，避免出现「只 Close 不回收」或「空体什么都不做」的分叉。
-// counted 表示该 job此前已执行过 incrementAvailable（测速成功路在交棒前已计数），
-// abandon 时必须配对递减，否则 available 与最终 results 分叉、SuccessLimit 被虚高截断。
-func (pc *ProxyChecker) abandonJob(job *ProxyJob, reason string, counted bool) {
+type abandonStage int
+
+const (
+	abandonStageSpeed abandonStage = iota
+	abandonStageMedia
+)
+
+// rollbackCountedAvail 单任务 panic 收尾：若 job 已计数（countedAvail=true）
+// 则 CAS 回滚名额，防止 panic 后 available 永久虚高。
+// abandonJob 已递减时 countedAvail 已应被 CAS 清零，此处 CAS 必然失败——
+// 正常路径不会重复递减，三阶段 recover 统一调用此处。
+func (pc *ProxyChecker) rollbackCountedAvail(job *ProxyJob) {
+	// 已投递 collector 的 job 已进 results：此时减名额会造成 available<results
+	// 的极窄窗口，故已投递不回滚（投递与计数无法原子整体，此为已知残余，
+	// 碰上只是 available 少计一个，不会漏计再密到贪坏。）
+	if job != nil && !job.deliveredAvail.Load() && job.countedAvail.CompareAndSwap(true, false) {
+		pc.decrementAvailable()
+	}
+}
+
+// abandonJob 统一处理阶段间交棒被取消时的收尾，按待补阶段配对计数。
+func (pc *ProxyChecker) abandonJob(job *ProxyJob, reason string, stage abandonStage) {
 	if job == nil {
 		return
 	}
-	slog.Debug("交棒取消，回收节点", "reason", reason, "counted", counted)
-	if counted {
+	slog.Debug("交棒取消，回收节点", "reason", reason, "stage", stage)
+	switch stage {
+	case abandonStageSpeed:
+		if job.speedMarked.CompareAndSwap(false, true) {
+			pc.pt.CountSpeed(false)
+		}
+	case abandonStageMedia:
+		if job.mediaMarked.CompareAndSwap(false, true) {
+			pc.pt.CountMedia()
+		}
+	}
+	if job.countedAvail.CompareAndSwap(true, false) {
 		pc.decrementAvailable()
 	}
 	if job.Result.Proxy != nil {
@@ -2127,9 +2412,33 @@ func (pc *ProxyChecker) abandonJob(job *ProxyJob, reason string, counted bool) {
 }
 
 // 工具函数
-func (pc *ProxyChecker) incrementAvailable() {
-	pc.available.Add(1)
+// incrementAvailable 原子自增可用计数：直接用 Add 返回值判定是否达上限，
+// 避免“先发后计再 Load 比对”的非原子窗口被并发 worker 同时穿过导致超量，
+// 也避免交棒成功后才计数时上限判断滞后一拍。
+// 返回自增后的值；limit<=0 表示不限量，恒返回新值。
+func (pc *ProxyChecker) incrementAvailable() int32 {
+	n := pc.available.Add(1)
 	Available.Add(1)
+	return n
+}
+
+// tryIncrementAvailable 在未达 SuccessLimit 时才计数，达限返回 false 且不计数。
+// Job 的 countedAvail 须由调用方在返回 true 时自行 CAS 置位。
+func (pc *ProxyChecker) tryIncrementAvailable() bool {
+	if pc.grp.SuccessLimit > 0 {
+		for {
+			cur := pc.available.Load()
+			if cur >= pc.grp.SuccessLimit {
+				return false
+			}
+			if pc.available.CompareAndSwap(cur, cur+1) {
+				Available.Add(1)
+				return true
+			}
+		}
+	}
+	pc.incrementAvailable()
+	return true
 }
 
 // resolveYoutubeRegion 判定 YouTube 地区码：以 YouTube 实测为准。
@@ -2144,9 +2453,17 @@ func resolveYoutubeRegion(ytRegion, googleCountry string) string {
 
 // decrementAvailable 与 incrementAvailable 配对：仅在已计数 job 被 abandon 时调用。
 // 包级 Available 是 Uint32，先判非零再减，防止同轮计数清零竞态下溢成天文数字；
-// 实例级 available 是有符号 Int32，直接 -1 保持与增量对称的虚高回退语义。
+// 实例级同样加非负保护，避免重复递减把计数压成负数。
 func (pc *ProxyChecker) decrementAvailable() {
-	pc.available.Add(-1)
+	for {
+		cur := pc.available.Load()
+		if cur <= 0 {
+			break
+		}
+		if pc.available.CompareAndSwap(cur, cur-1) {
+			break
+		}
+	}
 	for {
 		cur := Available.Load()
 		if cur == 0 {
@@ -2171,6 +2488,15 @@ func checkCtxDone(c context.Context) bool {
 	}
 }
 
+// cancelForDirect 从 ctx 取出 run() 注入的取消函数（若有），不扩大 distributeJobs 签名。
+func cancelForDirect(ctx context.Context) {
+	if c, ok := ctx.Value(cancelCtxKey{}).(context.CancelFunc); ok && c != nil {
+		c()
+	}
+}
+
+type cancelCtxKey struct{}
+
 // isRetryable 判断错误是否值得重试（仅网络层瞬时故障）
 func isRetryable(err error) bool {
 	if err == nil {
@@ -2179,6 +2505,10 @@ func isRetryable(err error) bool {
 	// 明确不重试：context 被外部取消（超出全局限制等）
 	if errors.Is(err, context.Canceled) {
 		return false
+	}
+	// 平台 429/5xx 哨兵：上游暂时不可用，走 withRetry（上限 MediaCheckMaxRetries 不变）。
+	if errors.Is(err, platform.ErrRetryableStatus) {
+		return true
 	}
 	// 重试：超时（含 mediaClient 自身的 Timeout）
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -2215,18 +2545,31 @@ func isRetryable(err error) bool {
 	return false
 }
 
+// retryWaitDuration 计算进第 attempt 次尝试前的等待时长：
+// 既有指数退避（attempt²×200ms）+ 0~300ms 抖动，与上游 429 的
+// Retry-After（已解析为时长）取大，并封顶 60s；非 429 错误
+// RetryAfterFromError 返回 0，退避量级与原行为不变。
+func retryWaitDuration(attempt int, err error) time.Duration {
+	wait := time.Duration(attempt*attempt)*200*time.Millisecond + time.Duration(rand.Int64N(int64(300*time.Millisecond)))
+	if ra := platform.RetryAfterFromError(err); ra > wait {
+		wait = ra
+	}
+	if wait > 60*time.Second {
+		wait = 60 * time.Second
+	}
+	return wait
+}
+
 // withRetry 只在 isRetryable 时重试，否则直接返回
 func withRetry(ctx context.Context, fn func() error) error {
 	var err error
 	for i := range MediaCheckMaxRetries {
 		if i > 0 {
-			// 指数退避，但不超过全局 timeout
-			// 指数退避 + 随机抖动，避免大量任务同一时刻重试
-			wait := time.Duration(i*i)*200*time.Millisecond + time.Duration(rand.Int64N(int64(300*time.Millisecond)))
+			// 等待须受父 ctx 约束：select ctx.Done() 可中断，不裸睡。
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(wait):
+			case <-time.After(retryWaitDuration(i, err)):
 			}
 		}
 		err = fn()
@@ -2237,12 +2580,21 @@ func withRetry(ctx context.Context, fn func() error) error {
 	return err
 }
 
+// mergeRetryBool 重试轮次合并（PLATFORM-2）：err 轮对正向证据单调保留，
+// 确定性 (err==nil) 轮以本轮为准覆盖累积值。
+func mergeRetryBool(acc, cur bool, err error) bool {
+	if err != nil {
+		return acc || cur
+	}
+	return cur
+}
+
 // checkJobLocation 获取节点归属地并进行地区过滤。
-// 通过过滤后将归属地信息写入 job.Result，返回 false 表示节点未通过过滤。
-func (job *ProxyJob) checkJobLocation(grp config.ResolvedGroupConfig, db *maxminddb.Reader, ctx context.Context) bool {
+// 通过过滤后将归属地信息写入 job.Result；查询失败返回 locQueryFailed 放行（CHECK-04）。
+func (job *ProxyJob) checkJobLocation(grp config.ResolvedGroupConfig, db *maxminddb.Reader, ctx context.Context) locVerdict {
 	filterLocs := config.GlobalConfig.NodeLoc
 	if len(filterLocs) == 0 {
-		return true
+		return locPass
 	}
 
 	locTimeout := grp.MediaCheckTimeout
@@ -2256,19 +2608,27 @@ func (job *ProxyJob) checkJobLocation(grp config.ResolvedGroupConfig, db *maxmin
 
 	// 位置过滤只关心国家/地区，不需要 ISP 类型标签
 	country, ip, countryCodeTag, ispTag, err := proxyutils.GetProxyCountry(locClient, db, ctx, job.CfLoc, job.CfIP, false)
+	return applyLocVerdict(job, filterLocs, country, ip, countryCodeTag, ispTag, err)
+}
+
+// applyLocVerdict 是 checkJobLocation 的三态映射纯函数：查询失败放行、
+// 不在名单拦截、命中名单写 Result 后放行。抽出是为了让三态可直接断言，
+// 不必构造真实 MaxMind 库与外网查询。
+func applyLocVerdict(job *ProxyJob, filterLocs []string, country, ip, countryCodeTag, ispTag string, err error) locVerdict {
 	if err != nil || country == "" {
-		return false
+		slog.Warn("节点地区查询失败，放行", "name", job.Result.Proxy["name"], "error", err)
+		return locQueryFailed
 	}
 
 	if !containsLocation(filterLocs, country) {
-		return false
+		return locNotAllowed
 	}
 
 	job.Result.IP = ip
 	job.Result.Country = country
 	job.Result.ISPTag = ispTag
 	job.Result.CountryCodeTag = countryCodeTag
-	return true
+	return locPass
 }
 
 func containsLocation(filterLocs []string, country string) bool {

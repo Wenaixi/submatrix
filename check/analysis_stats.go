@@ -79,6 +79,15 @@ func ResetGlobalAliveNodes() {
 	globalAliveNodes = make(map[string]globalAliveNode)
 	globalAliveOrder = nil
 	globalAliveMu.Unlock()
+	globalGroupThresholdMu.Lock()
+	globalReportMinSpeed = 0
+	globalReportSuccessLimit = 0
+	globalGroupThresholds = make(map[string]struct {
+		minSpeed     int
+		successLimit int64
+	})
+	globalAnySpeedEnabled = false
+	globalGroupThresholdMu.Unlock()
 }
 
 // CollectGroupAliveNodes 把某一组的可用节点并入全局集合（按物理指纹去重）。
@@ -104,9 +113,29 @@ func CollectGroupAliveNodes(results []Result, groupName string) {
 			continue
 		}
 		if existing, exists := globalAliveNodes[key]; exists {
-			// 节点已存在：只补充组归属，不重复计数
+			// 节点已存在：只补缺信息（速度取最大、名字空时回填），不覆写已有非空。
+			changed := false
+			if r.Speed > existing.Speed {
+				existing.Speed = r.Speed
+				changed = true
+			}
+			if existing.Name == "" {
+				if name, _ := r.Proxy["name"].(string); name != "" {
+					existing.Name = name
+					changed = true
+				}
+			}
+			if existing.Type == "" {
+				if pType, _ := r.Proxy["type"].(string); pType != "" {
+					existing.Type = pType
+					changed = true
+				}
+			}
 			if groupName != "" && !containsStr(existing.Groups, groupName) {
 				existing.Groups = append(existing.Groups, groupName)
+				changed = true
+			}
+			if changed {
 				globalAliveNodes[key] = existing
 			}
 			continue
@@ -211,6 +240,8 @@ func classifyByTag(name string) (category, countryCode string) {
 }
 
 // applyNodeToStats 把单个可用节点计入统计。
+// 双旗语义：节点名含多个国旗时只计首旗为主地区（reFlag.FindString 只取第一个），
+// 次旗静默丢弃。这是有意选择：双计会破坏 sum(Countries)==Total 不变式，不要改 FindAll 双计。
 //
 // 抽成独立函数是为了让「单组报告」与「全局合并报告」共用同一套解析口径：
 // 地区来自节点名里的国旗/角标（机场宣称的地区），协议来自 type 字段，
@@ -370,7 +401,7 @@ func (pc *ProxyChecker) GenerateAnalysisReport() {
 	// 并保存订阅成功率统计并打印成功率过低日志
 	checkSubsSuccessRate(subAnalysis, sortedURLs)
 	// 保存深度分析报告（单组：不输出 per_group_geography，perGroup 传 nil）
-	saveDetailedAnalysis(globalAnalysis, subAnalysis, sortedURLs, 0, nil)
+	saveDetailedAnalysis(globalAnalysis, subAnalysis, sortedURLs, 0, nil, pc.grp.MinSpeed, int64(pc.grp.SuccessLimit), pc.grp.CheckSpeed)
 
 	// 终端输出总结
 	logSummary(globalAnalysis)
@@ -396,6 +427,7 @@ func (pc *ProxyChecker) GenerateAnalysisReport() {
 
 	// 把本组的订阅源统计累积到全局，供最终合并报告复用。
 	// 必须在 saveDetailedAnalysis 之后、且 subAnalysis 仍有效时执行。
+	recordGlobalGroupThreshold(pc.grp.Name, pc.grp.MinSpeed, int64(pc.grp.SuccessLimit))
 	mergeSubAnalysis(subAnalysis)
 }
 
@@ -584,12 +616,72 @@ func WriteGlobalAnalysisReport(totalPulled int) {
 		slog.Warn("sortedURLs 样本键", "key", sortedURLs[0])
 	}
 
-	saveDetailedAnalysis(globalAnalysis, subAnalysis, sortedURLs, totalPulled, perGroup)
+	saveDetailedAnalysis(globalAnalysis, subAnalysis, sortedURLs, totalPulled, perGroup, effectiveMinSpeedForGlobal(), effectiveSuccessLimitForGlobal(), anyGroupSpeedEnabled())
 	slog.Info("全局合并报告已生成",
 		"去重可用节点", globalAnalysis.Total,
 		"全组拉取总数", totalPulled,
 		"分组数", len(perGroup),
 		"覆盖地区数", len(globalAnalysis.Countries))
+}
+
+// globalReportThresholds 汇总全局报告门槛：按 globalAliveNodes 里记录的组名回查，
+// 组级值由上层在合并时注入到 globalGroupThresholds；无记录时回退包内已汇总值。
+var (
+	globalReportMinSpeed     int
+	globalReportSuccessLimit int64
+	globalGroupThresholdMu   sync.Mutex
+	globalGroupThresholds    = make(map[string]struct {
+		minSpeed     int
+		successLimit int64
+	})
+	globalAnySpeedEnabled bool
+)
+
+func recordGlobalGroupThreshold(group string, minSpeed int, successLimit int64) {
+	if group == "" {
+		return
+	}
+	globalGroupThresholdMu.Lock()
+	defer globalGroupThresholdMu.Unlock()
+	globalGroupThresholds[group] = struct {
+		minSpeed     int
+		successLimit int64
+	}{minSpeed: minSpeed, successLimit: successLimit}
+	if minSpeed > globalReportMinSpeed {
+		globalReportMinSpeed = minSpeed
+	}
+	if successLimit > globalReportSuccessLimit {
+		globalReportSuccessLimit = successLimit
+	}
+	if speedON {
+		globalAnySpeedEnabled = true
+	}
+}
+
+func recordGlobalGroupSpeedEnabled(enabled bool) {
+	if !enabled {
+		return
+	}
+	globalGroupThresholdMu.Lock()
+	globalAnySpeedEnabled = true
+	globalGroupThresholdMu.Unlock()
+}
+
+func anyGroupSpeedEnabled() bool {
+	globalGroupThresholdMu.Lock()
+	defer globalGroupThresholdMu.Unlock()
+	return globalAnySpeedEnabled
+}
+
+func effectiveMinSpeedForGlobal() int {
+	globalGroupThresholdMu.Lock()
+	defer globalGroupThresholdMu.Unlock()
+	return globalReportMinSpeed
+}
+func effectiveSuccessLimitForGlobal() int64 {
+	globalGroupThresholdMu.Lock()
+	defer globalGroupThresholdMu.Unlock()
+	return globalReportSuccessLimit
 }
 
 // saveDetailedAnalysis 输出包含总结和可视化数据的报告。
@@ -603,7 +695,10 @@ func saveDetailedAnalysis(global *AnalysisStats,
 	subs map[string]*AnalysisStats,
 	sortedURLs []string,
 	checkCountOverride int,
-	perGroup map[string]*AnalysisStats) {
+	perGroup map[string]*AnalysisStats,
+	effectiveMinSpeed int,
+	effectiveSuccessLimit int64,
+	anySpeedEnabled bool) {
 	// 单组路径也要过不变式兜底：双旗等形态已在 applyNodeToStats 收口，
 	// 这里复用同一 reconcile 兜住历史/异常计数，避免单组与全局口径分叉。
 	if global != nil {
@@ -622,7 +717,7 @@ func saveDetailedAnalysis(global *AnalysisStats,
 
 	// 1. 总结性文案 (用于快速预览)
 	sb.WriteString("summary: |\n")
-	summary := generateSummary(global)
+	summary := generateSummary(global, effectiveMinSpeed, anySpeedEnabled)
 	sb.WriteString("  ")
 	sb.WriteString(summary)
 	sb.WriteString("\n\n")
@@ -644,7 +739,7 @@ func saveDetailedAnalysis(global *AnalysisStats,
 	sb.WriteString(CheckStartTime.Format(time.RFC3339))
 	sb.WriteString("\n")
 	sb.WriteString("  check_end_time_raw: ")
-	sb.WriteString(CheckEndTime.Format(time.RFC3339))
+	sb.WriteString(GetCheckEndTime().Format(time.RFC3339))
 	sb.WriteString("\n")
 	sb.WriteString("  check_duration: ")
 	sb.WriteString(prettyDuration(CheckDuration))
@@ -683,8 +778,8 @@ func saveDetailedAnalysis(global *AnalysisStats,
 	sb.WriteString("\n")
 
 	var speedText string
-	if speedON {
-		speedText = strconv.Itoa(config.GlobalConfig.MinSpeed)
+	if anySpeedEnabled {
+		speedText = strconv.Itoa(effectiveMinSpeed)
 	} else {
 		speedText = "0"
 	}
@@ -692,7 +787,7 @@ func saveDetailedAnalysis(global *AnalysisStats,
 	sb.WriteString(speedText)
 	sb.WriteString("\n")
 	sb.WriteString("  check_success_limit: ")
-	sb.WriteString(strconv.FormatInt(int64(config.GlobalConfig.SuccessLimit), 10))
+	sb.WriteString(strconv.FormatInt(effectiveSuccessLimit, 10))
 	sb.WriteString("\n")
 	sb.WriteString("\n")
 
@@ -785,7 +880,7 @@ func saveDetailedAnalysis(global *AnalysisStats,
 			sb.WriteString(strconv.Itoa(pStat.Total))
 			sb.WriteString(" }\n")
 			// 输出平均速度
-			if speedON && st.SpeedCount > 0 {
+			if anySpeedEnabled && st.SpeedCount > 0 {
 				avgSpeed := st.SpeedSum / st.SpeedCount
 				sb.WriteString("    avg_speed: ")
 				if avgSpeed < 100 {
@@ -856,9 +951,8 @@ func saveDetailedAnalysis(global *AnalysisStats,
 	// 4. 远程订阅清单：每个清单拉取到的订阅链接及其归属关系。
 	// 链接自身的统计（成功率/协议/地区/错误原因）已在上方 subs_ranking / subs_ranking_bad 中，
 	// 前端按 URL 关联后展示在对应的远程订阅下方，这里不重复存一份。
-	sbRemote := buildRemoteSubsYAML(proxyutils.SnapshotRemoteStats())
-
-	if err := saveStats([]byte(sb.String()+sbBad.String()+sbRemote), "subs-analysis.yaml", "分析结果"); err != nil {
+	// 【r8proxyconf-4 删除】原 remote_subs 段为死链（无写入点、恒空），已删。
+	if err := saveStats([]byte(sb.String()+sbBad.String()), "subs-analysis.yaml", "分析结果"); err != nil {
 		slog.Error("保存统计报告失败", "file", "subs-analysis.yaml", "error", err)
 	}
 }
@@ -866,51 +960,8 @@ func saveDetailedAnalysis(global *AnalysisStats,
 // saveStats 落盘入口；抽成变量便于测试注入失败断言不静默吞错。
 var saveStats = method.SaveToStats
 
-// buildRemoteSubsYAML 生成 remote_subs 段，结构示例：
-//
-//	remote_subs:
-//	  - url: "https://example.com/list.txt"
-//	    count: 12
-//	    error: "..."        # 仅在清单拉取失败/解析不到链接时出现
-//	    urls:
-//	      - "https://a.example.com/sub"
-//
-// 字符串统一使用 strconv.Quote 输出双引号标量：其转义序列均为合法的 YAML 双引号转义，
-// 可避免 URL 中的 # {} : 等字符被 YAML 误解析。
-func buildRemoteSubsYAML(remotes []proxyutils.RemoteStat) string {
-	if len(remotes) == 0 {
-		return ""
-	}
-
-	var sb strings.Builder
-	sb.WriteString("\nremote_subs:\n")
-	for _, r := range remotes {
-		sb.WriteString("  - url: ")
-		sb.WriteString(strconv.Quote(r.URL))
-		sb.WriteString("\n    count: ")
-		sb.WriteString(strconv.Itoa(r.Count))
-		sb.WriteString("\n")
-		if r.ErrMsg != "" {
-			sb.WriteString("    error: ")
-			sb.WriteString(strconv.Quote(r.ErrMsg))
-			sb.WriteString("\n")
-		}
-		if len(r.URLs) == 0 {
-			sb.WriteString("    urls: []\n")
-			continue
-		}
-		sb.WriteString("    urls:\n")
-		for _, u := range r.URLs {
-			sb.WriteString("      - ")
-			sb.WriteString(strconv.Quote(u))
-			sb.WriteString("\n")
-		}
-	}
-	return sb.String()
-}
-
 // generateSummary 生成单段落详细摘要
-func generateSummary(s *AnalysisStats) string {
+func generateSummary(s *AnalysisStats, effectiveMinSpeed int, anySpeedEnabled bool) string {
 	if s.Total == 0 {
 		return "未探测到有效节点数据，请检查订阅源。"
 	}
@@ -935,8 +986,8 @@ func generateSummary(s *AnalysisStats) string {
 	topAI := getTopFiltered(s.Media, []string{"GPT", "GPT+", "Gemini", "Copilot"}, 4)
 
 	var speedText string
-	if speedON {
-		speedText = "，设置速度下限 " + strconv.Itoa(config.GlobalConfig.MinSpeed) + " KB/s"
+	if anySpeedEnabled {
+		speedText = "，设置速度下限 " + strconv.Itoa(effectiveMinSpeed) + " KB/s"
 	} else {
 		speedText = "，未开启下载测速"
 	}
@@ -1022,7 +1073,12 @@ func getTopFiltered(m map[string]int, filter []string, limit int) string {
 		}
 	}
 
-	slices.SortFunc(filtered, func(a, b kv) int { return b.V - a.V })
+	slices.SortFunc(filtered, func(a, b kv) int {
+		if a.V != b.V {
+			return b.V - a.V
+		}
+		return strings.Compare(a.K, b.K)
+	})
 
 	var parts []string
 	for i := 0; i < len(filtered) && i < limit; i++ {
@@ -1049,7 +1105,12 @@ func formatMap(m map[string]int, indent string) string {
 	for k, v := range m {
 		res = append(res, kv{k, v})
 	}
-	slices.SortFunc(res, func(a, b kv) int { return b.V - a.V })
+	slices.SortFunc(res, func(a, b kv) int {
+		if a.V != b.V {
+			return b.V - a.V
+		}
+		return strings.Compare(a.K, b.K)
+	})
 	var out strings.Builder
 	out.WriteString("\n")
 	for _, item := range res {
@@ -1072,7 +1133,12 @@ func formatMapToInline(m map[string]int) string {
 		res = append(res, kv{k, v})
 	}
 	// 按数量降序排列
-	slices.SortFunc(res, func(a, b kv) int { return b.V - a.V })
+	slices.SortFunc(res, func(a, b kv) int {
+		if a.V != b.V {
+			return b.V - a.V
+		}
+		return strings.Compare(a.K, b.K)
+	})
 
 	var parts []string
 	for _, item := range res {
@@ -1094,7 +1160,12 @@ func getTopKeys(m map[string]int, limit int) string {
 	for k, v := range m {
 		res = append(res, kv{k, v})
 	}
-	slices.SortFunc(res, func(a, b kv) int { return b.V - a.V })
+	slices.SortFunc(res, func(a, b kv) int {
+		if a.V != b.V {
+			return b.V - a.V
+		}
+		return strings.Compare(a.K, b.K)
+	})
 	var keys []string
 	for i := 0; i < len(res) && i < limit; i++ {
 		keys = append(keys, res[i].K)
@@ -1280,22 +1351,30 @@ func reconcileCountries(st *AnalysisStats) {
 	// 只在上限方向补、超计方向删键的做法会让 sum 依然对不上，
 	// 前端看到的仍是错数字，只是把 bug 藏进了日志。
 	if diff > 0 {
-		// sum 偏大：优先从 Unknown 扣，不够再从当前最大分项扣
 		remain := diff
 		if cur := st.Countries["Unknown"]; cur > 0 {
 			cut := min(cur, remain)
 			st.Countries["Unknown"] = cur - cut
 			remain -= cut
 		}
-		if remain > 0 {
+		if st.Countries["Unknown"] <= 0 {
+			delete(st.Countries, "Unknown")
+		}
+		for remain > 0 {
 			topKey, topVal := "", 0
 			for k, v := range st.Countries {
-				if k != "Unknown" && v > topVal {
+				if v > topVal || (v == topVal && topKey != "" && k > topKey) {
 					topKey, topVal = k, v
 				}
 			}
-			if topKey != "" {
-				st.Countries[topKey] -= min(topVal, remain)
+			if topKey == "" {
+				break
+			}
+			cut := min(topVal, remain)
+			st.Countries[topKey] -= cut
+			remain -= cut
+			if st.Countries[topKey] <= 0 {
+				delete(st.Countries, topKey)
 			}
 		}
 	} else {

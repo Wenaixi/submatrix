@@ -6,7 +6,9 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -15,20 +17,23 @@ import (
 	"github.com/metacubex/mihomo/common/convert"
 )
 
+// CfCdnApis 精选子集：仅保留「自身即在 CF 边缘且无需 key」的端点。
+//
+// 筛选依据是下方注释自认的坏源清单：api.ipbase.com / api.ip2location.io 需 key，
+// ifconfig.co 对机房 IP 常返 403，均已剔除；其余非 CF 边缘或需识别的源（ipify/ipapi.co/
+// myip/ipquery 等）也一律不留，免得 1/3 概率抽中根本拿不到 /cdn-cgi/trace 的端点。
+//
+// 取舍（r8checkplat-12）：保留 3 个已验端点 + 单测内容断言（≥3 且全 https
+// CF 边缘），不扩至 6 个未验端点——未验端点抽中即浪费一次竞速名额，
+// 反而稀释已验端点的命中率；待有第二个已验CF边缘源再扩池。
+//
+// 204 先验通路（CheckCloudflareCtx 的 generate_204）只作提示（r8checkplat-7）：
+// 仍须 https trace 拿到 loc/ip 才判 true，明文 http 兜底已删——
+// http 204 任何在途者都能伪造，不再单独作通过依据。
 var CfCdnApis = []string{
-	"https://4.ipw.cn",
 	"https://www.cloudflare.com",
-	"https://api.ipify.org",
-	"https://iplark.com",
-	"https://ifconfig.co",
-	"https://api.ip2location.io",
+	"https://4.ipw.cn",
 	"https://api.ip.sb",
-	"https://realip.cc",
-	"https://ipapi.co",
-	"https://free.freeipapi.com",
-	"https://api.myip.com",
-	"https://api.ipbase.com",
-	"https://api.ipquery.io",
 }
 
 // cfCommonHeaders 请求头，避免被 ban
@@ -44,23 +49,20 @@ func cfCommonHeaders() map[string]string {
 	}
 }
 
-// CheckCloudflare 检测当前客户端是否可以访问 Cloudflare CDN。
-//
-// 保留无 ctx 的签名：check.go 的调用点仍在使用它，改签名会连带改动消费侧。
-// 需要跟随本轮检测取消的调用方改用 CheckCloudflareCtx。
-func CheckCloudflare(httpClient *http.Client) (cloudflare bool, cfRelayLoc string, cfRelayIP string) {
-	return CheckCloudflareCtx(context.Background(), httpClient)
-}
-
-// CheckCloudflareCtx 与 CheckCloudflare 同语义，但生命周期交给调用方的 ctx：
+// CheckCloudflareCtx 检测当前客户端是否可以访问 Cloudflare CDN，生命周期交给调用方的 ctx：
 // 本轮检测取消时，204 预检与 trace 探测都会立即收敛，不再各自跑满固定超时。
+// 204 只作提示：仍须 https trace 拿到 loc/ip 才判 true（见下方）。
 func CheckCloudflareCtx(ctx context.Context, httpClient *http.Client) (cloudflare bool, cfRelayLoc string, cfRelayIP string) {
 	const retries = 2
 	var ok bool
 	var err error
 
+	// 204 先验：仅作提示信号。退避等待受 ctx 控制，父取消立即收敛，
+	// 不再用串行 time.Sleep 跑满时长。明文 http 兜底已删（r8checkplat-7）：
+	// http 204 任何在途者都能伪造，不能单独作通过依据。
+	// 无论 204 结果如何，最终仍须 https trace 拿到 loc/ip 才判 true。
 	for i := range retries {
-		ok, err = checkCFEndpoint(ctx, httpClient, "http://cp.cloudflare.com/generate_204", 204)
+		ok, err = checkCFEndpoint(ctx, httpClient, cfGenerate204URL, 204)
 		if ok {
 			break
 		}
@@ -68,24 +70,27 @@ func CheckCloudflareCtx(ctx context.Context, httpClient *http.Client) (cloudflar
 			break
 		}
 		if i < retries-1 {
-			time.Sleep(time.Duration(i+1) * 300 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				break
+			case <-time.After(time.Duration(i+1) * 300 * time.Millisecond):
+			}
 		}
 	}
+	slog.Debug("Cloudflare 204 连通性预检提示", "error", err, "ok", ok)
+	cfRelayLoc, cfRelayIP = getCFTrace(ctx, httpClient)
 
-	if err != nil || !ok {
-		slog.Debug("Cloudflare 204 连通性预检失败", "error", err, "ok", ok)
-		cfRelayLoc, cfRelayIP = getCFTrace(ctx, httpClient)
-
-		if cfRelayLoc != "" && cfRelayIP != "" {
-			slog.Debug("Cloudflare CDN 检测成功", "loc", cfRelayLoc, "ip", cfRelayIP)
-			return true, cfRelayLoc, cfRelayIP
-		}
-
-		return false, "", ""
+	if cfRelayLoc != "" && cfRelayIP != "" {
+		slog.Debug("Cloudflare CDN 检测成功", "loc", cfRelayLoc, "ip", cfRelayIP)
+		return true, cfRelayLoc, cfRelayIP
 	}
-	slog.Debug("Cloudflare 204 连通性 OK")
-	return true, "", ""
+
+	return false, "", ""
 }
+
+// cfGenerate204URL 是 204 连通预检的端点提示（https）：仅作提示，
+// 最终判定仍须 https trace 拿到 loc/ip。http 兜底已删。
+var cfGenerate204URL = "https://cp.cloudflare.com/generate_204"
 
 // cfTraceBudget 单次 CF trace 的总预算。
 //
@@ -95,11 +100,9 @@ func CheckCloudflareCtx(ctx context.Context, httpClient *http.Client) (cloudflar
 const cfTraceBudget = 10 * time.Second
 
 // GetCFTrace 获取 Cloudflare Trace 的 loc 和 ip。
-//
-// 保留无 ctx 的签名：既有测试与旧调用点仍在用它。需要节点级取消的调用方
-// 改用 getCFTrace 或 CheckCloudflareCtx。
-func GetCFTrace(httpClient *http.Client) (string, string) {
-	return getCFTrace(context.Background(), httpClient)
+// 旧无 ctx 包装已删，统一带 ctx 参数。
+func GetCFTrace(ctx context.Context, httpClient *http.Client) (string, string) {
+	return getCFTrace(ctx, httpClient)
 }
 
 // getCFTrace 在调用方 ctx 之上叠加 cfTraceBudget：父 ctx 先取消时立即收敛。
@@ -231,17 +234,30 @@ func FetchCFTrace(httpClient *http.Client, ctx context.Context, baseURL string) 
 		return "", ""
 	}
 
-	var loc, ip string
+	var loc, ip, fl, ts string
 	for line := range strings.SplitSeq(string(body), "\n") {
-		if after, ok := strings.CutPrefix(line, "loc="); ok {
-			loc = after
+		switch {
+		case strings.HasPrefix(line, "loc="):
+			loc = strings.TrimPrefix(line, "loc=")
+		case strings.HasPrefix(line, "ip="):
+			ip = strings.TrimPrefix(line, "ip=")
+		case strings.HasPrefix(line, "fl="):
+			fl = strings.TrimPrefix(line, "fl=")
+		case strings.HasPrefix(line, "ts="):
+			ts = strings.TrimPrefix(line, "ts=")
 		}
-		if after, ok := strings.CutPrefix(line, "ip="); ok {
-			ip = after
-		}
+	}
+	// 格式加固（主体「仅 loc/ip 非空」已证伪，须 https trace 才成立）：
+	// loc 须大写双字母、ip 须合法 IP、fl/ts 至少一存在（真 trace 恒有）。
+	loc = strings.TrimSpace(loc)
+	ip = strings.TrimSpace(ip)
+	if !reCFLoc.MatchString(loc) || net.ParseIP(ip) == nil || (fl == "" && ts == "") {
+		return "", ""
 	}
 	return loc, ip
 }
+
+var reCFLoc = regexp.MustCompile(`^[A-Z]{2}$`)
 
 // checkCFEndpoint 检查指定的 Cloudflare 端点是否可达，并返回是否成功和错误信息。
 //

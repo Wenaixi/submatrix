@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/juju/ratelimit"
 	"github.com/Wenaixi/submatrix/config"
+	"github.com/juju/ratelimit"
 )
 
 type speedResult struct {

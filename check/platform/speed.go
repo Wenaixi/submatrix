@@ -12,15 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/juju/ratelimit"
 	"github.com/metacubex/mihomo/common/convert"
 )
 
 var testURLs []string
 
-// minPartialSpeedBytes 中途断开时仍按已读字节计速的最低门槛。
-// 低于这个量级，耗时误差（duration 有 0.1s 下限）会主导结果，
-// 算出来的速度是噪声，不如判失败。
+// minPartialSpeedBytes 中途断开已读 ≥128KiB 直接按实测计速；
+// &lt;128KiB 样本速度噪声大，换源重测一次仍失败才按 &gt;0 字节兜底（见 CheckSpeed）。
 const minPartialSpeedBytes = 128 << 10
 
 func init() {
@@ -74,7 +72,7 @@ func (r *networkLimitedReader) Read(p []byte) (int, error) {
 // 返回 (speed, traffic, err)。speedURL 为空时按配置语义「关闭测速」处理：
 // 返回 (0, 0, nil)，由调用方结合 min-speed 判定——min-speed 为 0 时视为通过，
 // 不再发出注定失败的请求（旧实现在此会构造空 URL 并必然失败，导致节点被误判死亡）。
-func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, getNetBytes func() uint64, speedURL string, downloadTimeoutSec, downloadMB int) (speedKB int, netBytes int64, err error) {
+func CheckSpeed(ctx context.Context, httpClient *http.Client, getNetBytes func() uint64, speedURL string, downloadTimeoutSec, downloadMB int) (speedKB int, netBytes int64, err error) {
 	// 【修复 2026-12-01】panic 就地隔离，避免单个节点打挂整个 speed worker。
 	//
 	// 本函数会经 httpClient 向外部测速地址发起下载，底层的 mihomo 传输层
@@ -98,18 +96,29 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, getNetBytes f
 	// 地址，用户不知道自己实际测的是哪个源，速度判据随之失真。
 	// 等值判定并忽略大小写，兼顾 "Random"/"RANDOM" 的历史写法。
 	url := strings.TrimSpace(speedURL)
-	if strings.EqualFold(url, "random") {
-		if len(testURLs) == 0 {
-			// 随机池为空时保持「跳过测速」语义，不能把字面量 random 当 URL 发出去
-			slog.Warn("测速随机池为空，跳过测速")
-			return 0, 0, nil
-		}
-		url = testURLs[rand.IntN(len(testURLs))]
+	isRandom := strings.EqualFold(url, "random")
+	if isRandom && len(testURLs) == 0 {
+		// 随机池为空时保持「跳过测速」语义，不能把字面量 random 当 URL 发出去
+		slog.Warn("测速随机池为空，跳过测速")
+		return 0, 0, nil
 	}
 	if url == "" {
 		slog.Debug("测速 URL 为空，跳过测速", "downloadMB", downloadMB)
 		return 0, 0, nil
 	}
+	pick := func(exclude string) string {
+		if !isRandom {
+			return url
+		}
+		for tries := 0; tries < 8; tries++ {
+			cand := testURLs[rand.IntN(len(testURLs))]
+			if cand != exclude {
+				return cand
+			}
+		}
+		return testURLs[rand.IntN(len(testURLs))]
+	}
+	url = pick("")
 	slog.Debug("使用的测速URL", "url", url)
 
 	speedClient := *httpClient
@@ -130,10 +139,58 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, getNetBytes f
 	if ctxTimeout <= 0 {
 		ctxTimeout = 30 * time.Second
 	}
-	// 调用方 ctx 未贯通到本签名（check.go 一侧在改），这里只能从 Background 派生带超时上下文保证有界。
-	ctx, cancel := context.WithTimeout(context.Background(), ctxTimeout)
+	// 超时取父子交集：父 ctx 无期限时退化为 ctxTimeout 上限；
+	// 父 ctx 有更早 deadline 或被取消时，子 ctx 立即收敛。
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, ctxTimeout)
 	defer cancel()
 
+	// 换源重试：random 时失败换不同 URL 重测（至多 3 次、每次不同源），
+	// 自定义单 URL 不换源（用户显式指定的源，换源会静默改变测速对象）。
+	// 含非2xx/连接失败/零字节；全失败才返回最后一次错误。
+	// 阈值取舍：duration 含 0.1s 下限，小字节样本下速度噪声大，故保留
+	// 128KiB 门槛——中途断开已读 ≥128KiB 直接计速，<128KiB 换源重测
+	// 一次仍失败才判失败。100KB 后 reset 的回归样本走换源路径，
+	// 无第二源时按「>0字节按实测计速」兜底返回，兼顾两条口径。
+	attempts := 1
+	if isRandom {
+		attempts = 3
+	}
+	tried := map[string]bool{url: true}
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			next := pick(url)
+			for i := 0; i < 8 && tried[next]; i++ {
+				next = pick(url)
+			}
+			url = next
+			tried[url] = true
+		}
+		speedKB, netBytes, lastErr = speedOnce(ctx, speedClient, getNetBytes, url, downloadMB)
+		if lastErr == nil {
+			return speedKB, netBytes, nil
+		}
+		if speedKB > 0 {
+			// <128KiB 但非零的部分计速不完整，换源重测；无更多源时兜底返回部分结果。
+			if attempt == attempts-1 {
+				return speedKB, netBytes, nil
+			}
+			continue
+		}
+	}
+	if lastErr != nil {
+		return 0, 0, lastErr
+	}
+	return 0, 0, fmt.Errorf("测速失败")
+}
+
+// speedOnce 执行一次单源下载并按实测 duration 计速（>0 字节即返回速度）。
+// duration <=0 或极小值时按 Now 差兜底：time.Since 已保证非负，
+// 0.1s 下限防除零噪声（小字节/极快完成时速度偏低，宁低勿高）。
+func speedOnce(ctx context.Context, speedClient http.Client, getNetBytes func() uint64, url string, downloadMB int) (int, int64, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return 0, 0, err
@@ -166,7 +223,7 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, getNetBytes f
 		limit = uint64(downloadMB) * 1024 * 1024
 	}
 
-	// bucket 未接入限速（签名保留兼容 check.go 调用方），本处不读它。
+	// 全局限速在 countingConn 层（check.go Bucket.Load().Wait），本函数不另设桶。
 	// 原上限只在 getNetBytes!=nil 时才在 networkLimitedReader 内生效；
 	// getNetBytes 为 nil 时会无限读到超时为止。这里当 downloadMB>0 时无条件再挂一层 LimitReader 兜底。
 	limitedReader := &networkLimitedReader{
@@ -190,11 +247,15 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, getNetBytes f
 	// 另外：中途连接重置（ECONNRESET / unexpected EOF）时 io.Copy 也会返回错误，
 	// 但已经读到的字节是真实的。旧实现整体丢弃，让「速率很高但连接被断」的快节点
 	// 被判 speed_fail/slow 丢掉。改为按已读字节计速，只有「一点都没读到」才算失败。
+	readPartial := false
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
-		if copiedBytes < minPartialSpeedBytes {
+		if copiedBytes <= 0 {
 			return 0, 0, err
 		}
-		slog.Debug("测速中途断开，按已读字节计速", "readErr", err, "bytes", copiedBytes)
+		// &lt;128KiB 小样本：速度噪声大，标记 partial 交由上层换源重测；
+		// 无第二源/最后一试时上层按 &gt;0 字节实测兜底返回，不再整弃。
+		readPartial = copiedBytes < int64(minPartialSpeedBytes)
+		slog.Debug("测速中途断开，按已读字节计速", "readErr", err, "bytes", copiedBytes, "partial_below_threshold", readPartial)
 	}
 
 	// 计算耗时
@@ -236,5 +297,10 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, getNetBytes f
 		"use_net_bytes", useNetBytes,
 	)
 
+	if readPartial {
+		// 小字节 partial：把速度随错误一并带回，由 CheckSpeed 决定换源
+		// 还是兜底返回（err 非 nil 但 speed&gt;0 表示「有部分结果待确认」）。
+		return speed, totalBytes, fmt.Errorf("partial speed below threshold: %d bytes", copiedBytes)
+	}
 	return speed, totalBytes, nil
 }

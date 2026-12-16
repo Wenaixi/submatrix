@@ -2,7 +2,7 @@ package platform
 
 import (
 	"bytes"
-	"fmt"
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -17,16 +17,17 @@ var (
 	disneyGraphQLURL = "https://disney.api.edge.bamgrid.com/graph/v1/device/graphql"
 )
 
-// disneyStatusGate 统一一小步的状态码口径：
-// 429/5xx 回可重试错误，确定性 4xx 回普通失败结论，2xx 放行读正文。
-func disneyStatusGate(step string, code int) error {
+// disneyStatusGate 统一一小步的状态码口径（与第一批哨兵口径一致）：
+// 429/5xx 回裹 ErrRetryableStatus 的哨兵错误走重试；确定性 4xx 回 (false, nil)
+// 无结论；2xx 放行读正文。第三个返回值区分两种非成功出口，仅供内部判定。
+func disneyStatusGate(step string, code int) (retryable bool, proceed bool) {
 	if code >= 200 && code < 300 {
-		return nil
+		return false, true
 	}
-	return fmt.Errorf("disney %s: http status %d", step, code)
+	return retryableStatus(code), false
 }
 
-func CheckDisney(httpClient *http.Client) (bool, error) {
+func CheckDisney(ctx context.Context, httpClient *http.Client) (bool, error) {
 	// 定义常量
 	const (
 		cookie    = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&latitude=0&longitude=0&platform=browser&subject_token=DISNEYASSERTION&subject_token_type=urn%3Abamtech%3Aparams%3Aoauth%3Atoken-type%3Adevice"
@@ -36,7 +37,7 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 	)
 
 	// 第一步：获取 assertion token
-	req, cancel, err := newPlatformRequest("POST", disneyDeviceURL, strings.NewReader(assertion))
+	req, cancel, err := newPlatformRequest(ctx, "POST", disneyDeviceURL, strings.NewReader(assertion))
 	if err != nil {
 		return false, err
 	}
@@ -52,9 +53,9 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 	}
 	defer resp.Body.Close()
 
-	if err := disneyStatusGate("devices", resp.StatusCode); err != nil {
-		if retryableStatus(resp.StatusCode) {
-			return false, err
+	if retryable, proceed := disneyStatusGate("devices", resp.StatusCode); !proceed {
+		if retryable {
+			return false, retryableStatusError("disney devices", resp.StatusCode)
 		}
 		return false, nil
 	}
@@ -68,19 +69,21 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 		return false, err
 	}
 
+	// 三步口径统一：确定性畸形响应（解析失败/缺字段/风控维护 JSON）回 (false, nil)，
+	// 不裹哨兵、不触发重试；暂时性上游错（网络/429/5xx）才回带哨兵的 err 走重试。
 	var assertionResp map[string]any
 	if err := json.Unmarshal(body, &assertionResp); err != nil {
-		return false, err
+		return false, nil
 	}
 
 	assertionToken, ok := assertionResp["assertion"].(string)
-	if !ok {
-		return false, fmt.Errorf("无法获取 assertion token")
+	if !ok || assertionToken == "" {
+		return false, nil
 	}
 
 	// 第二步：获取 access token
 	tokenData := strings.Replace(cookie, "DISNEYASSERTION", assertionToken, 1)
-	req, cancel2, err := newPlatformRequest("POST", disneyTokenURL, strings.NewReader(tokenData))
+	req, cancel2, err := newPlatformRequest(ctx, "POST", disneyTokenURL, strings.NewReader(tokenData))
 	if err != nil {
 		return false, err
 	}
@@ -96,9 +99,9 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 	}
 	defer resp.Body.Close()
 
-	if err := disneyStatusGate("token", resp.StatusCode); err != nil {
-		if retryableStatus(resp.StatusCode) {
-			return false, err
+	if retryable, proceed := disneyStatusGate("token", resp.StatusCode); !proceed {
+		if retryable {
+			return false, retryableStatusError("disney token", resp.StatusCode)
 		}
 		return false, nil
 	}
@@ -113,7 +116,7 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 
 	var tokenResp map[string]any
 	if err := json.Unmarshal(body, &tokenResp); err != nil {
-		return false, err
+		return false, nil
 	}
 
 	if errDesc, ok := tokenResp["error_description"].(string); ok && errDesc == "forbidden-location" {
@@ -121,7 +124,7 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 	}
 
 	refreshToken, ok := tokenResp["refresh_token"].(string)
-	if !ok {
+	if !ok || refreshToken == "" {
 		return false, nil
 	}
 
@@ -146,7 +149,7 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 		return false, err
 	}
 
-	req, cancel3, err := newPlatformRequest("POST", disneyGraphQLURL, bytes.NewReader(gqlBody))
+	req, cancel3, err := newPlatformRequest(ctx, "POST", disneyGraphQLURL, bytes.NewReader(gqlBody))
 	if err != nil {
 		return false, err
 	}
@@ -161,9 +164,9 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 	}
 	defer resp.Body.Close()
 
-	if err := disneyStatusGate("graphql", resp.StatusCode); err != nil {
-		if retryableStatus(resp.StatusCode) {
-			return false, err
+	if retryable, proceed := disneyStatusGate("graphql", resp.StatusCode); !proceed {
+		if retryable {
+			return false, retryableStatusError("disney graphql", resp.StatusCode)
 		}
 		return false, nil
 	}
@@ -178,7 +181,7 @@ func CheckDisney(httpClient *http.Client) (bool, error) {
 
 	var gqlResp map[string]any
 	if err := json.Unmarshal(body, &gqlResp); err != nil {
-		return false, err
+		return false, nil
 	}
 
 	// 检查区域信息

@@ -43,7 +43,7 @@ func TestGetCFTrace(t *testing.T) {
 		t.Skip("跳过外网测试（设置 NETWORK_TEST=1 启用）")
 	}
 	httpClient := &http.Client{Timeout: 10 * time.Second}
-	loc, ip := GetCFTrace(httpClient)
+	loc, ip := GetCFTrace(context.Background(), httpClient)
 	if loc == "" || ip == "" {
 		t.Error("FetchCFProxy 失败: 未获取 loc 和 ip")
 	} else {
@@ -57,7 +57,7 @@ func TestCheckCloudflare(t *testing.T) {
 		t.Skip("跳过外网测试（设置 NETWORK_TEST=1 启用）")
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
-	ok, loc, ip := CheckCloudflare(client)
+	ok, loc, ip := CheckCloudflareCtx(context.Background(), client)
 	if ok {
 		t.Log("CheckCloudflare 成功访问")
 		if loc != "" && ip != "" {

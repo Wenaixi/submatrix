@@ -96,7 +96,7 @@ func TestSaveDetailedAnalysisLogsSaveFailure(t *testing.T) {
 	}()
 	global := newAnalysisStats()
 	applyNodeToStats(global, "🇭🇰🇸🇬 HK-SG中转_1", "vless", 0, false)
-	saveDetailedAnalysis(global, nil, nil, 0, nil)
+	saveDetailedAnalysis(global, nil, nil, 0, nil, 0, 0, false)
 	if !strings.Contains(logBuf.String(), "subs-analysis.yaml") || !strings.Contains(logBuf.String(), "inject-fail") {
 		t.Fatalf("SaveToStats 失败应有日志且带文件名，实得 %q", logBuf.String())
 	}

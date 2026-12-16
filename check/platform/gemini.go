@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -81,7 +82,7 @@ var blockedRegions = map[string]bool{
 //   - (empty, ErrGeminiBotDetected) → IP 被风控，非地区封锁，调用方应降级到 CheckGeminiByCountry
 //   - (empty, otherErr)          → 网络不可达或其他错误
 //   - (empty, nil)               → 请求成功但未能解析地区（页面结构变化）
-func CheckGemini(client *http.Client) (GeminiStatus, error) {
+func CheckGemini(ctx context.Context, client *http.Client) (GeminiStatus, error) {
 	localClient := *client
 
 	var botDetected bool // 闭包捕获，CheckRedirect 触发时标记
@@ -97,7 +98,7 @@ func CheckGemini(client *http.Client) (GeminiStatus, error) {
 		return nil
 	}
 
-	req, cancel, err := newPlatformRequest("GET", geminiURL, nil)
+	req, cancel, err := newPlatformRequest(ctx, "GET", geminiURL, nil)
 	if err != nil {
 		return GeminiStatus{}, err
 	}
@@ -122,13 +123,14 @@ func CheckGemini(client *http.Client) (GeminiStatus, error) {
 
 	if resp.StatusCode != http.StatusOK {
 		// 451（Unavailable For Legal Reasons）是确定性地区封锁，给出可识别的
-		// 哨兵错误，调用方才能按 CheckGeminiByCountry 降级；403 等可能是风控
-		// 或上游故障，不该当地区结论，保持普通错误。
-		//
-		// 注意：check.go 目前只对 ErrGeminiBotDetected 有专门分支，未识别本哨兵
-		// 前其行为与普通错误一致（不设结果），不会产生错误标签。
+		// 哨兵错误，调用方（check.go gemini 分支）按 CheckGeminiByCountry 降级；
+		// 429/5xx 是上游暂时不可用，走 ErrRetryableStatus 交 withRetry；
+		// 403 等可能是风控，不该当地区结论也不值得重试，保持普通错误。
 		if resp.StatusCode == http.StatusUnavailableForLegalReasons {
 			return GeminiStatus{}, ErrGeminiRegionBlocked
+		}
+		if retryableStatus(resp.StatusCode) {
+			return GeminiStatus{}, retryableStatusError("gemini", resp.StatusCode)
 		}
 		return GeminiStatus{}, fmt.Errorf("gemini: unexpected status %d", resp.StatusCode)
 	}
@@ -175,6 +177,9 @@ func CheckGeminiByCountry(alpha2 string) GeminiStatus {
 	isEU := euMembers[alpha2]
 	// 需要 alpha-3 查 blockedRegions，转换一次
 	c := countries.ByName(alpha2)
+	if c == countries.Unknown {
+		return GeminiStatus{}
+	}
 	a3 := c.Alpha3()
 	if blocked, inList := blockedRegions[a3]; inList && blocked {
 		return GeminiStatus{Region: alpha2, IsEU: isEU, Access: AccessBlocked}
@@ -185,7 +190,7 @@ func CheckGeminiByCountry(alpha2 string) GeminiStatus {
 func toAlpha2(a3 string) string {
 	c := countries.ByName(a3)
 	if c == countries.Unknown {
-		return a3 // 未知时原样返回
+		return ""
 	}
 	return c.Alpha2()
 }

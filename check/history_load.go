@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/save/method"
 	"github.com/Wenaixi/submatrix/utils"
 	"github.com/goccy/go-yaml"
@@ -111,12 +112,15 @@ func normalizeHistoryScore(v any) int {
 	}
 }
 
-// mergeHistoryPool 把历史节点并入本轮候选池，按物理指纹去重。
+// mergeHistoryPool 把历史节点并入本轮候选池，按物理指纹去重，并按当前组协议过滤重打 skipped。
 //
 // 本轮订阅源带来的节点优先：同一个节点如果这次也拉到了，用新鲜数据
 // （端口/凭据/SNI 可能已经变了），历史那份直接丢弃。只有本轮没拉到的
 // 历史节点才补进来。
-func mergeHistoryPool(current []map[string]any, history []map[string]any) []map[string]any {
+//
+// 历史节点上一轮没被生成时没有 skipped 标记。若本轮组过滤了其协议，
+// 必须重打 skipped，否则它会走完整检测误进入 all.yaml。
+func mergeHistoryPoolWithGroup(current []map[string]any, history []map[string]any, grp config.ResolvedGroupConfig) []map[string]any {
 	if len(history) == 0 {
 		return current
 	}
@@ -126,17 +130,28 @@ func mergeHistoryPool(current []map[string]any, history []map[string]any) []map[
 	}
 	merged := current
 	added := 0
+	skippedAdded := 0
 	for _, p := range history {
 		key := utils.GenerateProxyKey(p)
 		if _, exists := seen[key]; exists {
 			continue
 		}
 		seen[key] = struct{}{}
+		if pType, _ := p["type"].(string); grp.MatchesProtocol(pType) {
+			p["skipped"] = true
+			p["_state"] = "skipped"
+			p["_state_reason"] = "协议命中本轮过滤"
+			skippedAdded++
+		}
 		merged = append(merged, p)
 		added++
 	}
 	if added > 0 {
-		slog.Info("已并入历史节点", "数量", added, "历史池总数", len(history))
+		slog.Info("已并入历史节点", "数量", added, "其中本轮过滤跳过", skippedAdded, "历史池总数", len(history))
 	}
 	return merged
+}
+
+func mergeHistoryPool(current []map[string]any, history []map[string]any) []map[string]any {
+	return mergeHistoryPoolWithGroup(current, history, config.ResolvedGroupConfig{})
 }

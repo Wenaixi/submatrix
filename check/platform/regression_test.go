@@ -175,7 +175,11 @@ func TestCheckOpenAIClientStatusGate(t *testing.T) {
 		{"403 挑战页", 403, "<html>Just a moment...</html>", false, false},
 		{"429 限流页", 429, "Too Many Requests", false, true},
 		{"502 上游错误页", 502, "<html>Bad Gateway</html>", false, true},
-		{"200 正常 JSON", 200, `{"ok":true}`, true, false},
+		// r8checkplat-9 后口径：裸 {"ok":true} 无 status 等正向字段证据，
+		// fail-closed 判 false（旧子串黑名单会判 true）。
+		{"200 正常 JSON", 200, `{"status":"ok"}`, true, false},
+		{"200 status normal", 200, `{"status":"normal"}`, true, false},
+		{"200 裸 ok 无正向证据", 200, `{"ok":true}`, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -186,7 +190,7 @@ func TestCheckOpenAIClientStatusGate(t *testing.T) {
 			defer srv.Close()
 			withURL(t, &openaiClientURL, srv.URL)
 
-			ok, err := CheckClient(newTestClient())
+			ok, err := CheckClient(context.Background(), newTestClient())
 			if ok != tc.wantOK {
 				t.Fatalf("ok=%v, want %v", ok, tc.wantOK)
 			}
@@ -205,10 +209,11 @@ func TestCheckOpenAICookiesBodySemantics(t *testing.T) {
 		wantOK  bool
 		wantErr bool
 	}{
-		// 键存在但为空对象 = 受支持。旧实现用子串匹配 "unsupported_country"，
-		// 被键名 unsupported_countries 命中，恒判不支持。
-		{"200 空 unsupported_countries", 200, `{"unsupported_countries":{}}`, true, false},
-		{"200 非空 unsupported_countries", 200, `{"unsupported_countries":{"CN":{"blocked":true}}}`, false, false},
+		// 缺键 fail-closed（checkplat-01）：无任何支持证据时一律判 false，不再默认放行。
+		{"200 缺键空对象", 200, `{}`, false, false},
+		{"200 缺键其他字段", 200, `{"other":true}`, false, false},
+		{"200 consent false", 200, `{"cookie_consent_required":false}`, true, false},
+		{"200 consent true", 200, `{"cookie_consent_required":true}`, false, false},
 		{"200 挑战页", 200, "<html>Checking your browser</html>", false, false},
 		{"403 地区拒绝", 403, "<html>unsupported region</html>", false, false},
 		{"502 上游错误", 502, "bad gateway", false, true},
@@ -222,7 +227,7 @@ func TestCheckOpenAICookiesBodySemantics(t *testing.T) {
 			defer srv.Close()
 			withURL(t, &openaiCookiesURL, srv.URL)
 
-			ok, err := CheckCookies(newTestClient())
+			ok, err := CheckCookies(context.Background(), newTestClient())
 			if ok != tc.wantOK {
 				t.Fatalf("ok=%v, want %v", ok, tc.wantOK)
 			}
@@ -244,8 +249,10 @@ func TestCheckNetflixDetectsGeoBlockPage(t *testing.T) {
 		want       bool
 	}{
 		{"200 地区提示页", 200, "", "<html><h1>Not available in your region</h1></html>", false},
-		{"200 正常片名页", 200, "", "<html><h1>Stranger Things</h1></html>", true},
+		{"200 正常片名页", 200, "", "<html><head><title>Watch Stranger Things | Netflix</title></head><body><h1>Stranger Things</h1></body></html>", true},
 		{"200 被踢回首页", 200, "/browse", "<html>home</html>", false},
+		{"200 空正文", 200, "", "", false},
+		{"200 封锁语变体", 200, "", "<html><h1>Your country does not support this title</h1></html>", false},
 		{"404", 404, "", "", false},
 	}
 	for _, tc := range cases {
@@ -261,7 +268,7 @@ func TestCheckNetflixDetectsGeoBlockPage(t *testing.T) {
 			defer srv.Close()
 			withURL(t, &netflixTitleURL, srv.URL+netflixTitlePath)
 
-			got, err := CheckNetflix(newTestClient())
+			got, err := CheckNetflix(context.Background(), newTestClient())
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -276,16 +283,17 @@ func TestCheckNetflixDetectsGeoBlockPage(t *testing.T) {
 
 func TestCheckYoutubeRejectsErrorPages(t *testing.T) {
 	cases := []struct {
-		name   string
-		status int
-		body   string
-		want   string
+		name       string
+		status     int
+		body       string
+		want       string
+		wantErrNil bool
 	}{
-		{"429 限流页", 429, "Too Many Requests", ""},
-		// 错误页正文里残留上一页片段时，旧实现会把它当真实页面解析出地区
-		{"429 带残留片段的限流页", 429, `"INNERTUBE_CONTEXT_GL":"US"`, ""},
-		{"403 挑战页", 403, "<html>challenge</html>", ""},
-		{"200 正常地区", 200, `"INNERTUBE_CONTEXT_GL":"US"`, "US"},
+		// checkplat-09：429 回可重试哨兵（不再 ("",nil)）；403 仍 ("",nil) 无结论。
+		{"429 限流页", 429, "Too Many Requests", "", false},
+		{"429 带残留片段的限流页", 429, `"INNERTUBE_CONTEXT_GL":"US"`, "", false},
+		{"403 挑战页", 403, "<html>challenge</html>", "", true},
+		{"200 正常地区", 200, `"INNERTUBE_CONTEXT_GL":"US"`, "US", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,9 +304,12 @@ func TestCheckYoutubeRejectsErrorPages(t *testing.T) {
 			defer srv.Close()
 			withURL(t, &youtubeURL, srv.URL)
 
-			got, err := CheckYoutube(newTestClient())
-			if err != nil {
+			got, err := CheckYoutube(context.Background(), newTestClient())
+			if tc.wantErrNil && err != nil {
 				t.Fatalf("unexpected error: %v", err)
+			}
+			if !tc.wantErrNil && !errors.Is(err, ErrRetryableStatus) {
+				t.Fatalf("429 应回 ErrRetryableStatus，实际 err=%v", err)
 			}
 			if got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
@@ -320,7 +331,7 @@ func TestCheckSpeedRandomIsExactMatch(t *testing.T) {
 
 	// 池里先放一个必然连接失败的地址：旧实现按子串匹配，会把自定义地址替换成它。
 	testURLs = []string{"http://127.0.0.1:1/never"}
-	speed, _, err := CheckSpeed(newTestClient(), nil, nil, srv.URL+"/random/1MB.bin", 5, 0)
+	speed, _, err := CheckSpeed(context.Background(), newTestClient(), nil, srv.URL+"/random/1MB.bin", 5, 0)
 	if err != nil {
 		t.Fatalf("自定义地址含 random 时不应被替换成随机池: %v", err)
 	}
@@ -330,14 +341,14 @@ func TestCheckSpeedRandomIsExactMatch(t *testing.T) {
 
 	// 裸 random 仍然走随机池
 	testURLs = []string{srv.URL + "/pool.bin"}
-	speed, _, err = CheckSpeed(newTestClient(), nil, nil, "random", 5, 0)
+	speed, _, err = CheckSpeed(context.Background(), newTestClient(), nil, "random", 5, 0)
 	if err != nil || speed <= 0 {
 		t.Fatalf("random 未走随机池: speed=%d err=%v", speed, err)
 	}
 
 	// 随机池为空 + 裸 random：跳过测速，而不是把字面量 random 当 URL 发出去
 	testURLs = nil
-	got, bytes, err := CheckSpeed(newTestClient(), nil, nil, "random", 5, 0)
+	got, bytes, err := CheckSpeed(context.Background(), newTestClient(), nil, "random", 5, 0)
 	if err != nil || got != 0 || bytes != 0 {
 		t.Fatalf("随机池为空应跳过测速: speed=%d bytes=%d err=%v", got, bytes, err)
 	}
@@ -363,7 +374,7 @@ func TestCheckSpeedKeepsBytesAfterMidTransferReset(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	speed, bytes, err := CheckSpeed(newTestClient(), nil, nil, srv.URL, 5, 0)
+	speed, bytes, err := CheckSpeed(context.Background(), newTestClient(), nil, srv.URL, 5, 0)
 	if err != nil {
 		t.Fatalf("中途断开且已读 %d 字节，不应整体判失败: %v", payload, err)
 	}
@@ -399,7 +410,7 @@ func TestCheckIPRiskParsesByFieldName(t *testing.T) {
 			defer srv.Close()
 			withURL(t, &ipRiskURL, srv.URL)
 
-			got, err := CheckIPRisk(newTestClient(), "203.0.113.9")
+			got, err := CheckIPRisk(context.Background(), newTestClient(), "203.0.113.9")
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err=%v, wantErr %v", err, tc.wantErr)
 			}
@@ -451,7 +462,7 @@ func TestCheckGeminiRegionBlockSentinel(t *testing.T) {
 			defer srv.Close()
 			withURL(t, &geminiURL, srv.URL+"/")
 
-			_, err := CheckGemini(newTestClient())
+			_, err := CheckGemini(context.Background(), newTestClient())
 			if gotBlock := errors.Is(err, ErrGeminiRegionBlocked); gotBlock != tc.wantBlock {
 				t.Fatalf("ErrGeminiRegionBlocked=%v, want %v (err=%v)", gotBlock, tc.wantBlock, err)
 			}
@@ -465,30 +476,114 @@ func TestCheckXStatusSemantics(t *testing.T) {
 	cases := []struct {
 		name    string
 		status  int
+		body    string
 		wantOK  bool
 		wantErr bool
 	}{
-		{"200 guest token", 200, true, false},
-		{"403 地区封锁", 403, false, false},
-		{"429 限流", 429, false, true},
-		{"500 上游", 500, false, true},
+		{"200 guest token", 200, `{"guest_token":"1"}`, true, false},
+		// checkplat-04：2xx 只是前置，读不到非空 guest_token 不算可用。
+		{"200 空 token", 200, `{"guest_token":""}`, false, false},
+		{"200 空白 token", 200, `{"guest_token":"  "}`, false, false},
+		{"200 无 token 字段", 200, `{}`, false, false},
+		{"403 地区封锁", 403, `{"guest_token":"1"}`, false, false},
+		{"429 限流", 429, `{"guest_token":"1"}`, false, true},
+		{"500 上游", 500, `{"guest_token":"1"}`, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, `{"guest_token":"1"}`)
+				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer srv.Close()
 			withURL(t, &xProbeURL, srv.URL)
 
-			ok, err := CheckX(newTestClient())
+			ok, err := CheckX(context.Background(), newTestClient())
 			if ok != tc.wantOK {
 				t.Fatalf("ok=%v, want %v", ok, tc.wantOK)
 			}
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err=%v, wantErr %v", err, tc.wantErr)
 			}
+			if tc.wantErr && !errors.Is(err, ErrRetryableStatus) {
+				t.Fatalf("err=%v, want errors.Is ErrRetryableStatus", err)
+			}
 		})
+	}
+}
+
+// TestRetryableStatusSentinel 覆盖 checkplat-09：仅 429/5xx 回哨兵，403 等确定性仍 (false, nil)。
+func TestRetryableStatusSentinel(t *testing.T) {
+	assertRetryable := func(name string, err error, want bool) {
+		t.Helper()
+		if got := errors.Is(err, ErrRetryableStatus); got != want {
+			t.Fatalf("%s: errors.Is(ErrRetryableStatus)=%v, want %v (err=%v)", name, got, want, err)
+		}
+	}
+
+	// OpenAI cookies 502 / 403
+	for _, tc := range []struct {
+		status int
+		want   bool
+	}{{502, true}, {403, false}, {429, true}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, "x")
+		}))
+		defer srv.Close()
+		withURL(t, &openaiCookiesURL, srv.URL)
+		_, err := CheckCookies(context.Background(), newTestClient())
+		assertRetryable("cookies", err, tc.want)
+	}
+
+	// Netflix 429 / 403
+	for _, tc := range []struct {
+		status int
+		want   bool
+	}{{429, true}, {500, true}, {403, false}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+		}))
+		defer srv.Close()
+		withURL(t, &netflixTitleURL, srv.URL+netflixTitlePath)
+		_, err := CheckNetflix(context.Background(), newTestClient())
+		assertRetryable("netflix", err, tc.want)
+		if !tc.want && err != nil {
+			t.Fatalf("netflix %d 应 (false,nil)，实际 err=%v", tc.status, err)
+		}
+	}
+
+	// YouTube 429 / 403
+	for _, tc := range []struct {
+		status int
+		want   bool
+	}{{429, true}, {403, false}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+		}))
+		defer srv.Close()
+		withURL(t, &youtubeURL, srv.URL)
+		_, err := CheckYoutube(context.Background(), newTestClient())
+		assertRetryable("youtube", err, tc.want)
+		if !tc.want && err != nil {
+			t.Fatalf("youtube %d 应 (\"\",nil)，实际 err=%v", tc.status, err)
+		}
+	}
+
+	// TikTok 429 / 403
+	for _, tc := range []struct {
+		status int
+		want   bool
+	}{{429, true}, {403, false}, {502, true}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+		}))
+		defer srv.Close()
+		withURL(t, &tiktokURL, srv.URL)
+		_, err := CheckTikTok(context.Background(), newTestClient())
+		assertRetryable("tiktok", err, tc.want)
+		if !tc.want && err != nil {
+			t.Fatalf("tiktok %d 应 (\"\",nil)，实际 err=%v", tc.status, err)
+		}
 	}
 }

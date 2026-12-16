@@ -13,18 +13,22 @@ import (
 // 部分平台接口首包慢，10s 容易误杀；30s 只是防挂死，不替代调用方语义。
 const platformReqTimeout = 30 * time.Second
 
-// platformCtx 派生带超时的上下文。
+// platformCtx 在父 ctx 之上派生带超时的子 ctx。
 //
-// ponytail: 调用方 ctx 未贯通到各 CheckX 签名，这是刻意保留的，不假装解决。
-// 真贯通需要改 check.go 一小队管的接线，届时各 CheckX 应带 ctx 参数。
-func platformCtx() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), platformReqTimeout)
+// 子 ctx 的有效期是父子交集：父被取消或父 deadline 先到时立刻收敛，
+// 父无期限时退化为 platformReqTimeout 的兜底上限。各 CheckX 都经
+// newPlatformRequest 走这里，不再各自从 Background 派生。
+func platformCtx(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, platformReqTimeout)
 }
 
 // newPlatformRequest 构造带超时上下文的请求，调用方负责 defer cancel()。
-// 由平台小队本次改动引入（P-12），替代各 CheckX 内部裸 http.NewRequest。
-func newPlatformRequest(method, url string, body io.Reader) (*http.Request, context.CancelFunc, error) {
-	ctx, cancel := platformCtx()
+// ctx 为父上下文（本轮检测信号），超时从父派生（见 platformCtx）。
+func newPlatformRequest(ctx context.Context, method, url string, body io.Reader) (*http.Request, context.CancelFunc, error) {
+	ctx, cancel := platformCtx(ctx)
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		cancel()

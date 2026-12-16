@@ -15,7 +15,7 @@ import (
 // CurrentStepName 用于 UI 显示当前阶段名称
 var CurrentStepName atomic.Value
 var Processed atomic.Uint32
-var AliveCount atomic.Uint32 // 存储测活可用节点
+var AliveCount atomic.Uint32 // 已测活总数（成功+失败）
 
 // ProgressWeight 不同检测阶段的进度权重
 type ProgressWeight struct {
@@ -26,7 +26,8 @@ type ProgressWeight struct {
 
 // ProgressTracker 存储每个阶段的检测进度信息
 type ProgressTracker struct {
-	totalJobs atomic.Int32 // 初始总任务数
+	totalJobs atomic.Int32 // 恒定总任务数（ETA 与状态接口读此值）
+	displayTotal atomic.Int32 // 阶段显示分母（refreshStage 写，与恒定总数分开）
 
 	// 已检测数量（执行完计数）
 	aliveDone atomic.Int32
@@ -68,6 +69,7 @@ func NewProgressTracker(total int) *ProgressTracker {
 		total = math.MaxInt32
 	}
 	pt.totalJobs.Store(int32(total))
+	pt.displayTotal.Store(int32(total))
 	pt.currentStage.Store(0)
 
 	ProxyCount.Store(uint32(total))
@@ -86,6 +88,26 @@ func NewProgressTracker(total int) *ProgressTracker {
 	}
 
 	return pt
+}
+
+// TotalJobs 返回恒定总任务数，供 ETA 与状态接口读取。
+func (pt *ProgressTracker) TotalJobs() int32 {
+	if pt == nil {
+		return 0
+	}
+	return pt.totalJobs.Load()
+}
+
+// DisplayTotal 返回当前阶段显示分母。
+func (pt *ProgressTracker) DisplayTotal() int32 {
+	if pt == nil {
+		return 0
+	}
+	return pt.displayTotal.Load()
+}
+
+func (pt *ProgressTracker) setDisplayTotal(n int32) {
+	pt.displayTotal.Store(n)
 }
 
 // getCheckWeight 根据启用的检查来确定进度权重的分配。
@@ -290,10 +312,10 @@ func (pt *ProgressTracker) refreshDynamic() {
 	// 为了兼容 GUI/CLI 显示，将百分比映射回 realTotal
 	// ProxyCount 存储当前的“有效总数”
 	ProxyCount.Store(uint32(realTotal))
+	pt.setDisplayTotal(int32(realTotal))
 
 	mapped := uint32(math.Ceil(finalPercent / 100.0 * float64(realTotal)))
 	Progress.Store(min(mapped, uint32(realTotal)))
-	Processed.Store(min(mapped, uint32(realTotal)))
 }
 
 // refreshStage 分阶段算法：分母动态切换
@@ -315,6 +337,7 @@ func (pt *ProgressTracker) refreshStage() {
 		done := min(uint32(pt.aliveDone.Load()), total)
 
 		ProxyCount.Store(total)
+		pt.setDisplayTotal(int32(total))
 		Progress.Store(done)
 
 	case 1: // 测速阶段
@@ -323,6 +346,7 @@ func (pt *ProgressTracker) refreshStage() {
 		total := uint32(pt.aliveSuccess.Load())
 		if total == 0 {
 			ProxyCount.Store(0)
+			pt.setDisplayTotal(0)
 			Progress.Store(0)
 			return
 		}
@@ -330,6 +354,7 @@ func (pt *ProgressTracker) refreshStage() {
 		done := min(uint32(pt.speedDone.Load()), total)
 
 		ProxyCount.Store(total)
+		pt.setDisplayTotal(int32(total))
 		Progress.Store(done)
 
 	case 2: // 媒体检测阶段
@@ -345,23 +370,27 @@ func (pt *ProgressTracker) refreshStage() {
 		if total == 0 {
 			ProxyCount.Store(0)
 			Progress.Store(0)
+			pt.setDisplayTotal(0)
 			return
 		}
 
 		done := min(uint32(pt.mediaDone.Load()), total)
 
 		ProxyCount.Store(total)
+		pt.setDisplayTotal(int32(total))
 		Progress.Store(done)
 	case -1: // 重命名阶段
 		CurrentStepName.Store("重命名")
 		base := Available.Load()
 		if base == 0 {
 			ProxyCount.Store(0)
+			pt.setDisplayTotal(0)
 			Progress.Store(0)
 			return
 		}
 		done := min(uint32(pt.mediaDone.Load()), base)
 		ProxyCount.Store(base)
+		pt.setDisplayTotal(int32(base))
 		Progress.Store(done)
 	}
 
@@ -370,6 +399,7 @@ func (pt *ProgressTracker) refreshStage() {
 		total := uint32(pt.aliveDone.Load())
 		if total == 0 {
 			ProxyCount.Store(0)
+			pt.setDisplayTotal(0)
 			Progress.Store(0)
 			return
 		}
@@ -377,6 +407,7 @@ func (pt *ProgressTracker) refreshStage() {
 		done := min(uint32(pt.aliveDone.Load()), total)
 
 		ProxyCount.Store(total)
+		pt.setDisplayTotal(int32(total))
 		Progress.Store(done)
 	}
 }

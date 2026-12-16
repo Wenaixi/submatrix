@@ -1,7 +1,7 @@
 package platform
 
 import (
-	"fmt"
+	"context"
 	"net/http"
 	"strings"
 )
@@ -20,11 +20,11 @@ var (
 //
 // 签名保持不变（check.go 接线在另一小队）。429/5xx 回错误交重试，
 // 确定性 4xx 回确定性结论不重试。
-func CheckCopilot(httpClient *http.Client) (homeOK, apiOK bool, err error) {
+func CheckCopilot(ctx context.Context, httpClient *http.Client) (homeOK, apiOK bool, err error) {
 	const ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-	// 探测主页（请求行注释：调用方 ctx 未贯通，见 request_ctx.go）
-	req, cancel, err := newPlatformRequest("GET", copilotHomeURL, nil)
+	// 探测主页（超时从父 ctx 派生，见 request_ctx.go）
+	req, cancel, err := newPlatformRequest(ctx, "GET", copilotHomeURL, nil)
 	if err != nil {
 		return false, false, err
 	}
@@ -43,7 +43,7 @@ func CheckCopilot(httpClient *http.Client) (homeOK, apiOK bool, err error) {
 	resp.Body.Close()
 
 	if retryableStatus(statusCode) {
-		return false, false, fmt.Errorf("copilot home: http status %d", statusCode)
+		return false, false, retryableStatusError("copilot home", statusCode)
 	}
 	if statusCode >= 400 ||
 		strings.Contains(finalURL, "cn.bing") ||
@@ -53,7 +53,7 @@ func CheckCopilot(httpClient *http.Client) (homeOK, apiOK bool, err error) {
 	}
 
 	// 探测 API
-	apiReq, apiCancel, err := newPlatformRequest("GET", copilotAPIURL, nil)
+	apiReq, apiCancel, err := newPlatformRequest(ctx, "GET", copilotAPIURL, nil)
 	if err != nil {
 		return true, false, err
 	}
@@ -70,7 +70,7 @@ func CheckCopilot(httpClient *http.Client) (homeOK, apiOK bool, err error) {
 	case apiResp.StatusCode == http.StatusOK || apiResp.StatusCode == http.StatusUnauthorized:
 		return true, true, nil
 	case retryableStatus(apiResp.StatusCode):
-		return true, false, fmt.Errorf("copilot api: http status %d", apiResp.StatusCode)
+		return true, false, retryableStatusError("copilot api", apiResp.StatusCode)
 	default:
 		return true, false, nil // 403 等明确语义，不重试
 	}

@@ -1,13 +1,18 @@
 package platform
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
 )
 
-func CheckTikTok(httpClient *http.Client) (string, error) {
-	req, cancel, err := newPlatformRequest("GET", "https://www.tiktok.com/", nil)
+// tiktokURL 抽变量便于 httptest 覆盖状态码分支。
+var tiktokURL = "https://www.tiktok.com/"
+
+func CheckTikTok(ctx context.Context, httpClient *http.Client) (string, error) {
+	req, cancel, err := newPlatformRequest(ctx, "GET", tiktokURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -19,7 +24,11 @@ func CheckTikTok(httpClient *http.Client) (string, error) {
 	}
 	defer resp.Body.Close()
 
+	// 仅 429/5xx 回可重试哨兵；403 等确定性拒绝仍 ("", nil)。
 	if resp.StatusCode != http.StatusOK {
+		if retryableStatus(resp.StatusCode) {
+			return "", fmt.Errorf("%w: tiktok http status %d", ErrRetryableStatus, resp.StatusCode)
+		}
 		return "", nil
 	}
 

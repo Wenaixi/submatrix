@@ -23,6 +23,9 @@ var (
 
 	histRateMu sync.RWMutex
 	histRate   float64 // 上次检测速率（节点/秒），冷启动参考
+
+	etaTotalJobs atomic.Int32 // 恒定总任务数，ETA 的分母只读此值
+	etaSuccessLimit atomic.Int64 // 组级生效 SuccessLimit
 )
 
 // SetHistoricalRate 在新检测开始前由 app 层注入参考速率
@@ -37,6 +40,31 @@ func ResetETA() {
 	rateHistMu.Lock()
 	rateHist = rateHist[:0]
 	rateHistMu.Unlock()
+	etaTotalJobs.Store(0)
+	etaSuccessLimit.Store(0)
+}
+
+// SetETATotalJobs 记录恒定总数与生效限额。
+func SetETATotalJobs(total int, successLimit int64) {
+	etaTotalJobs.Store(int32(total))
+	etaSuccessLimit.Store(successLimit)
+}
+
+func etaTotal() int64 {
+	if n := int64(etaTotalJobs.Load()); n > 0 {
+		return n
+	}
+	return int64(ProxyCount.Load())
+}
+
+func etaLimit() int64 {
+	if n := etaSuccessLimit.Load(); n != 0 {
+		return n
+	}
+	if config.GlobalConfig != nil {
+		return int64(config.GlobalConfig.SuccessLimit)
+	}
+	return 0
 }
 
 // SnapshotRate 每 500ms 由后台 goroutine 调用，记录进度快照
@@ -57,7 +85,7 @@ func SnapshotRate() {
 
 // UpdateETA 根据实时速率与历史速率融合计算剩余时间
 func UpdateETA() {
-	total := int64(ProxyCount.Load())
+	total := etaTotal()
 	done := int64(Progress.Load())
 	if total <= 0 || done >= total {
 		ETASeconds.Store(0)
@@ -70,7 +98,7 @@ func UpdateETA() {
 	}
 
 	var remaining int64
-	limit := int64(config.GlobalConfig.SuccessLimit)
+	limit := etaLimit()
 	if limit > 0 {
 		got := int64(Available.Load())
 		if got >= limit {

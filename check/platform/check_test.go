@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"testing"
@@ -22,7 +23,7 @@ func TestCheckGemini(t *testing.T) {
 	requireNetwork(t)
 	client := &http.Client{}
 
-	status, err := CheckGemini(client)
+	status, err := CheckGemini(context.Background(), client)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -68,7 +69,7 @@ func TestCheckCopilot_Success(t *testing.T) {
 	// 使用默认 http.Client
 	client := &http.Client{}
 
-	Copilot, CopilotAPI, err := CheckCopilot(client)
+	Copilot, CopilotAPI, err := CheckCopilot(context.Background(), client)
 
 	if err != nil {
 		t.Fatal(err)
