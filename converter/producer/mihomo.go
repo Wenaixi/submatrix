@@ -2,6 +2,7 @@ package producer
 
 import (
 	"encoding/json"
+	"log/slog"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -19,10 +20,18 @@ import (
 // 这里按同一口径处理，保证下游 mihomo 不会读到非法字段。
 func produceMihomo(ps []model.Proxy, opts Options) ([]byte, error) {
 	cleaned := make([]map[string]any, 0, len(ps))
+	skipped := 0
 	for _, p := range ps {
+		if normalizedServer(p) == "" || !p.ValidPort() {
+			skipped++
+			continue
+		}
 		m := p.ToMap()
 		m = sanitizeMihomoProxy(m, opts)
 		cleaned = append(cleaned, m)
+	}
+	if skipped > 0 {
+		slog.Warn("端口或 server 非法节点已跳过", "数量", skipped)
 	}
 
 	doc := map[string]any{"proxies": cleaned}
@@ -66,7 +75,12 @@ func sanitizeMihomoProxy(m map[string]any, opts Options) map[string]any {
 // produceJSON 输出结构化节点 JSON，便于调试与脚本消费。
 func produceJSON(ps []model.Proxy, opts Options) ([]byte, error) {
 	clean := make([]map[string]any, 0, len(ps))
+	skipped := 0
 	for _, p := range ps {
+		if normalizedServer(p) == "" || !p.ValidPort() {
+			skipped++
+			continue
+		}
 		m := p.ToMap()
 		if !opts.Internal || opts.DeleteUnderscoreFields {
 			for k, v := range m {
@@ -76,6 +90,9 @@ func produceJSON(ps []model.Proxy, opts Options) ([]byte, error) {
 			}
 		}
 		clean = append(clean, m)
+	}
+	if skipped > 0 {
+		slog.Warn("端口或 server 非法节点已跳过", "数量", skipped)
 	}
 	return json.MarshalIndent(clean, "", "  ")
 }

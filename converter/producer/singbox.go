@@ -24,18 +24,19 @@ func produceSingBox(ps []model.Proxy, opts Options) ([]byte, error) {
 	outs := make([]map[string]any, 0, len(ps))
 	skipped := 0
 	for _, p := range ps {
+		if normalizedServer(p) == "" || !p.ValidPort() {
+			skipped++
+			continue
+		}
 		ob, ok := toSingBoxOutbound(p)
 		if !ok {
-			// 不支持的协议跳过，而不是让整份配置失败
-			if strings.EqualFold(p.Type(), "ss") && strings.TrimSpace(p.GetString("plugin")) != "" {
-				skipped++
-			}
+			skipped++
 			continue
 		}
 		outs = append(outs, ob)
 	}
 	if skipped > 0 {
-		slog.Warn("ss 插件无法被 sing-box 如实表达，已跳过", "数量", skipped)
+		slog.Warn("节点无法被 sing-box 如实表达，已跳过", "数量", skipped)
 	}
 	if !opts.Internal || opts.DeleteUnderscoreFields {
 		for _, ob := range outs {
@@ -52,10 +53,13 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 	switch strings.ToLower(p.Type()) {
 	case "ss":
 		stype = "shadowsocks"
-	case "vmess", "vless", "trojan", "hysteria2", "tuic", "anytls":
+	case "vmess", "vless", "trojan", "hysteria2", "tuic", "anytls", "http":
 		stype = strings.ToLower(p.Type())
-	case "ssr", "hysteria", "socks5", "http":
-		// P1 阶段补齐；当前跳过避免产出非法配置
+	case "socks5":
+		// sing-box 的 outbound type 名是 socks，不是 socks5
+		stype = "socks"
+	case "ssr", "hysteria":
+		// sing-box 无对应 outbound 类型，整条跳过（由 produceSingBox 统一计数告警）
 		return nil, false
 	default:
 		return nil, false
@@ -64,7 +68,7 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 	ob := map[string]any{
 		"type":        stype,
 		"tag":         p.Name(),
-		"server":      p.Server(),
+		"server":      normalizedServer(p),
 		"server_port": p.Port(),
 	}
 
@@ -79,7 +83,11 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 		// plugin 纯空白 TrimSpace 后为空按「无插件裸 ss」处理（既有语义：视为无混淆、正常输出），不计入跳过。
 		if plugin := strings.TrimSpace(p.GetString("plugin")); plugin != "" {
 			lower := strings.ToLower(plugin)
-			optsMap, _ := p.Get("plugin-opts").(map[string]any)
+			optsMap, known := pluginOptsMap(p)
+			// path 按分支收窄：obfs 不查 path，仅 v2ray-plugin 分支内查。
+			if !known || pluginValueWrongType(optsMap, "mode", "host") {
+				return nil, false
+			}
 			optStr := func(key string) string {
 				if optsMap == nil {
 					return ""
@@ -99,20 +107,32 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 				ob["plugin"] = "obfs-local"
 				po := "obfs=" + mode
 				if host := optStr("host"); host != "" {
+					if !validPluginField(host) {
+						return nil, false
+					}
 					po += ";obfs-host=" + host
 				}
 				// sing-box plugin_opts 是字符串（如 "obfs=tls;obfs-host=x"），不是对象
 				ob["plugin_opts"] = po
 			case "v2ray-plugin":
+				if pluginValueWrongType(optsMap, "path") {
+					return nil, false
+				}
 				if m := strings.ToLower(strings.TrimSpace(optStr("mode"))); m != "" && m != "websocket" {
 					return nil, false
 				}
 				ob["plugin"] = "v2ray-plugin"
 				po := "mode=websocket"
 				if host := optStr("host"); host != "" {
+					if !validPluginField(host) {
+						return nil, false
+					}
 					po += ";host=" + host
 				}
 				if path := optStr("path"); path != "" {
+					if !validPluginField(path) {
+						return nil, false
+					}
 					po += ";path=" + path
 				}
 				if optsMap != nil {
@@ -136,6 +156,13 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 		}
 	case "trojan", "anytls":
 		ob["password"] = p.GetString("password")
+	case "http", "socks5":
+		if u := p.GetString("username"); u != "" {
+			ob["username"] = u
+		}
+		if pw := p.GetString("password"); pw != "" {
+			ob["password"] = pw
+		}
 	case "hysteria2":
 		ob["password"] = p.GetString("password")
 		// 【修复 2026-12-04】hysteria2 的 obfs 此前完全没输出，
@@ -152,6 +179,13 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 	case "tuic":
 		ob["uuid"] = p.GetString("uuid")
 		ob["password"] = p.GetString("password")
+	}
+
+	// REALITY 缺 public-key 整条跳过（r8saveconv-1，对齐 uri.go 的 vlessToURI）：
+	// 不得降级成只有 enabled:true 的 reality 对象——语法合法但连不上且无线索。
+	// 返回 false 由 produceSingBox 统一计数告警。
+	if hasReality(p) && realityPublicKey(p) == "" {
+		return nil, false
 	}
 
 	// TLS 对象
@@ -192,13 +226,19 @@ func buildSingBoxTLS(p model.Proxy) map[string]any {
 	// reality：sing-box 用 tls.reality 子对象承载。
 	// 解析层产出 `reality-opts: {public-key, short-id}`，这里按字段存在性输出，
 	// 不额外判断 security 是否为 reality——字段在就说明节点确实是 reality。
-	if ro, ok := p.Get("reality-opts").(map[string]any); ok {
+	// reality：sing-box 用 tls.reality 子对象承载。复用 realityOptString 双形态取值，
+	// map[string]string 合法 pbk 同样写出 public_key，不得丢 key 降级普通 TLS。
+	if p.Get("reality-opts") != nil {
 		reality := map[string]any{"enabled": true}
-		if pbk, ok := ro["public-key"].(string); ok && pbk != "" {
+		if pbk := realityOptString(p, "public-key"); pbk != "" {
 			reality["public_key"] = pbk
 		}
-		if sid, ok := ro["short-id"].(string); ok && sid != "" {
+		if sid := realityOptString(p, "short-id"); sid != "" {
 			reality["short_id"] = sid
+		}
+		// spider_x（r8saveconv-10）：非空时写入，对齐 URI 侧的 spx 参数。
+		if spx := realityOptString(p, "spider-x"); spx != "" {
+			reality["spider_x"] = spx
 		}
 		tls["reality"] = reality
 	}

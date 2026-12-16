@@ -156,6 +156,11 @@ func expandRegionAliases(regions []string) []string {
 // regexRename 按正则重命名节点。
 func regexRename(ps []model.Proxy, args map[string]any) ([]model.Proxy, error) {
 	pattern := argString(args, "pattern", "regex")
+	if pattern == "" {
+		// 与 regexFilter/regexDiscard 同口径：空正则合法但会逐字插入，
+		// 参数漏填时原样返回，避免整批名字被污染且无错误可查。
+		return ps, nil
+	}
 	replacement := argString(args, "replacement", "replace")
 	re, err := regexp.Compile(pattern)
 	if err != nil {
@@ -173,6 +178,11 @@ func regexRename(ps []model.Proxy, args map[string]any) ([]model.Proxy, error) {
 // regexDelete 按正则删除节点名里的匹配内容。
 func regexDelete(ps []model.Proxy, args map[string]any) ([]model.Proxy, error) {
 	pattern := argString(args, "pattern", "regex")
+	if pattern == "" {
+		// 同 regexRename：当前空替换虽为空操作，守卫与兄弟函数对齐，
+		// 防以后接入 replacement 参数时复制出同样的洞。
+		return ps, nil
+	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return nil, err

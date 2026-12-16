@@ -2,17 +2,20 @@
 package save
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -42,12 +45,99 @@ func mergeMihomoTemplate(templateData []byte, proxies []map[string]any) ([]byte,
 	if err := yaml.Unmarshal(templateData, &merged); err != nil {
 		return nil, fmt.Errorf("解析 mihomo 覆写模板失败: %w", err)
 	}
-	templateData = nil //nolint:ineffassign
+	templateData = nil
 	merged["proxies"] = proxies
 	result, err := yaml.Marshal(merged)
-	merged = nil  //nolint:ineffassign
-	proxies = nil //nolint:ineffassign
+	merged = nil
+	proxies = nil
 	return result, err
+}
+
+// scanTemplatePlaceholders 结构化全字段扫 {{}}（S3，override 后）：
+// provider url+path 不分 type、策略组名、rules 串——任一残留报错。
+// 目标字段为非 string 但其内嵌字符串含 {{}} 时递归扫字符串节点报错；纯数字/bool 不误拦。
+func scanTemplatePlaceholders(content []byte) error {
+	var m map[string]any
+	if err := yaml.Unmarshal(content, &m); err != nil {
+		return fmt.Errorf("占位符扫描失败（渲染结果不可解析）: %w", err)
+	}
+	hit := func(where string, v any) error {
+		if s, frag, ok := findPlaceholderString(v); ok {
+			return fmt.Errorf("模板占位符残留未替换（%s）: %q", where, frag+":"+s)
+		}
+		return nil
+	}
+	for _, section := range []string{"proxy-providers", "rule-providers"} {
+		providers, _ := m[section].(map[string]any)
+		for name, pv := range providers {
+			pm, ok := pv.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, field := range []string{"url", "path", "header"} {
+				if err := hit(section+"."+name+"."+field, pm[field]); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if groups, ok := m["proxy-groups"].([]any); ok {
+		for _, g := range groups {
+			gm, ok := g.(map[string]any)
+			if !ok {
+				continue
+			}
+			if err := hit("proxy-groups.name", gm["name"]); err != nil {
+				return err
+			}
+		}
+	}
+	if rules, ok := m["rules"].([]any); ok {
+		for _, r := range rules {
+			if err := hit("rules", r); err != nil {
+				return err
+			}
+		}
+	}
+	if subs, ok := m["sub-rules"].(map[string]any); ok {
+		for key, sv := range subs {
+			sm, ok := sv.(map[string]any)
+			if !ok {
+				continue
+			}
+			if rs, ok := sm["rules"].([]any); ok {
+				for _, r := range rs {
+					if err := hit("sub-rules."+key+".rules", r); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// findPlaceholderString 递归查值内嵌字符串节点是否含占位符（纯数字/bool 返回 false 不误拦）。
+func findPlaceholderString(v any) (string, string, bool) {
+	switch val := v.(type) {
+	case string:
+		if placeholderRe.MatchString(val) {
+			return val, "string", true
+		}
+	case []any:
+		for _, e := range val {
+			if s, frag, ok := findPlaceholderString(e); ok {
+				return s, "list." + frag, true
+			}
+		}
+	case map[string]any:
+		for k, inner := range val {
+			if s, frag, ok := findPlaceholderString(inner); ok {
+				return s, "map." + k + "." + frag, true
+			}
+		}
+	}
+	return "", "", false
 }
 
 func fetchMihomoTemplate() ([]byte, error) {
@@ -65,19 +155,16 @@ func fetchMihomoTemplate() ([]byte, error) {
 		if filepath.IsAbs(source) || strings.Contains(source, "..") || strings.Contains(source, ":") {
 			return nil, fmt.Errorf("本地模板路径不合法（仅允许产物目录内相对路径）: %s", source)
 		}
-		// 【修复 2026-11-30】用 saver.OutputPath，不用写死的字面量 "output"。
-		//
-		// 原先这里 filepath.Join("output", source)：用户把 output-dir 配成
-		// 非默认值（如 /data/out）并写相对路径模板时，程序会去读
-		// ./output/xxx（多半不存在）→ 模板加载失败 → 命中降级分支写成纯节点列表
-		// → 29 个策略组与全部分流规则静默消失，只留一条 Warn。
-		// 同文件的 readLocalMihomoTemplate 用的就是 saver.OutputPath，两条路径口径本应一致。
 		saver, err := method.NewLocalSaver()
 		if err != nil {
 			return nil, fmt.Errorf("获取产物目录失败: %w", err)
 		}
 		localPath := filepath.Join(saver.OutputPath, source)
-		return os.ReadFile(localPath)
+		data, err := readFileWithinDir(saver.OutputPath, localPath)
+		if err != nil {
+			return nil, err
+		}
+		return data, nil
 	}
 
 	// 仅允许 http/https 协议，杜绝 file:// / gopher:// 等（SSRF 加固）
@@ -86,7 +173,7 @@ func fetchMihomoTemplate() ([]byte, error) {
 		return nil, fmt.Errorf("模板地址协议不允许: %s", source)
 	}
 
-	if utils.IsLocalURL(source) {
+	if utils.IsLoopbackLiteralURL(source) {
 		if data, err := readLocalMihomoTemplate(source); err == nil && len(data) > 0 {
 			return data, nil
 		}
@@ -94,7 +181,7 @@ func fetchMihomoTemplate() ([]byte, error) {
 	}
 
 	return fetchAny(
-		utils.WarpURL(source, utils.IsGhProxyAvailable),
+		utils.WarpURL(source, utils.IsGhProxyAvailable.Load()),
 		utils.WarpURL(source, false),
 	)
 }
@@ -115,20 +202,77 @@ func readLocalMihomoTemplate(source string) ([]byte, error) {
 	}
 
 	candidate := filepath.Join(saver.OutputPath, filename)
-	return ReadFileIfExists(candidate)
+	if _, err := os.Stat(candidate); os.IsNotExist(err) {
+		return nil, nil
+	}
+	return readFileWithinDir(saver.OutputPath, candidate)
+}
+
+// guardedDialContext 是 save 远程模板的最小拨号守卫（S8）：
+// transport.Proxy 可配时拨号目标是代理端点，字面量私网拦截不能套在代理连接上，
+// 故仅在无代理时做「字面量私网 IP + localhost 字面量」拦截（DNS 名不做解析，
+// 与 proxy guardDialer 的解析后 IP 校验存在残留差异，待集成统一）。
+func guardedDialContext(allowPrivate bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := &net.Dialer{Timeout: 10 * time.Second}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if !allowPrivate {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			h := strings.TrimSpace(strings.ToLower(host))
+			if h == "localhost" || h == "::1" {
+				return nil, fmt.Errorf("拒绝连接本地地址: %s", addr)
+			}
+			if ip := net.ParseIP(h); ip != nil && utils.IsInternalIP(ip) {
+				return nil, fmt.Errorf("拒绝连接本地/内网地址: %s", addr)
+			}
+		}
+		return d.DialContext(ctx, network, addr)
+	}
+}
+
+// guardedTransport 组装远程模板 transport：限 3 跳 + https→http 降级拒绝在 CheckRedirect。
+func guardedTransport(proxyStr string) (*http.Transport, *http.Client) {
+	tr := &http.Transport{}
+	allowPrivate := proxyStr != ""
+	if proxyStr != "" {
+		if proxyURL, err := url.Parse(proxyStr); err == nil && proxyURL.Host != "" {
+			tr.Proxy = http.ProxyURL(proxyURL)
+		} else {
+			allowPrivate = false
+		}
+	}
+	if !allowPrivate {
+		tr.DialContext = guardedDialContext(false)
+	} else {
+		tr.DialContext = guardedDialContext(true)
+	}
+	cl := &http.Client{
+		Transport: tr,
+		Timeout:   20 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return fmt.Errorf("远程模板重定向次数超限: %s", req.URL.String())
+			}
+			if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
+				return fmt.Errorf("拒绝 https→http 降级重定向: %s", req.URL.String())
+			}
+			return nil
+		},
+	}
+	return tr, cl
 }
 
 func newProxyClient(timeout time.Duration) *http.Client {
-	transport := &http.Transport{}
-	if proxyStr := config.GlobalConfig.SystemProxy; proxyStr != "" {
-		if proxyURL, err := url.Parse(proxyStr); err != nil {
-			slog.Warn("解析系统代理 URL 失败，不使用代理", "proxy_url", proxyStr, "err", err)
-		} else {
-			transport.Proxy = http.ProxyURL(proxyURL)
-		}
-	}
-	return &http.Client{Transport: transport, Timeout: timeout}
+	_, cl := guardedTransport(config.GlobalConfig.SystemProxy)
+	cl.Timeout = timeout
+	return cl
 }
+
+// maxRemoteTemplateBytes 是远程模板的体积上限（10MB）：
+// 与 converter/script 的下载上限（10<<20）同口径，模板再大也不该整份读进内存。
+const maxRemoteTemplateBytes = 10 << 20
 
 func fetchURL(client *http.Client, u string) ([]byte, error) {
 	req, err := http.NewRequest(http.MethodGet, u, nil)
@@ -143,14 +287,36 @@ func fetchURL(client *http.Client, u string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	// 【修复 saveconv-8】远程模板体积上限 10MB（与 converter/script 下载上限 10<<20 同口径）。
+	// LimitReader 多读 1 字节判定超限，避免无上限 ReadAll 把超大响应体整份读进内存。
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRemoteTemplateBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(body) > maxRemoteTemplateBytes {
+		return nil, fmt.Errorf("远程模板体积超出上限 %d 字节: %s", maxRemoteTemplateBytes, u)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("状态码异常: %d", resp.StatusCode)
 	}
 	return body, nil
+}
+
+// readFileWithinDir 读 root 内文件，EvalSymlinks 后目标仍须在 root 内（S8 symlink 逃逸）。
+func readFileWithinDir(root, target string) ([]byte, error) {
+	evalPath, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return nil, fmt.Errorf("模板文件不可达: %w", err)
+	}
+	evalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, fmt.Errorf("产物目录不可达: %w", err)
+	}
+	rel, err := filepath.Rel(evalRoot, evalPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("本地模板符号链接逃逸出产物目录: %s", target)
+	}
+	return os.ReadFile(evalPath)
 }
 
 func fetchAny(proxyPrefixURL, directURL string) ([]byte, error) {
@@ -160,7 +326,7 @@ func fetchAny(proxyPrefixURL, directURL string) ([]byte, error) {
 		url    string
 	}
 
-	directClient := &http.Client{Timeout: 20 * time.Second}
+	_, directClient := guardedTransport("")
 	sysClient := newProxyClient(20 * time.Second)
 
 	attempts := []attempt{
@@ -253,6 +419,9 @@ func resolveIndexPlaceholders(nodes []map[string]any, separator string) {
 		//
 		// 序号语义是「整组第几个节点」，与后面跟什么可变标签无关，
 		// 所以键只保留占位符左侧的基名（此处为 mtf），右侧一律忽略。
+		// 【S6 边界】键=占位符左侧；默认序 speed 在 index 右侧已连续（双路确认）。
+		// 仅用户把可变块放 index 前时左侧含可变文本会重号——任务要求不破默认行为，
+		// 故不改键逻辑，仅注释+测试断言该边界（见 TestIndexVariableBeforeIndexBoundary）。
 		left, _, _ := strings.Cut(name, config.NameIndexPlaceholder)
 		key := left
 		// 第一个节点：占位符换成空，并把两侧分隔符合并掉
@@ -359,8 +528,14 @@ func fetchTemplateByPreset(preset, overwriteURL string) ([]byte, error) {
 		return fetchLocalOrAssetTemplate("ACL4SSR_Online_Full.yaml")
 	case config.RulePresetCustom:
 		if strings.TrimSpace(overwriteURL) != "" {
+			// 【修复 saveconv-8】远程 custom 模板复用 http/https scheme 闸，
+			// 与 fetchMihomoTemplate 的远程分支同口径，杜绝 file:// 等协议被当模板拉取。
+			u, err := url.Parse(overwriteURL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+				return nil, fmt.Errorf("自定义模板地址协议不允许: %s", overwriteURL)
+			}
 			return fetchAny(
-				utils.WarpURL(overwriteURL, utils.IsGhProxyAvailable),
+				utils.WarpURL(overwriteURL, utils.IsGhProxyAvailable.Load()),
 				utils.WarpURL(overwriteURL, false),
 			)
 		}
@@ -403,13 +578,19 @@ func fetchLocalOrAssetTemplate(filename string) ([]byte, error) {
 	saver, err := method.NewLocalSaver()
 	if err == nil {
 		candidate := filepath.Join(saver.OutputPath, filename)
-		if data, err := ReadFileIfExists(candidate); err == nil && len(data) > 0 {
+		if data, err := readFileWithinDir(saver.OutputPath, candidate); err == nil && len(data) > 0 {
+			// saveconv-10：output 同名模板会遮蔽 embed 内置版，优先级语义不变，
+			// 仅加可观测，避免「改了内置模板却不生效」无从排查。
+			slog.Warn("规则模板命中 output 本地副本（遮蔽内置 embed）", "file", filename, "source", candidate)
 			return data, nil
 		}
 	}
 	// 其次读工作目录下的 assets/（本机直接跑二进制时存在）
 	assetCandidate := filepath.Join("assets", filename)
 	if data, err := os.ReadFile(assetCandidate); err == nil && len(data) > 0 {
+		// r8saveconv-8：磁盘 assets 分支同格式遮蔽 Warn，source 标 assets 候选路径，
+		// 与 output 分支口径对齐（它同样遮蔽 embed，改了内置模板不生效需可观测）。
+		slog.Warn("规则模板命中 assets 磁盘副本（遮蔽内置 embed）", "file", filename, "source", assetCandidate)
 		return data, nil
 	}
 	// 再次用 go:embed 的二进制内嵌副本：容器镜像里没有 assets/ 目录，
@@ -504,7 +685,14 @@ func buildGroupMihomoYAML(grp config.ResolvedGroupConfig, proxies []map[string]a
 	// 126 组模板的 proxy-providers 用 {{ProviderURL}} 占位符，
 	// 落盘时替换为"本组的公网产物地址"（public-url 或本机兜底），
 	// 使 ProviderALL 等始终指向当前组自身的产物。
-	content = strings.ReplaceAll(content, "{{ProviderURL}}", groupProviderURL(grp))
+	providerURL := groupProviderURL(grp)
+	// 【修复 r8saveconv-4】空直链检查仅当模板含 {{ProviderURL}} 时执行 fail-fast：
+	// public-url 不合规时 groupProviderURL 返回空串，且模板确实需要直链时
+	// 才会把 url:"" 写进产物；不含占位符的模板（骨架预设）不应被空直链误拦。
+	if strings.Contains(content, "{{ProviderURL}}") && strings.TrimSpace(providerURL) == "" {
+		return nil, fmt.Errorf("组 provider 直链为空（检查 public-url 配置），拒绝落盘本轮模板")
+	}
+	content = strings.ReplaceAll(content, "{{ProviderURL}}", providerURL)
 	// 残留检查：拼写/大小写出入或 public-url 异常都会让占位符留到客户端
 	// 变成字面量 URL 拉取失败且服务端无感知，必须在落盘前拦下。
 	if strings.Contains(content, "{{") {
@@ -514,13 +702,15 @@ func buildGroupMihomoYAML(grp config.ResolvedGroupConfig, proxies []map[string]a
 	if mErr != nil {
 		return nil, mErr
 	}
-	// 规则覆盖（Task 4）：在替换占位符后的模板上、合并 proxies 之前应用——
-	// 这里合并已发生，故再解析回 map 做覆盖（providers 浅合并、rules 整段替换）。
 	if grp.RuleOverrides != nil {
 		merged, err = applyRuleOverrides(merged, grp.RuleOverrides)
 		if err != nil {
 			return nil, err
 		}
+	}
+	// S3：override 后结构化全字段扫占位符（此前检查在 override 之前、validate 只查 type=http 的 url）。
+	if err := scanTemplatePlaceholders(merged); err != nil {
+		return nil, err
 	}
 	// 引用完整性校验：悬空 RULE-SET / provider 引用在落盘前拦下并指名条目，
 	// 不再把坏模板分发给客户端才暴露（Task 4）。
@@ -529,9 +719,6 @@ func buildGroupMihomoYAML(grp config.ResolvedGroupConfig, proxies []map[string]a
 	}
 	return merged, nil
 }
-
-// providerTokenPatternStrict 匹配 provider 直链里的 token 查询参数，用于落盘剥离。
-var providerTokenPatternStrict = regexp.MustCompile(`(\?|&)token=[^&"'\s#]*`)
 
 // stripProviderTokens 从待落盘的模板文本中删除所有 token 查询参数。
 //
@@ -547,16 +734,9 @@ var providerTokenPatternStrict = regexp.MustCompile(`(\?|&)token=[^&"'\s#]*`)
 // （app/gateway.go rewriteOwnProviderTokens），因此剥除与可刷新不矛盾。
 // 分享出口走 /share 没有网关注入层，出门前由 serveShareFile 再剥一次兜底。
 func stripProviderTokens(content string) (string, bool) {
-	// 先做廉价的快速排除，再以「替换后是否真的变化」为准。
-	//
-	// 不能用 Contains 直接返回 true：`- name: token=abc` 这种节点名里出现的
-	// token= 并不是 URL 参数，正则会原样返回；若按 Contains 判定，就会
-	// 谎报「已剥离」并在日志里写一条误导性的 Warn。changed 必须反映真实改动。
-	if !strings.Contains(content, "token=") {
-		return content, false
-	}
-	cleaned := providerTokenPatternStrict.ReplaceAllString(content, "")
-	return cleaned, cleaned != content
+	// 判定与剥离共用 utils 语义：键名先百分号解码再比对 token/api_key
+	// （大小写不敏感），保证 ?%74oken=secret 等编码形态也剥掉。
+	return utils.StripCredentialQueryParams(content)
 }
 
 // groupProviderURL 计算组 mihomo.yaml 中 proxy-providers 指向的本组产物地址。
@@ -801,14 +981,49 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	if _, statErr := os.Stat(filepath.Join(groupDir, "all.yaml")); statErr == nil {
 		allYamlExists = true
 	}
-	if skipPrimaryArtifacts && allYamlExists {
+	// S1：all/mihomo 分文件判存。零可用时 all 已存在则不覆盖；mihomo 被删则用当前轮节点集（空 proxiesList）重建。
+	mihomoYamlExists := false
+	if _, statErr := os.Stat(filepath.Join(groupDir, "mihomo.yaml")); statErr == nil {
+		mihomoYamlExists = true
+	}
+	switch {
+	case skipPrimaryArtifacts && allYamlExists && mihomoYamlExists:
+		slog.Warn("已有 all.yaml/mihomo.yaml 且本轮无可用节点，保留其磁盘现状不覆盖", "组", grp.Name)
+	case skipPrimaryArtifacts && allYamlExists && !mihomoYamlExists:
+		// 同代补建：用旧 all 节点集（而非本轮空 proxiesList）经 writeGroupYAML 构造裸节点/融合 mihomo，
+		// 内联节点与旧 all 同代；writeGroupYAML 成对写后以 writeGroupFile 原子还原旧 all 字节（禁止非原子 WriteFile）。
+		allPath := filepath.Join(groupDir, "all.yaml")
+		oldAll, rerr := os.ReadFile(allPath)
+		ok := false
+		if rerr == nil {
+			var oldDoc map[string]any
+			var oldProxies []map[string]any
+			if uerr := yaml.Unmarshal(oldAll, &oldDoc); uerr == nil {
+				if arr, ok2 := oldDoc["proxies"].([]any); ok2 {
+					for _, e := range arr {
+						if mm, ok3 := e.(map[string]any); ok3 {
+							oldProxies = append(oldProxies, mm)
+						}
+					}
+				}
+			}
+			ok = writeGroupYAML(grp, oldProxies)
+			if !writeGroupFile(allPath, oldAll) {
+				slog.Error("还原已有 all.yaml 失败", "组", grp.Name)
+				ok = false
+			}
+		}
+		if ok {
+			slog.Info("组产物已落盘（补缺失 mihomo.yaml，已有 all.yaml 保留）", "组", grp.Name, "节点", len(proxiesList), "历史", len(historyPool))
+		} else {
+			slog.Error("组产物落盘不完整", "组", grp.Name)
+		}
+	case skipPrimaryArtifacts && allYamlExists:
 		slog.Warn("已有 all.yaml 且本轮无可用节点，保留其磁盘现状不覆盖", "组", grp.Name)
-		// 盘上 mihomo.yaml 不再含凭据（凭据只在网关下载期注入），轮换凭据无需刷盘。
-	} else {
+	default:
 		if writeGroupYAML(grp, proxiesList) {
 			slog.Info("组产物已落盘", "组", grp.Name, "节点", len(proxiesList), "历史", len(historyPool))
 		} else {
-			// 主产物未写全（磁盘满/权限不足等），不打印成功日志误导排障
 			slog.Error("组产物落盘不完整", "组", grp.Name)
 		}
 	}
@@ -849,21 +1064,23 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 			if p == nil {
 				continue
 			}
-			typ := strings.ToLower(fmt.Sprintf("%v", p["type"]))
-			if grp.MatchesProtocol(typ) {
-				continue
-			}
 			// 【修复 2026-12-04】落盘前剥离内部标记。
 			// historyPool 节点带着 _state/_state_reason（check 层评分需要），
 			// 但 history.yaml 是落盘产物，与 all.yaml / all-raw.yaml 同口径，
 			// 不该把内部字段写出去。此前这里只调 sanitizeProxyForYAML，
 			// 而它只清洗类型不删键，_state 就跟着进了文件。
-			pool = append(pool, sanitizeProxyForYAML(stripInternalState(p)))
+			pool = append(pool, sanitizeProxyForYAML(stripInternalStateForHistory(p)))
 		}
 		// 历史池里的节点同样可能带着 index 占位符（它们是从本轮结果回收的），
 		// 落盘前必须填成真实序号，否则 history.yaml 里会留下 NUL 字符。
 		resolveIndexPlaceholders(pool, grp.EffectiveSeparator())
+		// S7：按 history_score 降序截断 TopN；上限 5000 与既有「大组数千节点」量级一致（free 组曾数千节点），
+		// 截断保证 history.yaml 体积有界，缺 type/缺分数按 0 分处理不擅自改过期滤判定。
+		sortHistoryByScoreDesc(pool)
 		deduped := deduplicateByProxyKey(pool)
+		if len(deduped) > maxHistoryPoolSize {
+			deduped = deduped[:maxHistoryPoolSize]
+		}
 		if deduped == nil {
 			deduped = []map[string]any{}
 		}
@@ -909,37 +1126,108 @@ func countAlive(results []check.Result) int {
 	return n
 }
 
-// stripInternalState 返回去掉内部标记字段的节点副本。
-// _state / _state_reason 只服务于前端展示与分流决策，
-// 写进客户端配置（all.yaml / all-raw.yaml）会污染节点定义。
+// maxHistoryPoolSize 是 history 落盘 TopN 上限（S7）：与既有「大组数千节点」量级一致的 5000，
+// 保证 history.yaml 体积有界；超限按 history_score 降序保留头部。
+const maxHistoryPoolSize = 5000
+
+// stripOptions 控制内部字段剥离口径（S5）。
+type stripOptions struct {
+	keepSubURLAndScore bool // history 保留 sub_url/history_score
+}
+
+// stripInternalState 返回去掉内部标记字段的节点副本（默认 all/all-raw 口径）。
 func stripInternalState(n map[string]any) map[string]any {
+	return stripInternalStateOpts(n, stripOptions{})
+}
+
+// stripInternalStateForHistory 是 history 口径：保留 sub_url/history_score，删其余下划线与 group_proxy。
+func stripInternalStateForHistory(n map[string]any) map[string]any {
+	return stripInternalStateOpts(n, stripOptions{keepSubURLAndScore: true})
+}
+
+// stripInternalStateOpts 递归删 _ 前缀键；顶层三元数据键在 all 口径剥除、history 口径保留 sub_url/history_score。
+// 白名单核查（grep 生产者）：合法下划线 mihomo 字段无——_state/_state_reason 为内部标记，_dk 为 utils 去重缓存（dedup.go:12，
+// 调用方须清理）；其余 _domain/_req 等仅 converter 脚本内部键，不进节点 map。故无白名单、_ 前缀全删。
+func stripInternalStateOpts(n map[string]any, opts stripOptions) map[string]any {
+	if n == nil {
+		return nil
+	}
 	out := make(map[string]any, len(n))
 	for k, v := range n {
-		// 【修复 2026-11-30】skipped 与 _state/_state_reason 同属内部标记，必须一起剥离。
-		//
-		// proxy/group_fetch.go 给被 filter-protocols 命中的节点打 `skipped: true`，
-		// 本文件下方据此推导出 `_state="skipped"`。但原先只删 _state / _state_reason，
-		// `skipped` 被原样写进 all-raw.yaml —— 而 all-raw.yaml 按设计是
-		// 「取消过滤即可恢复」的**客户端可加载配置**，由 gateway 直接对外分发。
-		// 本函数上方的注释已写明「内部标记不能写进 all.yaml / all-raw.yaml」，
-		// skipped 正是同一类标记，只是漏了。
-		//
-		// 【修复 2026-12-06】raw_name 同样必须剥离。
-		//
-		// check/check.go 的 updateProxyName 在重命名前把机场原名写进
-		// res.Proxy["raw_name"]，用于前端「节点明细」展示溯源。
-		// 但它是**程序内部字段**，不属于 Clash/Mihomo 的 proxy schema。
-		// 实测客户端解析 all.yaml 时在第 6 行（raw_name 所在行）报错——
-		// 因为该字段不在客户端认可的字段集里，严格校验的解析器会直接拒绝整个节点。
-		// 节点明细页不需要从这里读：buildNodeViewPayload 的输入是未剥离的 rawList
-		// （见上方 rawList = append(rawList, clean)），本函数返回的是新 map，
-		// 剥离不影响明细页拿 raw_name。
-		if k == "_state" || k == "_state_reason" || k == "skipped" || k == "raw_name" {
+		if shouldStripKey(k, true, opts) {
 			continue
 		}
-		out[k] = v
+		out[k] = stripValue(v, opts)
 	}
 	return out
+}
+
+func shouldStripKey(k string, topLevel bool, opts stripOptions) bool {
+	if strings.HasPrefix(k, "_") {
+		return true
+	}
+	if topLevel {
+		switch k {
+		case "sub_url", "history_score":
+			if opts.keepSubURLAndScore {
+				return false
+			}
+			return true
+		case "group_proxy", "raw_name", "skipped":
+			return true
+		}
+	}
+	return false
+}
+
+// stripValue 递归删嵌套 map 的 _ 前缀键（嵌套层不删顶层三元数据键）。
+func stripValue(v any, opts stripOptions) any {
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, inner := range val {
+			if shouldStripKey(k, false, opts) {
+				continue
+			}
+			out[k] = stripValue(inner, opts)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = stripValue(e, opts)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func historyScoreOf(p map[string]any) float64 {
+	v := p["history_score"]
+	switch n := v.(type) {
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case uint64:
+		return float64(n)
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case string:
+		f, _ := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		return f
+	default:
+		return 0
+	}
+}
+
+func sortHistoryByScoreDesc(pool []map[string]any) {
+	sort.SliceStable(pool, func(i, j int) bool {
+		return historyScoreOf(pool[i]) > historyScoreOf(pool[j])
+	})
 }
 
 // nodeViewItem 是前端「节点明细」页需要的字段子集。
@@ -1047,13 +1335,23 @@ func writeGroupFile(path string, data []byte) bool {
 		_ = os.Remove(path + ".prev2")
 		_ = os.Rename(path+".prev", path+".prev2")
 		if bak, rerr := os.ReadFile(path); rerr == nil {
-			if werr := os.WriteFile(path+".prev", bak, 0644); werr != nil {
+			// saveconv-14：.prev 同走 tmp+rename 原子写，进程在半截写入被杀
+			// 时旧 .prev 不被截断；失败已 Warn 且不阻断主写（下方继续）。
+			tmpPrev := fmt.Sprintf("%s.prev.tmp.%d", path, rand.Uint64())
+			if werr := os.WriteFile(tmpPrev, bak, 0644); werr != nil {
+				// r8saveconv-9：WriteFile 失败也可能留下半截 tmp，一并删掉。
+				_ = os.Remove(tmpPrev)
 				slog.Warn("组产物备份失败（继续写入主产物）", "path", path, "err", werr)
+			} else if werr := os.Rename(tmpPrev, path+".prev"); werr != nil {
+				slog.Warn("组产物备份失败（继续写入主产物）", "path", path, "err", werr)
+				_ = os.Remove(tmpPrev)
 			}
 		}
 	}
 	tmp := fmt.Sprintf("%s.tmp.%d", path, rand.Uint64())
 	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		// r8saveconv-9：WriteFile 失败也可能留下半截 tmp，一并删掉。
+		_ = os.Remove(tmp)
 		slog.Error("组产物写入失败", "path", path, "err", err)
 		return false
 	}
@@ -1070,6 +1368,8 @@ func writeGroupFile(path string, data []byte) bool {
 func writeGroupFileAtomic(path string, data []byte) bool {
 	tmp := fmt.Sprintf("%s.tmp.%d", path, rand.Uint64())
 	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		// r8saveconv-9：WriteFile 失败也可能留下半截 tmp，一并删掉。
+		_ = os.Remove(tmp)
 		slog.Warn("增强产物写入失败", "path", path, "err", err)
 		return false
 	}
@@ -1109,44 +1409,33 @@ func writeGroupYAML(grp config.ResolvedGroupConfig, proxiesList []map[string]any
 		slog.Error("序列化组节点失败，跳过写入", "组", grp.Name, "err", err)
 		return false
 	}
+	// ponytail: 先构建 mihomo 成功再成对写；失败才写新 all + 裸节点 mihomo（同代），禁止跨代旧 mihomo 与新 all 矛盾。
+	var pendingMihomo []byte
+	var pendingErr error
+	if grp.RulePreset != config.RulePresetDirectPure {
+		pendingMihomo, pendingErr = buildGroupMihomoYAML(grp, proxiesList)
+		if pendingErr == nil && len(pendingMihomo) > 0 {
+			if cleaned, stripped := stripProviderTokens(string(pendingMihomo)); stripped {
+				pendingMihomo = []byte(cleaned)
+				slog.Warn("落盘前已剥离 mihomo.yaml 中的 token 参数（产物不内嵌凭据）",
+					"group", grp.Name, "preset", grp.RulePreset)
+			}
+		}
+	}
 	allOK := writeGroupFile(filepath.Join(groupDir, "all.yaml"), allYamlData)
-
+	if pendingErr != nil {
+		mihomoPath := filepath.Join(groupDir, "mihomo.yaml")
+		slog.Warn("合并组规则模板失败，降级保存纯节点列表（与新 all 同代）",
+			"group", grp.Name, "preset", grp.RulePreset, "err", pendingErr)
+		return writeGroupFile(mihomoPath, allYamlData) && allOK
+	}
+	if pendingMihomo != nil && len(pendingMihomo) > 0 {
+		return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), pendingMihomo) && allOK
+	}
+	// direct_pure / 模板空：mihomo 与 all 同为裸节点（同代）。
 	if grp.RulePreset == config.RulePresetDirectPure {
 		return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), allYamlData) && allOK
 	}
-
-	mihomoData, err := buildGroupMihomoYAML(grp, proxiesList)
-	// 【安全修复 2026-12-13】落盘前无条件剥离 token 查询参数。
-	//
-	// 这是最后一道保险：新预设的骨架本就不含 proxy-providers，但 custom 预设
-	// 与用户放进 output/ 的自建模板都可能在直链里写死凭据。mihomo.yaml 会由
-	// /share 分发（该路由不做下载期 token 重写），一旦带凭据就等于把订阅钥
-	// 随分享链接一起给出去。因此不依赖任何上游假设，落盘这一处统一剥掉。
-	if err == nil && len(mihomoData) > 0 {
-		if cleaned, stripped := stripProviderTokens(string(mihomoData)); stripped {
-			mihomoData = []byte(cleaned)
-			slog.Warn("落盘前已剥离 mihomo.yaml 中的 token 参数（产物不内嵌凭据）",
-				"group", grp.Name, "preset", grp.RulePreset)
-		}
-	}
-	switch {
-	case err == nil && len(mihomoData) > 0:
-		return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), mihomoData) && allOK
-	case err != nil:
-		// 模板渲染/校验失败：旧产物在则保留它并打明确 Warn（不覆盖、不降级），
-		// 避免坏模板下一轮把上一份可用订阅冲掉；不存在才降级写裸节点列表。
-		mihomoPath := filepath.Join(groupDir, "mihomo.yaml")
-		if _, statErr := os.Stat(mihomoPath); statErr == nil {
-			slog.Warn("合并组规则模板失败，保留磁盘旧 mihomo.yaml 不覆盖",
-				"group", grp.Name, "preset", grp.RulePreset, "err", err)
-			return allOK
-		}
-		slog.Warn("合并组规则模板失败，降级保存纯节点列表",
-			"group", grp.Name, "preset", grp.RulePreset, "err", err)
-		return writeGroupFile(mihomoPath, allYamlData) && allOK
-	default:
-		// err == nil 且模板为空：仅纯节点模式（direct_pure 已提前 return），视为异常但可降级
-		slog.Warn("规则模板为空，降级保存纯节点列表", "group", grp.Name, "preset", grp.RulePreset)
-		return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), allYamlData) && allOK
-	}
+	slog.Warn("规则模板为空，降级保存纯节点列表", "group", grp.Name, "preset", grp.RulePreset)
+	return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), allYamlData) && allOK
 }

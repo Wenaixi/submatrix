@@ -1,7 +1,9 @@
 package script_test
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/Wenaixi/submatrix/converter/script"
 )
@@ -108,5 +110,21 @@ func TestSyntaxErrorReturnsError(t *testing.T) {
 	_, err := e.RunString(`function ( { `)
 	if err == nil {
 		t.Fatal("语法错误时应返回 error")
+	}
+}
+
+// TestRunStringContextTimeout 锁定 saveconv-4 预埋：带 ctx 变体能中断死循环。
+// 注：RunString 旧签名兼容无超时（仅测试在用），接线时必须改走此入口。
+func TestRunStringContextTimeout(t *testing.T) {
+	e := script.New()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := e.RunStringContext(ctx, `while(true){}`)
+	if err == nil {
+		t.Fatal("死循环应被 ctx 中断并返回错误")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("中断耗时过长: %v", elapsed)
 	}
 }

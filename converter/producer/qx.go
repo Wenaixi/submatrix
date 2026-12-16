@@ -1,7 +1,6 @@
 package producer
 
 import (
-	"fmt"
 	"log/slog"
 	"strings"
 
@@ -78,7 +77,10 @@ func appendQXWS(parts []string, p model.Proxy) []string {
 
 // qxLine 把单个节点转成 QX 的一行配置。
 func qxLine(p model.Proxy) (string, bool) {
-	hostPort := fmt.Sprintf("%s:%d", sanitizeLineValue(p.Server()), p.Port())
+	hostPort, hpOK := joinHostPort(sanitizeLineValue(normalizedServer(p)), p.Port())
+	if !hpOK {
+		return "", false
+	}
 
 	var parts []string
 	switch strings.ToLower(p.Type()) {

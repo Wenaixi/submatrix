@@ -14,10 +14,12 @@
 package script
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
+	"time"
 
 	"github.com/dop251/goja"
 )
@@ -183,7 +185,22 @@ func (e *Engine) jsonStringify(v goja.Value) (string, error) {
 
 // RunString 执行一段脚本代码。
 func (e *Engine) RunString(code string) (goja.Value, error) {
+	// ponytail: 兼容旧签名默认无超时（仅测试在用）；接线前必须改走
+	// RunStringContext 并配轮次预算，见包注释第 1 条。
+	return e.RunStringContext(context.Background(), code)
+}
+
+// RunStringContext 带 context 的变体：ctx 取消时 Interrupt 中断执行。
+// 预埋入口（saveconv-4，潜伏 fix-later 到接线时），生产未接线，不得据此声称已防护。
+func (e *Engine) RunStringContext(ctx context.Context, code string) (goja.Value, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// 默认单脚本 5s 上限仍须在接线时按轮次预算收紧；此处 Break 仅ctx路径。
+	stop := context.AfterFunc(ctx, func() { e.rt.Interrupt("脚本超时或取消") })
+	defer stop()
 	v, err := e.rt.RunString(code)
+	e.rt.ClearInterrupt()
 	if err != nil {
 		return nil, fmt.Errorf("脚本执行失败: %w", err)
 	}
@@ -194,3 +211,7 @@ func (e *Engine) RunString(code string) (goja.Value, error) {
 func (e *Engine) Runtime() *goja.Runtime {
 	return e.rt
 }
+
+// defaultScriptTimeout 是接线时单脚本默认上限的占位常量（5 秒）。
+// ponytail: 当前 RunString 不默认启用，仅注释与常量预埋，接线时改为 WithTimeout。
+const defaultScriptTimeout = 5 * time.Second

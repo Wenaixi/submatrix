@@ -16,6 +16,10 @@ func produceURI(ps []model.Proxy, _ Options) ([]byte, error) {
 	var b strings.Builder
 	skipped := 0
 	for _, p := range ps {
+		if normalizedServer(p) == "" || !p.ValidPort() {
+			skipped++
+			continue
+		}
 		uri, err := nodeToURI(p)
 		if err != nil {
 			skipped++
@@ -49,7 +53,11 @@ func nodeToURI(p model.Proxy) (string, error) {
 	case "vmess":
 		return vmessToURI(p)
 	case "vless":
-		return vlessToURI(p, name), nil
+		u, err := vlessToURI(p, name)
+		if err != nil {
+			return "", err
+		}
+		return u, nil
 	case "trojan":
 		return trojanToURI(p, name), nil
 	case "hysteria2":
@@ -68,12 +76,19 @@ func ssToURI(p model.Proxy, name string) (string, error) {
 	}
 	userinfo := base64.StdEncoding.EncodeToString([]byte(cipher + ":" + p.GetString("password")))
 	userinfo = strings.TrimRight(userinfo, "=")
-	base := fmt.Sprintf("ss://%s@%s:%d", userinfo, p.Server(), p.Port())
+	hostPort, ok := joinHostPort(p.Server(), p.Port())
+	if !ok {
+		return "", fmt.Errorf("server 为空")
+	}
+	base := fmt.Sprintf("ss://%s@%s", userinfo, hostPort)
 	plugin := strings.TrimSpace(p.GetString("plugin"))
 	if plugin == "" {
 		return base + "#" + name, nil
 	}
-	opts, _ := p.Get("plugin-opts").(map[string]any)
+	opts, known := pluginOptsMap(p)
+	if !known || pluginValueWrongType(opts, "mode", "host") {
+		return "", fmt.Errorf("ss plugin-opts 形态不可识别")
+	}
 	pluginOptStr := func(key string) string {
 		if opts == nil {
 			return ""
@@ -94,14 +109,26 @@ func ssToURI(p model.Proxy, name string) (string, error) {
 		}
 		pluginValue = "obfs-local;obfs=" + mode
 		if host := pluginOptStr("host"); host != "" {
+			if !validPluginField(host) {
+				return "", fmt.Errorf("ss plugin host 不合法")
+			}
 			pluginValue += ";obfs-host=" + host
 		}
 	case "v2ray-plugin":
+		if pluginValueWrongType(opts, "path") {
+			return "", fmt.Errorf("ss plugin-opts path 形态不可识别")
+		}
 		pluginValue = "v2ray-plugin"
 		if host := pluginOptStr("host"); host != "" {
+			if !validPluginField(host) {
+				return "", fmt.Errorf("ss plugin host 不合法")
+			}
 			pluginValue += ";host=" + host
 		}
 		if path := pluginOptStr("path"); path != "" {
+			if !validPluginField(path) {
+				return "", fmt.Errorf("ss plugin path 不合法")
+			}
 			pluginValue += ";path=" + path
 		}
 		if opts != nil {
@@ -128,7 +155,7 @@ func vmessToURI(p model.Proxy) (string, error) {
 	obj := map[string]any{
 		"v":    "2",
 		"ps":   p.Name(),
-		"add":  p.Server(),
+		"add":  normalizedServer(p),
 		"port": strconv.Itoa(p.Port()),
 		"id":   p.GetString("uuid"),
 		"aid":  aid,
@@ -151,7 +178,7 @@ func vmessToURI(p model.Proxy) (string, error) {
 	return "vmess://" + encoded, nil
 }
 
-func vlessToURI(p model.Proxy, name string) string {
+func vlessToURI(p model.Proxy, name string) (string, error) {
 	q := url.Values{}
 	if n := networkOf(p); n != "" && n != "tcp" {
 		q.Set("type", n)
@@ -163,22 +190,21 @@ func vlessToURI(p model.Proxy, name string) string {
 		q.Set("host", host)
 	}
 	if hasReality(p) {
-		ro, _ := p.Get("reality-opts").(map[string]any)
-		pbk, _ := ro["public-key"].(string)
-		if pbk != "" {
-			q.Set("security", "reality")
-			q.Set("pbk", pbk)
-			if sid, _ := ro["short-id"].(string); sid != "" {
-				q.Set("sid", sid)
-			}
-			if spx, _ := ro["spider-x"].(string); spx != "" {
-				q.Set("spx", spx)
-			}
-		} else {
-			slog.Warn("vless reality 缺 public-key，保持 tls", "节点", p.Name())
-			if p.Get("tls") == true {
-				q.Set("security", "tls")
-			}
+		pbk := realityPublicKey(p)
+		if pbk == "" {
+			// 【修复 saveconv-3】REALITY 缺 public-key 时整条跳过（由 produceURI 统一计数），
+			// 与行式格式的整条跳过口径一致。不得降级成 security=tls 行：
+			// 那条 URI 语法合法但连不上（服务端是 REALITY 端口），且无任何线索。
+			slog.Warn("vless reality 缺 public-key，跳过节点", "节点", p.Name())
+			return "", fmt.Errorf("vless reality 缺 public-key")
+		}
+		q.Set("security", "reality")
+		q.Set("pbk", pbk)
+		if sid := realityOptString(p, "short-id"); sid != "" {
+			q.Set("sid", sid)
+		}
+		if spx := realityOptString(p, "spider-x"); spx != "" {
+			q.Set("spx", spx)
 		}
 	} else if p.Get("tls") == true {
 		q.Set("security", "tls")
@@ -192,7 +218,8 @@ func vlessToURI(p model.Proxy, name string) string {
 	if fp := p.GetString("client-fingerprint"); fp != "" {
 		q.Set("fp", fp)
 	}
-	return fmt.Sprintf("vless://%s@%s:%d?%s#%s", p.GetString("uuid"), p.Server(), p.Port(), q.Encode(), name)
+	hostPort, _ := joinHostPort(p.Server(), p.Port())
+	return fmt.Sprintf("vless://%s@%s?%s#%s", p.GetString("uuid"), hostPort, q.Encode(), name), nil
 }
 
 func trojanToURI(p model.Proxy, name string) string {
@@ -211,7 +238,8 @@ func trojanToURI(p model.Proxy, name string) string {
 	if host := hostOf(p); host != "" {
 		q.Set("host", host)
 	}
-	return fmt.Sprintf("trojan://%s@%s:%d?%s#%s", url.PathEscape(p.GetString("password")), p.Server(), p.Port(), q.Encode(), name)
+	hostPort, _ := joinHostPort(p.Server(), p.Port())
+	return fmt.Sprintf("trojan://%s@%s?%s#%s", url.PathEscape(p.GetString("password")), hostPort, q.Encode(), name)
 }
 
 func hysteria2ToURI(p model.Proxy, name string) string {
@@ -227,7 +255,8 @@ func hysteria2ToURI(p model.Proxy, name string) string {
 	if op := p.GetString("obfs-password"); op != "" {
 		q.Set("obfs-password", op)
 	}
-	return fmt.Sprintf("hysteria2://%s@%s:%d?%s#%s", url.PathEscape(p.GetString("password")), p.Server(), p.Port(), q.Encode(), name)
+	hostPort, _ := joinHostPort(p.Server(), p.Port())
+	return fmt.Sprintf("hysteria2://%s@%s?%s#%s", url.PathEscape(p.GetString("password")), hostPort, q.Encode(), name)
 }
 
 func tuicToURI(p model.Proxy, name string) string {
@@ -240,9 +269,10 @@ func tuicToURI(p model.Proxy, name string) string {
 			q.Set("alpn", strings.Join(list, ","))
 		}
 	}
-	return fmt.Sprintf("tuic://%s:%s@%s:%d?%s#%s",
+	hostPort, _ := joinHostPort(p.Server(), p.Port())
+	return fmt.Sprintf("tuic://%s:%s@%s?%s#%s",
 		url.PathEscape(p.GetString("uuid")), url.PathEscape(p.GetString("password")),
-		p.Server(), p.Port(), q.Encode(), name)
+		hostPort, q.Encode(), name)
 }
 
 // networkOf 读取传输层类型，兼容 nil。

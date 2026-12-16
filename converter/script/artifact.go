@@ -1,6 +1,8 @@
 package script
 
 import (
+	"sync/atomic"
+
 	"github.com/Wenaixi/submatrix/converter/model"
 )
 
@@ -23,12 +25,26 @@ type ArtifactRequest struct {
 	ProduceType string
 }
 
-// artifactProvider 是当前挂载的产物提供者，由 usecase 层注入。
-var artifactProvider ArtifactProvider
+// artifactProviderHolder 是当前挂载的产物提供者快照，由 usecase 层注入。
+// 用 atomic.Value 保证并发读写不竞态（saveconv-12，潜伏P3）。
+var artifactProviderHolder atomic.Value // 存 ArtifactProvider
 
 // SetArtifactProvider 挂载产物提供者。
 func SetArtifactProvider(p ArtifactProvider) {
-	artifactProvider = p
+	if p == nil {
+		artifactProviderHolder.Store(ArtifactProvider(nil))
+		return
+	}
+	artifactProviderHolder.Store(p)
+}
+
+func getArtifactProvider() ArtifactProvider {
+	v := artifactProviderHolder.Load()
+	if v == nil {
+		return nil
+	}
+	p, _ := v.(ArtifactProvider)
+	return p
 }
 
 // produceArtifact 供脚本调用：按请求取回节点数组。
@@ -41,7 +57,8 @@ func SetArtifactProvider(p ArtifactProvider) {
 // 取不到时返回 JS 的 null（而不是空数组），这样脚本里的
 // `if (!proxies)` 判断才符合官方语义。
 func produceArtifact(req map[string]any) any {
-	if artifactProvider == nil {
+	provider := getArtifactProvider()
+	if provider == nil {
 		return nil
 	}
 
@@ -62,7 +79,7 @@ func produceArtifact(req map[string]any) any {
 		r.Platform = "mihomo"
 	}
 
-	ps, err := artifactProvider(r)
+	ps, err := provider(r)
 	if err != nil {
 		// 取不到返回 nil，goja 会映射成 JS 的 null
 		return nil

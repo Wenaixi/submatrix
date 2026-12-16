@@ -1,4 +1,5 @@
 // Package method 保存检测结果的方法
+// 未接线、勿直接接线使用，含凭据处理面。
 package method
 
 import (

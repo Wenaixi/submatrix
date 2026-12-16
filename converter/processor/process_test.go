@@ -40,6 +40,21 @@ func TestRegexDiscard(t *testing.T) {
 	}
 }
 
+// TestRegexRenameDeleteEmptyPattern 锁定 saveconv-6：空 pattern 原样返回，
+// 不得走 Compile("") 把名字逐字插污染（潜伏P2，接线前已补）。
+func TestRegexRenameDeleteEmptyPattern(t *testing.T) {
+	ps := []model.Proxy{mk("HK", nil)}
+	for _, typ := range []string{"Regex Rename Operator", "Regex Delete Operator"} {
+		got, err := processor.Run(ps, []processor.Operator{{Type: typ, Args: map[string]any{}}})
+		if err != nil {
+			t.Fatalf("[%s] 空 pattern 应原样返回而非报错: %v", typ, err)
+		}
+		if len(got) != 1 || got[0].Name() != "HK" {
+			t.Fatalf("[%s] 空 pattern 不得污染名字，得到 %q", typ, names(got))
+		}
+	}
+}
+
 func TestTypeFilterKeep(t *testing.T) {
 	ps := []model.Proxy{
 		mk("a", map[string]any{"type": "ss"}),

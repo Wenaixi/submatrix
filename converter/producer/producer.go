@@ -6,6 +6,8 @@ package producer
 
 import (
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/converter/model"
@@ -189,17 +191,178 @@ func sanitizeLineValue(v string) string {
 }
 
 // hasReality 报告节点是否携带 REALITY 凭证（解析层落成 reality-opts）。
+//
+// 判定口径只看 reality-opts是否存在，不再要求 pbk/sid 非空 string：
+// reality-opts 存在但 public-key 缺失/为空/非 string 时，节点仍是
+// REALITY 节点，必须按不支持处理——缺真实 public-key 由调用方整条跳过。
+// 若只在 pbk/sid 非空时才判 reality，缺 key 的 REALITY 节点会被当普通
+// TLS 节点写出行式降级行（singbox 亦会产出无 public_key 的坏 reality 对象）。
 func hasReality(p model.Proxy) bool {
 	if strings.EqualFold(p.GetString("security"), "reality") {
 		return true
 	}
-	ro, ok := p.Get("reality-opts").(map[string]any)
-	if !ok {
+	return p.Get("reality-opts") != nil
+}
+
+// realityOptString 统一读 reality-opts 的字符串字段，支持 map[string]any 与
+// map[string]string 两种形态（与 pluginOptsMap 同口径）。
+func realityOptString(p model.Proxy, key string) string {
+	switch ro := p.Get("reality-opts").(type) {
+	case map[string]any:
+		v, _ := ro[key].(string)
+		return v
+	case map[string]string:
+		return ro[key]
+	default:
+		return ""
+	}
+}
+
+// realityPublicKey 返回 REALITY 的真实 public-key；缺失/空/非 string 返回 ""。
+func realityPublicKey(p model.Proxy) string {
+	return realityOptString(p, "public-key")
+}
+
+// pluginOptsMap 统一读取 plugin-opts，支持 map[string]any 与 map[string]string 两种常见形态。
+// 返回 (opts, known)：
+//   - known=true 且 opts==nil：节点无 plugin-opts（键缺失或值为 nil），按无参处理；
+//   - known=false：plugin-opts 存在但不是可识别的 map 形态（如字符串、数字、切片），
+//     调用方必须整条跳过，不得静默套默认值丢掉 host。
+func pluginOptsMap(p model.Proxy) (map[string]any, bool) {
+	raw := p.Get("plugin-opts")
+	if raw == nil {
+		return nil, true
+	}
+	if m, ok := raw.(map[string]any); ok {
+		return m, true
+	}
+	if m, ok := raw.(map[string]string); ok {
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// pluginValueWrongType 报告已解析的 plugin-opts 里关键值是否异型。
+// mode/host/path 若存在且非 string（nil 也算异型：键在但值不可表达），
+// 调用方必须整条跳过，不得取空串后套默认 http/websocket 丢掉真实参数。
+// tls 是已知的非字符串字段（bool），不在此检查：由读取处按 bool 断言，
+// 非 bool 时按未设置处理既有语义。
+func pluginValueWrongType(opts map[string]any, keys ...string) bool {
+	if opts == nil {
 		return false
 	}
-	pbk, _ := ro["public-key"].(string)
-	sid, _ := ro["short-id"].(string)
-	return pbk != "" || sid != ""
+	for _, k := range keys {
+		v, present := opts[k]
+		if !present {
+			continue
+		}
+		if _, ok := v.(string); !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// stripBrackets 循环剥 server 外层成对的 []，并处理带端口的输入形态：
+//   - [[::1]] → ::1（循环剥到恰好一层语义）
+//   - [::1]:443 → ::1（net.SplitHostPort 成功且端口为数字时取 host）
+//   - example.com:443 → example.com（域名:数字端口仍拆 host）
+//   - 裸 IPv6（多冒号，如 2001:db8::1、::1）不误判：多冒号形态保留原样
+//   - 普通域名/IPv4 原样返回
+//
+// 坏形态归一成 ""（由调用方触发空 server 整跳，禁止 Join 包成非法行）：
+//   - 括号不闭合、多余尾随垃圾（如 [::1]extra）
+//   - SplitHostPort 成功但端口非纯数字（如 [::1]:abc、example.com:abc）
+//   - 单冒号无括号 host:非数字端口（如 example.com:abc 已由上一条覆盖；
+//     单冒号域名带非数字端口同理整跳）
+//   - 双括号带非数字端口（如 [[::1]]:abc）
+func stripBrackets(host string) string {
+	host = strings.TrimSpace(host)
+	for {
+		if h, port, err := net.SplitHostPort(host); err == nil {
+			// SplitHostPort 成功：带端口形态（含 [::1]:443、example.com:443）。
+			// 端口非纯数字即坏形态，整条归空，不得保留后 Join 成 [::1]:abc:443 之类非法行。
+			if !isNumericPort(port) {
+				return ""
+			}
+			host = h
+			continue
+		}
+		// 双括号带端口（如 [[::1]]:443）：SplitHostPort 拒绝，先截到 ] 为止再循环剥括号；
+		// 端口非纯数字即坏形态返回 ""（如 [[::1]]:abc）。
+		if idx := strings.LastIndex(host, "]:"); idx > 0 && host[0] == '[' {
+			if !isNumericPort(host[idx+2:]) {
+				return ""
+			}
+			host = host[:idx+1]
+			continue
+		}
+		// 括号不闭合直接归空：未闭合的 [ 或只有一侧 ] 都是尾随垃圾/畸形括号。
+		if strings.HasPrefix(host, "[") && !strings.HasSuffix(host, "]") {
+			return ""
+		}
+		if strings.HasSuffix(host, "]") && !strings.HasPrefix(host, "[") {
+			return ""
+		}
+		if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
+			host = host[1 : len(host)-1]
+			continue
+		}
+		// 单冒号无括号 host:非数字端口：SplitHostPort 对该形态成功、已在上面归空；
+		// 走到此处只剩裸 IPv6（多冒号）/裸域名/裸 IPv4，均保留原样。
+		// 例外：[::1]extra 类尾随垃圾已在上方“[开头而非]结尾”分支归空，
+		// 本分支不误判 2001:db8::1 与 ::1。
+		break
+	}
+	return host
+}
+
+// isNumericPort 报告端口串是否为纯数字（非空、仅 ASCII 数字）。
+func isNumericPort(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizedServer 返回归一化后的 server（裸 host，不带括号/端口）。
+// 空 server 返回 ""，调用方必须整条跳过，不得产出 :443 之类非法行。
+func normalizedServer(p model.Proxy) string {
+	return stripBrackets(p.Server())
+}
+
+// joinHostPort 统一拼 host:port：先归一再 JoinHostPort，server 为空返回 ("", false)，
+// 调用方必须整条跳过并计数，禁止产出空 host 的 :port。
+func joinHostPort(host string, port int) (string, bool) {
+	h := stripBrackets(host)
+	if h == "" {
+		return "", false
+	}
+	return net.JoinHostPort(h, strconv.Itoa(port)), true
+}
+
+// validPluginField 校验会被 sing-box/URI 直拼进 ;key=value 串的 host/path 等字段。
+// 这些值以分号分隔子参数，含 ; = 空白换行都会被解析成新子参数（注入）。
+// 合法值只允许可见 ASCII 且不含结构字符；含任一危险字符即整条跳过。
+func validPluginField(v string) bool {
+	for _, r := range v {
+		if r == ';' || r == '=' || r == '\n' || r == '\r' || r == '\t' || r == ' ' {
+			return false
+		}
+		if r < 0x21 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // ssObfs 是 shadowsocks 混淆插件在行式格式里的映射结果。
@@ -219,10 +382,15 @@ func parseSSObfs(p model.Proxy) (ssObfs, bool) {
 	if plugin == "" {
 		return ssObfs{}, true
 	}
+	// 插件类型不认识、plugin-opts 异型、或混淆 mode 不可表达时，
+	// 默认套 http 会丢掉真实 host，整条跳过而非降级。
 	if plugin != "obfs" && plugin != "simple-obfs" {
 		return ssObfs{}, false
 	}
-	opts, _ := p.Get("plugin-opts").(map[string]any)
+	opts, known := pluginOptsMap(p)
+	if !known || pluginValueWrongType(opts, "mode", "host") {
+		return ssObfs{}, false
+	}
 	mode := "http"
 	if opts != nil {
 		if m, _ := opts["mode"].(string); m != "" {
@@ -250,13 +418,21 @@ func ssObfsParams(o ssObfs) []string {
 
 // lineSkipReason 返回「该行式客户端无法如实表达该节点」的原因；空串表示可以写。
 //
-// 三种情况都只能整条跳过，不能降级写成别的行——降级行的语法完全合法，
+// 四种情况都只能整条跳过，不能降级写成别的行——降级行的语法完全合法，
 // 客户端拿到的是一条连不上的节点，日志里也不会有任何线索：
-//   - REALITY：surge/loon/qx/egern 没有 REALITY 字段。写成普通 vless+tls 后
-//     客户端按普通 TLS 握手，服务端 REALITY 端口必然拒绝。
-//   - v2ray-plugin / 未知混淆 mode：没有等价字段。
+//   - 端口非法（0/越界/非数字）：无合法落盘形态，整条跳过并计数。
+//   - REALITY（含 reality-opts 存在但缺真实 public-key）：surge/loon/qx/egern
+//     没有 REALITY 字段。写成普通 vless+tls 后客户端按普通 TLS 握手，
+//     服务端 REALITY 端口必然拒绝。
+//   - v2ray-plugin / 未知混淆 mode / plugin-opts 异型：没有等价字段。
 //   - hysteria2 的 salamander 混淆：这四种格式没有对应键，写成无混淆行同样必然失败。
 func lineSkipReason(p model.Proxy) string {
+	if normalizedServer(p) == "" {
+		return "server为空"
+	}
+	if !p.ValidPort() {
+		return "端口非法"
+	}
 	if hasReality(p) {
 		return "REALITY"
 	}

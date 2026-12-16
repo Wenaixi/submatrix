@@ -2,23 +2,48 @@ package save
 
 import (
 	"fmt"
+	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/goccy/go-yaml"
 )
 
+// ruleTailModifiers 是规则末段修饰符集合（r8saveconv-2/3）。
+// 取目标前先从末尾逐段剥离这些修饰符，再校验其前一段。
+// 统一处理整个集合，不再只特判某一个字面量。
+var ruleTailModifiers = map[string]bool{
+	"no-resolve": true,
+	"src":        true,
+}
+
+// placeholderRe 匹配模板占位符残留（r8saveconv-7）。
+var placeholderRe = regexp.MustCompile(`\{\{[^}]*\}\}`)
+
+// ruleTargetOf 从规则串里取出策略组目标：先剥离尾随修饰符段，
+// 再取最后一段。修饰符集合统一处理（no-resolve/src 等），
+// 不只特判单个字面量；剥完为空则返回空串，由调用方决定是否报错。
+func ruleTargetOf(parts []string) string {
+	seg := parts
+	for len(seg) > 0 && ruleTailModifiers[strings.TrimSpace(seg[len(seg)-1])] {
+		seg = seg[:len(seg)-1]
+	}
+	if len(seg) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(seg[len(seg)-1])
+}
+
 // validateRenderedTemplate 校验渲染后模板的引用完整性：
-//   - 占位符残留（{{...}}）拒绝
+//   - 占位符残留由 scanTemplatePlaceholders 在落盘前结构化全字段扫（本函数查 provider url 字段，节点名含 {{x}} 不误拒）
 //   - rules 里 RULE-SET 引用的名字必须在 rule-providers 中存在
 //   - proxy-groups 的 use 引用必须在 proxy-providers 中存在
-//   - rules 里策略组目标（末段）若不是内置动作，必须是已定义策略组或节点名
+//   - rules 里策略组目标若不是内置动作，必须是已定义策略组、节点名或 sub-rules 键
+//   - proxy-providers / rule-providers 缺 type 也校验 url（file/inline 无 url 语义除外；其 url 若存在含 {{}} 仍由 S3 拦）
 //
 // 错误文案带悬空条目名，便于在预检弹窗与日志里定位是哪一条坏了。
 // 只查引用不改内容；调用方决定拒绝落盘还是仅告警。
 func validateRenderedTemplate(content []byte) error {
-	if strings.Contains(string(content), "{{") {
-		return fmt.Errorf("模板占位符残留未替换（检查 {{ProviderURL}} 拼写与 public-url）")
-	}
 	var m map[string]any
 	if err := yaml.Unmarshal(content, &m); err != nil {
 		return fmt.Errorf("渲染结果不是合法 YAML: %w", err)
@@ -27,6 +52,35 @@ func validateRenderedTemplate(content []byte) error {
 	ruleProviders := setOfKeys(m["rule-providers"])
 	proxyProviders := setOfKeys(m["proxy-providers"])
 	proxyGroups := groupNames(m["proxy-groups"])
+	// r8saveconv-5：proxies 列表提取 name 字段建集合（仿 groupNames），
+	// 节点名为目标的合法规则（如 MATCH,节点名）放行，不再误判策略组不存在。
+	proxyNames := groupNames(m["proxies"])
+	// r8saveconv-6：sub-rules 顶层键并入目标允许集（SUB-RULE 模板回归）。
+	subRules := setOfKeys(m["sub-rules"])
+
+	for _, section := range []string{"proxy-providers", "rule-providers"} {
+		providers, _ := m[section].(map[string]any)
+		for name, pv := range providers {
+			pm, ok := pv.(map[string]any)
+			if !ok {
+				continue
+			}
+			typ, _ := pm["type"].(string)
+			typ = strings.TrimSpace(typ)
+			if strings.EqualFold(typ, "file") || strings.EqualFold(typ, "inline") {
+				continue
+			}
+			rawURL, _ := pm["url"].(string)
+			rawURL = strings.TrimSpace(rawURL)
+			if placeholderRe.MatchString(rawURL) {
+				return fmt.Errorf("模板占位符残留未替换（provider %s 条目 %s url 仍含占位符）: %q", section, name, rawURL)
+			}
+			u, perr := url.Parse(rawURL)
+			if rawURL == "" || perr != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+				return fmt.Errorf("provider %s 条目 %s 的 url 非法（须为绝对 http/https 地址）: %q", section, name, rawURL)
+			}
+		}
+	}
 
 	// proxy-groups.use 悬空检查
 	if groups, ok := m["proxy-groups"].([]any); ok {
@@ -46,31 +100,48 @@ func validateRenderedTemplate(content []byte) error {
 		}
 	}
 
-	// rules 悬空检查：RULE-SET,<name>,<target> 与末段目标
-	rules, _ := m["rules"].([]any)
+	// rules 顶层检查 + sub-rules 内部递归
+	if err := validateRulesList(m["rules"], ruleProviders, proxyGroups, proxyNames, subRules, "rules"); err != nil {
+		return err
+	}
+	if subs, ok := m["sub-rules"].(map[string]any); ok {
+		for key, sv := range subs {
+			sm, ok := sv.(map[string]any)
+			if !ok {
+				return fmt.Errorf("sub-rules 条目非对象（sub-rules.%s）: %v", key, sv)
+			}
+			if err := validateRulesList(sm["rules"], ruleProviders, proxyGroups, proxyNames, subRules, "sub-rules."+key); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateRulesList(raw any, ruleProviders, proxyGroups, proxyNames, subRules map[string]bool, where string) error {
+	rules, _ := raw.([]any)
 	for _, r := range rules {
 		rs, ok := r.(string)
 		if !ok {
-			continue
+			return fmt.Errorf("规则非字符串（%s）: %v", where, r)
 		}
 		parts := strings.Split(rs, ",")
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+		}
 		if len(parts) >= 2 && parts[0] == "RULE-SET" {
-			if !ruleProviders[parts[1]] {
-				return fmt.Errorf("规则引用了不存在的 rule-provider: %s（规则: %s）", parts[1], rs)
+			ref := strings.TrimSpace(parts[1])
+			if !ruleProviders[ref] {
+				return fmt.Errorf("规则引用了不存在的 rule-provider: %s（规则: %s）", ref, rs)
 			}
 		}
 		if len(parts) >= 2 {
-			target := parts[len(parts)-1]
-			// 末段是策略组目标时必须存在；REJECT/DIRECT/MATCH 等动作名跳过。
-			// 最后一项规则通常是 MATCH,<组名>，也要查。
-			if !isBuiltinTarget(target) && !proxyGroups[target] {
-				// 目标也可能是节点名（模板合并后由 proxies 提供），
-				// 渲染校验阶段 proxies 可能为空列表——只在明显悬空时报错：
-				// 目标不在策略组且不在内置动作集合里，又不是已合并节点名时才算悬空。
-				// 这里保守：仅对 MATCH/RULE-SET 末段目标做组存在性检查。
-				if parts[0] == "MATCH" || parts[0] == "RULE-SET" {
-					return fmt.Errorf("规则目标策略组不存在: %s（规则: %s）", target, rs)
-				}
+			target := ruleTargetOf(parts)
+			if target == "" {
+				continue
+			}
+			if !isBuiltinTarget(target) && !proxyGroups[target] && !proxyNames[target] && !subRules[target] {
+				return fmt.Errorf("规则目标策略组不存在: %s（规则: %s）", target, rs)
 			}
 		}
 	}
@@ -81,7 +152,7 @@ func setOfKeys(v any) map[string]bool {
 	out := map[string]bool{}
 	if mp, ok := v.(map[string]any); ok {
 		for k := range mp {
-			out[k] = true
+			out[strings.TrimSpace(k)] = true
 		}
 	}
 	return out
@@ -93,7 +164,7 @@ func groupNames(v any) map[string]bool {
 		for _, g := range list {
 			if gm, ok := g.(map[string]any); ok {
 				if n, ok := gm["name"].(string); ok {
-					out[n] = true
+					out[strings.TrimSpace(n)] = true
 				}
 			}
 		}
@@ -106,5 +177,5 @@ func isBuiltinTarget(t string) bool {
 	case "REJECT", "DIRECT", "REJECT-DROP", "PASS", "COMPATIBLE":
 		return true
 	}
-	return strings.HasPrefix(t, "REJECT")
+	return false
 }

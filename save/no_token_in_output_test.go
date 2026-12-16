@@ -54,6 +54,42 @@ func TestStripProviderTokens(t *testing.T) {
 			changed: false,
 		},
 		{
+			name:    "api_key 参数被剥离（SAVE-01）",
+			in:      `url: "https://x/group/g1/all.yaml?api_key=secret"`,
+			want:    `url: "https://x/group/g1/all.yaml"`,
+			changed: true,
+		},
+		{
+			name:    "大写 Token 参数被剥离（SAVE-01，快速排除不短路）",
+			in:      `url: "https://x/group/g1/all.yaml?Token=secret"`,
+			want:    `url: "https://x/group/g1/all.yaml"`,
+			changed: true,
+		},
+		{
+			name:    "引号形态与 fragment 保留（SAVE-01）",
+			in:      `url: 'https://x/group/g1/all.yaml?foo=1&token=secret#g'`,
+			want:    `url: 'https://x/group/g1/all.yaml?foo=1#g'`,
+			changed: true,
+		},
+		{
+			name:    "不含凭据参数逐字节不变（SAVE-01）",
+			in:      `url: "https://x/group/g1/all.yaml?foo=bar"`,
+			want:    `url: "https://x/group/g1/all.yaml?foo=bar"`,
+			changed: false,
+		},
+		{
+			name:    "百分号编码键名被剥离（R10-④ ?%74oken=secret）",
+			in:      `url: "https://x/group/g1/all.yaml?%74oken=secret"`,
+			want:    `url: "https://x/group/g1/all.yaml"`,
+			changed: true,
+		},
+		{
+			name:    "编码 api_key 键名被剥离（R10-④）",
+			in:      `url: "https://x/group/g1/all.yaml?x=1&%61pi_key=secret#g"`,
+			want:    `url: "https://x/group/g1/all.yaml?x=1#g"`,
+			changed: true,
+		},
+		{
 			name:    "token 出现在名字里不算参数，不误伤",
 			in:      "proxies:\n  - name: token=abc\n",
 			want:    "proxies:\n  - name: token=abc\n",
@@ -70,9 +106,15 @@ func TestStripProviderTokens(t *testing.T) {
 			if got != c.want {
 				t.Errorf("内容不符:\n  期望 %q\n  实际 %q", c.want, got)
 			}
-			// 核心不变式：无论输入形态，输出都不含 token 参数
-			if c.changed && strings.Contains(got, "token=") {
-				t.Errorf("剥离后仍残留 token 参数: %q", got)
+			// 核心不变式：无论输入形态，输出都不含凭据参数（大小写不敏感扫 token=/api_key=/Token=/API_KEY=）。
+			// 冒烟子例（节点名 token=abc、changed=false）靠精确 want 兜底，不在此列，故只对 changed=true 子例扫。
+			if c.changed {
+				lower := strings.ToLower(got)
+				for _, bad := range []string{"token=", "api_key="} {
+					if strings.Contains(lower, bad) {
+						t.Errorf("剥离后仍残留 %s 参数: %q", bad, got)
+					}
+				}
 			}
 		})
 	}

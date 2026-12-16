@@ -48,6 +48,15 @@ func (p Proxy) Server() string { return p.str("server") }
 // Port 返回节点端口，兼容 int / float64 / string 三种来源写法。
 func (p Proxy) Port() int { return p.int("port") }
 
+// ValidPort 报告端口是否落在合法范围 1-65535。
+// Port() 对溢出、非数字、负值一律收敛成 0 或越界值，无法从返回值本身
+// 区分「缺失」与「非法」，因此所有落盘路径必须先过这道闸再写出，
+// 避免 0 端口或越界端口生成非法配置。
+func (p Proxy) ValidPort() bool {
+	port := p.Port()
+	return port >= 1 && port <= 65535
+}
+
 // Set 写入一个字段。
 func (p Proxy) Set(key string, v any) { p.data[key] = v }
 

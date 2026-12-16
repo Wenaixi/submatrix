@@ -52,21 +52,21 @@ func produceLoon(ps []model.Proxy, opts Options) ([]byte, error) {
 func loonLine(p model.Proxy) (string, bool) {
 	name := p.Name()
 	if name == "" {
-		name = p.Server()
+		name = normalizedServer(p)
 	}
 	// 【安全修复 2026-11-30】名称参与行式格式，清理换行与 =（详见 producer.go 说明）。
 	name = sanitizeLineName(name)
 
 	switch strings.ToLower(p.Type()) {
 	case "ss":
-		parts := []string{"Shadowsocks", sanitizeLineValue(p.Server()), itoa(p.Port()), sanitizeLineValue(cipherOf(p)), sanitizeLineValue(p.GetString("password"))}
+		parts := []string{"Shadowsocks", sanitizeLineValue(normalizedServer(p)), itoa(p.Port()), sanitizeLineValue(cipherOf(p)), sanitizeLineValue(p.GetString("password"))}
 		obfs, _ := parseSSObfs(p)
 		parts = append(parts, ssObfsParams(obfs)...)
 		parts = appendLoonCommon(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "ssr":
-		parts := []string{"ShadowsocksR", sanitizeLineValue(p.Server()), itoa(p.Port()), sanitizeLineValue(cipherOf(p)), sanitizeLineValue(p.GetString("password"))}
+		parts := []string{"ShadowsocksR", sanitizeLineValue(normalizedServer(p)), itoa(p.Port()), sanitizeLineValue(cipherOf(p)), sanitizeLineValue(p.GetString("password"))}
 		// protocol / obfs 来自外部订阅源，同样是行式结构字符的承载者：
 		// 含换行会凭空多出一条代理行，含逗号会注入额外参数。
 		if proto := p.GetString("protocol"); proto != "" {
@@ -78,7 +78,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "trojan":
-		parts := []string{"Trojan", sanitizeLineValue(p.Server()), itoa(p.Port()), sanitizeLineValue(p.GetString("password"))}
+		parts := []string{"Trojan", sanitizeLineValue(normalizedServer(p)), itoa(p.Port()), sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "sni="+sanitizeLineValue(sni))
 		}
@@ -88,7 +88,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "vmess":
-		parts := []string{"vmess", sanitizeLineValue(p.Server()), itoa(p.Port()), sanitizeLineValue(cipherOf(p)), sanitizeLineValue(p.GetString("uuid"))}
+		parts := []string{"vmess", sanitizeLineValue(normalizedServer(p)), itoa(p.Port()), sanitizeLineValue(cipherOf(p)), sanitizeLineValue(p.GetString("uuid"))}
 		if p.Get("tls") == true {
 			parts = append(parts, "over-tls=true")
 			if sni := sniOf(p); sni != "" {
@@ -107,7 +107,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "vless":
-		parts := []string{"VLESS", sanitizeLineValue(p.Server()), itoa(p.Port()), sanitizeLineValue(p.GetString("uuid"))}
+		parts := []string{"VLESS", sanitizeLineValue(normalizedServer(p)), itoa(p.Port()), sanitizeLineValue(p.GetString("uuid"))}
 		if p.Get("tls") == true {
 			parts = append(parts, "over-tls=true")
 			if sni := sniOf(p); sni != "" {
@@ -130,7 +130,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "hysteria2":
-		parts := []string{"Hysteria2", sanitizeLineValue(p.Server()), itoa(p.Port()), sanitizeLineValue(p.GetString("password"))}
+		parts := []string{"Hysteria2", sanitizeLineValue(normalizedServer(p)), itoa(p.Port()), sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "tls-name="+sanitizeLineValue(sni))
 		}
@@ -141,7 +141,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		if p.Type() == "socks5" {
 			typ = "Socks5"
 		}
-		parts := []string{typ, sanitizeLineValue(p.Server()), itoa(p.Port())}
+		parts := []string{typ, sanitizeLineValue(normalizedServer(p)), itoa(p.Port())}
 		// Loon 的 http/socks5 是位置参数：类型, 主机, 端口, 用户名, 密码。
 		// 用户名与密码必须成对占位——只有密码没有用户名时，若把它们按
 		// 「非空才追加」的方式排列，密码会落到用户名位置，配置直接非法。

@@ -2,6 +2,7 @@ package producer
 
 import (
 	"encoding/base64"
+	"log/slog"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -48,14 +49,22 @@ func produceSurfboard(ps []model.Proxy, opts Options) ([]byte, error) {
 	}
 
 	cleaned := make([]map[string]any, 0, len(ps))
+	skipped := 0
 	for _, p := range ps {
 		t := strings.ToLower(p.Type())
 		if !opts.IncludeUnsupportedProxy && !supported[t] {
 			continue
 		}
+		if normalizedServer(p) == "" || !p.ValidPort() {
+			skipped++
+			continue
+		}
 		m := p.ToMap()
 		m = sanitizeMihomoProxy(m, opts)
 		cleaned = append(cleaned, m)
+	}
+	if skipped > 0 {
+		slog.Warn("端口或 server 非法节点已跳过", "数量", skipped)
 	}
 
 	doc := map[string]any{"proxies": cleaned}

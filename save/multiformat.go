@@ -45,11 +45,20 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 	}
 
 	ps := make([]model.Proxy, 0, len(proxies))
+	skippedBadPort := 0
 	for _, raw := range proxies {
 		if raw == nil {
 			continue
 		}
-		ps = append(ps, model.Normalize(raw))
+		p := model.Normalize(raw)
+		if !p.ValidPort() {
+			skippedBadPort++
+			continue
+		}
+		ps = append(ps, p)
+	}
+	if skippedBadPort > 0 {
+		slog.Warn("端口非法节点已跳过，未写入多格式产物", "组", grp.Name, "数量", skippedBadPort)
 	}
 	if len(ps) == 0 {
 		return false
@@ -65,9 +74,11 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 	for _, t := range multiFormatTargets {
 		data, err := producer.Produce(ps, t.target, opts)
 		if err != nil {
-			// 转换失败（外部故障/模板问题）时保留旧文件：删掉一份可能仍可用的配置
-			// 比留一份旧配置更糟。真正需要清理的是下面「本轮该平台没有节点」的分支。
-			slog.Warn("生成客户端配置失败", "组", grp.Name, "格式", t.desc, "err", err)
+			// 【修复 saveconv-11】与 len(data)==0 分支同口径：转换失败时删除旧文件并 Error 指明格式。
+			// 此前只 Warn 后 continue：旧产物继续分发已死节点，而调用方仍按成功路径处理，
+			// 与零节点分支「删旧文件防陈旧分发」的语义分叉。
+			_ = os.Remove(filepath.Join(dir, t.file))
+			slog.Error("生成客户端配置失败，已移除旧产物", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", err)
 			continue
 		}
 		if len(data) == 0 {

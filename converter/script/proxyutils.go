@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -44,13 +46,26 @@ func proxyUtils(rt *goja.Runtime) map[string]any {
 		"parse":      utilsParse,
 		"produce":    utilsProduce,
 		"download":   utilsDownload,
-		"isIPv4":     func(s string) bool { return strings.Count(s, ".") == 3 },
-		"isIPv6":     func(s string) bool { return strings.Contains(s, ":") },
-		"isIP": func(s string) bool {
-			return strings.Count(s, ".") == 3 || strings.Contains(s, ":")
-		},
+		"isIPv4":  isIPv4,
+		"isIPv6":  isIPv6,
+		"isIP":    isIP,
 	}
 }
+
+// isIPv4/isIPv6/isIP 统一走 net.ParseIP：旧实现按 "."/":" 计数会把
+// "host:port"、"http://x" 误判 IPv6、"..." 误判 IPv4，脚本据此决定
+// 要不要做域名解析，判错直接改变脚本行为（saveconv-7，潜伏P2）。
+func isIPv4(s string) bool {
+	ip := net.ParseIP(s)
+	return ip != nil && ip.To4() != nil
+}
+
+func isIPv6(s string) bool {
+	ip := net.ParseIP(s)
+	return ip != nil && ip.To4() == nil
+}
+
+func isIP(s string) bool { return net.ParseIP(s) != nil }
 
 // yamlParseNative 解析 YAML 并在给定 runtime 里构造真正的 JS 对象。
 //
@@ -181,7 +196,12 @@ func utilsProduce(proxies []any, target string) string {
 // utilsDownload 拉取远程文本，供脚本获取外部数据。
 //
 // 设置了超时，避免脚本因网络问题卡死整个请求。
+// ponytail: 本批仅加 scheme 白名单预埋；私网拦截（复用 proxy guardDialer）
+// 牵连大未接，接线时必须补，见 engine.go 包注释。
 func utilsDownload(url string) string {
+	if u, err := neturlParse(url); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
 	client := &http.Client{Timeout: 15 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -201,3 +221,6 @@ func utilsDownload(url string) string {
 	}
 	return string(b)
 }
+
+// neturlParse 仅供 scheme 校验，单独成函数避免与参数名 url 遮蔽混淆。
+func neturlParse(raw string) (*url.URL, error) { return url.Parse(raw) }
