@@ -1,5 +1,5 @@
 # ==============================================================================
-# Go 应用程序跨平台编译脚本 (PowerShell) - Zig 交叉编译
+# Go 应用程序跨平台编译脚本 (PowerShell) - 纯 Go 交叉编译
 # ==============================================================================
 
 param(
@@ -17,51 +17,14 @@ $relativeOutputDir = "bin"
 $outputDir = Join-Path $PSScriptRoot $relativeOutputDir
 $execName = "submatrix"
 
-# --- 2. Zig 交叉编译器设置 ---
+# --- 2. 纯 Go 编译设置 ---
 function Set-CrossCompiler($goos, $goarch) {
-    # 开启 CGO 以便用 musl / MinGW 做静态链接，产出不依赖系统 C 库的独立二进制。
-    # 注：本项目自 2026-11-25 移除 Sub-Store 后已无任何 #cgo 代码，
-    # 纯 Go 构建（CGO_ENABLED=0）同样可用，此处保留是为与 goreleaser 的静态链接口径一致。
-    $env:CGO_ENABLED = "1"
-
-    # 检查 Zig 是否存在
-    if (-not (Get-Command zig -ErrorAction SilentlyContinue)) {
-        Write-Host "❌ Zig 未安装，无法编译开启 CGO 的目标平台！" -ForegroundColor Red
-        throw "Zig not found"
-    }
-
-    switch ($goos) {
-        "linux" {
-            # Linux 推荐使用 musl，完美支持 -extldflags '-static' 静态链接
-            switch ($goarch) {
-                "amd64" { $env:CC = "zig cc -target x86_64-linux-musl"; $env:CXX = "zig c++ -target x86_64-linux-musl" }
-                "arm64" { $env:CC = "zig cc -target aarch64-linux-musl"; $env:CXX = "zig c++ -target aarch64-linux-musl" }
-                "arm" { $env:CC = "zig cc -target arm-linux-musleabihf"; $env:CXX = "zig c++ -target arm-linux-musleabihf" }
-                default { throw "Unsupported GOARCH for Linux: $goarch" }
-            }
-        }
-        "windows" {
-            # Windows 使用 gnu target 即可
-            switch ($goarch) {
-                "amd64" { $env:CC = "zig cc -target x86_64-windows-gnu"; $env:CXX = "zig c++ -target x86_64-windows-gnu" }
-                "386" { $env:CC = "zig cc -target x86-windows-gnu"; $env:CXX = "zig c++ -target x86-windows-gnu" }
-                default { throw "Unsupported GOARCH for Windows: $goarch" }
-            }
-        }
-        "darwin" {
-            # macOS 支持
-            switch ($goarch) {
-                "amd64" { $env:CC = "zig cc -target x86_64-macos"; $env:CXX = "zig c++ -target x86_64-macos" }
-                "arm64" { $env:CC = "zig cc -target aarch64-macos"; $env:CXX = "zig c++ -target aarch64-macos" }
-                default { throw "Unsupported GOARCH for Darwin: $goarch" }
-            }
-        }
-        default {
-            throw "Unsupported GOOS: $goos"
-        }
-    }
-
-    Write-Host "🔧 启用 CGO, 使用 Zig 交叉编译器: $env:CC" -ForegroundColor Cyan
+    # 纯 Go 构建：CGO_ENABLED=0，不依赖任何外部 C 交叉编译器。
+    # 本项目自 2026-11-25 移除 Sub-Store 后已无任何 #cgo 代码。
+    $env:CGO_ENABLED = "0"
+    Remove-Item Env:CC -ErrorAction SilentlyContinue
+    Remove-Item Env:CXX -ErrorAction SilentlyContinue
+    Write-Host "🔧 CGO_ENABLED=0 纯 Go 交叉编译: $goos/$goarch" -ForegroundColor Cyan
 }
 
 # --- 3. 编译目标平台 ---
@@ -122,15 +85,45 @@ if (-not (Test-Path $outputDir)) {
 
 # 清理缓存
 if ($Clean) {
-    Write-Host "🧹 清理 Go 构建缓存..." -ForegroundColor Yellow
+    Write-Host "🧹 清理 bin 输出目录（不删全局缓存）..." -ForegroundColor Yellow
     Push-Location $PSScriptRoot
-    go clean -cache -r
+    if (Test-Path $outputDir) { Remove-Item -Recurse -Force $outputDir; New-Item -ItemType Directory -Path $outputDir | Out-Null }
 }
 
 # 启用实验特性
 if ($Experiment) {
     Write-Host "🧪 启用实验特性: JSON v2 编码器" -ForegroundColor Yellow
     $env:GOEXPERIMENT = "jsonv2"
+}
+
+# 构建前先重建前端产物并校验 dist 非空：Dockerfile 只 go build、不构建前端，
+# dist 过期或缺失时若直接进 Go 编译，产物是静默假成功（镜像里跑旧前端）。
+Push-Location (Join-Path $PSScriptRoot "frontend")
+npm ci
+if ($LASTEXITCODE -ne 0) {
+    Pop-Location
+    Write-Host "❌ npm ci 失败，终止构建。" -ForegroundColor Red
+    exit 1
+}
+npm run build
+if ($LASTEXITCODE -ne 0) {
+    Pop-Location
+    Write-Host "❌ npm run build 失败，终止构建。" -ForegroundColor Red
+    exit 1
+}
+Pop-Location
+
+$distDir = Join-Path $PSScriptRoot "webui\static\dist"
+$distOk = $true
+foreach ($requiredDistFile in @("app.js", "app.css")) {
+    $distFile = Join-Path $distDir $requiredDistFile
+    if (-not (Test-Path $distFile) -or (Get-Item $distFile).Length -le 0) {
+        Write-Host "❌ 前端产物缺失或为空: $distFile" -ForegroundColor Red
+        $distOk = $false
+    }
+}
+if (-not $distOk) {
+    exit 1
 }
 
 $successALL = $true
@@ -141,7 +134,7 @@ try {
             $env:GOOS = $target.GOOS
             $env:GOARCH = $target.GOARCH
 
-            # 设置 Zig 交叉编译器（全局生效）
+            # 设置 纯 Go 交叉编译器（全局生效）
             Set-CrossCompiler $target.GOOS $target.GOARCH
 
             # 架构映射
@@ -169,9 +162,9 @@ try {
             # 针对不同平台的 ldflags 处理
             $ldflags = "-s -w -X main.Version=$Version -X main.CurrentCommit=$Commit"
 
-            # Apple 官方强制要求依赖系统 libSystem 动态库，禁止全静态编译
+            # 纯 Go 构建不带 C 静态链接 flag
             if ($target.GOOS -ne "darwin") {
-                $ldflags += " -extldflags '-static'"
+                $ldflags += ""
             }
 
             go build -ldflags $ldflags -trimpath -o $outputPath
@@ -235,4 +228,5 @@ if ($successALL) {
 }
 else {
     Write-Host "⚠️ 部分目标平台编译失败，请检查并重试。" -ForegroundColor Red
+    exit 1
 }
