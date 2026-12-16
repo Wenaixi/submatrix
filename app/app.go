@@ -94,8 +94,14 @@ type App struct {
 	cron         *cron.Cron // crontab调度器（代理检测定时任务）
 	// updateCron 版本更新定时任务调度器，独立存储以便 SetupUpdateTasks 重调时先停止旧实例，
 	// 避免每次配置变更触发重建时 goroutine 持续累积。
+	//
+	// appcore-1：所有读写都经 take/set/getUpdateCron 在 updateMu 内交换（app.go
+	// 尾部三助手），Stop 在锁外做——裸读裸写会与 Shutdown/Run 的关停读撞车。
 	updateCron *cron.Cron
-	updateMu   sync.Mutex
+	// updateMu 是版本更新全流程的统一门闩：CheckUpdateAndRestart 入口 TryLock、
+	// 定时回调与 SetupUpdateTasks 的 idSelfUpdate/idGeoDB 读写、updateCron 交换
+	// 共用同一把锁（appcore-1/4）。
+	updateMu sync.Mutex
 
 	// 用于独立管理各项更新任务的 ID
 	idSelfUpdate cron.EntryID
@@ -197,7 +203,9 @@ func (app *App) Initialize() error {
 	store := GetShareStore()
 	// 启动即补齐默认分享：每个组恰好一条永久链接，首次启动会为现有组各建一条。
 	// 幂等调用，不会覆盖用户对默认分享的启用/停用选择。
-	store.EnsureDefaultShares(groupNames())
+	if _, err := store.EnsureDefaultShares(groupNames()); err != nil {
+		slog.Error("启动时补齐默认分享失败", "err", err)
+	}
 	// 初始化可信代理白名单（分享限速/统计的 XFF 信任依据）
 	configureTrustedProxies(config.GlobalConfig.TrustedProxyIPs)
 	// 隧道部署但没配白名单时提示后果（只警告，不阻断）
@@ -222,15 +230,7 @@ func (app *App) Initialize() error {
 		return fmt.Errorf("初始化配置文件监听失败: %w", err)
 	}
 
-	app.interval = func() int {
-		if config.GlobalConfig.CheckInterval <= 0 {
-			return 2880
-		}
-		if config.GlobalConfig.CheckInterval <= 60 {
-			return 60
-		}
-		return config.GlobalConfig.CheckInterval
-	}()
+	app.interval = clampCheckInterval(config.GlobalConfig.CheckInterval)
 
 	if config.GlobalConfig.ListenPort != "" {
 		if err := app.initHTTPServer(); err != nil {
@@ -255,6 +255,12 @@ func (app *App) Initialize() error {
 			os.Exit(0)
 		}
 	}
+	// Shutdown 完成（或第二次调用阻塞到首遍结束）后取消信号兜底定时器：
+	// 正常停机最坏约 5.5s（单一 5s 总 deadline 统管 cron 等待、checking
+	// 等待与 HTTP 关闭，外加 500ms 收尾，见下方 shutdownDeadline），
+	// 已落在 8s 兜底之内。取消后真挂死仍由定时器兜底，只是窗口从信号
+	// 到达起算，不再从 Shutdown 完成起算。
+	utils.ShutdownDoneHook = func() { utils.CancelExitTimer() }
 
 	// 设置信号处理器
 	app.stopCh = utils.SetupSignalHandler(&check.ForceClose, &app.checking)
@@ -275,13 +281,12 @@ func (app *App) Run() {
 		// setTimer 在热重载 goroutine 里会把它们置 nil，无锁读就是 C-38 那类数据竞争。
 		app.stopTimerLocked()
 		// cron 的取出与停止分开：Stop 要等在跑的 job 退出，不能持锁做。
+		// APPCORE-05：改为 stopCronAndWait 等 job 真退出（有界 5s）。
 		if old := app.takeCron(); old != nil {
-			old.Stop()
+			stopCronAndWait(old, 5*time.Second)
 		}
-		// ponytail: updateCron 的读写仍未收口（写入点在 cron.go），
-		// 需在那边一并包进 updateMu —— 见交接清单 app-core-18。
-		if app.updateCron != nil {
-			app.updateCron.Stop()
+		if old := app.takeUpdateCron(); old != nil {
+			stopCronAndWait(old, 5*time.Second)
 		}
 		if app.watcherCancel != nil {
 			app.watcherCancel()
@@ -294,7 +299,9 @@ func (app *App) Run() {
 	shareFlushTicker := time.NewTicker(30 * time.Second)
 	go func() {
 		for range shareFlushTicker.C {
-			GetShareStore().Flush()
+			if err := GetShareStore().Flush(); err != nil {
+				slog.Error("定时落盘分享失败", "err", err)
+			}
 		}
 	}()
 	defer shareFlushTicker.Stop()
@@ -316,6 +323,9 @@ func (app *App) Run() {
 	if err != nil {
 		slog.Error("关闭应用失败", "err", err)
 	}
+	// 主路径停机完成同样取消兜底（与 ShutdownHook 路径同一语义）；
+	// 真挂死时 Shutdown 不返回，定时器照常兜底。
+	utils.CancelExitTimer()
 }
 
 // GetRouter 供 Wails GUI 复用同一路由
@@ -339,6 +349,18 @@ func (app *App) formatNextRunTime(next time.Time, loc *time.Location) string {
 		next.In(loc).Format("2006-01-02 15:04:05"),
 		offset/3600,
 	)
+}
+
+// clampCheckInterval 是 CheckInterval 与调度器口径之间的唯一钳制：
+// <=0 取 2880，<=60 取 60。app.interval 保存钳制值，比较与重算必须走这里。
+func clampCheckInterval(v int) int {
+	if v <= 0 {
+		return 2880
+	}
+	if v <= 60 {
+		return 60
+	}
+	return v
 }
 
 // nextRunTime 计算下一次检测的实际触发时刻。
@@ -385,8 +407,9 @@ func (app *App) setTimer() {
 
 	// 停旧 cron 放在锁外：cron.Stop 要等在跑的 job 退出，不能持 timerMu 做。
 	// app.cron 的读与置 nil 在 takeCron 内完成，与 Shutdown/Run 的读取同锁。
+	// APPCORE-05：等干净（有界 5s），不再裸丢 Stop 返回值。
 	if old := app.takeCron(); old != nil {
-		old.Stop()
+		stopCronAndWait(old, 5*time.Second)
 	}
 	app.stopTimerLocked()
 
@@ -412,7 +435,9 @@ func (app *App) setTimer() {
 		if _, err := c.AddFunc(config.GlobalConfig.CronExpression, func() {
 			app.triggerCheck()
 		}); err != nil {
-			c.Stop()
+			// NEW-2：此处 c 刚 New 且 AddFunc 失败、从未 Start，无在跑 job，
+			// 无需 stopCronAndWait 等待（<ctx.Done() 立即返回）；直接弃用该实例，
+			// 不再裸 Stop，避免与「全部裸 Stop 已替换」口径漂移。
 			slog.Error("cron 表达式 '" + config.GlobalConfig.CronExpression + "' 解析失败: " + err.Error() + "，将使用检测间隔时间")
 			// 使用间隔时间
 			app.useIntervalTimer()
@@ -480,6 +505,25 @@ func (app *App) TriggerCheck() {
 	}
 }
 
+// deferRecoverCheck 处理 triggerCheck/triggerGroupCheck 的 panic 恢复值
+// （APPCORE-12）。调用方必须在自己的 defer 闭包里直接 recover() 再把
+// 恢复值传进来：Go 的 recover 只能在直接 defer 的那一层生效，闭包内
+// 再嵌一层 defer 调用本函数时，本函数里的 recover 恒为 nil，panic 会
+// 继续穿透崩掉进程。恢复值非 nil 时复位 checking 并置 released；
+// 正常返回（r==nil）时什么都不做，释放仍只由入口尾部的单处归零完成。
+// recover 只兜同 goroutine；checkProxies 内部 worker 的 panic 不在此列
+// （部分路径自带 recover，属 check 包范围）——此为既有天花板。
+func deferRecoverCheck(app *App, released *bool, r any) {
+	if r != nil {
+		slog.Error("检测 panic 已恢复", "panic", r, "stack", string(debug.Stack()))
+		check.CurrentStepName.Store("检测失败")
+		if !*released {
+			app.checking.Store(false)
+			*released = true
+		}
+	}
+}
+
 // triggerCheck 内部检测方法
 func (app *App) triggerCheck() {
 	// 如果已经在检测中，直接返回
@@ -502,6 +546,7 @@ func (app *App) triggerCheck() {
 	// 永久为真，后续所有检测都被 CAS 拒绝（表现为「服务再也不检测」）。
 	released := false
 	defer func() {
+		deferRecoverCheck(app, &released, recover())
 		if !released {
 			app.checking.Store(false)
 		}
@@ -555,7 +600,7 @@ func (app *App) triggerCheck() {
 }
 
 // triggerGroupCheck 单组启动：与全量轮共用同一把 checking 互斥
-//（CAS 失败即已有检测在跑，handler 据此回 409），跑完同样走
+// （CAS 失败即已有检测在跑，handler 据此回 409），跑完同样走
 // releaseMemory + applyPendingReload + 释放，绝不与全量轮并发。
 func (app *App) triggerGroupCheck(onlyGroup string) bool {
 	if !app.checking.CompareAndSwap(false, true) {
@@ -564,6 +609,7 @@ func (app *App) triggerGroupCheck(onlyGroup string) bool {
 	}
 	released := false
 	defer func() {
+		deferRecoverCheck(app, &released, recover())
 		if !released {
 			app.checking.Store(false)
 		}
@@ -594,7 +640,7 @@ func (app *App) checkAborted() bool {
 }
 
 // checkProxies 执行代理检测。onlyGroup 为空 = 全量；非空 = 只跑该组
-//（单组启动复用同一条流水线：收尾的全量报告合并、SubStats 清空与
+// （单组启动复用同一条流水线：收尾的全量报告合并、SubStats 清空与
 // lastCheck 全量计数只在全量轮执行，单组轮只更新目标组产物，见下方分流）。
 func (app *App) checkProxies(onlyGroup string) error {
 	// 【修复 2026-11-30】在这里初始化代理环境，否则 system-proxy 永不生效。
@@ -697,9 +743,15 @@ func (app *App) checkProxies(onlyGroup string) error {
 		// 组落盘（all.yaml + mihomo.yaml + history.yaml）
 		save.SaveGroup(grp, results, historyNodes)
 		slog.Info("组检测完成", "组", grp.Name, "可用节点", len(results))
+	}
 
-		// 让组产物即时对外可用（网关 /group/<name>/* ）
-		utils.UpdateSubs()
+	// 整轮只通知 mihomo 重拉一次：组产物已全部落盘，mihomo 一次拉齐即可
+	// 让产物即时对外可用。预算 ctx 在此处（调用前）新建，而不是组循环外：
+	// 循环外建会把整轮检测耗时计入 180 秒预算，长检测还没到调用就已超时。
+	if activeGroups > 0 && !app.checkAborted() {
+		updateSubsCtx, cancelUpdateSubs := utils.NewUpdateSubsContext()
+		utils.UpdateSubsWithContext(updateSubsCtx)
+		cancelUpdateSubs()
 	}
 
 	// 单组轮收尾：组产物已在循环内落盘（save.SaveGroup），全局口径的
@@ -825,7 +877,9 @@ func (app *App) shutdownOnceBody() error {
 	slog.Debug("开始关闭应用...")
 
 	// 退出前刷分享统计落盘（防丢统计）
-	GetShareStore().Flush()
+	if err := GetShareStore().Flush(); err != nil {
+		slog.Error("退出前落盘分享失败", "err", err)
+	}
 
 	var lastErr error
 
@@ -858,14 +912,27 @@ func (app *App) shutdownOnceBody() error {
 	// 【修复 2026-12-04】ticker/cron 的读取同样必须在 timerMu 内：
 	// setTimer 在热重载 goroutine 里会把它们置 nil，这里无锁读同一字段
 	// 就是 §36.7 的 C-38 那类数据竞争（race detector 会报 WARNING: DATA RACE）。
+	// U2：总预算上移到 cron 等待之前统一计：两个 cron 各等 5s 在
+	// 此前是串行叠加在总预算之外（最坏额外 10s），与信号层 8s 兜底
+	// 对不齐。统一后整段停机最坏约 5.5s（同一 deadline 管 cron 等待、
+	// checking 等待与 HTTP 关闭，外加 500ms 收尾），留在 docker 10s
+	// 宽限内；兜底定时器仍在 Shutdown 完成时取消，真挂死照常强退。
+	shutdownDeadline := time.Now().Add(5 * time.Second)
 	app.stopTimerLocked()
 	if old := app.takeCron(); old != nil {
-		old.Stop()
+		stopCronAndWaitDeadline(old, shutdownDeadline)
 	}
-	// ponytail: updateCron 的读写仍未收口（写入点在 cron.go），
-	// 需在那边一并包进 updateMu —— 见交接清单 app-core-18。
-	if app.updateCron != nil {
-		app.updateCron.Stop()
+	if old := app.takeUpdateCron(); old != nil {
+		stopCronAndWaitDeadline(old, shutdownDeadline)
+	}
+
+	// APPCORE-05：cancel() 已发（组边界生效），在途组的落盘收尾可能与
+	// 进程退出并发被拦腰切断。在 HTTP 关闭之前增加有界等待 checking
+	// 落空。NEW-2：与 HTTP 关闭共用同一 shutdownDeadline（5s 总预算），
+	// 不再各起独立 5s（最坏叠加约 10s）；超时打 Warn 继续。
+	// 天花板：组内不响应 ctx 时只能靠超时兜底；产物一致性靠既有原子写。
+	if !app.waitCheckingIdle(shutdownDeadline) {
+		slog.Warn("关闭等待超时，仍有检测在进行，继续关闭流程", "budget", "5s")
 	}
 	if app.watcher != nil {
 		lastErr = app.watcher.Close()
@@ -873,7 +940,9 @@ func (app *App) shutdownOnceBody() error {
 
 	// 优雅关闭 HTTP 服务
 	if app.httpServer != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// NEW-2：复用同一 shutdownDeadline；若 checking 等待已耗尽预算，
+		// WithDeadline 立即到期，HTTP Shutdown 走超时错误分支（不挂死）。
+		ctx, cancel := context.WithDeadline(context.Background(), shutdownDeadline)
 		defer cancel()
 		if err := app.httpServer.Shutdown(ctx); err != nil {
 			lastErr = errors.New("关闭 HTTP 服务器失败: " + err.Error())
@@ -904,6 +973,47 @@ func (app *App) shutdownOnceBody() error {
 	return lastErr
 }
 
+// stopCronAndWait 停 cron 并等在跑的 job 退出（有界）。
+// APPCORE-05：robfig/cron v3 的 Stop 只发信号立即返回，须 <-ctx.Done()
+// 才算停干净。此前三处裸 old.Stop() 丢弃返回值，使「停干净」只是名义。
+// 调用方须在锁外调用（沿用「取出与停止分开」约定）。
+// 例外：New 后 AddFunc 失败、从未 Start 的 cron 没有在跑 job，直接弃用实例
+// 即可（setTimer 解析失败分支），不经本函数。
+func stopCronAndWait(c *cron.Cron, timeout time.Duration) {
+	stopCronAndWaitDeadline(c, time.Now().Add(timeout))
+}
+
+// stopCronAndWaitDeadline 同 stopCronAndWait，但按统一 deadline 计剩余：
+// 第二个 cron 不再重新起 5s，总停机仍界在同一预算内（U2）。
+func stopCronAndWaitDeadline(c *cron.Cron, deadline time.Time) {
+	if c == nil {
+		return
+	}
+	ctx := c.Stop()
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		slog.Warn("等待 cron 停止超时，仍有 job 在跑（总预算已耗尽）")
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(remaining):
+		slog.Warn("等待 cron 停止超时，仍有 job 在跑", "timeout", remaining.String())
+	}
+}
+
+// waitCheckingIdle 有界等待 checking 落空（APPCORE-05 关闭等待助手）。
+// 与 HTTP 关闭共用同一总预算 deadline 时由调用方传入剩余预算。
+func (app *App) waitCheckingIdle(deadline time.Time) bool {
+	for time.Now().Before(deadline) {
+		if !app.checking.Load() {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return !app.checking.Load()
+}
+
 // takeCron 取出并清空 cron 字段，整个动作在 timerMu 内完成。
 //
 // 取出与停止分开是刻意的：cron.Stop 会等待正在执行的 job 结束，
@@ -915,6 +1025,36 @@ func (app *App) takeCron() *cron.Cron {
 	c := app.cron
 	app.cron = nil
 	return c
+}
+
+// takeUpdateCron 取出并清空 updateCron（appcore-1）：与 takeCron 同口径，
+// 交换动作在 updateMu 内完成，Stop 由调用方在锁外做（Stop 要等 job 退出）。
+func (app *App) takeUpdateCron() *cron.Cron {
+	app.updateMu.Lock()
+	defer app.updateMu.Unlock()
+	c := app.updateCron
+	app.updateCron = nil
+	return c
+}
+
+// setUpdateCron 发布新的 updateCron（appcore-1）：锁内交换，返回被换掉的旧实例。
+// 已进入关闭流程时返回 (nil,false) 且不发布——调用方不得启动它（无人会停）。
+func (app *App) setUpdateCron(c *cron.Cron) (*cron.Cron, bool) {
+	app.updateMu.Lock()
+	defer app.updateMu.Unlock()
+	if app.shuttingDown.Load() {
+		return nil, false
+	}
+	old := app.updateCron
+	app.updateCron = c
+	return old, true
+}
+
+// getUpdateCron 锁内只读取出 updateCron，不清空（appcore-1）。
+func (app *App) getUpdateCron() *cron.Cron {
+	app.updateMu.Lock()
+	defer app.updateMu.Unlock()
+	return app.updateCron
 }
 
 // setCron 发布并启动新的 cron 实例，整个动作在 timerMu 内完成。

@@ -53,7 +53,7 @@ func postConfig(t *testing.T, app *App, content string) *httptest.ResponseRecord
 func groupConfigContent(urls, recipientURLs []string) string {
 	var b strings.Builder
 	b.WriteString("api-key: 'test-admin-key'\n")
-	b.WriteString("share-password: 'pw'\n")
+	b.WriteString("share-password: 'pw-123456789'\n")
 	b.WriteString("groups:\n")
 	b.WriteString("  - name: g1\n")
 	b.WriteString("    enabled: true\n")

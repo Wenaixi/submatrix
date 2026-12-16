@@ -271,11 +271,11 @@ func saveInitialPassword(dir, username, password string) error {
 设置完成后本文件会被自动删除；也可手动删除。
 `, username, password)
 	path := filepath.Join(dir, InitialPasswordFileName)
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	// r8appweb-5：走已有 writeFileAtomic（含 Sync+Chmod+Rename），
+	// 不再 os.WriteFile + 独立 Chmod 两步——原子写保证半截文件不留、
+	// 权限在 rename 前已钉死 0o600，无「写完未 chmod」窗口。
+	if err := writeFileAtomic(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("写入初始密码文件失败: %w", err)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("校正初始密码文件权限失败: %w", err)
 	}
 	return nil
 }

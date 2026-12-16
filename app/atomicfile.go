@@ -2,8 +2,10 @@ package app
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"time"
 )
@@ -59,10 +61,13 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("重命名临时文件失败: %w", err)
 	}
 
-	// 让目录项本身也落盘。Windows 上对目录 Sync 会失败（目录不支持 fsync），
-	// 那里 rename 的持久化由文件系统保证，忽略错误即可。
+	// 让目录项本身也落盘。非 Windows 平台 Sync 失败记 Warn（rename
+	// 已成功发布，不回滚结果）；Windows 目录不支持 fsync，维持吞错，
+	// 其持久化由文件系统保证。
 	if d, derr := os.Open(dir); derr == nil {
-		_ = d.Sync()
+		if serr := d.Sync(); serr != nil && runtime.GOOS != "windows" {
+			slog.Warn("目录同步失败（rename 已发布，不回滚）", "dir", dir, "err", serr)
+		}
 		_ = d.Close()
 	}
 	return nil
@@ -92,7 +97,8 @@ func backupConfigFile(path string) (string, error) {
 	}
 
 	bakPath := fmt.Sprintf("%s.bak.%s", path, time.Now().Format("20060102-150405.000000000"))
-	if err := writeFileAtomic(bakPath, raw, 0o644); err != nil {
+	// appweb-14：备份内容与原配置同等敏感（含 api-key 等），权限与 config.yaml 一致 0600。
+	if err := writeFileAtomic(bakPath, raw, 0o600); err != nil {
 		return "", fmt.Errorf("写入备份文件失败: %w", err)
 	}
 

@@ -27,10 +27,6 @@ const (
 	// 1024 GiB = 1 099 511 627 776 bytes
 	totalBytes int64 = 1024 * 1_073_741_824
 
-	// expireUnix = 2077-06-01 00:00:00 UTC
-	// 赛博朋克儿童节 🎉
-	expireUnix int64 = 3389731200 // time.Date(2077,6,1,0,0,0,0,time.UTC).Unix()
-
 	planName = "Subs-Check-Pro"
 	appURL   = "https://github.com/Wenaixi/submatrix"
 )
@@ -58,15 +54,18 @@ func (app *App) handleSubscriptionInfo(c *gin.Context) {
 //   - reset_hour         距下次重置不足 1 天时显示，值为重置时刻的小时数
 //   - reset_day          距下次重置超过 1 天时显示，值为剩余整天数
 //   - next_update        下次重置的格式化时间（始终显示）
-//   - last_update        上次检测完成时间（check.CheckEndTime）
+//   - last_update        上次检测完成时间（check.GetCheckEndTime 快照）
 func buildSubscriptionInfo() string {
 	now := time.Now()
 	upload := check.UP.Load()
 	download := check.DOWN.Load()
+	// r8appcore-7：一次取快照供三处（兜底判定 / last_update / calcNextResetTime）共用，
+	// 避免三处裸读在边界上读到不一致的结束时间。
+	endTime := check.GetCheckEndTime()
 
 	// 兜底：程序重启后原子计数器归零，从历史报告中补充
 	var fb reportFallback
-	if upload == 0 && download == 0 || check.CheckEndTime.IsZero() {
+	if upload == 0 && download == 0 || endTime.IsZero() {
 		fb = loadReportFallback()
 	}
 
@@ -82,15 +81,15 @@ func buildSubscriptionInfo() string {
 	// last_update：有检测结束时间用检测结束时间，否则从报告中取，再否则用当前时间占位
 	var lastUpdate string
 	switch {
-	case !check.CheckEndTime.IsZero():
-		lastUpdate = check.CheckEndTime.Format(LogTimeFormat)
+	case !endTime.IsZero():
+		lastUpdate = endTime.Format(LogTimeFormat)
 	case !fb.checkEndTime.IsZero():
 		lastUpdate = fb.checkEndTime.Format(LogTimeFormat)
 	default:
 		lastUpdate = now.Format(LogTimeFormat)
 	}
 
-	next := calcNextResetTime(now)
+	next := calcNextResetTimeAt(now, endTime)
 	remaining := next.Sub(now)
 	nextUpdate := next.Format(LogTimeFormat)
 
@@ -108,7 +107,6 @@ func buildSubscriptionInfo() string {
 	writeKV(&b, "download", strconv.FormatUint(download, 10))
 	writeKV(&b, "total", strconv.FormatInt(totalBytes, 10))
 
-	// 将原先写死的 expireUnix 改为 next.Unix()
 	writeKV(&b, "expire", strconv.FormatInt(next.Unix(), 10))
 
 	b.WriteString(resetField)
@@ -143,24 +141,32 @@ func writeKV(b *strings.Builder, key string, val string) {
 // <=60 → 60）。此前这里用裸 CheckInterval：配了 5 分钟时调度器实际
 // 60 分钟跑一轮，但 /sub-info 的 expire/next_reset 按 5 分钟上报，
 // 客户端看到的重置时间比真实下次检测早 55 分钟。
+//
+// appcore-8：base+间隔已落到过去时（上次检测距今超过一个周期），
+// 不能只钳到 now 冒充下次——须与 App.nextRunTime 同口径从 now 重算。
 func calcNextResetTime(now time.Time) time.Time {
+	return calcNextResetTimeAt(now, check.GetCheckEndTime())
+}
+
+// calcNextResetTimeAt 用调用方传入的结束时间快照计算下次重置（r8appcore-7）。
+// buildSubscriptionInfo 已取一次快照，此处直接复用，不再裸读全局。
+func calcNextResetTimeAt(now, endTime time.Time) time.Time {
 	if expr := strings.TrimSpace(config.GlobalConfig.CronExpression); expr != "" {
 		if next, ok := nextCronTime(expr, now); ok {
 			return next
 		}
 	}
 
-	interval := config.GlobalConfig.CheckInterval
-	if interval <= 0 {
-		interval = 2880
-	} else if interval <= 60 {
-		interval = 60
-	}
+	interval := clampCheckInterval(config.GlobalConfig.CheckInterval)
 	base := now
-	if !check.CheckEndTime.IsZero() {
-		base = check.CheckEndTime
+	if !endTime.IsZero() {
+		base = endTime
 	}
-	return base.Add(time.Duration(interval) * time.Minute)
+	next := base.Add(time.Duration(interval) * time.Minute)
+	if !next.After(now) {
+		next = now.Add(time.Duration(interval) * time.Minute)
+	}
+	return next
 }
 
 // nextCronTime 从 from 时刻起，求 cron 表达式的下一次触发时间。

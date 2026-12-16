@@ -43,7 +43,11 @@ const (
 
 // loginThrottleEntry 是单个来源的失败记录。
 type loginThrottleEntry struct {
-	failures     int
+	failures int
+	// pending 是已通过 allow 预占但尚未结算（bcrypt 未跑完）的请求数。
+	// 并发时它们还没有计入 failures，限流判定若只看 failures，
+	// 一批并发请求能全部穿过 allow 再一起跑 bcrypt，阈值形同虚设。
+	pending      int
 	firstFailure time.Time
 	blockedUntil time.Time
 }
@@ -56,13 +60,36 @@ type loginThrottle struct {
 
 // loginThrottle 是 App 字段（见 app.go）。
 
-// allow 判断该来源当前是否允许执行登录校验。
+// allow 判断该来源当前是否允许执行登录校验，并在放行时原子预占一个名额。
+//
+// 预占（pending）是并发绕限流的修复：failures 只在 bcrypt 跑完后才增加，
+// 一批并发请求调用 allow 时看到的都是同一个旧 failures 值，于是全部放行、
+// 全部跑满 bcrypt，阈值在并发下形同虚设。判定改为看 failures+pending，
+// 放行即 pending++，并发的第 maxFailures+1 个请求立刻被拒；
+// 校验失败时由 fail 把预占转为正式计数，成功由 success 清零，
+// 未走到校验就结束的请求由 release 撤销预占。
 // 返回 false 表示应直接返回 429，且不执行 bcrypt。
 func (t *loginThrottle) allow(source string, now time.Time) bool {
 	t.lock.Lock()
 	defer t.lock.Unlock()
 
 	st := t.entries[source]
+	if st != nil && now.Before(st.blockedUntil) {
+		return false
+	}
+	// 冷却已过或窗口已过：旧计数不再具有参考价值，整条作废重建。
+	// r8appweb-2：与 gcLocked 的 pending==0 守卫对齐——有在途预占时
+	// 不能整条删（在途请求结算时要靠这条记录），改为原地重置计数、
+	// 保留 pending 与条目本身；无在途才整条删除。
+	expired := st != nil && (!st.blockedUntil.IsZero() || now.Sub(st.firstFailure) > loginThrottleWindow)
+	if expired && st.pending == 0 {
+		delete(t.entries, source)
+		st = nil
+	} else if expired {
+		st.failures = 0
+		st.blockedUntil = time.Time{}
+		st.firstFailure = now
+	}
 	if st == nil {
 		// 表已满且清不出过期条目时，对新来源失败关闭。
 		//
@@ -75,45 +102,50 @@ func (t *loginThrottle) allow(source string, now time.Time) bool {
 				return false
 			}
 		}
+		t.entries[source] = &loginThrottleEntry{firstFailure: now, pending: 1}
 		return true
 	}
-	if now.Before(st.blockedUntil) {
+	// 在途预占与正式失败合计达到阈值即拒绝，与串行时的语义一致。
+	if st.failures+st.pending >= loginThrottleMaxFailures {
 		return false
 	}
-	// 冷却已过：清掉封禁状态，允许重试（计数从零重新开始）
-	if !st.blockedUntil.IsZero() {
-		delete(t.entries, source)
-		return true
-	}
-	// 窗口已过：旧计数不再具有参考价值
-	if now.Sub(st.firstFailure) > loginThrottleWindow {
-		delete(t.entries, source)
-		return true
-	}
+	st.pending++
 	return true
 }
 
 // fail 记录一次失败，达到阈值时设置冷却截止时间。
+// 本次请求在 allow 时已预占名额，fail 先撤销预占再转为正式计数。
 // 返回 false 表示记录表已满且无法腾出空间，调用方应直接拒绝这次登录。
 func (t *loginThrottle) fail(source string, now time.Time) bool {
 	t.lock.Lock()
 	defer t.lock.Unlock()
 
-	if len(t.entries) >= loginThrottleMaxEntries {
-		t.gcLocked(now)
-		// 清理后仍然满：说明正被大量活跃来源灌表。
-		// 此时**不能整体重置**——那会把已经封禁的来源一起清空，
-		// 攻击者只需用 4096 个不同 IP 打一轮即可解除自己的封禁，
-		// 限流就彻底失效。安全默认必须是失败关闭：拒绝新来源的记录请求。
-		if len(t.entries) >= loginThrottleMaxEntries {
-			return false
-		}
-	}
-
 	st := t.entries[source]
-	if st == nil || now.Sub(st.firstFailure) > loginThrottleWindow {
+	if st == nil {
+		// 未经 allow 预占的失败（直接调用 fail 的路径）：需要新条目。
+		if len(t.entries) >= loginThrottleMaxEntries {
+			t.gcLocked(now)
+			// 清理后仍然满：说明正被大量活跃来源灌表。
+			// 此时**不能整体重置**——那会把已经封禁的来源一起清空，
+			// 攻击者只需用 4096 个不同 IP 打一轮即可解除自己的封禁，
+			// 限流就彻底失效。安全默认必须是失败关闭：拒绝新来源的记录请求。
+			if len(t.entries) >= loginThrottleMaxEntries {
+				return false
+			}
+		}
 		st = &loginThrottleEntry{firstFailure: now}
 		t.entries[source] = st
+	} else if now.Sub(st.firstFailure) > loginThrottleWindow {
+		// 窗口已过：计数从零重新开始，本次预占直接兑现为第一次失败。
+		st.firstFailure = now
+		st.failures = 1
+		st.blockedUntil = time.Time{}
+		if st.pending > 0 {
+			st.pending--
+		}
+		return true
+	} else if st.pending > 0 {
+		st.pending--
 	}
 	st.failures++
 	if st.failures >= loginThrottleMaxFailures {
@@ -122,7 +154,24 @@ func (t *loginThrottle) fail(source string, now time.Time) bool {
 	return true
 }
 
-// success 清除该来源的失败记录。
+// release 撤销一次预占：请求已通过 allow 但没走到密码校验（如 JSON 解析失败、
+// 凭据未加载）就结束了，此时不应计入失败，以免「预占未结算」把计数永久抬高。
+// 若条目仅剩预占（从未失败过），撤销后整条删除，不占名额表。
+func (t *loginThrottle) release(source string) {
+	t.lock.Lock()
+	defer t.lock.Unlock()
+	st := t.entries[source]
+	if st == nil || st.pending == 0 {
+		return
+	}
+	st.pending--
+	if st.failures == 0 && st.pending == 0 && st.blockedUntil.IsZero() {
+		delete(t.entries, source)
+	}
+}
+
+// success 清除该来源的失败记录（含在途预占）：成功登录仍清零，
+// 输错几次后输对，不应被此前的失败拖累。
 func (t *loginThrottle) success(source string) {
 	t.lock.Lock()
 	defer t.lock.Unlock()
@@ -134,7 +183,9 @@ func (t *loginThrottle) success(source string) {
 // 通过灌表解除自身封禁（见 fail 的注释）。
 func (t *loginThrottle) gcLocked(now time.Time) {
 	for k, st := range t.entries {
-		expired := now.Sub(st.firstFailure) > loginThrottleWindow &&
+		// pending>0 表示有请求在途，条目还活着，不能清。
+		expired := st.pending == 0 &&
+			now.Sub(st.firstFailure) > loginThrottleWindow &&
 			now.After(st.blockedUntil)
 		if expired {
 			delete(t.entries, k)

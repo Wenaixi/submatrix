@@ -34,9 +34,15 @@ func isDocker() bool {
 
 // SetupUpdateTasks 初始化并启动所有后台更新任务（仅在程序启动时调用一次）
 func (app *App) SetupUpdateTasks() {
-	if app.updateCron == nil {
-		app.updateCron = cron.New()
-		app.updateCron.Start()
+	// appcore-1：updateCron 读写全经 take/set/getUpdateCron 锁内交换（app.go）。
+	// 「仅启动调用一次」的契约靠调用方保证，不在此处做懒建竞态兜底。
+	if app.getUpdateCron() == nil {
+		c := cron.New()
+		if _, ok := app.setUpdateCron(c); ok {
+			c.Start()
+		} else {
+			c.Stop()
+		}
 	}
 
 	// 1. 程序启动时触发一次主程序的更新检测
@@ -63,10 +69,10 @@ func (app *App) runStartupUpdateCheck() {
 	// 等于还是同步。只有 GitHub 黑洞（连接挂死不返回）时 Initialize
 	// 会被拖死：启动接口/监听全部推迟，而本检测结果对启动毫无用处——
 	// /api/version 读到的 latestVersion 本就是 atomic.Value，不就绪时
-	// 返回空即可。30s 超时由 detectLatestRelease 内部的 ctx 兜底，
+	// 返回空即可。30s 超时由调用方传入的有界 ctx 兜底，
 	// 哪个分支先进都不会无限挂起。
 	if !StartFromGUI && enableSelfUpdate && updateOnStartup && !isDockerEnv {
-		go app.CheckUpdateAndRestart(false) // 启动时使用 false
+		go runCheckUpdateAndRestart(app, false) // 启动时使用 false
 	} else {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), startupUpdateProbeTimeout)
@@ -93,6 +99,19 @@ func (app *App) probeLatest(ctx context.Context) (*selfupdate.Release, bool, err
 // startupProbeForTest 是仅供测试替换的慢探测替身钩子，生产恒为 nil。
 var startupProbeForTest func(ctx context.Context) (*selfupdate.Release, bool, error)
 
+// checkUpdateAndRestartForTest 是启动更新分支的可替换入口，生产走真实现。
+// 命名沿用「仅测试替身」口径：变量恒为 nil 时转发给 CheckUpdateAndRestart，
+// 测试替换后可断言该分支确实异步进入替身而不真打 GitHub。
+var checkUpdateAndRestartForTest func(app *App, silent bool)
+
+func runCheckUpdateAndRestart(app *App, silent bool) {
+	if checkUpdateAndRestartForTest != nil {
+		checkUpdateAndRestartForTest(app, silent)
+		return
+	}
+	app.CheckUpdateAndRestart(silent)
+}
+
 // startupUpdateProbeTimeout 是启动版本探测的上限。
 // 探测走 GitHub 公开 API，正常在秒级返回；30s 是「网络已经坏了」的
 // 判定线，超过这个时间的结果对启动也没有意义。
@@ -100,12 +119,17 @@ const startupUpdateProbeTimeout = 30 * time.Second
 
 // UpdateSelfUpdateCron 独立配置/更新主程序定时检测升级任务
 func (app *App) UpdateSelfUpdateCron() {
-	if app.updateCron == nil {
+	uc := app.getUpdateCron()
+	if uc == nil {
 		return
 	}
-	// 如果已有任务，先移除，避免重复累加
-	if app.idSelfUpdate != 0 {
-		app.updateCron.Remove(app.idSelfUpdate)
+	// appcore-4：idSelfUpdate 的读/写与 updateCron 取用同在 updateMu 内。
+	// cron.Cron 本身线程安全，Remove/AddFunc 可在锁外做；锁只护字段与 id。
+	app.updateMu.Lock()
+	prevID := app.idSelfUpdate
+	app.updateMu.Unlock()
+	if prevID != 0 {
+		uc.Remove(prevID)
 	}
 
 	schedule := config.GlobalConfig.CronCheckUpdate
@@ -123,19 +147,15 @@ func (app *App) UpdateSelfUpdateCron() {
 		slog.Debug("主程序将定时检测新版本(不自动更新)", "schedule", schedule)
 	}
 
-	id, err := app.updateCron.AddFunc(schedule, func() {
+	id, err := uc.AddFunc(schedule, func() {
 		if !app.checking.Load() {
-			app.updateMu.Lock()
-			defer app.updateMu.Unlock()
-
+			// appcore-4 前：此处再抢 updateMu + 起 goroutine 等它返回，等于
+			// 回调锁与 CheckUpdateAndRestart 自带锁嵌套一层、启动路又无锁。
+			// 现门闩只在 CheckUpdateAndRestart 入口一处，回调直接调用：
+			// TryLock 抢不到即跳过本轮，由入口统一处理。
 			if !StartFromGUI && enableSelfUpdate && !isDockerEnv {
 				slog.Debug("定时检测主程序版本更新并自动升级...")
-				updateDone := make(chan struct{})
-				go func() {
-					app.CheckUpdateAndRestart(true)
-					close(updateDone)
-				}()
-				<-updateDone
+				app.CheckUpdateAndRestart(true)
 			} else {
 				slog.Debug("定时检测主程序新版本...")
 				// 定时任务同样走 30s 上限的探测，与启动路径共用同一有界 ctx。
@@ -154,26 +174,37 @@ func (app *App) UpdateSelfUpdateCron() {
 		return
 	}
 
+	app.updateMu.Lock()
 	app.idSelfUpdate = id
-	if entry := app.updateCron.Entry(id); entry.Valid() {
-		slog.Debug("设置 主程序检测/更新 任务", "next", app.formatNextRunTime(entry.Next, app.updateCron.Location()))
+	app.updateMu.Unlock()
+	if entry := uc.Entry(id); entry.Valid() {
+		slog.Debug("设置 主程序检测/更新 任务", "next", app.formatNextRunTime(entry.Next, uc.Location()))
 	}
 }
 
 // UpdateGeoDBCron 独立配置 GeoLite2 数据库更新任务
 func (app *App) UpdateGeoDBCron() {
-	if app.updateCron == nil {
+	uc := app.getUpdateCron()
+	if uc == nil {
 		return
 	}
-	if app.idGeoDB != 0 {
-		app.updateCron.Remove(app.idGeoDB)
+	app.updateMu.Lock()
+	prevGeoID := app.idGeoDB
+	app.updateMu.Unlock()
+	if prevGeoID != 0 {
+		uc.Remove(prevGeoID)
 	}
 
-	id, err := app.updateCron.AddFunc("0 12 * * 5", func() {
+	id, err := uc.AddFunc("0 12 * * 5", func() {
 		if !app.checking.Load() {
-			app.updateMu.Lock()
-			defer app.updateMu.Unlock()
+			// r8appcore-3：TryLock 失败直接跳过（锁被版本更新占用时不阻塞等）；
+			// 下载在锁外执行，锁只护下面状态切换段，下载慢不堵门闩。
+			if !app.updateMu.TryLock() {
+				slog.Debug("GeoDB 更新跳过：已有更新流程在进行")
+				return
+			}
 			slog.Debug("定时更新 GeoLite2 数据库...")
+			app.updateMu.Unlock()
 			if err := assets.UpdateGeoLite2DB(); err != nil {
 				slog.Error("更新 GeoLite2 数据库失败", "error", err)
 			}
@@ -184,8 +215,10 @@ func (app *App) UpdateGeoDBCron() {
 		return
 	}
 
+	app.updateMu.Lock()
 	app.idGeoDB = id
-	if entry := app.updateCron.Entry(id); entry.Valid() {
-		slog.Debug("设置 GeoLite2 数据库更新 任务", "next", app.formatNextRunTime(entry.Next, app.updateCron.Location()))
+	app.updateMu.Unlock()
+	if entry := uc.Entry(id); entry.Valid() {
+		slog.Debug("设置 GeoLite2 数据库更新 任务", "next", app.formatNextRunTime(entry.Next, uc.Location()))
 	}
 }

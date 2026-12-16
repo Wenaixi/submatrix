@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/Wenaixi/submatrix/check"
 	"github.com/Wenaixi/submatrix/config"
+	"github.com/gin-gonic/gin"
 	"github.com/goccy/go-yaml"
 )
 
@@ -126,7 +126,7 @@ func (app *App) setTheme(c *gin.Context) {
 // err := app.InitConfigLoad()
 func (app *App) CheckPortConflict() (httpPortAvailable bool) {
 	if config.GlobalConfig.ListenPort == "" {
-		if err := app.loadConfig(); err != nil {
+		if err := app.rollbackConfigFromDisk(); err != nil {
 			return false
 		}
 	}
@@ -193,9 +193,23 @@ func (app *App) savePortsToYAML(httpPort, subStorePort string) error {
 		updated := updatePortsInYAMLContent(string(raw), httpPort, subStorePort)
 
 		// 写前预检：行级替换若产生语法错误，落盘会让下次启动解析失败。
-		var probe map[string]any
-		if perr := yaml.Unmarshal([]byte(updated), &probe); perr != nil {
+		typed := *config.OriginDefaultConfig
+		if perr := yaml.Unmarshal([]byte(updated), &typed); perr != nil {
 			return fmt.Errorf("端口更新后的配置无法解析，已放弃写入: %w", perr)
+		}
+
+		// 写盘前用 topLevelScalar 重读断言（对将落盘文本）：缺键/空值/
+		// 引号端口静默 no-op 时在这里报错，SetPorts 回滚内存，不再假成功。
+		for _, kv := range []struct{ key, want string }{
+			{"listen-port", httpPort},
+			{"sub-store-port", subStorePort},
+		} {
+			if kv.want == "" {
+				continue
+			}
+			if got := readTopLevelPortValue(updated, kv.key); got != kv.want {
+				return fmt.Errorf("端口 %s 未写入配置（期望 %q 实际 %q）", kv.key, kv.want, got)
+			}
 		}
 
 		// 写前备份（与 updateConfig 同口径）：失败不阻断，但要留日志。
@@ -203,7 +217,7 @@ func (app *App) savePortsToYAML(httpPort, subStorePort string) error {
 			slog.Warn("端口保存前备份失败，继续写入", "err", berr)
 		}
 
-		if err := writeFileAtomic(configPath, []byte(updated), 0o644); err != nil {
+		if err := writeFileAtomic(configPath, []byte(updated), 0o600); err != nil {
 			return fmt.Errorf("写入配置文件失败: %w", err)
 		}
 		return nil
@@ -216,6 +230,7 @@ func (app *App) savePortsToYAML(httpPort, subStorePort string) error {
 // 对每行只替换端口数字部分，IP 前缀（空/127.0.0.1/0.0.0.0）和引号原样保留。
 func updatePortsInYAMLContent(content, httpPort, subStorePort string) string {
 	lines := strings.Split(content, "\n")
+	foundHTTP, foundSub := false, false
 	for i, line := range lines {
 		// 去掉行首空白和行尾 \r（Windows 换行）来做键名匹配，不改动原始行
 		trimmed := strings.TrimLeft(strings.TrimRight(line, "\r"), " \t")
@@ -224,13 +239,71 @@ func updatePortsInYAMLContent(content, httpPort, subStorePort string) string {
 		case (strings.HasPrefix(trimmed, "listen-port:") ||
 			strings.HasPrefix(trimmed, "listen_port:")) && httpPort != "":
 			lines[i] = replaceLinePortNum(line, httpPort)
+			foundHTTP = true
 
 		case (strings.HasPrefix(trimmed, "sub-store-port:") ||
 			strings.HasPrefix(trimmed, "sub_store_port:")) && subStorePort != "":
 			lines[i] = replaceLinePortNum(line, subStorePort)
+			foundSub = true
 		}
 	}
+	// 键缺失时追加而非原样写回去：旧实现静默 no-op，写盘成功却没改端口。
+	// 追加在文件末尾跟随既有行尾（CRLF 文件补 \r，见第 9 节）。
+	cr := ""
+	for _, l := range lines {
+		if strings.HasSuffix(l, "\r") {
+			cr = "\r"
+			break
+		}
+	}
+	if httpPort != "" && !foundHTTP {
+		lines = append(lines, "listen-port: ':"+httpPort+"'"+cr)
+	}
+	if subStorePort != "" && !foundSub {
+		lines = append(lines, "sub-store-port: ':"+subStorePort+"'"+cr)
+	}
 	return strings.Join(lines, "\n")
+}
+
+// portKeyAliases 返回端口键的连字符与下划线两种写法（去重保序）。
+// updatePortsInYAMLContent 两种键名都认（listen-port/listen_port），
+// 回读若只认一种，替换成功也会误判未写入而回滚（安全但误拒）。
+func portKeyAliases(key string) []string {
+	out := []string{key}
+	for _, alt := range []string{
+		strings.ReplaceAll(key, "-", "_"),
+		strings.ReplaceAll(key, "_", "-"),
+	} {
+		if alt != key {
+			out = append(out, alt)
+		}
+	}
+	return out
+}
+
+// readTopLevelPortValue 重读端口键：连字符与下划线两种键名都认，
+// stripInlineComment 剥注释、Trim 引号，再取最后一个冒号后的纯数字
+// 部分，与 topLevelScalar 同口径（传入实际命中的键名形态）。
+func readTopLevelPortValue(content, key string) string {
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimLeft(strings.TrimRight(line, "\r"), " \t")
+		matched := ""
+		for _, alias := range portKeyAliases(key) {
+			if strings.HasPrefix(trimmed, alias+":") {
+				matched = alias
+				break
+			}
+		}
+		if matched == "" {
+			continue
+		}
+		_, v, _ := topLevelScalar(line, matched)
+		if i := strings.LastIndex(v, ":"); i >= 0 {
+			return v[i+1:]
+		}
+		return v
+	}
+	return ""
 }
 
 // replaceLinePortNum 替换单行 YAML 端口值中的端口号部分。
@@ -258,5 +331,53 @@ func replaceLinePortNum(line, newPort string) string {
 	if m := re.FindStringSubmatch(stripped); m != nil {
 		return m[1] + newPort + m[3] + suffix
 	}
+
+	// 旧正则只认「冒号后有数字」：纯端口字面（如 listen-port: 8199）的
+	// 冒号后是空格+数字不命中、空值/只有注释也不命中，都是静默 no-op。
+	// 这里按「key: value」拆开走统一重写：剥注释、剥引号、取最后一个
+	// 冒号后的纯数字部分，IP 前缀与引号原样保留；空值直接补 :port。
+	colonIdx := strings.Index(stripped, ":")
+	if colonIdx < 0 {
+		return line
+	}
+	keyPart := stripped[:colonIdx+1]
+	rest := strings.TrimSpace(stripInlineComment(stripped[colonIdx+1:]))
+	// 值部分（可能含 IP 前缀、引号、纯数字），统一剥引号再按最后一个
+	// 冒号切端口数字；无冒号且纯数字时整值即端口。
+	val := strings.Trim(rest, "\"'")
+	if val == "" {
+		return keyPart + " ':" + newPort + "'" + suffix
+	}
+	if i := strings.LastIndex(val, ":"); i >= 0 {
+		num := val[i+1:]
+		if num == "" || isAllDigits(num) {
+			// 保留原引号形态：rest 前后若有引号，沿用同一种引号包回去。
+			q := ""
+			if len(rest) > 0 && (rest[0] == '\'' || rest[0] == '"') {
+				q = string(rest[0])
+			}
+			return keyPart + " " + q + val[:i+1] + newPort + q + suffix
+		}
+		return line
+	}
+	if isAllDigits(val) {
+		q := ""
+		if len(rest) > 0 && (rest[0] == '\'' || rest[0] == '"') {
+			q = string(rest[0])
+		}
+		return keyPart + " " + q + newPort + q + suffix
+	}
 	return line
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }

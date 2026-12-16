@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"strconv"
@@ -75,7 +76,12 @@ func (app *App) migrateConfig() error {
 func (app *App) migrateConfigLocked() error {
 	data, err := os.ReadFile(app.configPath)
 	if err != nil {
-		return nil
+		// appcore-12：只有文件不存在才放行；其余读错误显式返回，
+		// 不得拿零值视图静默跑完全部迁移后回写。
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("读取配置文件做迁移失败: %w", err)
 	}
 
 	content := string(data)
@@ -85,7 +91,9 @@ func (app *App) migrateConfigLocked() error {
 	migrated := []string{}
 
 	var view migrateConfigView
-	_ = yaml.Unmarshal(data, &view)
+	if err := yaml.Unmarshal(data, &view); err != nil {
+		return fmt.Errorf("解析配置文件做迁移失败: %w", err)
+	}
 
 	// keep-success-proxies -> use-last-result
 	if view.KeepSuccessProxies != nil {
@@ -299,12 +307,15 @@ func (app *App) migrateConfigLocked() error {
 	//  2. 原子写 —— 这是启动链路必经的一步，裸 os.WriteFile 在断电/磁盘满/
 	//     OOM kill 时会留下半截 config.yaml，同样导致服务起不来。
 	if needWrite {
-		var probe map[string]any
-		if perr := yaml.Unmarshal([]byte(content), &probe); perr != nil {
+		typed := *config.OriginDefaultConfig
+		if perr := yaml.Unmarshal([]byte(content), &typed); perr != nil {
 			slog.Error("迁移后的配置无法解析，已放弃写回（原文件保持不变）", "error", perr)
 			return perr
 		}
-		if err := writeFileAtomic(app.configPath, []byte(content), 0o644); err != nil {
+		if _, berr := backupConfigFile(app.configPath); berr != nil {
+			slog.Warn("迁移写盘前备份失败，继续写入", "err", berr)
+		}
+		if err := writeFileAtomic(app.configPath, []byte(content), 0o600); err != nil {
 			slog.Error("配置文件迁移失败", "error", err)
 			return err
 		}
@@ -1148,9 +1159,18 @@ func replaceTopLevelSection(content, key, newBlock string) string {
 // 组配置本身是结构化数据，用 yaml.Marshal 生成值部分是安全且正确的；
 // 会丢注释的是**整份文件**级别的 Marshal，而不是这一小段。
 // 这里只产出一个块，由 replaceTopLevelSection 嵌回原文件。
+//
+// NameBlocks 三态须在落盘层保住：nil（未配，继承全局默认）省略键、显式空
+// 写 `name-blocks: []`、非空写块列表。字段 tag 无 omitempty 时 goccy 把 nil
+// 写成 `[]`，重载后 nil 变非 nil 空，静默冲掉 FRONTVIEW-01 的默认七块继承
+// （NEW-1）。tag 加 omitempty 会连显式空一并省略，同样压平三态，故只在此处
+// 按 nil 与否删键，其余字段照常整段序列化。
 func marshalGroupsBlock(groups []config.GroupConfig) (string, error) {
 	wrapper := map[string]any{"groups": groups}
 	out, err := yaml.Marshal(wrapper)
+	if err == nil {
+		out, err = dropNilNameBlocksKeys(out, groups)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -1166,6 +1186,37 @@ func marshalGroupsBlock(groups []config.GroupConfig) (string, error) {
 		s = "groups:\n" + string(inner)
 	}
 	return strings.TrimRight(s, "\n"), nil
+}
+
+// dropNilNameBlocksKeys 把 marshalGroupsBlock 输出中 nil 组（未配块）的
+// name-blocks 键删掉。仅当某组 NameBlocks==nil 时才走通用 map 重序列化；
+// 无 nil 组时原样返回，落盘文本与改动前逐字一致。
+func dropNilNameBlocksKeys(out []byte, groups []config.GroupConfig) ([]byte, error) {
+	hasNil := false
+	for _, g := range groups {
+		if g.NameBlocks == nil {
+			hasNil = true
+			break
+		}
+	}
+	if !hasNil {
+		return out, nil
+	}
+	var probe struct {
+		Groups []map[string]any `yaml:"groups"`
+	}
+	if err := yaml.Unmarshal(out, &probe); err != nil {
+		return nil, err
+	}
+	if len(probe.Groups) != len(groups) {
+		return out, nil
+	}
+	for i, g := range groups {
+		if g.NameBlocks == nil {
+			delete(probe.Groups[i], "name-blocks")
+		}
+	}
+	return yaml.Marshal(map[string]any{"groups": probe.Groups})
 }
 
 // hasAnyLegacyNameKey 判断配置文本里是否还有任何旧的命名字段。

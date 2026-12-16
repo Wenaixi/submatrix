@@ -42,12 +42,14 @@ func accessLogged(t *testing.T, build func(*http.Request)) bool {
 	r := gin.New()
 	app := &App{}
 	r.Use(app.silentLoggerMiddleware())
+	// APPWEB-1：静默仅限 /group/ 前缀，故探针用组端点形态。
+	r.GET("/group/g1/all.yaml", func(c *gin.Context) { c.Status(http.StatusOK) })
 	r.GET("/probe", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	// 建完路由再清空，把注册阶段的任何输出排除在断言之外
 	buf.Reset()
 
-	req := httptest.NewRequest(http.MethodGet, "/probe", nil)
+	req := httptest.NewRequest(http.MethodGet, "/group/g1/all.yaml", nil)
 	if build != nil {
 		build(req)
 	}
@@ -165,7 +167,7 @@ func TestSilentLoggerRequiresCredential(t *testing.T) {
 }
 
 // TestSilentLoggerSilencesValidInternal 确保静默功能本身还在：
-// 带有效凭据的内部自拉不该刷访问日志。三种凭据载体都要认。
+// 带有效头凭据的内部自拉（/group/ 端点）不该刷访问日志。
 func TestSilentLoggerSilencesValidInternal(t *testing.T) {
 	const key = "sub-token-xyz"
 	withCreds(t, "admin-key-abc", key)
@@ -182,20 +184,58 @@ func TestSilentLoggerSilencesValidInternal(t *testing.T) {
 			markHeader(r)
 			r.Header.Set("Authorization", "Bearer "+key)
 		}},
-		{"查询参数 token", func(r *http.Request) {
-			markQuery(r)
-			q := r.URL.Query()
-			q.Set("token", key)
-			r.URL.RawQuery = q.Encode()
-		}},
 	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			if accessLogged(t, c.build) {
-				t.Fatal("带有效凭据的内部请求被写进了访问日志")
+				t.Fatal("带有效头凭据的内部请求被写进了访问日志")
 			}
 		})
+	}
+}
+
+// TestSilentLoggerAppWeb1 收窄回归：① query-only token 不静默；
+// ② /api/* 带合法头+标记仍记日志（静默仅限 /group/）；③ /group/ 头凭据仍静默。
+func TestSilentLoggerAppWeb1(t *testing.T) {
+	const key = "sub-token-xyz"
+	withCreds(t, "admin-key-abc", key)
+
+	// ① query-only 合法 token + 标记 → 必须记日志。
+	if !accessLogged(t, func(r *http.Request) {
+		markQuery(r)
+		q := r.URL.Query()
+		q.Set("token", key)
+		r.URL.RawQuery = q.Encode()
+	}) {
+		t.Fatal("query token 不得再获得静默（订阅者人人有）")
+	}
+
+	// ② /api/config 带合法头+标记 → 必须记日志（静默仅限 /group/）。
+	{
+		gin.SetMode(gin.ReleaseMode)
+		old := gin.DefaultWriter
+		buf := &bytes.Buffer{}
+		gin.DefaultWriter = buf
+		t.Cleanup(func() { gin.DefaultWriter = old })
+		r := gin.New()
+		r.Use((&App{}).silentLoggerMiddleware())
+		r.GET("/api/config", func(c *gin.Context) { c.Status(http.StatusOK) })
+		buf.Reset()
+		req := httptest.NewRequest(http.MethodGet, "/api/config?from_subs_check_pro=true", nil)
+		req.Header.Set("X-API-Key", key)
+		r.ServeHTTP(httptest.NewRecorder(), req)
+		if buf.Len() == 0 {
+			t.Fatal("/api/* 带合法凭据也不得静默（静默仅限 /group/）")
+		}
+	}
+
+	// ③ /group/ 带合法头+标记 → 仍静默（内部自拉不回归）。
+	if accessLogged(t, func(r *http.Request) {
+		markHeader(r)
+		r.Header.Set("X-API-Key", key)
+	}) {
+		t.Fatal("/group/ 头凭据内部自拉应仍静默")
 	}
 }
 

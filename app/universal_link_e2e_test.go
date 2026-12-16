@@ -219,6 +219,16 @@ func TestShareExitStripsProviderToken(t *testing.T) {
 	}
 }
 
+// TestStripSharedTokenParamsEncodedKey 锁定 R10-④：分享出口不得放行
+// 百分号编码的凭据键名（网关解码后是活凭据）。
+func TestStripSharedTokenParamsEncodedKey(t *testing.T) {
+	in := "url: \"https://x.example/group/g1/all.yaml?%74oken=SECRET\"\n"
+	got, stripped := stripSharedTokenParams(in)
+	if !stripped || strings.Contains(got, "SECRET") || strings.Contains(got, "%74oken") {
+		t.Fatalf("编码凭据键必须剥掉，got=%q stripped=%v", got, stripped)
+	}
+}
+
 // TestStripSharedTokenParamsRemovesAPIKey 锁定分享出口剥离 api_key 别名（W-04）：
 // 网关同时接受 token 与 api_key 两种写法，只剥 token 会让 api_key 形态的
 // 盘上凭据原样进分享出口。大小写变体同样要剥。

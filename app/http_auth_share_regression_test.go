@@ -49,7 +49,7 @@ func TestShareStoreCorruptFileIsPreserved(t *testing.T) {
 
 	buf := captureSlog(t)
 	s.load()
-	s.EnsureDefaultShares([]string{"g1"})
+	_, _ = s.EnsureDefaultShares([]string{"g1"})
 
 	if got, err := os.ReadFile(path); err == nil {
 		t.Fatalf("载入失败后不得覆盖原文件，实际写回内容=%q", string(got))
@@ -206,12 +206,27 @@ func TestClientIPWalksPastTrustedHops(t *testing.T) {
 	}
 }
 
-// 隧道部署（cloudflared 在宿主机回环回源）下，未配白名单也必须能识别真实访客。
-// 修复前所有访客都是 127.0.0.1，匿名者 5 次错密码即可锁死管理员。
+// R1 降级确认：trusted 为空时回环不采信 XFF，返回 127.0.0.1。
+// 隧道部署须把回环/CF 段显式列入 trusted-proxy-ips（见下断言两形态）。
 func TestClientIPLoopbackOriginTrustsProxyAppendedEntry(t *testing.T) {
 	configureTrustedProxies(nil)
+	t.Cleanup(func() { configureTrustedProxies(nil) })
+	if got := clientIPFor("127.0.0.1:5555", "203.0.113.9"); got != "127.0.0.1" {
+		t.Fatalf("trusted 为空时回环不得采信 XFF，实际=%q", got)
+	}
+	// 显式列入时才信：127.0.0.1 与 ::1 两形态。
+	configureTrustedProxies([]string{"127.0.0.1"})
 	if got := clientIPFor("127.0.0.1:5555", "203.0.113.9"); got != "203.0.113.9" {
-		t.Fatalf("回环回源应采信代理追加的真实来源，实际=%q（全体访客会被压成一个限流桶）", got)
+		t.Fatalf("回环显式可信时应采信 XFF，实际=%q", got)
+	}
+	configureTrustedProxies([]string{"::1"})
+	if got := clientIPFor("[::1]:5555", "203.0.113.10"); got != "203.0.113.10" {
+		t.Fatalf("::1 显式可信时应采信 XFF，实际=%q", got)
+	}
+	// CF 正确追加部署：边缘来源命中 CIDR 白名单即采信（不依赖回环分支）。
+	configureTrustedProxies([]string{"173.245.48.0/20"})
+	if got := clientIPFor("173.245.48.5:443", "203.0.113.11"); got != "203.0.113.11" {
+		t.Fatalf("CF 边缘命中白名单应采信 XFF，实际=%q", got)
 	}
 }
 
@@ -342,11 +357,11 @@ func TestSaveGroupsRejectsEmptyGroups(t *testing.T) {
 // 修复前 PruneDefaults(nil) 的 keep 集合为空，所有默认分享都会被当成「组已删除」。
 func TestSyncSharesWithEmptyGroupsKeepsDefaults(t *testing.T) {
 	s := newMemStore(t)
-	if n := s.EnsureDefaultShares([]string{"g1"}); n != 1 {
+	if n, _ := s.EnsureDefaultShares([]string{"g1"}); n != 1 {
 		t.Fatalf("前置失败：应创建 1 条默认分享，实际 %d", n)
 	}
 
-	s.SyncSharesWithGroups(nil, nil)
+	_ = s.SyncSharesWithGroups(nil, nil)
 
 	if got := defaultCount(s, "g1"); got != 1 {
 		t.Fatalf("分组列表为空时不得清理默认分享（会误删全部订阅链接），实际剩余 %d 条", got)

@@ -277,9 +277,9 @@ func TestWriteFileAtomicReplacesContent(t *testing.T) {
 // 重置时间与真实下次检测对不上。
 func TestSubInfoNextResetUsesClampedInterval(t *testing.T) {
 	restoreGlobalConfig(t)
-	oldEnd := check.CheckEndTime
-	t.Cleanup(func() { check.CheckEndTime = oldEnd })
-	check.CheckEndTime = time.Time{}
+	oldEnd := check.GetCheckEndTime()
+	t.Cleanup(func() { check.SetCheckEndTime(oldEnd) })
+	check.SetCheckEndTime(time.Time{})
 
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	cases := []struct {

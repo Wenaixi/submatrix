@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -33,6 +34,10 @@ const (
 	// 自更新会因校验失败静默不生效。
 	releaseAssetPrefix = "submatrix"
 )
+
+// errUpdateAborted 标记「下载 goroutine 超时未退出」：旧 goroutine 可能
+// 还在写同一 exe 文件，整轮更新必须中止，不能进下一策略。
+var errUpdateAborted = errors.New("更新已中止：下载 goroutine 未退出")
 
 var (
 	originExePath string                                                            // exe路径,避免linux syscall路径错误
@@ -66,6 +71,13 @@ func getArch() string {
 	}
 	return runtime.GOARCH
 }
+
+// NEW-3：已删除与 newGitHubClient 完全等价的 newDirectGitHubClient 与零调用的
+// directTransport。go-selfupdate 的 NewGitHubSource 不暴露 HTTPClient 注入面，
+// 故「探测独立 Transport 直连（Proxy=nil）」在此库形态下无法落地——探测仍走库
+// 默认 client（可能读 env 代理），保留此注释作为唯一的限制出处。
+// APPCORE-08 已达成的一半（普通分发：本文件内探测/策略谁都不再永久清 env）
+// 不依赖这两个函数名：探测路径只调用 newGitHubClient，不改全局 env。
 
 // 创建 GitHub 客户端
 func newGitHubClient(useToken bool) (*selfupdate.GitHubSource, error) {
@@ -104,14 +116,18 @@ func (app *App) InitUpdateInfo() {
 
 // detectSuccessNotify 发送新版本通知
 func detectSuccessNotify(currentVersion string, latest *selfupdate.Release) {
-	// 检查是否一周内已提醒过同版本
+	// appcore-11：去重检查与登记同一临界区原子完成（先登记再通知）。
+	// 此前查、发、登记三段，两个探测 goroutine 可同时通过判重各发一次。
+	latestVersion := latest.Version()
 	lastNotify.mu.Lock()
-	prevVersion, prevTime := lastNotify.version, lastNotify.time
-	lastNotify.mu.Unlock()
-	if prevVersion == latest.Version() &&
-		time.Since(prevTime) < 7*24*time.Hour {
+	if lastNotify.version == latestVersion &&
+		time.Since(lastNotify.time) < 7*24*time.Hour {
+		lastNotify.mu.Unlock()
 		return
 	}
+	lastNotify.version = latestVersion
+	lastNotify.time = time.Now()
+	lastNotify.mu.Unlock()
 
 	isGUI := os.Getenv("START_FROM_GUI") != ""
 	isDockerEnv := isDocker()
@@ -133,7 +149,7 @@ func detectSuccessNotify(currentVersion string, latest *selfupdate.Release) {
 	}
 
 	if needNotify {
-		fmt.Printf("\033[32m🔎 详情查看: https://github.com/%s/%s\033[0m`n", releaseRepoOwner, releaseRepoName)
+		fmt.Printf("\033[32m🔎 详情查看: https://github.com/%s/%s\033[0m\n", releaseRepoOwner, releaseRepoName)
 
 		var updateHint string
 		switch {
@@ -155,12 +171,6 @@ func detectSuccessNotify(currentVersion string, latest *selfupdate.Release) {
 			updateHint,
 		)
 	}
-
-	// 更新提醒状态
-	lastNotify.mu.Lock()
-	lastNotify.version = latest.Version()
-	lastNotify.time = time.Now()
-	lastNotify.mu.Unlock()
 }
 
 // updateSuccess 更新成功处理。
@@ -176,6 +186,16 @@ func detectSuccessNotify(currentVersion string, latest *selfupdate.Release) {
 // Windows：分支内部成功后 os.Exit(0) 永不返回，两个进程会抢同一端口，
 // 因此仍保持「先 Shutdown 再 restartSelf」；但 Start 失败必须以非零码退出，
 // 交给 supervisor 拉起，不能静默留下半死进程。
+//
+// 【死锁修复 2026-12-15】锁序约定：updateMu 是更新全流程门闩，
+// CheckUpdateAndRestart 持它调用本函数；Shutdown 内 takeUpdateCron 再次抢
+// updateMu，Go mutex 不重入，同 goroutine 自锁。本函数的 Windows 重启段
+// （Shutdown + restartSelf）必须在释放 updateMu 之后执行：
+// CheckUpdateAndRestart 先算出成功要重启的版本串并释放门闩，再调本函数；
+// 释放后门闩被重启瞬间重抢只会让下一轮更新 TryLock 跳过，不破坏
+// 「同一时刻只有一个更新执行」（新进程未起前旧进程已退出/被 Exec 替换）。
+// 非 Windows 的 syscall.Exec 不经 Shutdown，原可持锁执行，但两条路径统一
+// 释锁后重启，语义不变且可测；失败回滚（保持运行/非零退出）仍在本函数内。
 func (app *App) updateSuccess(current string, latest string, silentUpdate bool) {
 	slog.Info("更新成功，准备重启...")
 
@@ -196,6 +216,19 @@ func (app *App) updateSuccess(current string, latest string, silentUpdate bool) 
 	if err := restartSelf(silentUpdate); err != nil {
 		slog.Error("自动更新后重启失败，服务保持运行，请手动重启", "err", err)
 	}
+}
+
+// updateRestart 为「更新成功后重启」的可替身入口（仅测试替身）。
+// 生产经 restartAfterUpdateForTest 转发到 updateSuccess；测试替身借此在
+// 释放 updateMu 之后验证 Shutdown 不再自锁，且不真重启/不真退出进程。
+var updateRestartForTest func(app *App, current string, latest string, silent bool)
+
+func (app *App) restartAfterUpdate(current string, latest string, silent bool) {
+	if updateRestartForTest != nil {
+		updateRestartForTest(app, current, latest, silent)
+		return
+	}
+	app.updateSuccess(current, latest, silent)
 }
 
 // restartSelf 跨平台自启
@@ -262,11 +295,17 @@ func restartSelfWindowsSilent(exe string) error {
 }
 
 // 单次尝试更新（带超时）
-func tryUpdateOnce(parentCtx context.Context, latest *selfupdate.Release,
+// appcore-3：每条策略独立新 ctx（只保留单策略超时），不再继承探测段的 30s
+// 父 ctx——探测一超时就会连带取消全部下载策略，一次慢探测让整轮更新作废。
+func tryUpdateOnce(latest *selfupdate.Release,
 	exe string, assetURL, validationURL string, clearProxy bool, label string, useToken bool,
 ) error {
 	if clearProxy {
 		slog.Info("清理系统代理", slog.String("strategy", label))
+		// APPCORE-08：快照→清除→恢复成段。整段在既有 env 写锁（proxyEnvMu，
+		// 经 Snapshot/Restore 助手）内串行；恢复后下一策略快照即原始 env。
+		snap := utils.SnapshotProxyEnv()
+		defer utils.RestoreProxyEnv(snap)
 		utils.UnsetAllProxyEnvVars()
 	}
 
@@ -295,34 +334,43 @@ func tryUpdateOnce(parentCtx context.Context, latest *selfupdate.Release,
 		updateTimeout = time.Duration(config.GlobalConfig.UpdateTimeout) * time.Minute
 	}
 
-	ctx, cancel := context.WithTimeout(parentCtx, updateTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), updateTimeout)
 	defer cancel()
 
 	errCh := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		errCh <- updater.UpdateTo(ctx, &attemptRelease, exe)
 	}()
+
+	// drainErrCh 限时排空：等下载 goroutine 真退出（done 关闭）。
+	// 超时未退出返回 false，调用方中止整轮更新——旧 goroutine 若继续
+	// 写同一 exe 文件会与下一策略并发踩踏，不能放行。
+	drainErrCh := func() bool {
+		select {
+		case <-errCh:
+			return true
+		case <-done:
+			return true
+		case <-time.After(5 * time.Second):
+			slog.Error("更新超时后下载 goroutine 未退出，中止整轮更新", slog.String("strategy", label))
+			return false
+		}
+	}
 
 	select {
 	case <-ctx.Done():
 		if ctx.Err() == context.DeadlineExceeded {
-			slog.Error("更新超时，切换下一个策略", slog.String("strategy", label))
-			return ctx.Err()
+			slog.Error("更新超时", slog.String("strategy", label))
+		}
+		if !drainErrCh() {
+			return fmt.Errorf("%w: %w", errUpdateAborted, ctx.Err())
 		}
 		return ctx.Err()
 	case err := <-errCh:
 		return err
 	}
-}
-
-// detectLatestRelease 探测最新版本并判断是否需要更新。
-//
-// 保留无参版本给既有调用点（定时任务），内部用 30s 超时兜底；
-// 启动路径走 detectLatestReleaseCtx 自带同一上限，两条路径超时口径一致。
-func (app *App) detectLatestRelease() (*selfupdate.Release, bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	return app.detectLatestReleaseCtx(ctx)
 }
 
 // detectLatestReleaseCtx 是带上下文的探测实现。
@@ -334,11 +382,12 @@ func (app *App) detectLatestReleaseCtx(ctx context.Context) (*selfupdate.Release
 	token := config.GlobalConfig.GithubToken
 	hasValidToken := utils.IsValidGitHubToken(token)
 
-	// 清除系统代理
+	// APPCORE-08：探测路径禁止改全局 env。无 token 时不再
+	// UnsetAllProxyEnvVars（那会把宿主 proxy 永久删掉）。NEW-3 已删除等价
+	// 封装 newDirectGitHubClient/directTransport（库默认 client 仍可能读
+	// env，见其删除处注释）
 	if hasValidToken {
 		isSysProxy.Store(utils.GetSysProxy())
-	} else {
-		utils.UnsetAllProxyEnvVars()
 	}
 
 	// Detect 调用的是 GitHub 官方 API 接口，强制使用 Token 以防止限流
@@ -398,14 +447,38 @@ func (app *App) detectLatestReleaseCtx(ctx context.Context) (*selfupdate.Release
 }
 
 // CheckUpdateAndRestart 检查并自动更新
+// appcore-4：入口统一 updateMu（TryLock 失败直接返回）：定时回调此前在
+// goroutine 里裸调本函数、内部又等它返回，回调锁与本函数不在同一临界区，
+// 启动探测与定时更新可并发跑两轮；现在启动路也走同一把门闩。
 func (app *App) CheckUpdateAndRestart(silentUpdate bool) {
-	// 更新尝试本身已有单策略超时（tryUpdateOnce 内部 2 分钟起），此处给
-	// 探测段一个独立的 30s 上限：探测属于版本探测，和下载更新不是一回事，
-	// 不能因为能下载就放任探测无限挂。
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	if !app.updateMu.TryLock() {
+		slog.Info("已有更新流程在进行，跳过本次检查")
+		return
+	}
+	// 【死锁修复 2026-12-15】锁序约定：updateMu 门闩只护到「下载成功」为止；
+	// 成功路径必须先解锁再重启（Windows 的 Shutdown→takeUpdateCron 还要抢
+	// updateMu，同 goroutine 持锁自锁）。unlock 幂等：成功分支先 unlock 再
+	// restartAfterUpdate，其余 return 沿 defer 解锁。释放后门闩被下一轮
+	// TryLock 抢到只是一次探测检查，不会跟旧进程的重启并发——旧进程正退出/
+	// 被 Exec 替换，新进程未起前无第二轮下载（下载段全在锁内）。
+	unlocked := false
+	unlock := func() {
+		if !unlocked {
+			unlocked = true
+			app.updateMu.Unlock()
+		}
+	}
+	defer unlock()
+	succeedAndRestart := func(currentVersion, latestVersion string) {
+		unlock()
+		app.restartAfterUpdate(currentVersion, latestVersion, silentUpdate)
+	}
 
+	// 探测段一个独立的 30s 上限，用完即 cancel，绝不贯穿后续下载策略
+	//（各策略在 tryUpdateOnce 里各建新 ctx、保留单策略超时）。
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	latest, needUpdate, err := app.detectLatestReleaseCtx(ctx)
+	cancel()
 	if err != nil {
 		slog.Error("探测最新版本失败", slog.Any("err", err))
 		return
@@ -459,13 +532,20 @@ func (app *App) CheckUpdateAndRestart(silentUpdate bool) {
 		return ghProxy + valURL
 	}
 
+	// aborted 表示刚失败的策略是「下载 goroutine 未退出」：旧 goroutine
+	// 可能仍在写同一 exe，命中即整轮收尾，不进下一策略。
+	aborted := func(err error) bool { return errors.Is(err, errUpdateAborted) }
+
 	if isSysProxy.Load() {
 		// 策略 1：系统代理 - 直连官方地址 -> 安全，允许带 Token (useToken: true)
-		if err := tryUpdateOnce(ctx, latest, exe, latest.AssetURL, latest.ValidationAssetURL, false, "使用系统代理", true); err == nil {
-			app.updateSuccess(currentVersion, latest.Version(), silentUpdate)
+		if err := tryUpdateOnce(latest, exe, latest.AssetURL, latest.ValidationAssetURL, false, "使用系统代理", true); err == nil {
+			succeedAndRestart(currentVersion, latest.Version())
 			return
 		} else {
 			slog.Error("策略更新失败", slog.String("strategy", "使用系统代理"), slog.Any("err", err))
+			if aborted(err) {
+				return
+			}
 		}
 
 		// 策略 2：GitHub 代理
@@ -478,18 +558,21 @@ func (app *App) CheckUpdateAndRestart(silentUpdate bool) {
 
 		// 策略 2：GitHub 代理 - 走第三方地址 -> 危险！必须禁用 Token (useToken: false)
 		if isGhProxy {
-			ghProxy := config.GlobalConfig.GithubProxy
-			if err := tryUpdateOnce(ctx, latest, exe, ghProxy+latest.AssetURL, getProxyValURL(ghProxy, latest.ValidationAssetURL), true, "使用 GitHub 代理", false); err == nil {
-				app.updateSuccess(currentVersion, latest.Version(), silentUpdate)
+			ghProxy := utils.GithubProxyUsed() // appcore-5-1：命中值走 atomic 快照，不读 GlobalConfig
+			if err := tryUpdateOnce(latest, exe, ghProxy+latest.AssetURL, getProxyValURL(ghProxy, latest.ValidationAssetURL), true, "使用 GitHub 代理", false); err == nil {
+				succeedAndRestart(currentVersion, latest.Version())
 				return
 			} else {
 				slog.Error("策略更新失败", slog.String("strategy", "使用 GitHub 代理"), slog.Any("err", err))
+				if aborted(err) {
+					return
+				}
 			}
 		}
 
 		// 策略 3：原始链接直连兜底 - 官方地址 -> 安全，允许带 Token (useToken: true)
-		if err := tryUpdateOnce(ctx, latest, exe, latest.AssetURL, latest.ValidationAssetURL, true, "使用原始链接", true); err == nil {
-			app.updateSuccess(currentVersion, latest.Version(), silentUpdate)
+		if err := tryUpdateOnce(latest, exe, latest.AssetURL, latest.ValidationAssetURL, true, "使用原始链接", true); err == nil {
+			succeedAndRestart(currentVersion, latest.Version())
 			return
 		} else {
 			slog.Error("策略更新失败", slog.String("strategy", "使用原始链接"), slog.Any("err", err))
@@ -505,18 +588,21 @@ func (app *App) CheckUpdateAndRestart(silentUpdate bool) {
 
 		// 策略 1：GitHub 代理 - 危险！禁用 Token (useToken: false)
 		if isGhProxy {
-			ghProxy := config.GlobalConfig.GithubProxy
-			if err := tryUpdateOnce(ctx, latest, exe, ghProxy+latest.AssetURL, getProxyValURL(ghProxy, latest.ValidationAssetURL), true, "使用 GitHub 代理", false); err == nil {
-				app.updateSuccess(currentVersion, latest.Version(), silentUpdate)
+			ghProxy := utils.GithubProxyUsed() // appcore-5-1：命中值走 atomic 快照，不读 GlobalConfig
+			if err := tryUpdateOnce(latest, exe, ghProxy+latest.AssetURL, getProxyValURL(ghProxy, latest.ValidationAssetURL), true, "使用 GitHub 代理", false); err == nil {
+				succeedAndRestart(currentVersion, latest.Version())
 				return
 			} else {
 				slog.Error("策略更新失败", slog.String("strategy", "使用 GitHub 代理"), slog.Any("err", err))
+				if aborted(err) {
+					return
+				}
 			}
 		}
 
 		// 策略 2：原始链接 - 安全，允许带 Token (useToken: true)
-		if err := tryUpdateOnce(ctx, latest, exe, latest.AssetURL, latest.ValidationAssetURL, true, "使用原始链接", true); err == nil {
-			app.updateSuccess(currentVersion, latest.Version(), silentUpdate)
+		if err := tryUpdateOnce(latest, exe, latest.AssetURL, latest.ValidationAssetURL, true, "使用原始链接", true); err == nil {
+			succeedAndRestart(currentVersion, latest.Version())
 			return
 		} else {
 			slog.Error("策略更新失败", slog.String("strategy", "使用原始链接"), slog.Any("err", err))

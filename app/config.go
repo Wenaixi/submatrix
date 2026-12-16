@@ -67,6 +67,14 @@ func (app *App) loadConfig() error {
 	return nil
 }
 
+// rollbackConfigFromDisk 只做磁盘配置的快速加载（整结构替换），
+// 不走 reloading CAS、不动定时器与 pendingReload。
+// 供 GUI/启动期等已确认无并发重载的入口回滚内存到磁盘值用；
+// 热重载/保存路径不要用它（走 ApplyConfigAfterSave 的 CAS 守卫）。
+func (app *App) rollbackConfigFromDisk() error {
+	return app.loadConfig()
+}
+
 // tryRecoverFromBackup 在配置解析失败时，用最近一份备份覆盖当前文件。
 //
 // 两道保护：
@@ -115,7 +123,7 @@ func (app *App) tryRecoverFromBackup(parseErr error) (bool, string) {
 		if err := os.Rename(app.configPath, corruptPath); err != nil {
 			return fmt.Errorf("保留损坏配置现场失败: %w", err)
 		}
-		if err := writeFileAtomic(app.configPath, raw, 0o644); err != nil {
+		if err := writeFileAtomic(app.configPath, raw, 0o600); err != nil {
 			return fmt.Errorf("从备份恢复配置失败: %w", err)
 		}
 		return nil
@@ -191,7 +199,7 @@ func (app *App) createDefaultConfig() error {
 	// 首次创建也走原子写 + 同一把配置写锁（与 loadConfig 的自愈写回
 	// 共用同一临界区定义），不再裸 os.WriteFile 整份覆写。
 	if err := app.withConfigWrite(func() error {
-		return writeFileAtomic(app.configPath, []byte(tpl), 0o644)
+		return writeFileAtomic(app.configPath, []byte(tpl), 0o600)
 	}); err != nil {
 		return fmt.Errorf("写入默认配置文件失败: %w", err)
 	}
@@ -329,24 +337,40 @@ func (app *App) tryReloadByModTime() bool {
 // 必然为真（checking 的唯一释放点在 applyPendingReload 之后，见 app-core-17）。
 // 不跳过的结果是每轮固定空等 10 秒后放弃，延后应用机制整条失效。
 func (app *App) reloadByModTime(force bool) bool {
+	ok, _ := app.reloadByModTimeInner(force)
+	return ok
+}
+
+func (app *App) reloadByModTimeInner(force bool) (bool, time.Time) {
 	app.configModMu.Lock()
 	info, err := os.Stat(app.configPath)
 	if err != nil {
 		// 文件暂时不可读（编辑器替换中 / 被删除），跳过本轮，下次 tick 再试
 		app.configModMu.Unlock()
-		return false
+		return false, time.Time{}
 	}
 	if !info.ModTime().After(app.lastConfigMod) {
 		app.configModMu.Unlock()
-		return false
+		return false, time.Time{}
 	}
-	app.lastConfigMod = info.ModTime()
+	modTime := info.ModTime()
 	app.configModMu.Unlock()
 
-	// 已有一轮重载在执行，本次跳过：正在跑的那轮会读到同一个 mtime 的文件
+	// 必须先抢到 reloading 才推进 lastConfigMod：先消费 mtime 再抢 CAS 时，
+	// 抢失败的那次变更会被记成「已处理」，后续轮询见 mtime 无前进而永不重试。
+	// 抢不到不算失败：置 pendingReload 留待正在跑的那轮或 applyPendingReload
+	// 应用；mtime 不动，下个轮询 tick（3s 间隔，无紧循环）会自然重试。
 	if !app.reloading.CompareAndSwap(false, true) {
-		return false
+		app.pendingReload.Store(true)
+		slog.Info("另一轮配置重载正在进行，本次变更已标记为待应用")
+		return false, time.Time{}
 	}
+	app.configModMu.Lock()
+	prevMod := app.lastConfigMod
+	if modTime.After(app.lastConfigMod) {
+		app.lastConfigMod = modTime
+	}
+	app.configModMu.Unlock()
 	defer app.reloading.Store(false)
 
 	// 检测进行中时不要重载：loadConfig 是 `*config.GlobalConfig = newConfig` 的
@@ -356,7 +380,7 @@ func (app *App) reloadByModTime(force bool) bool {
 	if !force && app.checking.Load() && !app.waitForIdle(10*time.Second) {
 		slog.Info("检测仍在进行，配置变更将在本轮检测结束后应用")
 		app.pendingReload.Store(true)
-		return false
+		return false, time.Time{}
 	}
 
 	// Shutdown 已启动时不再应用变更：此时 Sub-Store/cron 可能已被停止，
@@ -364,14 +388,25 @@ func (app *App) reloadByModTime(force bool) bool {
 	select {
 	case <-app.ctx.Done():
 		slog.Debug("应用已关闭，跳过配置重载")
-		return false
+		return false, time.Time{}
 	default:
 	}
 
 	slog.Info("配置文件发生变化，正在重新加载", "mtime", info.ModTime().Format("15:04:05"))
 	// 【修复 2026-12-12】把重载结果透传出去：解析失败时返回 false，
 	// 调用方（applyPendingReload）才不会清掉 pendingReload 把这次变更丢掉。
-	return app.onConfigChange() == nil
+	// APPCORE-07：失败时回滚 mtime（若期间未被更新的变更推进）使下个 tick
+	// 自然重试，并置 pendingReload 作兜底。文件一直坏着时仅每 3s 一行日志。
+	if err := app.onConfigChange(); err != nil {
+		app.configModMu.Lock()
+		if app.lastConfigMod.Equal(modTime) {
+			app.lastConfigMod = prevMod
+		}
+		app.configModMu.Unlock()
+		app.pendingReload.Store(true)
+		return false, modTime
+	}
+	return true, modTime
 }
 
 // waitForIdle 等待当前检测结束，返回是否在超时前进入空闲。
@@ -398,6 +433,27 @@ func (app *App) waitForIdle(timeout time.Duration) bool {
 // 若抢到之后因 reloading 冲突 / stat 失败中途返回，配置变更就永久丢失了。
 // 改为「真正执行完 onConfigChange 之后才清」，中途失败则让 pending 保持为 true，
 // 下一轮 tick 会再次尝试。
+// reloadByModTimeWithModTime 与 reloadByModTime 同体，此处只记本次消费的
+// modTime 供 applyPendingReload 在成功出口核对「是否仍为最新」。
+func (app *App) reloadByModTimeWithModTime(force bool) (bool, time.Time) {
+	ok, mt := app.reloadByModTimeInner(force)
+	return ok, mt
+}
+
+// latestModTimeInPending 是 r8appcore-5 的核对谓词：本次成功消费的
+// modTime 是否仍等于文件当前最新 mtime。相等才允许清 pendingReload；
+// 若期间文件又被改更新（mtime 前进），说明有更新的 pending，误清会丢变更。
+func (app *App) latestModTimeIsCurrent(modTime time.Time) bool {
+	if app.configPath == "" || modTime.IsZero() {
+		return false
+	}
+	info, err := os.Stat(app.configPath)
+	if err != nil {
+		return false
+	}
+	return info.ModTime().Equal(modTime)
+}
+
 func (app *App) applyPendingReload() {
 	if !app.pendingReload.Load() {
 		return
@@ -411,7 +467,11 @@ func (app *App) applyPendingReload() {
 
 	// 强制路径：此刻 checking 仍为真（它要等这里跑完才归零），
 	// 走非强制分支会空等 10 秒后放弃，延后应用永远不生效。
-	if app.reloadByModTime(true) {
+	// r8appcore-5：清 pending 的条件是「本次 modTime 仍为文件最新」。
+	// 本次重载期间若文件被再次修改（更晚的 pending 已置位），无条件清
+	// 会把更新的变更标成已应用而永久丢弃，故加最新 mtime 核对。
+	ok, modTime := app.reloadByModTimeWithModTime(true)
+	if ok && app.latestModTimeIsCurrent(modTime) {
 		app.pendingReload.Store(false)
 	}
 }
@@ -443,7 +503,11 @@ func (app *App) ApplyConfigAfterSave() (bool, error) {
 		app.configModMu.Lock()
 		app.lastConfigMod = time.Time{}
 		app.configModMu.Unlock()
-		return false, app.loadConfig()
+		if err := app.loadConfig(); err != nil {
+			return false, err
+		}
+		app.advanceLastConfigModLocked()
+		return false, nil
 	}
 
 	if !app.reloading.CompareAndSwap(false, true) {
@@ -451,7 +515,14 @@ func (app *App) ApplyConfigAfterSave() (bool, error) {
 		slog.Info("另一轮配置重载正在进行，本次变更已落盘并标记为待应用")
 		return true, nil
 	}
-	defer app.reloading.Store(false)
+	defer func() {
+		// r8appcore-4：成功出口在释放 reloading 前按当前文件 mtime 推进
+		// lastConfigMod，使轮询不再把同一变更重复当作新变化重载一遍。
+		// 推进必须在 reloading 仍持有时完成，与 reloadByModTime 的
+		// 「先抢 CAS 再消费 mtime」顺序一致，避免中间窗口被轮询抢走。
+		app.advanceLastConfigModLocked()
+		app.reloading.Store(false)
+	}()
 
 	if app.checking.Load() {
 		app.pendingReload.Store(true)
@@ -459,7 +530,28 @@ func (app *App) ApplyConfigAfterSave() (bool, error) {
 		return true, nil
 	}
 
-	return false, app.onConfigChange()
+	if err := app.onConfigChange(); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+// advanceLastConfigModLocked 在 configModMu 内按当前文件 mtime 推进
+// lastConfigMod（只前进不倒退）。stat 失败则不动，下轮轮询再试。
+// 调用方须已持有 reloading（或 ctx==nil 直调路径），保证推进与重载互斥。
+func (app *App) advanceLastConfigModLocked() {
+	if app.configPath == "" {
+		return
+	}
+	info, err := os.Stat(app.configPath)
+	if err != nil {
+		return
+	}
+	app.configModMu.Lock()
+	if info.ModTime().After(app.lastConfigMod) {
+		app.lastConfigMod = info.ModTime()
+	}
+	app.configModMu.Unlock()
 }
 
 // reloadConfigAfterSave 保留给 server.go 现有调用点，语义等同
@@ -511,16 +603,10 @@ func (app *App) onConfigChange() error {
 	// 全部不再需要。格式转换改由 save 包在本地完成。
 
 	// 检查测活/测速调度（主测速流程调度）是否发生变化
-	if oldCronExpr != config.GlobalConfig.CronExpression || oldInterval != config.GlobalConfig.CheckInterval {
-		nextInterval := func() int {
-			if config.GlobalConfig.CheckInterval <= 0 {
-				return 2880
-			}
-			if config.GlobalConfig.CheckInterval <= 60 {
-				return 60
-			}
-			return config.GlobalConfig.CheckInterval
-		}()
+	// appcore-10：两侧同为钳制后口径比较——app.interval 保存的是钳制值，
+	// 若与裸 CheckInterval 比，配 5 时 60 != 5 每次重载都误判变化重建定时器。
+	nextInterval := clampCheckInterval(config.GlobalConfig.CheckInterval)
+	if oldCronExpr != config.GlobalConfig.CronExpression || oldInterval != nextInterval {
 		app.timerMu.Lock()
 		app.interval = nextInterval
 		app.timerMu.Unlock()
