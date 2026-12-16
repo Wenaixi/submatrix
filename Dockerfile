@@ -1,3 +1,14 @@
+# 前端多阶段：镜像内现场构建前端，避免本地 docker build 静默使用旧的
+# webui/static/dist（CLAUDE.md §7/§20 陷阱）。下方 builder 的代理清空、
+# GOTOOLCHAIN=auto、apt 安装与 ARG 既有处理一律保留，勿误删。
+FROM node:22-bookworm-slim AS frontend
+WORKDIR /src
+ENV HTTP_PROXY= HTTPS_PROXY= http_proxy= https_proxy= ALL_PROXY= all_proxy=
+COPY frontend/package.json frontend/package-lock.json ./frontend/
+RUN cd frontend && npm ci
+COPY frontend/ ./frontend/
+RUN cd frontend && npm run build
+
 # 适配 Glibc 动态链接与 CGO
 FROM golang:1.24-bookworm AS builder
 
@@ -13,6 +24,9 @@ ENV GOPROXY=https://goproxy.cn,direct
 COPY go.mod go.sum ./
 RUN go mod download -x 2>&1 | tail -20; GOTOOLCHAIN=auto go mod download
 COPY . .
+# 用多阶段刚构建的前端产物覆盖入库 dist（COPY . . 已把 context 里的 dist
+# 拷进来，必须以 frontend 阶段产物为准；同时 emptyOutDir=true 保证无孤儿 chunk）。
+COPY --from=frontend /src/webui/static/dist/ ./webui/static/dist/
 
 # 【修复 2026-11-30】CI 传了 GITHUB_SHA / VERSION 两个 build-arg，
 # 但这里原先**没有任何 ARG 声明**，build-arg 被静默丢弃；
@@ -44,6 +58,31 @@ LABEL org.opencontainers.image.title="SubMatrix" \
     org.opencontainers.image.description="高性能订阅拓扑矩阵与检测筛选工具"
 
 COPY --from=builder /app/submatrix /app/submatrix
+
+# 非 root 运行：预建运行目录并归属 submatrix 用户，存量挂载卷须先迁移属主
+# （见下方注释），否则新镜像启动后写权限不足直接失败。
+RUN addgroup -g 10001 submatrix && adduser -u 10001 -G submatrix -s /bin/false -D submatrix \
+    && mkdir -p /app/config /app/output \
+    && chown -R submatrix:submatrix /app/config /app/output \
+    && chmod 755 /app/submatrix
+
+#
+# 存量挂载卷属主迁移（从 root 镜像升级到非 root 镜像时必做）：
+#   旧镜像以 root 运行，挂载进来的 config/ 与 output/ 及其全部文件均归 root 所有；
+#   新镜像以 submatrix 用户运行，无法写入 root 所有的文件，启动即失败。
+#   升级前任选其一处理存量卷：
+#   1) 宿主机侧改属主（Linux 宿主机）：
+#        chown -R 10001:10001 <宿主机 config 目录> <宿主机 output 目录>
+#      或按容器内 UID/GID：docker run --rm -v <卷>:/data busybox chown -R 10001:10001 /data
+#   2) 容器内一次性迁移：先以 root 启动旧镜像执行 chown，再切换到新镜像，
+#      或用如下命令起一个临时容器改属主：
+#        docker run --rm --user root -v <卷>:/data busybox chown -R submatrix:submatrix /data
+#   Windows bind mount（Docker Desktop）不保留 Linux 属主，此步可跳过，
+#   但仍建议在容器内 `id` + `touch` 验证可写性。
+#   若仍以 root 挂载旧卷直接启动新镜像，表现为权限不足错误，属预期行为，
+#   不是镜像损坏。
+
+USER submatrix
 
 EXPOSE 8199
 CMD ["/app/submatrix"]

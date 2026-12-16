@@ -17,7 +17,7 @@ WebUI 集成了配置编辑、订阅分享、订阅管理、检测结果分析�
 下载 Releases 中适合的版本，解压后直接运行即可。
 
 ```powershell
-./subs-check-pro.exe -f ./config/config.yaml
+./submatrix.exe -f ./config/config.yaml
 ```
 
 ## 🖥️ 源码运行
@@ -25,8 +25,8 @@ WebUI 集成了配置编辑、订阅分享、订阅管理、检测结果分析�
 欢迎提交 PR
 
 ```bash
-git clone https://github.com/sinspired/subs-check-pro
-cd subs-check-pro
+git clone https://github.com/Wenaixi/submatrix
+cd submatrix
 go run . -f ./config/config.yaml
 ```
 
@@ -91,7 +91,7 @@ docker run -d \
   --name watchtower \
   -e WATCHTOWER_POLL_INTERVAL=3600 \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  containrrr/watchtower subs-check-pro
+  containrrr/watchtower wenxiloveyou/submatrix
 ```
 
 ### 配置 shoutrrr 格式的 Telegram 通知
@@ -102,7 +102,7 @@ docker run -d \
   -e WATCHTOWER_NOTIFICATIONS=shoutrrr \
   -e WATCHTOWER_NOTIFICATION_URL=telegram://<bot_token>@telegram?channels=<chat_id> \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  containrrr/watchtower subs-check-pro
+  containrrr/watchtower wenxiloveyou/submatrix
 ```
 
 ### 通过 webhook 使用 apprise 通知
@@ -115,9 +115,9 @@ docker run -d \
   -e WATCHTOWER_POLL_INTERVAL=3600 \
   -e WATCHTOWER_NOTIFICATIONS=shoutrrr \
   -e WATCHTOWER_NOTIFICATION_URL="webhook://<server-ip>:8000/notify?urls=telegram://<bot_token>@telegram?chat_id=<chat_id>,mailto://user:pass@smtp.example.com/?from=watchtower@example.com&to=you@example.com" \
-  containrrr/watchtower subs-check-pro
+  containrrr/watchtower wenxiloveyou/submatrix
 ```
 
-## 📱 安卓手机运行subs-check-pro教程
+## 📱 安卓手机运行SubMatrix教程
 
-参考教程 [安卓手机运行subs-check-pro教程](android)
+参考教程 [安卓手机运行SubMatrix教程](android)

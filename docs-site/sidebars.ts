@@ -50,9 +50,9 @@ const sidebars: SidebarsConfig = {
       collapsible: false,
       items: [
         { type: 'doc', id: 'Features-Details', label: '✨ 新增功能与性能优化' },
-        { type: 'doc', id: 'android', label: '📱 安卓手机运行 subs-check-pro 教程' },
+        { type: 'doc', id: 'android', label: '📱 安卓手机运行 SubMatrix 教程' },
         { type: 'doc', id: 'Speedtest', label: '🔗 自建测速地址' },
-        { type: 'link', label: '📖 仓库 README', href: 'https://github.com/sinspired/subs-check-pro' },
+        { type: 'link', label: '📖 仓库 README', href: 'https://github.com/Wenaixi/submatrix' },
       ],
     },
 
@@ -62,8 +62,6 @@ const sidebars: SidebarsConfig = {
       label: '👥 讨论',
       collapsible: false,
       items: [
-        { type: 'link', label: 'Telegram 群组', href: 'https://t.me/sinspired_pro' },
-        { type: 'link', label: 'Telegram 频道', href: 'https://t.me/sinspired_ai' },
       ],
     },
   ],

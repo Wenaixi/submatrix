@@ -1,4 +1,4 @@
-# 📱 安卓手机运行 Subs-Check-Pro 教程
+# 📱 安卓手机运行 SubMatrix 教程
 
 ⚠️ Android 手机 APP 已发布，请至 [Subs Free](https://github.com/sinspired/subs-free) 下载使用
 
@@ -31,7 +31,7 @@ pkg update && pkg add ca-certificates which proot termux-exec -y
 
 ## 切换环境
 
-每次打开终端运行 subs-check-pro 前，建议进入完整的 Linux 环境：
+每次打开终端运行 submatrix 前，建议进入完整的 Linux 环境：
 
 ```bash
 termux-chroot
@@ -72,12 +72,12 @@ source ~/.bashrc
 ## 运行程序
 
 ```bash
-./subs-check-pro
+./submatrix
 ```
 
 ## 常见问题
 
 1. **证书错误** → 确保已正确设置 `SSL_CERT_FILE`
-2. **权限不足** → 执行 `chmod 755 subs-check-pro`
+2. **权限不足** → 执行 `chmod 755 submatrix`
 3. **DNS 问题** → 修改 `/etc/resolv.conf`
 4. **v2 内核找不到 node** → 确保已正确设置 `NODEBIN_PATH`

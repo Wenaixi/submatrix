@@ -1,11 +1,11 @@
 # Subs-Check⁺ PRO
 
 <p align="center">
-<a href="https://github.com/sinspired/subs-check-pro/releases"><img src="https://img.shields.io/github/v/release/sinspired/subs-check-pro?logo=github&include_prereleases"/></a>
-<a href="https://hub.docker.com/r/sinspired/subs-check-pro"><img src="https://img.shields.io/docker/pulls/sinspired/subs-check-pro?logo=docker" /></a>
-<a href="https://ghcr.io/sinspired/subs-check-pro"><img src="https://img.shields.io/badge/ghcr.io-available-blue?logo=github"/></a>
-<a href="https://sinspired.github.io/subs-check-pro/"><img alt="doc-site" src="https://img.shields.io/website?url=https%3A%2F%2Fsinspired.github.io%2Fsubs-check-pro%2F&up_message=online&down_message=offline&down_color=red&logo=docusaurus&label=%E6%96%87%E6%A1%A3" /></a>
-<a href="https://github.com/sinspired/subs-check-pro/wiki"><img src="https://img.shields.io/website?url=https%3A%2F%2Fgithub.com%2Fsinspired%2Fsubs-check-pro%2Fwiki&down_color=red&logo=github&label=Wiki
+<a href="https://github.com/Wenaixi/submatrix/releases"><img src="https://img.shields.io/github/v/release/Wenaixi/submatrix?logo=github&include_prereleases"/></a>
+<a href="https://hub.docker.com/r/wenxiloveyou/submatrix"><img src="https://img.shields.io/docker/pulls/wenxiloveyou/submatrix?logo=docker" /></a>
+<a href="https://ghcr.io/wenxiloveyou/submatrix"><img src="https://img.shields.io/badge/ghcr.io-available-blue?logo=github"/></a>
+<a href="https://wenxiloveyou.github.io/submatrix/"><img alt="doc-site" src="https://img.shields.io/website?url=https%3A%2F%2Fwenxiloveyou.github.io%2Fsubmatrix%2F&up_message=online&down_message=offline&down_color=red&logo=docusaurus&label=%E6%96%87%E6%A1%A3" /></a>
+<a href="https://github.com/Wenaixi/submatrix/wiki"><img src="https://img.shields.io/website?url=https%3A%2F%2Fgithub.com%2FWenaixi%2Fsubmatrix%2Fwiki&down_color=red&logo=github&label=Wiki
 " /></a>
 <a href="https://github.com/sinspired/subs-free"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/sinspired/subs-free?include_prereleases&display_name=release&style=flat&logo=wails&logoColor=E2434B&label=%E8%B7%A8%E5%B9%B3%E5%8F%B0%E7%8E%B0%E4%BB%A3GUI" /></a>
 </p>
@@ -14,7 +14,7 @@
 
 同时也提供了基于 **Wails v3** 现代化框架开发的跨平台本地图形界面客户端 [subs-free](https://github.com/sinspired/subs-free)，已支持 Android 手机和 `Windows` `Linux` `Mac`。
 
-![preview](https://sinspired.github.io/subs-check-pro/img/Subs-Check-PRO_OG.png)
+![preview](https://wenxiloveyou.github.io/submatrix/img/Subs-Check-PRO_OG.png)
 
 ## ⚡️ 快速入口
 
@@ -46,7 +46,7 @@ WebUI 集成了配置编辑、订阅分享、订阅管理、检测结果分析�
 下载 Releases 中适合的版本，解压后直接运行即可。
 
 ```powershell
-./subs-check-pro.exe -f ./config/config.yaml
+./submatrix.exe -f ./config/config.yaml
 ```
 
 ### 🐳 Docker（最简）
@@ -62,7 +62,7 @@ docker run -d \
 ```
 
 - 配置示例：
-  - [查看默认配置](https://github.com/sinspired/subs-check-pro/blob/main/config/config.yaml.example)
+  - [查看默认配置](https://github.com/Wenaixi/submatrix/blob/master/config/config.yaml.example)
 
 ## 🌍 域名相关
 
@@ -72,18 +72,13 @@ Cloudflare Tunnel 外网访问和通知渠道部署需要域名，可自行注�
 
 请勿用于非法用途！
 
-## 👥 社区
-
-- Telegram 群组：[加入群组](https://t.me/subs_check_pro)
-- Telegram 频道：[关注频道](https://t.me/sinspired_ai)
-
 ## 🤝 贡献
 
 欢迎提交 PR 与 Issue：
 
 ```bash
-git clone https://github.com/sinspired/subs-check-pro
-cd subs-check-pro
+git clone https://github.com/Wenaixi/submatrix
+cd submatrix
 ```
 
 更多文档请通过左侧侧边栏或以上入口访问对应页面

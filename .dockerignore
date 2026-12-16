@@ -67,6 +67,8 @@ screenshots/
 # 而且日志每分钟增长，会让 `COPY . .` 这一层的缓存反复失效、构建时间被拖长。
 # 注意不能写 `config/` —— 那个目录里有 config.go / group.go 等**源代码**，
 # 整体排除会直接让 go build 失败。这里只排除运行期产物。
+.env
+.env.*
 config/auth.json
 config/config.yaml
 config/config.yaml.bak.*
@@ -74,3 +76,26 @@ config/auth-initial-password.txt
 config/cache/
 # 整目录冷备（config.bak.YYYYMMDD/，发版或升级前打的），含同一批凭据
 config.bak.*/
+
+# GLUE-2：原子写遗留的孤儿临时文件与嵌套敏感文件（cmd/subctl 写
+# config/.subctl-*.tmp、app 写 config/*.tmp-*，崩溃残留会进 COPY/. 层；
+# .env/pem/key 旧规则只匹配根目录）
+# R8④ 收紧：**/*.tmp 过宽（仓库现无合法 *.tmp 命中，但将来会误伤夹具），
+# 收窄为原子写残留形态 **/*.tmp-*；否定行去重：仅保留文件末尾的 !**/.env.example 一条，
+# 根 .env.example 由 **/ 形态覆盖，不再需要根 !.env.example（根段第 72 行一并删除）。
+config/.subctl-*
+config/*.tmp-*
+**/*.tmp-*
+**/.env
+**/.env.*
+!**/.env.example
+*.pem
+*.key
+**/*.pem
+**/*.key
+# G3: nested runtime credentials/backups anywhere (precise files only; never whole config/ with sources)
+**/auth.json
+**/*.bak.*
+**/shares.json
+**/auth-initial-password.txt
+**/config.yaml.bak.*

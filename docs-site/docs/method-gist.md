@@ -9,7 +9,7 @@
 
 ### Worker 反代 GitHub API（可选）
 
-- 将 [worker](https://github.com/sinspired/subs-check-pro/blob/main/doc/cloudflare/worker.js) 部署到 Cloudflare Workers
+- 将 [worker](https://github.com/Wenaixi/submatrix/blob/master/doc/cloudflare/worker.js) 部署到 Cloudflare Workers
 - 在“变量和机密”设置：
   - `GITHUB_USER` 为你的 GitHub 用户名
   - `GITHUB_ID` 为你的 Gist ID

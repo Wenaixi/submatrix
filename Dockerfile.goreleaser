@@ -23,6 +23,16 @@ LABEL org.opencontainers.image.title="SubMatrix" \
 ARG TARGETPLATFORM
 COPY --chmod=755 ${TARGETPLATFORM}/submatrix /app/submatrix
 
+# 与 Dockerfile 同口径：显式固定 UID/GID 10001 的非 root 用户，
+# 预建运行目录并归属该用户。存量卷迁移步骤见 Dockerfile 同名注释，
+# UID 必须保持一致（10001），两镜像不得各行其是。
+RUN addgroup -g 10001 submatrix && adduser -u 10001 -G submatrix -s /bin/false -D submatrix \
+    && mkdir -p /app/config /app/output /app/output/MaxMindData \
+    && chown -R submatrix:submatrix /app/config /app/output \
+    && chmod 755 /app/submatrix
+
+USER submatrix
+
 EXPOSE 8199
 
 CMD ["/app/submatrix"]

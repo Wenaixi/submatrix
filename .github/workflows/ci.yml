@@ -1,5 +1,9 @@
 name: CI
 
+# GLUE-17（搭 GLUE-1 同批）：最小权限，job 只读仓。
+permissions:
+  contents: read
+
 on:
   push:
   pull_request:
@@ -50,3 +54,58 @@ jobs:
       # 全仓 ./... ：webui 无测试文件，纳入只是空跑，无害。
       - name: Test
         run: go test ./... -count=1
+
+  # GLUE-1：windows/darwin 活路径（utils/*_windows.go、*_darwin.go）此前从不编译，
+  # 类型错误可全绿合并、Windows 发布直接构建失败。交叉编译即可覆盖 tagged 文件
+  #的类型/符号错误（本仓已无 cgo，不需要 windows runner）。不改 docker.yml。
+  cross-compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [windows, darwin]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GOOS: ${{ matrix.goos }}
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build (${{ matrix.goos }})
+        run: go build ./...
+
+      - name: Vet (${{ matrix.goos }})
+        run: go vet ./...
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Verify committed dist is up to date
+        run: |
+          test -s webui/static/dist/app.js
+          test -s webui/static/dist/app.css
+          git diff --exit-code -- webui/static/dist
+          test -z "$(git status --porcelain -- webui/static/dist)"

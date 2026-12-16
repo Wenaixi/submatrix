@@ -65,9 +65,9 @@ http://127.0.0.1:8299/path/api/file/mihomo
 
 ✨ 在 WebUI 点击“分享订阅”获取订阅链接：
 
-![singbox-shareMenu](https://raw.githubusercontent.com/sinspired/subs-check-pro/main/doc/images/share-menu.png)
+![singbox-shareMenu](https://raw.githubusercontent.com/Wenaixi/submatrix/master/doc/images/share-menu.png)
 
-请查阅最新配置文件示例：[默认配置示例](https://github.com/sinspired/subs-check-pro/blob/main/config/config.yaml.example)
+请查阅最新配置文件示例：[默认配置示例](https://github.com/Wenaixi/submatrix/blob/master/config/config.yaml.example)
 
 ```yaml
 # singbox 规则配置
@@ -111,5 +111,5 @@ https://testingcf.jsdelivr.net/gh/sinspired/proxy-rules@main/shadowrocket-cdn.co
 
 ```bash
 # 通用订阅
-http://localhost:{subs-check-pro管理端口}/Shadowrocket-Rules-CDN.conf
+http://localhost:{SubMatrix管理端口}/Shadowrocket-Rules-CDN.conf
 ```

@@ -9,10 +9,10 @@ const config: Config = {
 
   future: { v4: true },
 
-  url: 'https://sinspired.github.io',
-  baseUrl: '/subs-check-pro',
-  organizationName: 'sinspired',
-  projectName: 'subs-check-pro',
+  url: 'https://wenxiloveyou.github.io',
+  baseUrl: '/submatrix',
+  organizationName: 'wenxiloveyou',
+  projectName: 'submatrix',
 
   trailingSlash: false,
 
@@ -29,7 +29,7 @@ const config: Config = {
       {
         docs: {
           sidebarPath: './sidebars.ts',
-          editUrl: 'https://github.com/sinspired/subs-check-pro/edit/main/docs-site/',
+          editUrl: 'https://github.com/Wenaixi/submatrix/edit/master/docs-site/',
         },
         blog: false,
         theme: {
@@ -48,18 +48,12 @@ const config: Config = {
       items: [
         { type: 'docSidebar', sidebarId: 'mainSidebar', position: 'left', label: '文档' },
         {
-          href: 'https://github.com/sinspired/subs-check-pro/wiki',
+          href: 'https://github.com/Wenaixi/submatrix/wiki',
           position: 'left',
           label: 'Wiki',
         },
         {
-          href: 'https://t.me/subs_check_pro',
-          position: 'right',
-          className: 'header-telegram-link header-link',
-          'aria-label': 'Telegram group',
-        },
-        {
-          href: 'https://github.com/sinspired/subs-check-pro',
+          href: 'https://github.com/Wenaixi/submatrix',
           position: 'right',
           className: 'header-github-link header-link',
           'aria-label': 'GitHub repository',
@@ -74,15 +68,15 @@ const config: Config = {
           items: [
             {
               label: '功能特性',
-              href: 'https://github.com/sinspired/subs-check-pro#-特性',
+              href: 'https://github.com/Wenaixi/submatrix#-特性',
             },
             {
               label: '快速开始',
-              href: 'https://github.com/sinspired/subs-check-pro#-快速开始',
+              href: 'https://github.com/Wenaixi/submatrix#-快速开始',
             },
             {
               label: '发行版',
-              href: 'https://github.com/sinspired/subs-check-pro/releases',
+              href: 'https://github.com/Wenaixi/submatrix/releases',
             },
           ],
         },
@@ -91,20 +85,12 @@ const config: Config = {
           items: [
             {
               label: 'GitHub',
-              href: 'https://github.com/sinspired/subs-check-pro',
-            },
-            {
-              label: 'Telegram 群组',
-              href: 'https://t.me/subs_check_pro',
-            },
-            {
-              label: 'Telegram 频道',
-              href: 'https://t.me/sinspired_ai',
+              href: 'https://github.com/Wenaixi/submatrix',
             },
           ],
         },
       ],
-      copyright: `Made by <a href="https://github.com/sinspired" target="_blank" rel="noopener noreferrer">sinspired</a> · © ${new Date().getFullYear()} Subs-Check⁺ PRO`,
+      copyright: `© ${new Date().getFullYear()} Wenaixi/submatrix`,
     },
     prism: {
       theme: prismThemes.github,
