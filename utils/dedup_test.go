@@ -30,6 +30,33 @@ func TestGenerateProxyKeyDistinguishesCredentials(t *testing.T) {
 	}
 }
 
+// TestGenerateProxyKeyDistinguishesTransportPaths 回归 PROXY-10：
+// h2 path、xhttp Host 差异必须进指纹；下划线主机名不得被抹平。
+func TestGenerateProxyKeyDistinguishesTransportPaths(t *testing.T) {
+	a := map[string]any{"type": "h2", "server": "1.2.3.4", "port": 443, "password": "pw", "h2-opts": map[string]any{"path": "/a"}}
+	b := map[string]any{"type": "h2", "server": "1.2.3.4", "port": 443, "password": "pw", "h2-opts": map[string]any{"path": "/b"}}
+	if GenerateProxyKey(a) == GenerateProxyKey(b) {
+		t.Fatal("异 h2 path 应指纹不同")
+	}
+	c := map[string]any{"type": "xhttp", "server": "1.2.3.4", "port": 443, "uuid": "u", "xhttp-opts": map[string]any{"path": "/x", "headers": map[string]any{"Host": "a.example.com"}}}
+	d := map[string]any{"type": "xhttp", "server": "1.2.3.4", "port": 443, "uuid": "u", "xhttp-opts": map[string]any{"path": "/x", "headers": map[string]any{"Host": "b.example.com"}}}
+	if GenerateProxyKey(c) == GenerateProxyKey(d) {
+		t.Fatal("异 xhttp Host 应指纹不同")
+	}
+	// 完全相同仍合并。
+	e := map[string]any{"type": "h2", "server": "1.2.3.4", "port": 443, "password": "pw", "h2-opts": map[string]any{"path": "/a"}}
+	if GenerateProxyKey(e) != GenerateProxyKey(a) {
+		t.Error("完全相同节点指纹应一致")
+	}
+	// 下划线主机名：指纹非空且可区分两个不同主机名。
+	u1 := map[string]any{"type": "vless", "server": "1.2.3.4", "port": 443, "uuid": "u", "servername": "my_host.example.com"}
+	u2 := map[string]any{"type": "vless", "server": "1.2.3.4", "port": 443, "uuid": "u", "servername": "other_host.example.com"}
+	k1, k2 := GenerateProxyKey(u1), GenerateProxyKey(u2)
+	if k1 == k2 {
+		t.Fatal("下划线主机名差异被抹平，两节点指纹相同")
+	}
+}
+
 // TestGenerateProxyKeyPreservesCredentialCase 固化「凭据大小写敏感」的语义。
 //
 // SS/Trojan/Hysteria 的 password 是大小写敏感的，仅大小写不同的两个账号

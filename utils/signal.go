@@ -15,7 +15,7 @@ var ctrlCOccurred atomic.Bool
 // 退出路径的三道一次性闸门。
 //
 // stopOnce：stop 只关一次（重复 close 会 panic）。
-// exitArmed：5 秒兜底定时器只武装一次，且必须**先于** ShutdownHook 武装 ——
+// exitArmed：8 秒兜底定时器只武装一次，且必须**先于** ShutdownHook 武装 ——
 // 历史实现的顺序是「同步 hook → close(stop) → AfterFunc」，hook 一阻塞，
 // 保险对最需要它的那段代码零保护，进程既不能优雅退出也不会强退。
 // shutdownOnce：hook 只启动一次。信号到达后 hook 与 app.Run 会并发收尾，
@@ -27,7 +27,21 @@ var (
 )
 
 // exitTimeout 是「收到退出信号后最多再等多久」。声明为变量只为让测试缩短它。
-var exitTimeout = 5 * time.Second
+// app Shutdown 现行最坏约 5.5s（单一 5s 总 deadline 统管 cron 等待、
+// checking 等待与 HTTP 关闭，外加 500ms 收尾，与 app.go shutdownDeadline
+// 同口径），已落在 8s 兜底之内。兜底定时器仍在 Shutdown 完成时通过
+// CancelExitTimer 取消：正常停机不被砍，真挂死仍有兜底退出。
+// 8 秒仍留在容器默认 10 秒宽限内；最坏总耗时仍由 8 秒兜底界住。
+var exitTimeout = 8 * time.Second
+
+// exitTimer 是已武装的兜底定时器句柄，可测试替换窗口内验证取消。
+// exitTimerMu 护住它的赋值与取消：beginShutdown 在信号 goroutine 里
+// 赋值，CancelExitTimer 在 Shutdown 完成 goroutine 里读，裸读写是
+// 数据竞争（race detector 可检出）。
+var (
+	exitTimer   *time.Timer
+	exitTimerMu sync.Mutex
+)
 
 // exitFunc 生产上就是 os.Exit；测试替换它来观测兜底是否真的被武装。
 var exitFunc = os.Exit
@@ -45,6 +59,8 @@ func ResetCtrlCOnce() {
 var (
 	BeforeExitHook func()
 	ShutdownHook   func()
+	// ShutdownDoneHook 在 Shutdown 返回后调用，用于取消兜底定时器。
+	ShutdownDoneHook func()
 )
 
 func SetupSignalHandler(forceClose *atomic.Bool, checking *atomic.Bool) <-chan struct{} {
@@ -99,24 +115,44 @@ func handleInterrupts(sigs <-chan os.Signal, stop chan struct{}, forceClose, che
 
 // beginShutdown 是退出路径的唯一入口，三步顺序不可调换：
 //  1. 先 close(stop) 放行 app.Run —— 否则它永远卡在 <-stopCh；
-//  2. 再武装 5 秒兜底，保证 hook 卡住时进程仍会退出（docker 默认宽限期 10 秒）；
+//  2. 再武装 8 秒兜底，保证 hook 卡住时进程仍会退出（docker 默认宽限期 10 秒）；
 //  3. 最后异步跑 hook，绝不占用信号 goroutine，否则后续信号进不来。
 func beginShutdown(stop chan struct{}) {
 	stopOnce.Do(func() { close(stop) })
 
 	if exitArmed.CompareAndSwap(false, true) {
-		time.AfterFunc(exitTimeout, func() {
+		t := time.AfterFunc(exitTimeout, func() {
 			if BeforeExitHook != nil {
 				BeforeExitHook() // 调用 app 注册的清理逻辑
 			}
 			exitFunc(0)
 		})
+		exitTimerMu.Lock()
+		exitTimer = t
+		exitTimerMu.Unlock()
 	}
 
 	shutdownOnce.Do(func() {
 		if ShutdownHook == nil {
 			return
 		}
-		go ShutdownHook()
+		go func() {
+			ShutdownHook()
+			if ShutdownDoneHook != nil {
+				ShutdownDoneHook()
+			}
+		}()
 	})
+}
+
+// CancelExitTimer 取消已武装的兜底定时器（Shutdown 正常完成时调用）。
+// 幂等：未武装或已触发时无副作用。真挂死时 Shutdown 不返回，
+// 定时器仍会按 exitTimeout 触发强退。
+func CancelExitTimer() {
+	exitTimerMu.Lock()
+	t := exitTimer
+	exitTimerMu.Unlock()
+	if t != nil {
+		t.Stop()
+	}
 }

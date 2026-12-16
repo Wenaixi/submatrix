@@ -52,6 +52,23 @@ func TestMakeRequestHonoursContextDeadline(t *testing.T) {
 	}
 }
 
+// U6 回归：响应体超上限必须报错，不得无界读入内存。
+func TestMakeRequestRejectsOversizedBody(t *testing.T) {
+	orig := maxAPIResponseBytes
+	maxAPIResponseBytes = 8
+	t.Cleanup(func() { maxAPIResponseBytes = orig })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("0123456789abcdef"))
+	}))
+	defer srv.Close()
+
+	if _, err := makeRequest(context.Background(), srv.Client(), http.MethodGet, srv.URL); err == nil {
+		t.Fatal("响应体超限必须报错")
+	}
+}
+
 // 组循环里同步调用的是 UpdateSubs()，它自己必须带预算，
 // 不能指望调用方额外传 context。
 func TestUpdateSubsGivesUpOnHungAPI(t *testing.T) {

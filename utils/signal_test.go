@@ -41,6 +41,13 @@ func resetExitFlags() {
 	exitArmed.Store(false)
 	shutdownOnce = sync.Once{}
 	stopOnce = sync.Once{}
+	exitTimerMu.Lock()
+	if exitTimer != nil {
+		exitTimer.Stop()
+		exitTimer = nil
+	}
+	exitTimerMu.Unlock()
+	ShutdownDoneHook = nil
 }
 
 func waitCond(t *testing.T, what string, cond func() bool) {
@@ -141,6 +148,42 @@ func TestSigintFirstStopsCheckSecondExits(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("第二次 Ctrl+C 应立即退出")
 	}
+}
+
+// U2：Shutdown 正常完成时取消兜底——完成窗口内不再强退；
+// 挂死（hook 不返回）时只等兜底窗口，不提前取消。
+func TestCancelExitTimerAfterShutdownDone(t *testing.T) {
+	exited := resetSignalState(t)
+
+	done := make(chan struct{})
+	ShutdownHook = func() { close(done) }
+	ShutdownDoneHook = func() { CancelExitTimer() }
+
+	sigs := make(chan os.Signal, 4)
+	stop := make(chan struct{})
+	var forceClose, checking atomic.Bool
+	go handleInterrupts(sigs, stop, &forceClose, &checking)
+	sigs <- syscall.SIGTERM
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ShutdownHook 未被调用")
+	}
+	// 等高过 exitTimeout（50ms）：已取消则绝不触发强退。
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case code := <-exited:
+		t.Fatalf("Shutdown 正常完成后兜底不应触发，实际 exit(%d)", code)
+	default:
+	}
+}
+
+// U2：CancelExitTimer 幂等——未武装直接调用不 panic。
+func TestCancelExitTimerIdempotent(t *testing.T) {
+	resetSignalState(t)
+	CancelExitTimer()
+	CancelExitTimer()
 }
 
 // 退出路径要幂等：多次中断只调一次 hook（hook 与 app.Run 会并发 shut down）。

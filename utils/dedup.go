@@ -11,8 +11,10 @@ import (
 // 最多 4 层逻辑里被检查，缓存后只需真正计算一次 GenerateProxyKey。
 const nodeKeyField = "_dk"
 
-// 域名/IP 正则：允许字母、数字、点、横线、冒号(IPv6)
-var domainRegex = regexp.MustCompile(`^[a-zA-Z0-9\.\-\:]+$`)
+// 域名/IP 正则：允许字母、数字、点、横线、下划线、冒号(IPv6)。
+// 下划线主机名（如 SRV 目标、内部别名）在野外真实存在，纳入允许集（PROXY-10）；
+// 长度上限仍由 cleanDomain 的 128 收口。
+var domainRegex = regexp.MustCompile(`^[a-zA-Z0-9\.\-\_\:]+$`)
 
 // GenerateProxyKey 生成代理节点的唯一指纹 (智能去重版 V3)
 func GenerateProxyKey(p map[string]any) string {
@@ -40,6 +42,14 @@ func GenerateProxyKey(p map[string]any) string {
 	if opts, ok := p["ws-opts"].(map[string]any); ok {
 		if h, k := opts["headers"].(map[string]any); k {
 			if v, k2 := h["Host"].(string); k2 {
+				rawHost = v
+			}
+		}
+	}
+	// xhttp 的 Host 同样决定入口分流（PROXY-10），与 ws-opts 同路径提取。
+	if opts, ok := p["xhttp-opts"].(map[string]any); ok {
+		if h, k := opts["headers"].(map[string]any); k {
+			if v, k2 := h["Host"].(string); k2 && v != "" {
 				rawHost = v
 			}
 		}
@@ -127,6 +137,11 @@ func GenerateProxyKey(p map[string]any) string {
 		}
 	} else if opts, ok := p["grpc-opts"].(map[string]any); ok {
 		if v, k := opts["grpc-service-name"].(string); k {
+			path = v
+		}
+	} else if opts, ok := p["h2-opts"].(map[string]any); ok {
+		// h2 的 path 决定入口分流，必须进指纹（PROXY-10）。
+		if v, k := opts["path"].(string); k {
 			path = v
 		}
 	} else if opts, ok := p["xhttp-opts"].(map[string]any); ok {
@@ -307,6 +322,12 @@ func isTrue(v any) bool {
 func RenameDuplicateNodes(nodes []map[string]any) {
 	nameCount := make(map[string]int)
 	for _, n := range nodes {
+		// 空名统一兜底为 node 再去重（CHECK-05 第二道防线，防其他生产者）。
+		if nameRaw, ok := n["name"]; ok {
+			if name, ok := nameRaw.(string); ok && strings.TrimSpace(name) == "" {
+				n["name"] = "node"
+			}
+		}
 		if nameRaw, ok := n["name"]; ok {
 			if name, ok := nameRaw.(string); ok {
 				if count, exists := nameCount[name]; exists {

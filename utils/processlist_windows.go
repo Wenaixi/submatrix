@@ -3,13 +3,19 @@
 package utils
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
+
+// processEnumTimeout 是 PowerShell 枚举的硬上限（GLUE-6）：WMI/CIM 挂死不能
+// 让每次 Windows 启动无限停滞。超时走既有错误路径（调用方据此一个都不杀）。
+var processEnumTimeout = 5 * time.Second
 
 // listProcessInstances 一次取回同名进程的 PID、可执行路径与命令行。
 //
@@ -29,7 +35,9 @@ func listProcessInstances() ([]processInstance, error) {
 		name,
 	)
 
-	out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), processEnumTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script).Output()
 	if err != nil {
 		return nil, fmt.Errorf("调用 PowerShell 枚举进程失败: %w", err)
 	}

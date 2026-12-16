@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/goccy/go-json"
@@ -33,6 +35,16 @@ const (
 	mmdbDownloadTimeout = 300 * time.Second
 	mmdbMaxBytes        = 200 << 20
 )
+
+// mmdbPublishMu 只串行化 publish 段（rename 发布），不覆盖下载——下载最长 300s，
+// 持锁下载会把其它发布与解压全堵住。checking 状态信号不在本包可达，待 app 集成。
+var mmdbPublishMu sync.Mutex
+
+// mmdbRenameRetryInterval 是 Windows 目标被 Reader 打开时等读者松手的退避。
+var mmdbRenameRetryInterval = 200 * time.Millisecond
+
+// mmdbRenameFn 是发布段的 rename 实现；声明为变量只为让测试在临界区内注入阻塞替身。
+var mmdbRenameFn = os.Rename
 
 // mmdbMinBytes 是「这不像一个 GeoLite2 库」的下限。
 // 声明为变量只为让测试用小文件验证判据。
@@ -56,9 +68,20 @@ func OpenMaxMindDB(dbPath string) (*maxminddb.Reader, error) {
 		return nil, err
 	}
 
+	// 「缺失解压 / 损坏删-重建-打开」短段纳入 mmdbPublishMu 全程串行，
+	// 与并发 publish 不再交错（否则 Remove 好库或把刚发布的新版回退成内嵌版）；
+	// 内嵌解压非 300s 慢下载，持锁可接受，慢下载仍在锁外。
+	mmdbPublishMu.Lock()
+	defer mmdbPublishMu.Unlock()
+	return openMaxMindDBLocked(mmdbPath)
+}
+
+// openMaxMindDBLocked 是「初始解压/打开 + 损坏删-重建-打开」无锁内层：
+// 调用方必须已持 mmdbPublishMu，只走 Locked 助手（只加一层，不自锁）。
+func openMaxMindDBLocked(mmdbPath string) (*maxminddb.Reader, error) {
 	// 如果数据库不存在，先解压生成
 	if _, err := os.Stat(mmdbPath); os.IsNotExist(err) {
-		if err := decompressEmbeddedMMDB(mmdbPath); err != nil {
+		if err := decompressEmbeddedMMDBLocked(mmdbPath); err != nil {
 			return nil, err
 		}
 	}
@@ -75,7 +98,7 @@ func OpenMaxMindDB(dbPath string) (*maxminddb.Reader, error) {
 		return nil, err
 	}
 	slog.Warn("内嵌 MaxMind 数据库损坏，已删除并重新解压", "error", err)
-	if derr := decompressEmbeddedMMDB(mmdbPath); derr != nil {
+	if derr := decompressEmbeddedMMDBLocked(mmdbPath); derr != nil {
 		return nil, derr
 	}
 	return openDBWithArch(mmdbPath)
@@ -93,17 +116,66 @@ func openDBWithArch(path string) (*maxminddb.Reader, error) {
 	return db, nil
 }
 
+// GLUE-7：与 app/atomicfile.go 同序同语义的原子发布。
+// 同目录唯一临时文件 → 写 → Sync → 在临时文件上 validate → Rename → 目录 Sync。
+// 此前两条路径共用固定 .tmp 名且无 Sync，cron 更新与检测打开/重建可重叠互覆，
+// validate 通过的 A 字节可能 rename 发布 B 的混合体；rename 后断电又丢目录项。
+func publishMMDBAtomically(tmpPath, targetPath string) error {
+	mmdbPublishMu.Lock()
+	defer mmdbPublishMu.Unlock()
+	return publishMMDBLocked(tmpPath, targetPath)
+}
+
+// publishMMDBLocked 是 publish 段无锁内层：调用方必须已持 mmdbPublishMu。
+// OpenMaxMindDB 的「删-重建-打开」短段在同一把锁内复用本助手，只加一层，
+// 避免 Go Mutex 不可重入的自锁；慢下载（最长 300s）始终在锁外。
+func publishMMDBLocked(tmpPath, targetPath string) error {
+	// Windows 下目标被 Reader 打开时 Rename 覆盖同一目标会失败；短退避重试至读者松手，
+	// 每次失败目标仍是上一版完整库（非损坏），与旧「3 重试后保旧库」同语义但更耐心。
+	var lastErr error
+	for attempt := 0; attempt < 25; attempt++ {
+		if err := mmdbRenameFn(tmpPath, targetPath); err == nil {
+			lastErr = nil
+			break
+		} else {
+			lastErr = err
+		}
+		if attempt < 24 {
+			time.Sleep(mmdbRenameRetryInterval)
+		}
+	}
+	if lastErr != nil {
+		return fmt.Errorf("maxmind数据库文件替换失败: %w", lastErr)
+	}
+	if d, derr := os.Open(filepath.Dir(targetPath)); derr == nil {
+		if serr := d.Sync(); serr != nil && runtime.GOOS != "windows" {
+			slog.Warn("MaxMind 数据库目录同步失败", "error", serr)
+		}
+		_ = d.Close()
+	} else if runtime.GOOS != "windows" {
+		slog.Warn("MaxMind 数据库目录打开失败", "error", derr)
+	}
+	return nil
+}
+
 // 解压内置的 MaxMind 数据库到指定路径
 //
-// 先写 targetPath + ".tmp" 再 rename：
+// 先写同目录唯一临时文件再 rename：
 // 直接写目标路径时，解压途中被杀会留下「文件存在但内容截断」的 mmdb，
 // 而存在性检查会认为它已就绪，此后每次启动都打不开且不会自愈。
 func decompressEmbeddedMMDB(targetPath string) error {
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+	mmdbPublishMu.Lock()
+	defer mmdbPublishMu.Unlock()
+	return decompressEmbeddedMMDBLocked(targetPath)
+}
+
+// decompressEmbeddedMMDBLocked 是解压段无锁内层：调用方必须已持 mmdbPublishMu。
+// OpenMaxMindDB 在持锁段内直接用本助手发布，与 publishMMDBLocked 共用同一把锁。
+func decompressEmbeddedMMDBLocked(targetPath string) error {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("创建数据库目录失败: %w", err)
 	}
-
-	tmpPath := targetPath + ".tmp"
 
 	zstdDecoder, err := zstd.NewReader(nil)
 	if err != nil {
@@ -111,10 +183,11 @@ func decompressEmbeddedMMDB(targetPath string) error {
 	}
 	defer zstdDecoder.Close()
 
-	file, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	file, err := os.CreateTemp(dir, filepath.Base(targetPath)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("maxmind数据库文件创建失败: %w", err)
 	}
+	tmpPath := file.Name()
 	// rename 成功后 tmp 已不存在，这里删不到东西；失败路径靠它清理半截文件
 	defer os.Remove(tmpPath)
 
@@ -128,14 +201,22 @@ func decompressEmbeddedMMDB(targetPath string) error {
 		return fmt.Errorf("maxmind数据库文件解压失败: %w", err)
 	}
 
+	if err := file.Sync(); err != nil {
+		file.Close()
+		return fmt.Errorf("maxmind数据库文件同步失败: %w", err)
+	}
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("maxmind数据库文件写入失败: %w", err)
 	}
 
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return fmt.Errorf("maxmind数据库文件替换失败: %w", err)
+	// 与在线更新同口径：落盘前按目标文件名做族校验，挡住「内嵌资产被换成
+	// ASN 库/错误页」这类持久损坏——OpenMaxMindDB 只会信任能打开的文件，
+	// 族不对的文件能打开却查不到地区，静默产出空结果。
+	if err := validateMMDBForPath(tmpPath, targetPath); err != nil {
+		return fmt.Errorf("内嵌数据库校验失败: %w", err)
 	}
-	return nil
+
+	return publishMMDBLocked(tmpPath, targetPath)
 }
 
 // 解析数据库存放路径
@@ -271,29 +352,105 @@ func UpdateGeoLite2DB() error {
 // installMMDBDownload 把远端库下载到临时文件，校验通过后再原子替换正式路径。
 //
 // 全程不动线上库：任何一步失败都只删临时文件，正式路径保持上一版完整内容。
+// GLUE-7：临时文件唯一名由 downloadToUniqueTemp 创建，路径与 Sync 在此收口发布；
+// 此前固定 .tmp 名下两个并发安装互相覆盖，validate 通过后 rename 的可能不是同一份字节。
 func installMMDBDownload(downloadURL, dbPath string) error {
-	tmpPath := dbPath + ".tmp"
-	// 启动前先清一次：上一轮中断可能留下同名临时文件
-	if err := os.Remove(tmpPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("清理临时文件失败: %w", err)
+	tmpPath, err := downloadToUniqueTemp(downloadURL, dbPath)
+	if err != nil {
+		return err
 	}
 	defer os.Remove(tmpPath)
 
-	if err := downloadFile(downloadURL, tmpPath); err != nil {
+	if err := validateMMDBForPath(tmpPath, dbPath); err != nil {
 		return err
 	}
-	if err := validateMMDBFile(tmpPath); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, dbPath); err != nil {
+	if err := publishMMDBAtomically(tmpPath, dbPath); err != nil {
 		return fmt.Errorf("替换数据库文件失败: %w", err)
 	}
 	return nil
 }
 
-// validateMMDBFile 用两道判据确认下载到的确实是一个可用的库：
-// 体积下限（挡错误页、挡截断），以及真的能被 maxminddb 打开。
+// downloadToUniqueTemp 下载到同目录唯一临时文件并 Sync，返回临时路径（调用方负责 Remove）。
+func downloadToUniqueTemp(downloadURL, dbPath string) (string, error) {
+	dir := filepath.Dir(dbPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, filepath.Base(dbPath)+".tmp-*")
+	if err != nil {
+		return "", fmt.Errorf("创建临时文件失败: %w", err)
+	}
+	tmpPath := f.Name()
+	// downloadFile 内部会 OpenFile(path)，先关掉句柄避免 Windows 占用冲突。
+	_ = f.Close()
+	if err := downloadFile(downloadURL, tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	// downloadFile 已 Close 写入端，这里再 Sync 一次保证数据落盘后才交给 validate/rename。
+	sf, err := os.OpenFile(tmpPath, os.O_RDWR, 0)
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := sf.Sync(); err != nil {
+		_ = sf.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("同步临时文件失败: %w", err)
+	}
+	_ = sf.Close()
+	return tmpPath, nil
+}
+
+// validateMMDBForPath 按目标库文件名选定期望的 DatabaseType 族后再校验：
+// ASN 库要求类型归 ASN 族，其余（Country 库）要求归 Country 族。
+//
+// 族匹配口径（本批选定，内嵌解压与在线更新共用同一判据）：
+// 上游 DatabaseType 是自由文本、非枚举（GeoLite2-Country / GeoLite2-City /
+// GeoLite2-ASN 等），精确等于某一个字符串会在上游改名或换库时误拒全部下载；
+// 故只断言「同族」：Country 族 = Contains "Country" 或前缀 "GeoLite2-Country"，
+// ASN 族 = Contains "ASN" 或前缀 "GeoLite2-ASN"，其余空串/未知类型一律拒绝。
+// 这一判据的本意只是挡「拿错库」和「错误页」，不是穷举上游命名。
+func validateMMDBForPath(tmpPath, dbPath string) error {
+	family := "Country"
+	if filepath.Base(dbPath) == "GeoLite2-ASN.mmdb" {
+		family = "ASN"
+	}
+	return validateMMDBFileExpected(tmpPath, family)
+}
+
+// validateMMDBFile 用三道判据确认下载到的确实是一个可用的库：
+// 体积下限（挡错误页、挡截断）、真的能被 maxminddb 打开、以及
+// DatabaseType 必须属于与目标库同族的类型（挡 ASN 库冒充 Country 库）。
+//
+// 校验和（checksum）需上游发布值配合，本批无值，不做。
 func validateMMDBFile(path string) error {
+	return validateMMDBFileExpected(path, "Country")
+}
+
+// mmdbDatabaseTypeInFamily 判断数据库类型字符串是否属于指定族。
+// family 取 "Country" 或 "ASN"（大小写不敏感地按字面匹配族关键字）。
+func mmdbDatabaseTypeInFamily(dbType, family string) bool {
+	t := strings.TrimSpace(dbType)
+	if t == "" {
+		return false
+	}
+	// family 既可是族名（"Country"/"ASN"），也可可是完整类型名（"GeoLite2-Country"，
+	// validateMMDBFileExpected 的旧调用方/测试按完整名传参）——两者都归一到族判据。
+	switch {
+	case strings.Contains(family, "ASN"):
+		return strings.Contains(t, "ASN") || strings.HasPrefix(t, "GeoLite2-ASN")
+	case strings.Contains(family, "Country"):
+		return strings.Contains(t, "Country") || strings.HasPrefix(t, "GeoLite2-Country")
+	default:
+		// 未知族名：直接判不匹配，避免拼写错误静默放行。
+		return false
+	}
+}
+
+// validateMMDBFileExpected 校验 path 是一个 DatabaseType 属于 family 族的可用 MMDB。
+// family 为空时跳过类型断言（仅体积+可打开）。
+func validateMMDBFileExpected(path, family string) error {
 	st, err := os.Stat(path)
 	if err != nil {
 		return fmt.Errorf("校验数据库失败: %w", err)
@@ -305,7 +462,10 @@ func validateMMDBFile(path string) error {
 	if err != nil {
 		return fmt.Errorf("数据库校验失败: %w", err)
 	}
-	_ = db.Close()
+	defer db.Close()
+	if family != "" && !mmdbDatabaseTypeInFamily(db.Metadata.DatabaseType, family) {
+		return fmt.Errorf("数据库类型不匹配: 期望 %s 族，实际 %q", family, db.Metadata.DatabaseType)
+	}
 	return nil
 }
 

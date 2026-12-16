@@ -12,9 +12,37 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goccy/go-yaml"
 	"github.com/Wenaixi/submatrix/config"
+	"github.com/goccy/go-yaml"
 )
+
+// U3 回归：裸 host 无 scheme 时不得恒判本地；带 scheme 与私网判定不回退。
+func TestIsLocalURLBareHost(t *testing.T) {
+	cases := []struct {
+		in   string
+		want bool
+	}{
+		{"example.com", false},
+		{"example.com:8080", false},
+		{"8.8.8.8", false},
+		{"8.8.8.8:53", false},
+		{"localhost", true},
+		{"localhost:8199", true},
+		{"127.0.0.1", true},
+		{"127.0.0.1:8199", true},
+		{"[::1]:8199", true},
+		{"192.168.1.10:8080", true},
+		{"http://example.com", false},
+		{"https://example.com:8443/path", false},
+		{"http://127.0.0.1:8199", true},
+		{"http://192.168.1.10/x", true},
+	}
+	for _, tc := range cases {
+		if got := IsLocalURL(tc.in); got != tc.want {
+			t.Errorf("IsLocalURL(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
 
 // requireNetwork 是外网测试的统一门控（与 check/platform 口径一致）。
 func requireNetwork(t *testing.T) {

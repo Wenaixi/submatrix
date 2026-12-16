@@ -86,11 +86,21 @@ func ExecuteCallback(successCount int) error {
 		return err
 	}
 
-	// 在非Windows系统上检查并设置执行权限
+	// 在非Windows系统上检查并设置执行权限：只在缺属主执行位时补，不无条件 Chmod 0755
+	// （无条件 chmod 会把 0600 的私密脚本改成全局可读，扩大暴露面）。TOCTOU 残余窗口：
+	// 本函数已用 EvalSymlinks 解析出 realScript 并在全部执行分支统一使用同一真实路径
+	// （见下方执行段），校验与执行路径一致；但「校验通过 → os.Stat/Chmod → exec」之间
+	// 文件仍可被同目录写权限者替换，此窗口在当前单机自托管模型下判定为可接受边界，
+	// 不额外引入 openat/fd 执行等复杂机制（需要时再收紧）。
+	// Windows 的 .bat/.cmd/.ps1 解释器按路径重开脚本，没有干净的 fd 执行法，故不改执行分支；
+	// 残余边界即「能写 output/ 才能借此窗口替换」，与代码自认的写权限前提一致。
 	if runtime.GOOS != "windows" {
-		err := os.Chmod(realScript, 0o755) // rwxr-xr-x 权限
-		if err != nil {
-			slog.Warn(fmt.Sprintf("设置脚本执行权限失败: %v", err))
+		if st, statErr := os.Stat(realScript); statErr == nil {
+			if st.Mode()&0o100 == 0 {
+				if err := os.Chmod(realScript, st.Mode()|0o100); err != nil {
+					slog.Warn(fmt.Sprintf("设置脚本执行权限失败: %v", err))
+				}
+			}
 		}
 
 		// 检查脚本是否有shebang

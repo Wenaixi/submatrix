@@ -130,8 +130,8 @@ func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
 
 	switch scheme {
 	case "bark", "barks":
-		q.Set("icon", WarpURL(IconURL, IsGhProxyAvailable))
-		q.Set("image", WarpURL(IconURL, IsGhProxyAvailable))
+		q.Set("icon", WarpURL(IconURL, IsGhProxyAvailable.Load()))
+		q.Set("image", WarpURL(IconURL, IsGhProxyAvailable.Load()))
 		q.Set("copy", RepoURL)
 		switch kind {
 		case NotifyNewRelease:
@@ -152,7 +152,7 @@ func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
 			q.Set("category", "程序更新")
 		}
 	case "ntfy":
-		q.Set("avatar_url", WarpURL(IconURL, IsGhProxyAvailable))
+		q.Set("avatar_url", WarpURL(IconURL, IsGhProxyAvailable.Load()))
 		q.Set("click", RepoURL)
 		q.Set("tags", "submatrix")
 		switch kind {
@@ -173,7 +173,7 @@ func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
 	case "discord":
 		if IconURL != "" {
 			q.Set("avatar", "yes")
-			q.Set("avatar_url", WarpURL(IconURL, IsGhProxyAvailable))
+			q.Set("avatar_url", WarpURL(IconURL, IsGhProxyAvailable.Load()))
 		}
 		switch kind {
 		case NotifyNewRelease:
@@ -232,7 +232,7 @@ func getClient(proxyURL string) *http.Client {
 	if proxyURL != "" {
 		p, err := url.Parse(proxyURL)
 		if err != nil {
-			slog.Warn("代理地址无效，回退到直连客户端", "proxy", proxyURL, "err", err)
+			slog.Warn("代理地址无效，回退到直连客户端", "proxy", redactNotifyURL(proxyURL), "err", err)
 			return getClient("")
 		}
 		tr.Proxy = http.ProxyURL(p)
@@ -290,7 +290,9 @@ func doNotify(client *http.Client, apiServer string, body []byte) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		bs, _ := io.ReadAll(resp.Body)
+		// ponytail: 错误体只用于日志诊断，上限 8KB 足够；对端返回超大错误页时
+		// 无上限 ReadAll 会撑爆内存。需要更长错误文本时再调大这个上限。
+		bs, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
 		return fmt.Errorf("状态码异常: %d, 响应: %s", resp.StatusCode, strings.TrimSpace(string(bs)))
 	}
 	return nil
@@ -316,7 +318,9 @@ func buildProxyList() []string {
 	proxies := []string{""} // 首选直连
 
 	sysProxy := config.GlobalConfig.SystemProxy
-	if sysProxy != "" && (IsSysProxyAvailable || GetSysProxy()) {
+	// appcore-5：IsSysProxyAvailable 改 atomic 后统一 Load；GetSysProxy 仍
+	// 可能触发一次探测，但只返回不回写 GlobalConfig（见 GetSysProxy 注释）。
+	if sysProxy != "" && (IsSysProxyAvailable.Load() || GetSysProxy()) {
 		proxies = append(proxies, sysProxy)
 	}
 
@@ -373,7 +377,21 @@ func sendWithRetry(req NotifyRequest, name string, proxies []string) {
 }
 
 // broadcastNotify 广播通知到所有接收者
+//
+// 异步语义（本批取舍）：本函数在独立 goroutine 里同步等待网络恢复（WaitSettled）
+// 并向各渠道发送，调用方立即返回。理由：检测收尾时通知发送最长可阻塞
+// WaitSettled 45s + 每渠道 4 次重试（30s 超时叠加退避），同步等待会拖住
+// 回调脚本、缓存清理与 checking 标志释放。
+//
+// WaitSettled 语义不变：它仍在广播 goroutine 内、发送前调用，
+// 只是不再占用检测主流程。代价：调用方拿不到发送成败（日志里可见）；
+// 进程在通知发完前退出时可能丢通知——与「先重启再通知」的自更新路径
+// 取舍一致，可接受。测试通知（SendNotifyTestTo）需要同步结果，保持同步。
 func broadcastNotify(kind NotifyKind, title, body, downloadURL string) {
+	go broadcastNotifySync(kind, title, body, downloadURL)
+}
+
+func broadcastNotifySync(kind NotifyKind, title, body, downloadURL string) {
 	apiServer := config.GlobalConfig.AppriseAPIServer
 	if apiServer == "" {
 		return
@@ -478,13 +496,17 @@ func SendNotifyGeoDBUpdate(version string) {
 	broadcastNotify(NotifyGeoDBUpdate, title, body, "")
 }
 
-// SendNotifySelfUpdate 发送程序自更新通知
+// SendNotifySelfUpdate 发送程序自更新通知。
+//
+// 同步发送（broadcastNotifySync）：本通知紧接着触发进程重启，
+// 若走异步广播，重启会在通知真正送达前就发生，通知基本必丢。
+// 其余通知（检测结果、资源更新、新版本提醒）维持异步，不在此改动范围。
 func SendNotifySelfUpdate(current, latest string) {
 	title := "📦 Subs-Check-Pro 自动更新"
 	body := "✅ " + current + " -> " + latest +
 		"  \n🕒 " + GetCurrentTime()
 
-	broadcastNotify(NotifySelfUpdate, title, body, "")
+	broadcastNotifySync(NotifySelfUpdate, title, body, "")
 }
 
 // SendNotifyDetectLatestRelease 发送新版本通知

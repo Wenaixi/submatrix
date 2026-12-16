@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -31,9 +32,30 @@ type CheckProxyResult struct {
 }
 
 var (
-	IsSysProxyAvailable bool
-	IsGhProxyAvailable  bool
+	// IsSysProxyAvailable / IsGhProxyAvailable 是进程级代理可用标志。
+	//
+	// appcore-5：改 atomic.Bool。原为裸 bool，InitEnvironment（每轮检测入口）写、
+	// 拉取策略（proxy/fetch.go/go-routine 读）读， race detector 下是真实数据竞争。
+	// IsGhProxyAvailable 同口径一并迁移，避免只修一个半边。
+	//
+	// ponytail: 全局 env 仍是进程级共享（HTTP_PROXY 等），本批只收竞态面、
+	// 不做请求级传递（fix-later）。残留：Unset/Setenv 序列已用 proxyEnvMu
+	// 串行化，但「取 env 拼 client」与「改 env」之间仍无隔离，两路并发探测
+	// 仍会互相看到对方设的 env 快照——需请求级传递时再根治。
+	IsSysProxyAvailable atomic.Bool
+	IsGhProxyAvailable  atomic.Bool
 )
+
+// proxyEnvMu 串行化进程级代理 env 的 Unset/Setenv 序列（appcore-5）。
+// 覆盖 GetSysProxy 与 UnsetAllProxyEnvVars 的全部 env 读写；
+// findAvailableSysProxy 的网络探测不在锁内（慢操作不堵 env 临界区）。
+var proxyEnvMu sync.Mutex
+
+// ghProxyUsed 是最近一次 GetGhProxy 命中的可用代理串（归一化后形态）。
+// appcore-5-1：原写点 config.GlobalConfig.GithubProxy = result.ProxyUsed 删去后，
+// 下载侧（updater 策略 2 拼 ghProxy+AssetURL、assets 下载）需要这份命中值。
+// 用 atomic.Value[string] 存，不回写无锁共享的 GlobalConfig。
+var ghProxyUsed atomic.Value
 
 // commonProxies 常见系统代理端口
 var commonProxies = []string{
@@ -47,6 +69,16 @@ var commonProxies = []string{
 	"http://127.0.0.1:10809",
 	"http://127.0.0.1:3067",
 	"http://127.0.0.1:60011",
+}
+
+// IsLoopbackLiteralURL 纯文本判断 URL 是否指向回环字面量，不做 DNS 解析。
+//
+// 与 IsLocalURL 的区别：IsLocalURL 会解析域名且失败时保守返回 true，
+// 只适合「能不能放行」的保守校验；本函数只回答「是不是回环字面量」，
+// DNS 故障不会把公网地址误判成本机。回环集合的唯一实现在 config 包
+// （import 方向所致），此处转调同口径，避免两份逻辑漂移。
+func IsLoopbackLiteralURL(raw string) bool {
+	return config.IsLoopbackLiteralURL(raw)
 }
 
 // IsLocalURL 判断给定的 URL 是否指向本地/局域网地址
@@ -63,6 +95,15 @@ func IsLocalURL(urlStr string) bool {
 	}
 
 	host := u.Hostname() // 自动提取主机名部分，去掉端口
+
+	// 裸 host（如 example.com、example.com:8080、127.0.0.1:8199）没有 scheme 时，
+	// url.Parse 把它放进 Path 或当成 scheme，Hostname() 为空，曾恒命中下方 host=="" 分支判本地。
+	// Host 为空时补 http:// 重解析再判；带 scheme 的输入 Host 非空，走原语义不变。
+	if host == "" {
+		if u2, err2 := url.Parse("http://" + strings.ToLower(urlStr)); err2 == nil {
+			host = u2.Hostname()
+		}
+	}
 
 	if host == "" ||
 		host == "localhost" ||
@@ -191,40 +232,46 @@ func InjectGitHubToken(req *http.Request, token string) {
 }
 
 // GetSysProxy 检测系统代理是否可用，并设置环境变量
+//
+// appcore-5：本函数只返回探测结论并落 env + atomic 标志，绝不再回写
+// GlobalConfig.SystemProxy——那是用户配置（加载/保存路径拥有），探测的
+// 临时命中值写回全局会与保存/重载并发整结构覆盖互撞，且会在下次保存
+// 时被当成用户值持久化。调用方需要代理串请读 env 或本函数快照返回值对齐。
 func GetSysProxy() bool {
-	// 清理所有可能的代理环境变量
-	UnsetAllProxyEnvVars()
+	proxyEnvMu.Lock()
+	unsetAllProxyEnvVarsLocked()
+	proxyEnvMu.Unlock()
 
 	// "direct" 是显式禁用系统代理的硬开关，不再回退自动探测常见端口。
 	if isDirectProxyConfig(config.GlobalConfig.SystemProxy) {
-		config.GlobalConfig.SystemProxy = "direct"
 		slog.Info("系统代理已禁用", "strategy", "direct")
-		IsSysProxyAvailable = false
+		IsSysProxyAvailable.Store(false)
 		return false
 	}
 
 	// 优先使用配置文件中的代理，其次检测常见端口
+	// ponytail: 探测在锁外跑（网络 IO 秒级），env 的 Unset/Setenv 序列各自
+	// 在 proxyEnvMu 内成段完成，探测期间 env 可见性由调用序保证而非锁。
 	proxy := findAvailableSysProxy(config.GlobalConfig.SystemProxy, commonProxies)
 	if proxy != "" {
-
-		// 设置 HTTP 和 HTTPS 代理
+		proxyEnvMu.Lock()
 		os.Setenv("HTTP_PROXY", proxy)
 		os.Setenv("HTTPS_PROXY", proxy)
 		os.Setenv("http_proxy", proxy)
 		os.Setenv("https_proxy", proxy)
 		os.Setenv("ALL_PROXY", proxy)
+		proxyEnvMu.Unlock()
 
-		// 更新配置中的代理
-		config.GlobalConfig.SystemProxy = proxy
 		slog.Debug("系统代理", "proxy", proxy)
-		IsSysProxyAvailable = true
+		IsSysProxyAvailable.Store(true)
 		return true
 	}
 
-	// 如果没有找到可用代理，清理所有代理环境变量
-	UnsetAllProxyEnvVars()
+	proxyEnvMu.Lock()
+	unsetAllProxyEnvVarsLocked()
+	proxyEnvMu.Unlock()
 	slog.Debug("未找到可用代理，清除代理环境变量")
-	IsSysProxyAvailable = false
+	IsSysProxyAvailable.Store(false)
 	return false
 }
 
@@ -233,7 +280,68 @@ func isDirectProxyConfig(proxy string) bool {
 }
 
 // UnsetAllProxyEnvVars 清理所有可能的代理环境变量
+//
+// appcore-5：序列在 proxyEnvMu 内成段完成，与 GetSysProxy 的 Setenv 互斥。
+// 本批最小收口：不再碰 GlobalConfig（仅清 env + 标志由调用方负责），
+// 请求级传递仍是残留竞态面（见 proxyEnvMu 注释的 fix-later 说明）。
 func UnsetAllProxyEnvVars() {
+	proxyEnvMu.Lock()
+	defer proxyEnvMu.Unlock()
+	unsetAllProxyEnvVarsLocked()
+}
+
+// proxyEnvKeys 是会被清掉的全部代理 env 键（与 unsetAllProxyEnvVarsLocked 同集）。
+var proxyEnvKeys = []string{
+	"HTTP_PROXY", "http_proxy",
+	"HTTPS_PROXY", "https_proxy",
+	"ALL_PROXY", "all_proxy",
+	"NO_PROXY", "no_proxy",
+}
+
+// ProxyEnvSnapshot 是一次 env 快照：值 + 是否原本存在。
+type ProxyEnvSnapshot map[string]proxyEnvEntry
+
+type proxyEnvEntry struct {
+	value  string
+	exists bool
+}
+
+// SnapshotProxyEnv 在 proxyEnvMu 内成段读取全部代理 env（含未设置状态）。
+// APPCORE-08：策略段清 env 前先快照，整段跑完再恢复，禁止无条件清全局 env 不恢复。
+func SnapshotProxyEnv() ProxyEnvSnapshot {
+	proxyEnvMu.Lock()
+	defer proxyEnvMu.Unlock()
+	snap := make(ProxyEnvSnapshot, len(proxyEnvKeys))
+	for _, k := range proxyEnvKeys {
+		v, ok := os.LookupEnv(k)
+		snap[k] = proxyEnvEntry{value: v, exists: ok}
+	}
+	return snap
+}
+
+// RestoreProxyEnv 在 proxyEnvMu 内成段把 env 还原为快照逐字原样（含未设置状态）。
+func RestoreProxyEnv(snap ProxyEnvSnapshot) {
+	if snap == nil {
+		return
+	}
+	proxyEnvMu.Lock()
+	defer proxyEnvMu.Unlock()
+	for _, k := range proxyEnvKeys {
+		e, ok := snap[k]
+		if !ok || !e.exists {
+			os.Unsetenv(k)
+			continue
+		}
+		os.Setenv(k, e.value)
+	}
+	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+		t.CloseIdleConnections()
+	}
+}
+
+// unsetAllProxyEnvVarsLocked 是 UnsetAllProxyEnvVars 的锁内实现，
+// 调用方必须已持有 proxyEnvMu。
+func unsetAllProxyEnvVarsLocked() {
 	for _, key := range []string{
 		"HTTP_PROXY", "http_proxy",
 		"HTTPS_PROXY", "https_proxy",
@@ -382,11 +490,16 @@ func FindBestGhProxy(manualProxy string, isManual bool) FindBestGhProxyResult {
 	return FindBestGhProxyResult{Error: "所有配置的 GitHub 代理均不可用"}
 }
 
-// GetGhProxy 检测 github 代理是否可用，并设置可用的 github 代理
+// GetGhProxy 检测 github 代理是否可用。
+// appcore-5-1：与 GetSysProxy 同口径，不回写 GlobalConfig.GithubProxy——
+// GlobalConfig 是无锁整结构替换的共享态，并发回写会与 loadConfig 的
+// *GlobalConfig = newConfig 撞车（半新半旧）；可用代理只走 IsGhProxyAvailable
+// 原子标记，下载侧需要代理串时经 FindBestGhProxyResult.ProxyUsed 取（
+// CheckUpdateAndRestart 的 ghProxy 拼接需同步改为取结果值，见 updater.go）。
 func GetGhProxy() bool {
 	if config.GlobalConfig.GithubProxy == "" && len(config.GlobalConfig.GithubProxyGroup) == 0 {
 		slog.Debug("未配置 githubproxy，将不使用 githubproxy")
-		IsGhProxyAvailable = false
+		IsGhProxyAvailable.Store(false)
 		return false
 	}
 
@@ -394,7 +507,8 @@ func GetGhProxy() bool {
 	result := FindBestGhProxy("", false)
 
 	if result.OK {
-		config.GlobalConfig.GithubProxy = result.ProxyUsed
+		// appcore-5-1：命中值存 atomic 快照供下载侧读取，不回写 GlobalConfig。
+		ghProxyUsed.Store(result.ProxyUsed)
 
 		if result.FromGroup {
 			cost := time.Duration(result.LatencyMS) * time.Millisecond
@@ -413,13 +527,25 @@ func GetGhProxy() bool {
 			slog.Debug("GitHub代理", "normalized", result.ProxyUsed)
 		}
 
-		IsGhProxyAvailable = true
+		IsGhProxyAvailable.Store(true)
 		return true
 	}
 
 	slog.Debug("未找到可用的 GitHubProxy，将不使用 GitHubProxy")
-	IsGhProxyAvailable = false
+	IsGhProxyAvailable.Store(false)
 	return false
+}
+
+// GithubProxyUsed 返回最近一次 GetGhProxy 命中的可用代理串（归一化后，
+// 带尾斜杠）。未命中过返回空串。下载侧拼 ghProxy+AssetURL 时用它，
+// 不再读可能已被重载替换的 GlobalConfig.GithubProxy（appcore-5-1）。
+func GithubProxyUsed() string {
+	if v := ghProxyUsed.Load(); v != nil {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
 }
 
 // checkGhProxyAvailable 检查指定的 githubproxy 是否可用，并返回处理后的地址和速度
@@ -508,7 +634,7 @@ func isSysProxyAvailable(ctx context.Context, proxy string) bool {
 	transport := &http.Transport{
 		Proxy: http.ProxyURL(proxyURL),
 		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: true, // 忽略 TLS 证书校验
+			InsecureSkipVerify: false, // 探针必须校验证书，防中间人伪造可用代理
 		},
 	}
 	client := &http.Client{

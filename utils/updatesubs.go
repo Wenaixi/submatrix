@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/goccy/go-json"
@@ -30,6 +32,9 @@ var (
 	providerPutTimeout = 60 * time.Second
 	updateSubsBudget   = 180 * time.Second
 )
+
+// maxAPIResponseBytes 是 mihomo 本机 API 响应体上限（10MB，声明为变量便于测试縮小）。
+var maxAPIResponseBytes int64 = 10 << 20
 
 // 定义通用的 HTTP 客户端接口
 type httpClient interface {
@@ -83,17 +88,32 @@ func makeRequest(ctx context.Context, client httpClient, method, rawURL string) 
 
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusNoContent {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 			return nil, nil
 		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 		return nil, fmt.Errorf("API 返回非 200 状态码: %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	// 响应体上限 10MB：/version 与 /providers/proxies 都是小 JSON，10MB 已是数量级余量，
+	// 与既有日志轮转等本地量级一致；运维自配回环 API 低危，此处防失控对端撑爆内存。
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取响应体失败: %w", err)
 	}
+	if int64(len(body)) > maxAPIResponseBytes {
+		return nil, fmt.Errorf("API 响应体超出上限 %d 字节", maxAPIResponseBytes)
+	}
 
 	return body, nil
+}
+
+// NewUpdateSubsContext 建整轮共享的更新预算 context。
+//
+// 组循环外建一次、整轮共用：每组调用都计入同一份 180 秒预算，
+// 而不是每组各起一份预算把总等待放大到「组数 × 180 秒」。
+func NewUpdateSubsContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), updateSubsBudget)
 }
 
 // UpdateSubs 通知 mihomo 重拉订阅。
@@ -101,11 +121,21 @@ func makeRequest(ctx context.Context, client httpClient, method, rawURL string) 
 // 返回值用于区分「真的更新了」与「远端没响应」：调用方（app 的组循环）
 // 目前只关心别卡住，所以忽略返回值也不影响编译，但失败不再被吞成 nil。
 func UpdateSubs() error {
+	return UpdateSubsWithContext(context.Background())
+}
+
+// UpdateSubsWithContext 用调用方给的整轮预算 context 通知 mihomo 重拉订阅。
+// 内部再套 updateSubsBudget 封顶无父 deadline 的调用，
+// 父 context 已带 deadline 时取更早者。
+func UpdateSubsWithContext(parent context.Context) error {
+	if parent == nil {
+		parent = context.Background()
+	}
 	if config.GlobalConfig.MihomoAPIURL == "" {
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), updateSubsBudget)
+	ctx, cancel := context.WithTimeout(parent, updateSubsBudget)
 	defer cancel()
 
 	client := newAPIClient(providerPutTimeout)
@@ -185,7 +215,13 @@ func updateSubs(ctx context.Context, client httpClient, names []string) error {
 		}
 
 		putCtx, cancel := context.WithTimeout(ctx, providerPutTimeout)
-		url := config.GlobalConfig.MihomoAPIURL + "/providers/proxies/" + name
+		// mihomo 按路径分段解析 provider 名，名含 "/" 时整串 PathEscape 会把
+		// 段分隔符也编成 %2F，服务端解码后匹配不到 provider；逐段转义只编码段内特殊字符。
+		segments := strings.Split(name, "/")
+		for i, seg := range segments {
+			segments[i] = url.PathEscape(seg)
+		}
+		url := config.GlobalConfig.MihomoAPIURL + "/providers/proxies/" + strings.Join(segments, "/")
 		_, err := makeRequest(putCtx, client, http.MethodPut, url)
 		cancel()
 		if err != nil {
