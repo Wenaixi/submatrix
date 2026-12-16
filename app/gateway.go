@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Wenaixi/submatrix/config"
+	"github.com/Wenaixi/submatrix/utils"
 	"github.com/gin-gonic/gin"
 )
 
@@ -62,6 +63,9 @@ func groupFileAllowed(name string) bool {
 // 杜绝「中间件闭包捕获初始 key、配置热重载后旧 key 永久有效」的问题。
 func UnifiedAuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// appweb-9（收窄）：订阅响应带凭据语义（URL 含 token 时中间缓存会按 URL 缓存），
+		// 禁止共享缓存存副本。只在订阅端点设，不做全站一刀切。
+		c.Header("Cache-Control", "no-store")
 		// 空 key 视为「未配置凭据」并拒绝，不再放行。
 		// 此前这里是 c.Next()：一旦订阅凭据被清空（配置误写或热重载读到空值），
 		// 全部 /group/* 订阅端点会对匿名完全开放。安全默认应当是失败关闭。
@@ -87,16 +91,12 @@ func UnifiedAuthMiddleware() gin.HandlerFunc {
 		}
 
 		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(currentKey)) != 1 {
-			// 配置了独立的 subscription-key 时，api-key 在订阅端会被拒。
-			// 单独给出提示，避免管理员以为是「订阅坏了」而反复排查。
-			if config.GlobalConfig != nil && strings.TrimSpace(config.GlobalConfig.SubscriptionKey) != "" &&
-				subtle.ConstantTimeCompare([]byte(token), []byte(strings.TrimSpace(config.GlobalConfig.APIKey))) == 1 {
-				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-					"code":    401,
-					"message": "订阅端点不接受 api-key（管理凭据），请使用配置中的 subscription-key",
-				})
-				return
-			}
+			// appweb-6：凭据类型不区分文案。原先「持 api-key 来拉订阅」
+			// 会得到一句点名管理凭据的提示，等于告诉攻击者「你这把钥是
+			// 真实存在的管理钥，只是用错了端点」——可用来探测凭据类型。
+			// 订阅端与管理端统一回同一句 401（状态码本就同为 401），
+			// 不再区分「没带钥 / 钥错了 / 钥用错端点」。统一的理由见
+			// server.go authMiddleware 同名注释。
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"code":    401,
 				"message": "API密钥无效或未提供，请通过 ?token=xxx、X-API-Key 或 Bearer Token 进行鉴权",
@@ -171,34 +171,11 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 		if relPath == "mihomo.yaml" {
 			data, err := os.ReadFile(targetFile)
 			if err == nil {
-				baseURL := GetCanonicalBaseURL(c)
-				// 产物内嵌的 token 一律取订阅专用凭据，而不是「请求者带来的 token」。
-				// 这是纵深防御：即便上游鉴权环节哪天被绕过、放行了 api-key，
-				// 落进客户端配置里的也只会是低权限的 subscription-key。
-				token := config.SubscriptionToken()
-
-				content := string(data)
-				// 动态替换 Provider 直链的基准网络地址与鉴权 Token。
-				// 本机兜底端口必须按实际 listen-port 拼，硬编码 8199 在改端口后会整体失配。
-				localBase := "http://127.0.0.1:" + config.ListenPortNumber(config.GlobalConfig.ListenPort)
-				content = strings.ReplaceAll(content, localBase, baseURL)
-				content = strings.ReplaceAll(content, strings.Replace(localBase, "http://", "https://", 1), baseURL)
-				// 产物里的 token 是上一轮检测时的凭据快照，轮换后必须按当前值重写。
-				//
-				// 【修复 2026-12-12】旧实现以「文件里含字面量 token=wenxi-admin」
-				// 为前提，而 save 层写的是 SubscriptionToken() 的真实值 ——
-				// 替换命中数恒为 0，于是轮换 subscription-key 后已生成的
-				// mihomo.yaml 继续下发旧 token，客户端拉 provider 直接 401，
-				// 而面板显示「配置已保存」。
-				//
-				// 现在只改写「指向本服务 /group/ 的 provider 直链」里的 token 值：
-				// 按行定位、只换值（保留参数顺序与 #组名 片段），第三方 provider
-				// 自带的 token 参数原样保留；token 为空时不做任何改写 ——
-				// 宁可不换，也不删掉参数把客户端改成匿名拉取。
-				if token != "" {
-					content = rewriteOwnProviderTokens(content, baseURL+"/group/", token)
-				}
-
+				// r8appweb-8：三端点共用出口。基址归一 + 当前订阅凭据注入
+				// （凭据取 SubscriptionToken() 而非请求者带来的 token，
+				// 纵深防御理由见 renderMihomoForClient）；轮换后按行重写
+				// token 值，第三方 provider 行原样保留，#片段保留。
+				content := renderMihomoForClient(string(data), c)
 				c.Header("Content-Type", "text/plain; charset=utf-8")
 				c.String(http.StatusOK, content)
 				return
@@ -212,6 +189,26 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 // providerURLPattern 从一行里提取 URL 值（引号可选：模板落盘后
 // goccy 序列化无引号纯 URL，126 模板源文件则带引号，两种形态都要命中）。
 var providerURLPattern = regexp.MustCompile(`"?(https?://[^"\s]+)"?`)
+
+// renderMihomoForClient 是三端点共用出口（r8appweb-8）：/group 动态出口、
+// /api/export 附件下载、preview 预检渲染共用同一套「基址归一 + 凭据注入」
+// 语义，杜绝三处各写一遍、在基址来源或注入标记上漂移。
+//
+// 步骤与顺序同 gateway 动态出口原实现：先把盘上本机基址（http/https 两形）
+// 替换为 canonical baseURL，再以 baseURL+"/group/" 为标记注入当前订阅凭据。
+// 凭据取 config.SubscriptionToken()（纵深防御：即便上游鉴权被绕过放行了
+// api-key，落进客户端配置的也只会是低权限值）。token 为空时只切基址不注入。
+// 只改写指向自身 /group/ 的直链，第三方 provider 原样保留；#片段保留。
+func renderMihomoForClient(content string, c *gin.Context) string {
+	baseURL := GetCanonicalBaseURL(c)
+	localBase := "http://127.0.0.1:" + config.ListenPortNumber(config.GlobalConfig.ListenPort)
+	content = strings.ReplaceAll(content, localBase, baseURL)
+	content = strings.ReplaceAll(content, strings.Replace(localBase, "http://", "https://", 1), baseURL)
+	if token := config.SubscriptionToken(); token != "" {
+		content = rewriteOwnProviderTokens(content, baseURL+"/group/", token)
+	}
+	return content
+}
 
 // rewriteOwnProviderTokens 把「指向自身 /group/ 的 provider 直链」注入当前订阅凭据：
 // 盘上已有 token 时替换值；盘上无 token 时同样追加（产物落盘不含凭据是既定取舍，
@@ -238,12 +235,11 @@ func rewriteOwnProviderTokens(content, marker, token string) string {
 			continue
 		}
 		q := u.Query()
-		// api_key 是网关同样接受的别名写法（见 UnifiedAuthMiddleware）。
-		// 若盘上直链写的是 ?api_key=旧值，只 Set("token") 会留下一个旧凭据
-		// 和新 token 并存——客户端实际用哪个取决于解析顺序，不可控。
-		// 注入前先删掉别名键，保证出口只剩当前凭据一种形态。
+		// token 与 api_key 都是网关接受的凭据键，且键名大小写/百分号编码不受盘上文件控制。
+		// 先用共用判定（先解码再 EqualFold）删尽各变体键，再只写一份小写 token：
+		// 否则 ?Token=OLD 会与新 token 双留（④⑤ 共用同一判定语义）。
 		for k := range q {
-			if strings.EqualFold(k, "api_key") {
+			if utils.IsCredentialQueryKey(k) {
 				delete(q, k)
 			}
 		}
@@ -259,6 +255,9 @@ func GetCanonicalBaseURL(c *gin.Context) string {
 	if config.GlobalConfig != nil && strings.TrimSpace(config.GlobalConfig.PublicURL) != "" {
 		return strings.TrimRight(strings.TrimSpace(config.GlobalConfig.PublicURL), "/")
 	}
+	// appweb-12（fix-later，部署前提）：未配 public-url 时采信 X-Forwarded-Host/Proto。
+	// 有意取舍：直连/自有反代部署下客户端可伪造 Host 污染拼出的订阅直链
+	// （自伤为主）；配了 public-url 的隧道形态不走此分支。
 	proto := "http"
 	if c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https" {
 		proto = "https"

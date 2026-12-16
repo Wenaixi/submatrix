@@ -167,7 +167,12 @@ func (app *App) toggleShareHandler(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
 		return
 	}
-	if !GetShareStore().Toggle(req.ID, req.Enabled) {
+	ok, terr := GetShareStore().Toggle(req.ID, req.Enabled)
+	if terr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存分享状态失败: " + terr.Error()})
+		return
+	}
+	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"error": "分享不存在: " + req.ID})
 		return
 	}
@@ -194,7 +199,12 @@ func (app *App) deleteShareHandler(c *gin.Context) {
 		})
 		return
 	}
-	if !store.Delete(req.ID) {
+	deleted, derr := store.Delete(req.ID)
+	if derr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除分享失败: " + derr.Error()})
+		return
+	}
+	if !deleted {
 		c.JSON(http.StatusNotFound, gin.H{"error": "分享不存在: " + req.ID})
 		return
 	}

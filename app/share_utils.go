@@ -251,10 +251,16 @@ func (app *App) handleSubVerify(c *gin.Context) {
 	//
 	// 分享码正常几十字节，4KB 已经非常宽松。先限流再读 body 还有一层好处：
 	// 被限流的请求连表单都不必解析。
-	if !allowRequest(getClientIP(c), "sub-verify") {
+	// 【APPWEB-3】改走失败计数退避（5 次/窗口+5 分钟冷却），不再用 60/min 固定窗口桶。
+	src := getClientIP(c)
+	if !globalShareThrottle.allow(src) {
 		c.String(http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
 		return
 	}
+	// NEW-1：预占后所有非 fail/success 出口必须 release，否则 pending 永久挂住
+	// （gcLocked 只删 pending==0 的条目，饱和后假性限流不可自愈）。
+	// fail/success 会整删条目，故 release 在其后为 no-op，defer 统一兜底安全。
+	defer globalShareThrottle.release(src)
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
 
 	// 同时接受表单与 JSON 两种提交方式，方便前端与 curl 调试。
@@ -269,16 +275,19 @@ func (app *App) handleSubVerify(c *gin.Context) {
 	}
 	code = strings.TrimSpace(code)
 
-	// 限流已在函数开头完成（见上，理由同 §31.2 的登录退避）。
-	// 这里只做密码比对。
-
+	// 退避预占已在函数开头完成（APPWEB-3），这里比对后结算：失败记 fail、成功清零。
 	if code == "" || !equalConstantTime(code, serverPassword) {
+		if !globalShareThrottle.fail(src) {
+			c.String(http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+			return
+		}
 		// 失败也重定向回分享页，由页面重新显示输入框——
 		// 不在此处回显错误码，避免分享码经 URL 回流。
 		c.Redirect(http.StatusFound, SubPath+"/?err=1")
 		return
 	}
 
+	globalShareThrottle.success(src)
 	setSubShareCookie(c, serverPassword)
 	// 302 到不带码的页面：此后访问全靠 Cookie，URL 里不再有密码。
 	c.Redirect(http.StatusFound, SubPath+"/")
@@ -318,19 +327,34 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 		//    此时 code 参数实际是文件名，由 Cookie 完成鉴权。
 		verified := false
 		hasCookie := hasValidSubShareCookie(c, serverPassword)
-		// 【安全修复 2026-11-30】直接以 URL 码试密码的入口同样必须限流
-		// （与 handleSubVerify 共用同一个计数键，两个入口一起算，防止换端点绕过）。
+		// 【APPWEB-3】URL 直带码与 POST 验证共用同一退避桶（globalShareThrottle），
+		// 预占在比对前、失败记 fail、成功清零，防换端点绕过。
+		src := getClientIP(c)
+		throttled := false
 		if inputCode != "" && !hasCookie {
-			if !allowRequest(getClientIP(c), "sub-verify") {
-				c.String(http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
-				return
+			if !globalShareThrottle.allow(src) {
+				throttled = true
+			} else {
+				// NEW-1：同 handleSubVerify，预占统一 defer release 兜底；
+				// fail/success 后 release 为 no-op。
+				defer globalShareThrottle.release(src)
 			}
 		}
+		if throttled {
+			c.String(http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+			return
+		}
 		if inputCode != "" && equalConstantTime(inputCode, serverPassword) {
+			if !hasCookie {
+				globalShareThrottle.success(src)
+			}
 			setSubShareCookie(c, serverPassword)
 			verified = true
 		} else if hasCookie {
 			verified = true
+			// appweb-11（fix-later）：URL 明文密码直达入口（/sub/<密码>/...）仍在。
+			// 复访走 Cookie、页面不带密码；此入口仅为首次分享链接保留，
+			// 关闭属破坏性变更，需单独排期。
 			// 地址形如 /sub/<文件名>：把该段当文件路径处理。
 			//
 			// 【修复 2026-12-04】必须同时接受 relPath == "/"。
@@ -348,6 +372,12 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 
 		// ③ 未通过验证，显示输入框或错误提示
 		if !verified {
+			if inputCode != "" && !hasCookie {
+				if !globalShareThrottle.fail(src) {
+					c.String(http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+					return
+				}
+			}
 			if inputCode == "" {
 				renderSharePage(c, http.StatusUnauthorized, SharePageData{
 					Title:       "加密分享",

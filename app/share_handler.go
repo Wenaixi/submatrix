@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -145,17 +144,19 @@ const rateMapMaxEntries = 10000
 
 // getClientIP 返回请求的真实来源（限流、统计、登录退避共用这一处）。
 //
-// 判据（2026-12-12 重写）：
-//  1. 来源（TCP RemoteAddr）既不是可信代理、也不是回环地址 → 一律以 RemoteAddr
-//     为准，X-Forwarded-For 整体不可信（直连部署下伪造 XFF 完全失效）。
-//  2. 来源是可信代理（trusted-proxy-ips 命中）或回环地址（隧道/本机反代回源，
-//     远端无法把 TCP 连接伪装成回环）→ 从 XFF **右往左**走，跳过全部可信 hop，
-//     取第一个非可信地址作为真实客户端。
+// 判据（2026-12-12 重写，R1 收紧）：
+//  1. 来源（TCP RemoteAddr）不是可信代理 → 一律以 RemoteAddr 为准，
+//     X-Forwarded-For 整体不可信（直连部署下伪造 XFF 完全失效；回环同理，
+//     见下）。
+//  2. 来源是可信代理（trusted-proxy-ips 命中）→ 从 XFF **右往左**走，
+//     跳过全部可信 hop，取第一个非可信地址作为真实客户端。
 //     右侧条目由代理追加、不可伪造；左侧条目全由客户端自填，必须永不采信。
 //
-// 为什么回环也要采信 XFF：本项目生产形态是 Cloudflare Tunnel，cloudflared 在
-// 宿主机 127.0.0.1 回源。不采信的话全体访客都被算成 127.0.0.1 ——
-// 一个访客连输 5 次错密码，所有人一起被 429 封 5 分钟（见 login_throttle.go）。
+// R1：回环不再无条件采信 XFF。仅当 127.0.0.1/::1 显式列入
+// trusted-proxy-ips 时回环才走第 2 条；trusted 为空时回环返回 127.0.0.1。
+// 可信代理 IP 段命中才信 XFF：来源 RemoteAddr 命中精确 IP 或 CIDR 才走第 2 条。
+// Cloudflare Tunnel 回源 RemoteAddr=127.0.0.1，不属 CF 边缘 IP 段，
+// 必须显式把 127.0.0.1 加入 trusted-proxy-ips 才不塌缩（全体访客同一桶）。
 //
 // 【安全修复 2026-12-12】旧实现是「从右往左跳过私有候选、继续往左找」，
 // 与注释「私有/回环则忽略（防伪造）」正好相反：真实客户端是内网地址时
@@ -171,8 +172,14 @@ func getClientIP(c *gin.Context) string {
 
 // resolveClientIP 是 getClientIP 的纯函数内核（便于单测，无需构造请求）。
 // 规则见 getClientIP 的判据说明。
+//
+// R1 降级确认：回环仅在显式列入 trusted-proxy-ips 时才采信 XFF；
+// trusted 为空时回环返回 127.0.0.1，不采信 XFF。
+// 可信代理 IP 段（精确 IP/CIDR）命中才信 XFF。Cloudflare Tunnel 回源
+// RemoteAddr=127.0.0.1，不属 CF 边缘段，必须显式把 127.0.0.1/::1 加入
+// trusted-proxy-ips 才不塌缩；本机回环反代同理需显式加回环。
 func resolveClientIP(remoteHost, xff string) string {
-	if !isTrustedProxy(remoteHost) && !isLoopbackIP(remoteHost) {
+	if !isTrustedProxy(remoteHost) {
 		return remoteHost
 	}
 	if xff == "" {
@@ -191,12 +198,6 @@ func resolveClientIP(remoteHost, xff string) string {
 		return cand
 	}
 	return remoteHost
-}
-
-// isLoopbackIP 判断主机字面量是否为回环地址。
-func isLoopbackIP(host string) bool {
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // 可信代理 IP 白名单（配置 trusted-proxy-ips 填充）。
@@ -351,9 +352,9 @@ func warnTrustedProxyMissing() {
 	if isLoopbackHostname(host) {
 		return
 	}
-	slog.Warn("已配置公网 public-url 但未配置 trusted-proxy-ips，来源判定将直接采信 X-Forwarded-For 最右值",
-		"后果", "反代若未追加来源，攻击者可伪造来源绕过登录退避与分享限流",
-		"建议", "在 Cloudflare 后面部署时填入 CF 边缘 IP 段，如 173.245.48.0/20、103.21.244.0/22 等")
+	slog.Warn("已配置公网 public-url 但未配置 trusted-proxy-ips，来源判定不采信 X-Forwarded-For，全体访客将塌缩为回源地址",
+		"后果", "隧道回源 RemoteAddr=127.0.0.1 时所有访客共用同一限流/退避桶，一人输错锁全体",
+		"建议", "把回源地址显式加入 trusted-proxy-ips：Cloudflare Tunnel 填 127.0.0.1（回源是回环不在 CF 边缘段）；直连 CF 边缘回源再填 CF 边缘 IP 段如 173.245.48.0/20")
 }
 
 // isLoopbackHostname 判断主机名是否为回环/本机字面量（不查 DNS，纯文本）。
@@ -450,35 +451,30 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 	//
 	// 在出口兜一次，让所有分享路径与订阅端点的凭据处理保持一致：
 	// 无论文件来自哪条链路，分发出去的内容里都不含 token 参数。
-	if strings.HasSuffix(fileName, ".yaml") || strings.HasSuffix(fileName, ".json") {
-		if raw, rerr := os.ReadFile(absPath); rerr == nil {
-			if cleaned, stripped := stripSharedTokenParams(string(raw)); stripped {
-				slog.Warn("分享出口已剥离 token 参数", "file", fileName, "share", code)
-				c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(cleaned))
-				return
-			}
-		}
+	// R3：白名单内九种产物全为文本（.yaml/.json/.conf），统一「读字节→剥离→c.Data」，
+	// 读失败直接 500，永不 c.File 回退发未剥原文（TOCTOU/读失败 fail-open）。
+	// 白名单无二进制类型（见 shareAllowedFiles），不存在二进制绕过面。
+	raw, rerr := os.ReadFile(absPath)
+	if rerr != nil {
+		slog.Error("分享文件读取失败，拒绝回退发送原文", "file", fileName, "err", rerr)
+		c.String(http.StatusInternalServerError, "读取文件失败")
+		return
 	}
-
-	c.File(absPath)
+	if cleaned, stripped := stripSharedTokenParams(string(raw)); stripped {
+		slog.Warn("分享出口已剥离凭据参数", "file", fileName, "share", code)
+		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(cleaned))
+		return
+	}
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", raw)
 }
-
-// shareTokenPattern 匹配 URL 查询串里的凭据参数，供分享出口剥离。
-// token 与 api_key 两种写法都要剥（网关两种都认），大小写不敏感——
-// 磁盘产物大小写不受本程序控制，按文件作者习惯写都有可能。
-var shareTokenPattern = regexp.MustCompile(`(?i)(\?|&)(token|api_key)=[^&"'\s#]*`)
 
 // stripSharedTokenParams 删除文本中所有 URL 查询串形式的凭据参数。
 //
-// 与 save 包的 stripProviderTokens 同类，但这里在 HTTP 出口生效，覆盖
-// 「磁盘上的文件究竟从哪来」这个无法完全管控的前提。
+// 与 save 包的 stripProviderTokens 共用 utils 语义：键名先百分号解码再
+// 与 token/api_key/apikey/key/secret/password 大小写不敏感比对（仅 query 语境）。
+// 保证编码形态也剥掉；节点 password 字段本身不经此路径，不误伤。
 func stripSharedTokenParams(content string) (string, bool) {
-	lowered := strings.ToLower(content)
-	if !strings.Contains(lowered, "token=") && !strings.Contains(lowered, "api_key=") {
-		return content, false
-	}
-	cleaned := shareTokenPattern.ReplaceAllString(content, "")
-	return cleaned, cleaned != content
+	return utils.StripCredentialQueryParams(content)
 }
 
 // serveShareAuto 按 User-Agent 把该分享的产物按对应格式发出去。
@@ -629,6 +625,13 @@ func sharePageFileEntries(sh *Share, code string) []FileEntry {
 func (app *App) registerGroupShareRoutes(router *gin.Engine) {
 	router.GET("/share/:code", func(c *gin.Context) {
 		code := c.Param("code")
+
+		// R6：首页与文件路由同桶限流（在 store.Get 前），防无限枚举 Oracle。
+		ip := getClientIP(c)
+		if !allowRequest(ip, rateBucketShare) {
+			c.String(http.StatusTooManyRequests, "请求过于频繁")
+			return
+		}
 
 		// 先查 store：此前这里对任意随机码都渲染「分享已启用」的 200 页面，
 		// 于是任何人都能构造一个看起来有效的分享入口用于钓鱼。

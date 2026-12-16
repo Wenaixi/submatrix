@@ -44,6 +44,7 @@ func (app *App) handleLogin(c *gin.Context) {
 
 	var req loginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
+		throttle.release(source)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求格式错误"})
 		return
 	}
@@ -51,6 +52,7 @@ func (app *App) handleLogin(c *gin.Context) {
 
 	a := app.currentAuth()
 	if a == nil {
+		throttle.release(source)
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error": "凭据未加载，请检查 auth.json 或删除后重启以重新生成",
 		})
@@ -136,21 +138,40 @@ func (app *App) handleLogout(c *gin.Context) {
 		return
 	}
 	// 到此确认是持有效会话的管理员本人在登出，才执行密钥轮换。
-	next, err := a.RotateSessionSecret()
-	if err != nil {
-		slog.Error("登出时轮换会话密钥失败", "err", err)
-	} else {
-		dir := filepath.Dir(app.configPath)
-		// 先持久化再替换内存：落盘失败时保持原密钥，避免重启后
-		// 内存里的新密钥与磁盘上的旧密钥不一致。
-		if err := next.Save(dir); err != nil {
-			slog.Error("登出时保存凭据失败", "err", err)
-		} else {
-			app.authMu.Lock()
-			app.auth = next
-			app.authMu.Unlock()
-		}
+	// 持 authMu 写锁跨「快照副本轮换→落盘→替换」：与改密共用同一把锁，
+	// 否则登出基于旧快照落盘会覆盖并发改密刚写入的新密码（丢更新）。
+	// 落盘失败回 500 且不报 ok、不替换内存、不清 Cookie——浏览器仍持旧会话，
+	// 与「还没轮换成功」这一事实一致；假报成功会让用户以为旧会话已失效。
+	app.authMu.Lock()
+	cur := app.auth
+	if cur == nil {
+		app.authMu.Unlock()
+		app.clearSessionCookie(c)
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "凭据未加载"})
+		return
 	}
+	if _, ok := cur.VerifySession(cookie); !ok {
+		app.authMu.Unlock()
+		app.clearSessionCookie(c)
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "会话无效或已过期"})
+		return
+	}
+	next, err := cur.RotateSessionSecret()
+	if err != nil {
+		app.authMu.Unlock()
+		slog.Error("登出时轮换会话密钥失败", "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "登出失败，请重试"})
+		return
+	}
+	dir := filepath.Dir(app.configPath)
+	if err := next.Save(dir); err != nil {
+		app.authMu.Unlock()
+		slog.Error("登出时保存凭据失败", "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "登出失败，请重试"})
+		return
+	}
+	app.auth = next
+	app.authMu.Unlock()
 	app.clearSessionCookie(c)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -244,6 +265,9 @@ func (app *App) handleSetup(c *gin.Context) {
 	}
 
 	// 已初始化后不允许再走「初始化」流程，避免被当作无损改密入口使用。
+	// r8appweb-7：此处仅作快速拒绝；权威判定下移到 authMu 锁内对 cur 复检
+	// （见下方持锁段）——锁外读的那份快照可能已被并发 setup 轮换，
+	// 只靠锁外判会让两个并发 setup 各凭旧快照双双放行、后写覆盖先写。
 	if a.Initialized {
 		c.JSON(http.StatusConflict, gin.H{
 			"error": "账号已完成初始化，如需修改请使用「修改密码」接口（需提供当前密码）",
@@ -258,20 +282,39 @@ func (app *App) handleSetup(c *gin.Context) {
 	}
 	req.Username = strings.TrimSpace(req.Username)
 
-	next, err := a.WithNewCredentials(req.Username, req.Password)
+	// 持 authMu 写锁跨「快照副本构造→落盘→替换」：与改密、登出共用同一把锁，
+	// 否则并发改密/登出基于旧快照落盘会互相覆盖（原子写只保单文件完整，不防丢更新）。
+	dir := filepath.Dir(app.configPath)
+	app.authMu.Lock()
+	cur := app.auth
+	if cur == nil {
+		app.authMu.Unlock()
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "凭据未加载"})
+		return
+	}
+	// r8appweb-7：锁内对当前凭据复检 Initialized（与 change-password 的
+	// 锁内校验旧密码同口径）。并发第二个 setup 在此看到已初始化 → 409，
+	// 不会基于旧快照再写一遍覆盖先写者。
+	if cur.Initialized {
+		app.authMu.Unlock()
+		c.JSON(http.StatusConflict, gin.H{
+			"error": "账号已完成初始化，如需修改请使用「修改密码」接口（需提供当前密码）",
+		})
+		return
+	}
+	next, err := cur.WithNewCredentials(req.Username, req.Password)
 	if err != nil {
+		app.authMu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-
 	// 先落盘再替换内存：落盘失败时共享对象保持原值，
 	// 不会出现「内存已是新密码、磁盘仍是旧值」的分裂状态。
-	dir := filepath.Dir(app.configPath)
 	if err := next.Save(dir); err != nil {
+		app.authMu.Unlock()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存凭据失败"})
 		return
 	}
-	app.authMu.Lock()
 	app.auth = next
 	app.authMu.Unlock()
 
@@ -316,34 +359,63 @@ func (app *App) handleChangePassword(c *gin.Context) {
 		return
 	}
 
-	if !a.VerifyPassword(req.OldPassword) {
+	// 旧密码走一次 bcrypt，复用登录限流的 allow/fail：被盗会话可在此无限
+	// 试探旧密码（此前零退避）。fail 把预占转为正式计数，成功清零，
+	// 与登录同一口径；新密码不合法时撤销预占（那不是猜密码失败）。
+	source := getClientIP(c)
+	throttle := app.loginThrottleState()
+	if !throttle.allow(source, time.Now()) {
+		slog.Warn("修改密码被限流拒绝", "ip", source)
+		rejectThrottled(c)
+		return
+	}
+
+	// 持 authMu 写锁跨「快照校验旧密码→构造新凭据→落盘→替换」整段：
+	// 并发改密若各持旧快照先后 Save，后写者会用旧快照覆盖先写者的新密码
+	// （丢更新）。校验必须在锁内对当前凭据做，锁外校验无意义。
+	app.authMu.Lock()
+	cur := app.auth
+	if cur == nil {
+		app.authMu.Unlock()
+		throttle.release(source)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "凭据未加载"})
+		return
+	}
+	if !cur.VerifyPassword(req.OldPassword) {
+		app.authMu.Unlock()
+		if !throttle.fail(source, time.Now()) {
+			rejectThrottled(c)
+			return
+		}
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "当前密码不正确"})
 		// 【修复 2026-11-30】来源必须用 getClientIP 而不是 gin 的 c.ClientIP()。
 		// gin v1.12 的 New() 默认 trustedProxies 为 0.0.0.0/0，本仓从未调用
 		// SetTrustedProxies，因此 c.ClientIP() 会无条件采信攻击者提交的
 		// X-Forwarded-For —— 日志里的 IP 可以被随意伪造，事后取证完全失真。
 		// 同文件 handleLogin（:50）已正确使用 getClientIP，两处必须同口径。
-		slog.Warn("修改密码失败：当前密码校验不通过", "ip", getClientIP(c))
+		slog.Warn("修改密码失败：当前密码校验不通过", "ip", source)
 		return
 	}
+	throttle.success(source)
 
-	next, err := a.WithNewCredentials(a.Username, req.NewPassword)
+	next, err := cur.WithNewCredentials(cur.Username, req.NewPassword)
 	if err != nil {
+		app.authMu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
 	dir := filepath.Dir(app.configPath)
 	if err := next.Save(dir); err != nil {
+		app.authMu.Unlock()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存凭据失败"})
 		return
 	}
-	app.authMu.Lock()
 	app.auth = next
 	app.authMu.Unlock()
 
 	// 同上：日志来源用 getClientIP，避免 XFF 伪造污染取证记录。
-	slog.Info("密码已修改，历史会话全部失效", "ip", getClientIP(c))
+	slog.Info("密码已修改，历史会话全部失效", "ip", source)
 	app.clearSessionCookie(c)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "密码已修改，请用新密码重新登录"})
 }

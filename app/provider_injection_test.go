@@ -48,6 +48,17 @@ func TestRewriteOwnProviderTokensKeepsFragment(t *testing.T) {
 // TestRewriteOwnProviderTokensRemovesAPIKeyAlias 锁定别名清理（W-04）：
 // 盘上直链若用 ?api_key=旧值 形态，只 Set("token") 会留下旧凭据与新
 // token 并存。注入前必须删掉 api_key（含大小写变体），只留当前凭据。
+func TestRewriteOwnProviderTokensRemovesTokenCaseVariants(t *testing.T) {
+	in := "    url: \"https://ex.example/group/mtf/all.yaml?Token=OLD&x=1\"\n"
+	got := rewriteOwnProviderTokens(in, "https://ex.example/group/", "NEWKEY")
+	if strings.Contains(got, "OLD") || strings.Contains(got, "Token=") {
+		t.Fatalf("Token 大小写变体必须删尽，得到:\n%s", got)
+	}
+	if strings.Count(got, "token=NEWKEY") != 1 || !strings.Contains(got, "x=1") {
+		t.Fatalf("应只剩一份小写 token 且保留其余参数，得到:\n%s", got)
+	}
+}
+
 func TestRewriteOwnProviderTokensRemovesAPIKeyAlias(t *testing.T) {
 	in := "    url: \"https://ex.example/group/mtf/all.yaml?API_KEY=OLDAPI&x=1\"\n"
 	got := rewriteOwnProviderTokens(in, "https://ex.example/group/", "NEWKEY")

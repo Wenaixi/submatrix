@@ -3,6 +3,8 @@ package app
 import (
 	"fmt"
 	"net/http"
+	neturl "net/url"
+	"regexp"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -10,6 +12,29 @@ import (
 	"github.com/Wenaixi/submatrix/save"
 	"github.com/gin-gonic/gin"
 )
+
+// redactPreviewURL 把预检报错里的 URL 脱敏：剥查询串与 userinfo，
+// 与 proxy.stripQuery 同口径（该函数未导出，此处同构实现）。
+// 接口在管理员鉴权组内，属纵深防御：即便只读管理员会话，也不该把带 token 的 URL 原样回显。
+func redactPreviewURL(raw string) string {
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		if idx := strings.IndexByte(raw, '?'); idx >= 0 {
+			return raw[:idx]
+		}
+		return raw
+	}
+	u.RawQuery = ""
+	u.User = nil
+	return u.Redacted()
+}
+
+// redactPreviewErrText 把错误文本里嵌的 URL 逐段脱敏（与 proxy.redactErrURL 同口径的文本级实现）。
+func redactPreviewErrText(s string) string {
+	return previewURLTextRe.ReplaceAllStringFunc(s, redactPreviewURL)
+}
+
+var previewURLTextRe = regexp.MustCompile(`https?://[^\s"'<>]+`)
 
 // previewGroupHandler 是导入预检接口：给定未落盘的组 draft，逐条试拉来源并
 // 按条回显状态/节点数/错误原因，不写配置、不写产物。抽屉「测试导入」与
@@ -22,14 +47,14 @@ func (app *App) previewGroupHandler(c *gin.Context) {
 		Group config.GroupConfig `json:"group"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + redactPreviewErrText(err.Error())})
 		return
 	}
 	g := req.Group
 	for _, u := range g.URLs {
 		if !isValidSubURL(u) {
 			c.JSON(http.StatusBadRequest, gin.H{
-				"error": fmt.Sprintf("订阅 URL 必须以 http:// 或 https:// 开头，或以 /group/<组>/<产物>.yaml 系统内引用: %s", u),
+				"error": fmt.Sprintf("订阅 URL 必须以 http:// 或 https:// 开头，或以 /group/<组>/<产物>.yaml 系统内引用: %s", redactPreviewURL(u)),
 			})
 			return
 		}
@@ -45,6 +70,8 @@ func (app *App) previewGroupHandler(c *gin.Context) {
 
 	resolved := config.ResolveGroup(g, *config.GlobalConfig)
 	sources := proxies.ProbeGroupSources(resolved)
+	// B 口径：OK=true 含「部分坏但有好节点」行，其 Nodes 须计入 total；
+	// 全坏/空壳 OK=false 不计。渲染错仍走下方 200+renderError（前端红字），不改契约。
 	total := 0
 	for _, s := range sources {
 		if s.OK {
@@ -59,17 +86,14 @@ func (app *App) previewGroupHandler(c *gin.Context) {
 		"totalNodes": total,
 	}
 	if preview, err := save.BuildGroupMihomoYAMLPreview(resolved); err != nil {
-		resp["renderError"] = err.Error()
+		resp["renderError"] = redactPreviewErrText(err.Error())
 		resp["mihomoYaml"] = ""
 	} else {
-		body := string(preview)
-		if token := config.SubscriptionToken(); token != "" && resolved.Name != "" {
-			body = rewriteOwnProviderTokens(body, strings.TrimRight(config.GlobalConfig.PublicURL, "/")+"/group/", token)
-			// public-url 未配置时直链以本机基址落盘，标记需回退到本机基址同样能命中——
-			// 这里再尝试一次本机基址标记，确保预览与真实下载形态一致。
-			body = rewriteOwnProviderTokens(body, config.LocalBaseURL()+"/group/", token)
-		}
-		resp["mihomoYaml"] = body
+		// r8appweb-8：与 /group、export 共用 renderMihomoForClient。
+		// 与旧实现差异（刻意，口径对齐）：旧版只注入 token、保留盘上
+		// 本机基址；新版先把本机基址归一为请求 canonical 基址再注入，
+		// 与真实下载字节一致（预览所见即下载所得）。
+		resp["mihomoYaml"] = renderMihomoForClient(string(preview), c)
 	}
 	c.JSON(http.StatusOK, resp)
 }

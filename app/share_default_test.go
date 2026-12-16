@@ -18,8 +18,10 @@ import (
 // newMemStore 构造完全隔离的分享存储。
 //
 // 不能用 NewShareStore：它会读真实的 output/shares.json，于是
-//  (1) 测试之间共享磁盘状态，前一个测试的分享会漏到后一个测试里；
-//  (2) 测试会往仓库的 output 目录写数据，污染真实运行产物。
+//
+//	(1) 测试之间共享磁盘状态，前一个测试的分享会漏到后一个测试里；
+//	(2) 测试会往仓库的 output 目录写数据，污染真实运行产物。
+//
 // 这里用 t.TempDir() 提供落盘位置，测试既不互相影响也不碰真实目录。
 func newMemStore(t *testing.T) *ShareStore {
 	t.Helper()
@@ -56,12 +58,12 @@ func TestEnsureDefaultSharesIdempotent(t *testing.T) {
 	s := newMemStore(t)
 	groups := []string{"free-a", "mtf"}
 
-	if got := s.EnsureDefaultShares(groups); got != 2 {
+	if got, _ := s.EnsureDefaultShares(groups); got != 2 {
 		t.Fatalf("首次应为 2 个组各建一条，实际建了 %d 条", got)
 	}
 	// 再跑两次，一条都不该新建（这是「重启不产生重复链接」的保证）
 	for i := 0; i < 2; i++ {
-		if got := s.EnsureDefaultShares(groups); got != 0 {
+		if got, _ := s.EnsureDefaultShares(groups); got != 0 {
 			t.Fatalf("第 %d 次重复调用新建了 %d 条，应幂等", i+2, got)
 		}
 	}
@@ -74,7 +76,7 @@ func TestEnsureDefaultSharesIdempotent(t *testing.T) {
 
 func TestEnsureDefaultSharesIsPermanentAndCoversAllFiles(t *testing.T) {
 	s := newMemStore(t)
-	s.EnsureDefaultShares([]string{"grp"})
+	_, _ = s.EnsureDefaultShares([]string{"grp"})
 
 	for _, sh := range s.List() {
 		if !sh.Default {
@@ -97,7 +99,7 @@ func TestEnsureDefaultSharesIsPermanentAndCoversAllFiles(t *testing.T) {
 
 func TestEnsureDefaultSharesKeepsDisabledState(t *testing.T) {
 	s := newMemStore(t)
-	s.EnsureDefaultShares([]string{"grp"})
+	_, _ = s.EnsureDefaultShares([]string{"grp"})
 
 	// 用户停用默认分享，再跑一次补齐：必须保持停用，不能被「补齐」重新打开。
 	// 停用是用户表达「我不想分享这个组」的唯一手段（默认项不可删），
@@ -111,19 +113,19 @@ func TestEnsureDefaultSharesKeepsDisabledState(t *testing.T) {
 	if id == "" {
 		t.Fatal("未找到默认分享")
 	}
-	s.Toggle(id, false)
-	s.EnsureDefaultShares([]string{"grp"})
+	_, _ = s.Toggle(id, false)
+	_, _ = s.EnsureDefaultShares([]string{"grp"})
 
 	for _, sh := range s.List() {
 		if sh.ID == id && sh.Enabled {
 			t.Fatal("补齐默认分享时不应把用户停用的默认分享重新启用")
-	}
+		}
 	}
 }
 
 func TestMigrateGroupNameKeepsShareCode(t *testing.T) {
 	s := newMemStore(t)
-	s.EnsureDefaultShares([]string{"old-group"})
+	_, _ = s.EnsureDefaultShares([]string{"old-group"})
 
 	var before string
 	for _, sh := range s.List() {
@@ -135,7 +137,7 @@ func TestMigrateGroupNameKeepsShareCode(t *testing.T) {
 		t.Fatal("未找到默认分享")
 	}
 
-	if !s.MigrateGroupName("old-group", "new-group") {
+	if ok, _ := s.MigrateGroupName("old-group", "new-group"); !ok {
 		t.Fatal("改名迁移应返回 true")
 	}
 
@@ -154,13 +156,13 @@ func TestMigrateGroupNameKeepsShareCode(t *testing.T) {
 
 func TestMigrateGroupNameIgnoresManualShares(t *testing.T) {
 	s := newMemStore(t)
-	s.EnsureDefaultShares([]string{"grp"})
+	_, _ = s.EnsureDefaultShares([]string{"grp"})
 	manual, err := s.Create("grp", "手动分享", time.Time{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	s.MigrateGroupName("grp", "renamed")
+	_, _ = s.MigrateGroupName("grp", "renamed")
 
 	// 手动分享不跟随改名：用户建它是为了自己引用，悄悄改挂等于替他做决定。
 	got, ok := s.Get(manual.ID)
@@ -174,13 +176,13 @@ func TestMigrateGroupNameIgnoresManualShares(t *testing.T) {
 
 func TestPruneDefaultsDeletesOnlyDefaultOfRemovedGroup(t *testing.T) {
 	s := newMemStore(t)
-	s.EnsureDefaultShares([]string{"keep", "gone"})
+	_, _ = s.EnsureDefaultShares([]string{"keep", "gone"})
 	manualOfGone, err := s.Create("gone", "手动分享", time.Time{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	removed := s.PruneDefaults([]string{"keep"})
+	removed, _ := s.PruneDefaults([]string{"keep"})
 
 	if removed != 1 {
 		t.Fatalf("应只删 1 条默认分享，实际删了 %d 条", removed)
@@ -196,7 +198,7 @@ func TestPruneDefaultsDeletesOnlyDefaultOfRemovedGroup(t *testing.T) {
 
 func TestSyncSharesWithGroupsRenameThenPruneOrder(t *testing.T) {
 	s := newMemStore(t)
-	s.EnsureDefaultShares([]string{"old"})
+	_, _ = s.EnsureDefaultShares([]string{"old"})
 
 	var code string
 	for _, sh := range s.List() {
@@ -208,7 +210,7 @@ func TestSyncSharesWithGroupsRenameThenPruneOrder(t *testing.T) {
 	// 场景：old 改名为 new，且 old 不在新列表里。
 	// 若顺序颠倒（先 prune 再 migrate），old 的默认分享会被删，
 	// 再为 new 建一条新码——老链接死掉。这里验证顺序正确。
-	s.SyncSharesWithGroups([]string{"new"}, []GroupRename{{Old: "old", New: "new"}})
+	_ = s.SyncSharesWithGroups([]string{"new"}, []GroupRename{{Old: "old", New: "new"}})
 
 	sh, ok := s.Get(code)
 	if !ok {
@@ -225,7 +227,7 @@ func TestSyncSharesWithGroupsRenameThenPruneOrder(t *testing.T) {
 func TestDeleteShareHandlerRejectsDefault(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	s := newMemStore(t)
-	s.EnsureDefaultShares([]string{"grp"})
+	_, _ = s.EnsureDefaultShares([]string{"grp"})
 	// handler 内部走 GetShareStore() 全局单例，必须指到测试 store，
 	// 否则它会读真实的 output/shares.json，断言与删除都会落错对象。
 	useTestStore(t, s)
@@ -269,10 +271,11 @@ func TestDeleteShareHandlerRejectsDefault(t *testing.T) {
 // 当前实现会照办，把那个组还在用的默认分享改挂到 new，导致：
 //   - 旧组 B 的老链接开始返回另一个组 A 的节点（跨组数据泄漏）
 //   - 旧组 B 被 Ensure 补建一条新的默认分享，码变了，老链接彻底失效
+//
 // 因此 SyncSharesWithGroups 必须只接受「old 确已消失」的改名。
 func TestSyncSharesRejectsForgedRenameOfLiveGroup(t *testing.T) {
 	s := newMemStore(t)
-	s.EnsureDefaultShares([]string{"A", "B"})
+	_, _ = s.EnsureDefaultShares([]string{"A", "B"})
 
 	codeA, codeB := "", ""
 	for _, sh := range s.List() {
@@ -288,7 +291,7 @@ func TestSyncSharesRejectsForgedRenameOfLiveGroup(t *testing.T) {
 	}
 
 	// 伪造：B 明明还在，却声称「B 改名为 A」。
-	s.SyncSharesWithGroups([]string{"A", "B"}, []GroupRename{{Old: "B", New: "A"}})
+	_ = s.SyncSharesWithGroups([]string{"A", "B"}, []GroupRename{{Old: "B", New: "A"}})
 
 	// 断言一：B 的默认分享必须仍挂在 B，且码不变（老链接继续指向 B 的内容）
 	shB, ok := s.Get(codeB)
@@ -312,7 +315,7 @@ func TestSyncSharesRejectsForgedRenameOfLiveGroup(t *testing.T) {
 // 改名到不存在的组：必须忽略，不能凭空造出一个指向不存在组的默认分享。
 func TestSyncSharesIgnoresRenameToMissingGroup(t *testing.T) {
 	s := newMemStore(t)
-	s.EnsureDefaultShares([]string{"real"})
+	_, _ = s.EnsureDefaultShares([]string{"real"})
 
 	var code string
 	for _, sh := range s.List() {
@@ -321,7 +324,7 @@ func TestSyncSharesIgnoresRenameToMissingGroup(t *testing.T) {
 		}
 	}
 
-	s.SyncSharesWithGroups([]string{"real"}, []GroupRename{{Old: "real", New: "ghost"}})
+	_ = s.SyncSharesWithGroups([]string{"real"}, []GroupRename{{Old: "real", New: "ghost"}})
 
 	sh, ok := s.Get(code)
 	if !ok {
@@ -335,15 +338,15 @@ func TestSyncSharesIgnoresRenameToMissingGroup(t *testing.T) {
 // 重启幂等：同一份数据连跑三次 Ensure，码与条数都不变。
 func TestEnsureDefaultSharesStableAcrossRestarts(t *testing.T) {
 	s := newMemStore(t)
-	s.EnsureDefaultShares([]string{"g1", "g2"})
-	s.Flush()
+	_, _ = s.EnsureDefaultShares([]string{"g1", "g2"})
+	_ = s.Flush()
 
 	before := map[string]string{}
 	for _, sh := range s.List() {
 		before[sh.GroupName] = sh.ID
 	}
 	for i := 0; i < 3; i++ {
-		if n := s.EnsureDefaultShares([]string{"g1", "g2"}); n != 0 {
+		if n, _ := s.EnsureDefaultShares([]string{"g1", "g2"}); n != 0 {
 			t.Fatalf("第 %d 次重复 Ensure 新建了 %d 条", i+1, n)
 		}
 	}
@@ -353,7 +356,6 @@ func TestEnsureDefaultSharesStableAcrossRestarts(t *testing.T) {
 		}
 	}
 }
-
 
 // ---- 深度验证：并发下的一致性 ----
 //
@@ -366,7 +368,7 @@ func TestEnsureDefaultSharesStableAcrossRestarts(t *testing.T) {
 // 不能反过来 close(stop) 先于写者结束——那样读者立即退出，测试等于没跑。
 func TestSyncSharesConcurrentReadsSeeConsistentState(t *testing.T) {
 	s := newMemStore(t)
-	s.EnsureDefaultShares([]string{"a", "b", "c"})
+	_, _ = s.EnsureDefaultShares([]string{"a", "b", "c"})
 
 	stop := make(chan struct{})
 	var readerWG sync.WaitGroup
@@ -405,9 +407,9 @@ func TestSyncSharesConcurrentReadsSeeConsistentState(t *testing.T) {
 	go func() {
 		defer writerWG.Done()
 		for i := 0; i < 200; i++ {
-			s.SyncSharesWithGroups([]string{"a", "b", "c"}, nil)
-			s.SyncSharesWithGroups([]string{"b", "c"}, nil)
-			s.EnsureDefaultShares([]string{"a", "b", "c"})
+			_ = s.SyncSharesWithGroups([]string{"a", "b", "c"}, nil)
+			_ = s.SyncSharesWithGroups([]string{"b", "c"}, nil)
+			_, _ = s.EnsureDefaultShares([]string{"a", "b", "c"})
 		}
 	}()
 

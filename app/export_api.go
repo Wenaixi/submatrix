@@ -99,6 +99,23 @@ func (app *App) handleExportFile(c *gin.Context) {
 		return
 	}
 
+	// r8appweb-4（取代 appweb-9「收窄」）：全部导出文件统一 no-store。
+	// all.yaml 同样含节点凭据（server/port/password 等），且 mihomo.yaml
+	// 下发期注入当前订阅 token——任何导出文件被中间缓存存下都会把
+	// 旧凭据副本发给后续请求，故不再按文件名分档。组级中间件也已挂
+	// noStore，这里在 handler 内再钉一次（防测试自建路由绕组级时漏）。
+	c.Header("Cache-Control", "no-store")
 	c.Header("Content-Disposition", `attachment; filename="`+groupName+`-`+fileName+`"`)
+
+	// r8appweb-8：mihomo.yaml 走三端点共用出口（渲染字节+注入当前凭据），
+	// 与 /group 动态出口、preview 同口径。盘上无 token 时同样追加；
+	// 读失败回退 c.File 原样下发，不因渲染失败整请求失败。
+	if fileName == "mihomo.yaml" {
+		if data, rerr := os.ReadFile(target); rerr == nil {
+			c.Header("Content-Type", "text/plain; charset=utf-8")
+			c.String(http.StatusOK, renderMihomoForClient(string(data), c))
+			return
+		}
+	}
 	c.File(target)
 }

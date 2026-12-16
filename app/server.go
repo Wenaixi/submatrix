@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wenaixi/submatrix/app/monitor"
 	"github.com/Wenaixi/submatrix/check"
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/save/method"
@@ -69,6 +70,11 @@ const (
 	// （几十个组 × 几十条 URL），1MB 会误伤正常保存。config 那条仍保留
 	// 自己更严格的 1MB —— 两层的 MaxBytesReader 取更严者，互不冲突。
 	defaultAPIBodyBytes = 4 << 20
+
+	// groupsBodyBytes 是 /api/groups 与 preview 专用上限（R5）。
+	// validateLocalContent 上限 8MB，4MB 会让 4-8MB 本地内容永不可达；
+	// 10MB = 8MB 内容 + JSON 转义余量（\n→\\n 等膨胀）。
+	groupsBodyBytes = 10 << 20
 )
 
 // bodyLimitMiddleware 给带请求体的方法套上体积上限。
@@ -79,6 +85,16 @@ const (
 // 超限时由 MaxBytesReader 在读取阶段返回 *http.MaxBytesError，
 // 各 handler 的 ShouldBindJSON 会拿到它；此处不预读 body，
 // 以保留 gin 对各 handler 原有错误分支的语义。
+// noStoreMiddleware 统一给响应头挂 Cache-Control: no-store。
+// auth 组已在 registerAuthRoutes 内联同写法（noStoreAuth）；此处抽成共用
+// 函数供 export 组与 preview 路由复用，避免三份字面量各改各的（r8appweb-3）。
+func noStoreMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Next()
+	}
+}
+
 func bodyLimitMiddleware(limit int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		switch c.Request.Method {
@@ -135,8 +151,12 @@ func (app *App) initHTTPServer() error {
 	router.SetHTMLTemplate(template.Must(template.New("").ParseFS(webui.TemplatesFS, TemplatePattern)))
 
 	// 始终注册静态资源，share/files/analysis 页面依赖它们
+	// GLUE-11：入口/html 下发 no-cache、哈希 chunks 下发长缓存，防旧前端被启发式缓存。
+	// gin 的 StaticFS 只收 FileSystem，Handler 型中间件只能以 Use 形式挂在组上。
 	staticSub, _ := fs.Sub(webui.StaticFS, "static")
-	router.StaticFS(StaticPrefix, http.FS(staticSub))
+	staticRouter := router.Group(StaticPrefix)
+	staticRouter.Use(webui.CacheControlGinMiddleware())
+	staticRouter.StaticFS("/", http.FS(staticSub))
 
 	saver, err := method.NewLocalSaver()
 	if err != nil {
@@ -144,6 +164,12 @@ func (app *App) initHTTPServer() error {
 	}
 
 	app.ensureCredentials()
+
+	// APPWEB-3：启动路径仅 Warn（已有弱密码不阻断启动，给运维迁移窗口）。
+	if pw := strings.TrimSpace(config.GlobalConfig.SharePassword); pw != "" && len([]rune(pw)) < 12 {
+		slog.Warn("share-password 强度不足：至少需要 12 位，请尽快修改", "当前长度", len([]rune(pw)))
+	}
+
 	app.registerStaticRoutes(router, saver.OutputPath)
 	// 注册订阅流量信息路由
 	app.registerSubscriptionInfoRoute(router)
@@ -222,7 +248,28 @@ func (app *App) initHTTPServer() error {
 	app.router = router
 
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		// APPCORE-02：就绪信号与绑端口解耦。子进程与旧进程同端口、无
+		// SO_REUSEPORT 时，旧进程不退子进程必绑不上 —— 等绑成功才写就绪
+		// 是死锁。改为先写就绪文件（「子进程已初始化并将重试绑端口」），
+		// 旧进程据此退出释放端口，子进程重试循环随后自然绑上。
+		// 残余窗口：端口就绪前若已触发首轮检测，仍可能与旧进程短暂并发
+		// （见 memory.go 注）；本批不改该顺序，仅在此写明。
+		monitor.MarkReady()
+		var ln net.Listener
+		var lerr error
+		bindDeadline := time.Now().Add(40 * time.Second)
+		for {
+			ln, lerr = net.Listen("tcp", listenAddr)
+			if lerr == nil {
+				break
+			}
+			if time.Now().After(bindDeadline) {
+				slog.Error("HTTP服务器启动失败（端口重试超时）", "error", lerr)
+				return
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			slog.Error("HTTP服务器启动失败", "error", err)
 		}
 	}()
@@ -260,7 +307,7 @@ func (app *App) ensureCredentials() {
 //
 // 【修复 2026-12-04】随机生成后必须写回配置文件。
 //
-// config.yaml.example 默认 `api-key: ''`，于是首次部署走的就是随机生成分支。
+// config.yaml.example 默认 `api-key: ”`，于是首次部署走的就是随机生成分支。
 // 原实现只写内存：重启后磁盘上还是空的，再生成一个新 key，
 // 结果是所有依赖该凭据的客户端访问集体失效；日志又用 maskSecret 打码，
 // 用户拿不到新值，只能手动翻配置文件。
@@ -338,7 +385,13 @@ func (app *App) persistGeneratedSecret(key string, persist func(string, string) 
 			slog.Warn("凭据持久化后的配置无法解析，已放弃写回", "err", perr)
 			return nil
 		}
-		if werr := writeFileAtomic(app.configPath, []byte(newContent), 0o644); werr != nil {
+		// 写前备份（与 config_migrate 同类）：备份失败仅 Warn，预检+原子写保留。
+		if bakPath, berr := backupConfigFile(app.configPath); berr != nil {
+			slog.Warn("凭据持久化前备份失败，继续写入", "err", berr)
+		} else if bakPath != "" {
+			slog.Info("配置已备份", "path", bakPath)
+		}
+		if werr := writeFileAtomic(app.configPath, []byte(newContent), 0o600); werr != nil {
 			slog.Warn("凭据持久化失败，重启后会换新值", "err", werr)
 			return nil
 		}
@@ -358,11 +411,15 @@ func (app *App) persistGeneratedSecret(key string, persist func(string, string) 
 // 现改为要求请求携带有效的订阅凭据：内部自拉一定会注入 X-API-Key
 // （见 proxy/fetch.go 的 isLocalRequest 分支），外部伪造者没有凭据即无法静默。
 // 这样判据不再依赖部署形态，直连与隧道下都成立。
+//
+// 【安全收窄 2026-12-16 APPWEB-1】静默仅限 /group/ 端点，且凭据仅认头：
+// 订阅凭据按设计发给每个订阅使用者，若再配上静默标记，他们就能对 /api/*
+// 无限猜测管理凭据且不留痕。内部自拉的实际端点始终是 /group/*，收窄不伤自拉。
 func (app *App) silentLoggerMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		marked := c.Request.URL.Query().Get(QueryFromCheck) == "true" ||
 			strings.EqualFold(c.GetHeader(HeaderFromCheck), "true")
-		if marked && hasValidInternalCredential(c) {
+		if marked && strings.HasPrefix(c.Request.URL.Path, "/group/") && hasValidInternalCredential(c) {
 			c.Next()
 			return
 		}
@@ -411,6 +468,14 @@ func formatAccessLog(c *gin.Context, start time.Time) string {
 // 注意 gin 会把 /share/... 请求的 URL.Path 保持为原路径，此处是纯文本替换，
 // 不走路由解析。
 func redactAccessLogPath(path string) string {
+	// R2：剥控制符（<0x20、0x7f）防 %0a/%0d 注入伪造日志行；
+	// URL.Path 是已解码形态，字面 %0a 到这里已是 \n，必须在此剥离。
+	path = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return '_'
+		}
+		return r
+	}, path)
 	if strings.HasPrefix(path, "/share/") {
 		rest := strings.TrimPrefix(path, "/share/")
 		if i := strings.Index(rest, "/"); i > 0 {
@@ -436,8 +501,10 @@ func redactAccessLogPath(path string) string {
 
 // hasValidInternalCredential 判断请求是否携带了本程序的有效凭据。
 //
-// 与 UnifiedAuthMiddleware 同口径：X-API-Key 优先，其次 Authorization: Bearer，
-// 再次 ?token=。比对用常量时间函数，避免时序侧信道。
+// 仅认头凭据：X-API-Key 优先，其次 Authorization: Bearer。
+// 【安全收窄 2026-12-16 APPWEB-1】删除 ?token= query 候选——query token 是
+// 每个订阅使用者都有的东西，拿它当静默判据等于订阅者可静默爆破 /api/*。
+// 内部自拉走头注入（proxy/fetch.go），不受影响。常量时间比对防时序侧信道。
 func hasValidInternalCredential(c *gin.Context) bool {
 	expected := config.SubscriptionToken()
 	if expected == "" {
@@ -446,7 +513,6 @@ func hasValidInternalCredential(c *gin.Context) bool {
 	candidates := []string{
 		c.GetHeader("X-API-Key"),
 		extractBearerToken(c.GetHeader("Authorization")),
-		c.Query("token"),
 	}
 	for _, got := range candidates {
 		if got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1 {
@@ -660,8 +726,8 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 		api.POST("/proxy/check", app.proxyCheckHandler)
 		api.POST("/proxy/check-github", app.checkGhProxyHandler)
 		api.GET("/groups", app.getGroupsHandler)
-		api.POST("/groups", app.saveGroupsHandler)
-		api.POST("/groups/preview", app.previewGroupHandler)
+		// R5：POST /api/groups 已移出本 4MB 组，见下方独立 10MB 组。
+		// 组内叠加 bodyLimitMiddleware 是双层 Reader 取小者（实际仍 4MB），嵌套假绿。
 		api.POST("/groups/:name/check", app.triggerGroupCheckHandler)
 		api.POST("/groups/toggle", app.toggleGroupHandler)
 		api.POST("/notify/test", app.notifyTestHandler)
@@ -674,6 +740,21 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 		api.GET("/shares/stats", app.shareStatsHandler)
 
 	}
+	// R5：POST /api/groups 独立组（10MB = 8MB 本地内容 + JSON 转义余量）。
+	// 必须移出 4MB api 组：组内叠加第二层 MaxBytesReader 取小者，嵌套假绿（复验）。
+	// 中间件与 api 组逐项对齐：authMiddleware（会话/api-key）+ bodyLimit(10MB)，无其它。
+	groupsSave := router.Group("/api/groups")
+	groupsSave.Use(app.authMiddleware())
+	groupsSave.Use(bodyLimitMiddleware(groupsBodyBytes))
+	groupsSave.POST("", app.saveGroupsHandler)
+	// r8appweb-3：预览响应含注入凭据后的渲染字节，单独小分组挂 no-store，
+	// 不给整/api 组一刀切。鉴权仍走 api 组的 authMiddleware + bodyLimit
+	// 由独立分组不自动继承（Group.Use 只挂本组），这里补上同等两件套。
+	preview := router.Group("/api/groups/preview")
+	preview.Use(app.authMiddleware())
+	preview.Use(bodyLimitMiddleware(groupsBodyBytes))
+	preview.Use(noStoreMiddleware())
+	preview.POST("", app.previewGroupHandler)
 }
 
 // authMiddleware 保护 /api 下的业务接口。
@@ -717,10 +798,15 @@ func (app *App) authMiddleware() gin.HandlerFunc {
 		// 若它也能通过本中间件，「拿到订阅链接 = 拿到配置写权限」就又成立了。
 		// 只有用户显式把 api-key 与 subscription-key 设成同一个值时才不触发，
 		// 因为这属于用户自己的选择，不再强行拆分。
+		//
+		// appweb-6：拒绝分支的文案与通用 401 统一（见下方 Abort），
+		// 不再单列一句点名「订阅凭据」。细分的提示等于凭据类型 oracle：
+		// 攻击者拿疑似订阅钥打 /api，看回文案是「订阅凭据不能用」
+		// 还是通用无效，即可区分「这是把真的订阅钥」与「随便编的串」；
+		// 订阅端 gateway.go 同理已统一。状态码两边本就同为 401，
+		// 这里只收文案，拒绝逻辑（IsSubscriptionOnlyKey 拦截）不变。
 		if config.IsSubscriptionOnlyKey(key) {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"error": "订阅凭据不能用于管理接口，请使用会话登录或 api-key",
-			})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "未登录或凭据无效"})
 			return
 		}
 
@@ -986,6 +1072,15 @@ func (app *App) updateConfig(c *gin.Context) {
 			return err
 		}
 
+		// ④a share-password 强度校验（APPWEB-3）：非空具体值须 ≥12 位，存量弱密码经保存拦截。
+		// probe.SharePassword 已由 restoreRedactedSecrets 还原：占位符原样带回时还原成磁盘值，
+		// 故磁盘本就是弱密码时同样会被拦——这是有意收紧，文案须点明至少 12 位。
+		if pw := strings.TrimSpace(probe.SharePassword); pw != "" && len([]rune(pw)) < 12 {
+			writeErr = fmt.Errorf("share-password 长度不足：至少需要 12 位（当前仅 %d 位），请修改后重新保存", len([]rune(pw)))
+			writeIsReject = true
+			return writeErr
+		}
+
 		// ④b 订阅源 scheme 校验（与迁移写入同口径，只看组级 URLs）。
 		for _, grp := range probe.Groups {
 			for _, u := range grp.URLs {
@@ -1013,7 +1108,7 @@ func (app *App) updateConfig(c *gin.Context) {
 		} else if bakPath != "" {
 			slog.Info("配置已备份", "path", bakPath)
 		}
-		if err := writeFileAtomic(app.configPath, []byte(content), 0o644); err != nil {
+		if err := writeFileAtomic(app.configPath, []byte(content), 0o600); err != nil {
 			writeErr = err
 			return err
 		}
@@ -1041,15 +1136,23 @@ func (app *App) updateConfig(c *gin.Context) {
 	// 锁外显式重载（走 reloading CAS）。此前这里不调用 loadConfig，
 	// 改动只能靠 3 秒轮询生效；若此时正在检测，还会被记成 pendingReload
 	// 推迟到本轮结束，表现就是「保存成功但没生效」。
-	if err := app.reloadConfigAfterSave(); err != nil {
-		slog.Error("配置已写入但重载失败", "err", err)
+	//
+	// appcore-6：必须用双返回值版。旧 reloadConfigAfterSave 只返 error，
+	// pending（检测中/重载中延后）时上层会渲染成「已保存并生效」（假成功）。
+	pending, rerr := app.ApplyConfigAfterSave()
+	if rerr != nil {
+		slog.Error("配置已写入但重载失败", "err", rerr)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "配置已写入磁盘，但重新加载失败，请重启服务: " + err.Error(),
+			"error": "配置已写入磁盘，但重新加载失败，请重启服务: " + rerr.Error(),
 		})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "配置已保存"})
+	message := "配置已保存"
+	if pending {
+		message = "配置已保存，本轮检测结束后生效"
+	}
+	c.JSON(http.StatusOK, gin.H{"message": message, "pending": pending})
 }
 
 func AnalysisReportPath() (string, error) {
@@ -1635,9 +1738,13 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 	}
 
 	// 校验组名唯一性且非空
+	// 【APPWEB-14】带下标迭代并在校验通过后写回修剪值：
+	// 此前副本 range 从不写回，落盘原值、分享联动用修剪值、toggle 精确匹配三处错位。
 	seen := make(map[string]bool)
-	for _, g := range req.Groups {
+	for i := range req.Groups {
+		g := &req.Groups[i]
 		trimmed := strings.TrimSpace(g.Name)
+		g.Name = trimmed
 		// 组名参与文件路径（output/groups/<name>/），需限制字符集防路径穿越，
 		// 并排除 Windows 保留设备名（CON/PRN/AUX 等在 Windows 上无法作为目录名）。
 		if msg := validateGroupName(trimmed); msg != "" {
@@ -1721,7 +1828,7 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 		} else if bakPath != "" {
 			slog.Info("配置已备份", "path", bakPath)
 		}
-		if err := writeFileAtomic(app.configPath, out, 0o644); err != nil {
+		if err := writeFileAtomic(app.configPath, out, 0o600); err != nil {
 			saveStage = "write"
 			saveErr = err
 			return err
@@ -1729,7 +1836,11 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 		return nil
 	})
 	if saveErr != nil {
-		_ = app.loadConfig() // 锁外回滚：把内存状态拉回已落盘值
+		// 回滚走带守卫入口：裸 loadConfig 绕 reloading CAS/checking 等待；
+		// 抢不到 CAS 时 ApplyConfigAfterSave 内部置 pendingReload。
+		if _, rerr := app.ApplyConfigAfterSave(); rerr != nil {
+			slog.Error("分组保存失败回滚重载失败", "err", rerr)
+		}
 		switch saveStage {
 		case "read":
 			slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", saveStage, "error", saveErr)
@@ -1771,7 +1882,11 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 			names = append(names, n)
 		}
 	}
-	GetShareStore().SyncSharesWithGroups(names, req.Renames)
+	if err := GetShareStore().SyncSharesWithGroups(names, req.Renames); err != nil {
+		slog.Error("分享联动失败", "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "分组配置已保存，但分享联动失败: " + err.Error()})
+		return
+	}
 
 	message := "分组配置已保存并生效"
 	if pending {
@@ -1794,31 +1909,18 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
 		return
 	}
+	// APPWEB-14：入参名先 TrimSpace 再匹配，与 saveGroupsHandler 写回修剪值同口径。
+	req.Name = strings.TrimSpace(req.Name)
 
-	// 【修复 2026-12-12】在副本上改，绝不原地改 config.GlobalConfig：
-	// 那是进程级共享结构，而 loadConfig 用 *config.GlobalConfig = newConfig
-	// 整份替换且无锁，检测流程与多个 GET 接口同时在无锁读 —— 原地写就是 data race。
-	// 内存态在写盘成功后由 ApplyConfigAfterSave → loadConfig 从磁盘整体替换。
-	groups := append([]config.GroupConfig(nil), config.GlobalConfig.Groups...)
-	found := false
-	for i := range groups {
-		if groups[i].Name == req.Name {
-			v := req.Enabled
-			groups[i].Enabled = &v
-			found = true
-			break
-		}
-	}
-
-	if !found {
-		c.JSON(http.StatusNotFound, gin.H{"error": "未找到指定分组: " + req.Name})
-		return
-	}
-
-	// 整段「读-改-写」进同一把 configWriteMu，与另外两条入口串行。
-	// loadConfig 回滚在锁外执行，不嵌套持锁；ApplyConfigAfterSave 同理。
+	// 【修复 2026-12-12】绝不原地改 config.GlobalConfig：那是进程级共享结构，
+	// loadConfig 整份替换且无锁，原地写就是 data race；内存态写盘后由
+	// ApplyConfigAfterSave → loadConfig 从磁盘整体替换。
+	// 【第 9 轮 r8frontviews-01】快照+翻转必须在锁内对已读盘 data 解析后做：
+	// 锁外从内存拍整份 groups 再进锁整段 marshal，锁外快照与锁内读盘原文之间
+	// 若另一写者先落盘，后写者会把先写者的改动整份盖掉（丢更新）。
 	var togErr error
 	var togStage, togMsg string
+	found := false
 	_ = app.withConfigWrite(func() error {
 		data, err := os.ReadFile(app.configPath)
 		if err != nil {
@@ -1830,7 +1932,26 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 			togStage, togErr, togMsg = "precheck", perr, "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容: "+perr.Error()
 			return perr
 		}
-		block, merr := marshalGroupsBlock(groups)
+		var diskCfg struct {
+			Groups []config.GroupConfig `yaml:"groups"`
+		}
+		if perr := yaml.Unmarshal(data, &diskCfg); perr != nil {
+			togStage, togErr, togMsg = "precheck", perr, "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容: "+perr.Error()
+			return perr
+		}
+		for i := range diskCfg.Groups {
+			if diskCfg.Groups[i].Name == req.Name {
+				v := req.Enabled
+				diskCfg.Groups[i].Enabled = &v
+				found = true
+				break
+			}
+		}
+		if !found {
+			togStage, togMsg = "notfound", "未找到指定分组: " + req.Name
+			return fmt.Errorf("group not found: %s", req.Name)
+		}
+		block, merr := marshalGroupsBlock(diskCfg.Groups)
 		if merr != nil {
 			togStage, togErr, togMsg = "marshal", merr, "序列化分组失败: "+merr.Error()
 			return merr
@@ -1846,16 +1967,24 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 		} else if bakPath != "" {
 			slog.Info("配置已备份", "path", bakPath)
 		}
-		if err := writeFileAtomic(app.configPath, out, 0o644); err != nil {
+		if err := writeFileAtomic(app.configPath, out, 0o600); err != nil {
 			togStage, togErr, togMsg = "write", err, "写回配置文件失败: "+err.Error()
 			return err
 		}
 		return nil
 	})
+	// togErr 优先：磁盘损坏时组还没扫到就失败，必须回 500 而非误报 404。
 	if togErr != nil {
-		_ = app.loadConfig() // 锁外回滚到已落盘值
+		// 回滚走带守卫入口（同 saveGroupsHandler）；抢不到置 pendingReload。
+		if _, rerr := app.ApplyConfigAfterSave(); rerr != nil {
+			slog.Error("分组启停失败回滚重载失败", "err", rerr)
+		}
 		slog.Error("分组启停失败，已回退内存到磁盘状态", "stage", togStage, "error", togErr)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": togMsg})
+		return
+	}
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{"error": togMsg})
 		return
 	}
 	pending, rerr := app.ApplyConfigAfterSave()
@@ -1867,8 +1996,14 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 		return
 	}
 
+	// appcore-6-1：toggle 同样可能 pending（检测中延后生效），文案必须点明，
+	// 否则前端按「已切换」渲染即时生效，与 updateConfig 的 pending 文案口径一致。
+	message := "分组状态已切换"
+	if pending {
+		message = "分组状态已切换，本轮检测结束后生效"
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"message": "分组状态已切换",
+		"message": message,
 		"name":    req.Name,
 		"enabled": req.Enabled,
 		"pending": pending,
@@ -1885,7 +2020,14 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 //     避免将来误删内部校验后变成匿名可改密码。
 //   - 导出组（export）：链接与文件下载，接受会话或 X-API-Key（与 /api 下其余接口同口径）。
 func (app *App) registerAuthRoutes(router *gin.Engine, outputDir string) {
+	// appweb-9（收窄）：auth 响应不得被中间缓存存下（Set-Cookie 与凭据状态）。
+	// 只挂 /api/auth 两组，不做全站一刀切；/api 其余业务响应与静态资源缓存策略不变。
+	noStoreAuth := func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Next()
+	}
 	anon := router.Group("/api/auth")
+	anon.Use(noStoreAuth)
 	// 登录已在 handleLogin 内自带 1KB MaxBytesReader + 限流前置；
 	// 登出不读 body、status 是 GET。此处不统一挂上限，避免与 login
 	// 的早限流语义重复。sess 组的 setup/change-password 是持会话后的
@@ -1897,6 +2039,7 @@ func (app *App) registerAuthRoutes(router *gin.Engine, outputDir string) {
 	}
 
 	sess := router.Group("/api/auth")
+	sess.Use(noStoreAuth)
 	sess.Use(app.requireSessionMiddleware())
 	// 与 login 同档（1KB）：setup/change-password 的请求体只有
 	// username/password 两个字段，且都在 requireSessionMiddleware
@@ -1909,6 +2052,10 @@ func (app *App) registerAuthRoutes(router *gin.Engine, outputDir string) {
 	}
 
 	export := router.Group("/api/export")
+	// r8appweb-3：导出文件含节点凭据，复用 auth 组 no-store 写法挂在组级，
+	// 覆盖 links 与整组文件下载（含校验失败前已下发的头）。handler 内的
+	// 逐文件头改由「全部统一 no-store」管辖（见 handleExportFile）。
+	export.Use(noStoreMiddleware())
 	// 导出既服务于网页（会话 Cookie），也服务于脚本（X-API-Key），
 	// 与 /api 下其余业务接口用同一个中间件，避免出现两套鉴权口径。
 	export.Use(app.authMiddleware())

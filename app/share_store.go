@@ -137,6 +137,7 @@ func (s *ShareStore) Get(id string) (*Share, bool) {
 }
 
 // Create 创建新分享；group 必须非空；返回生成的分享（含随机码）。
+// 落盘失败回滚内存态并返回 error，绝不假报成功。
 func (s *ShareStore) Create(group, note string, expiresAt time.Time, files []string) (*Share, error) {
 	if group == "" {
 		return nil, fmt.Errorf("分享必须指定组")
@@ -167,7 +168,11 @@ func (s *ShareStore) Create(group, note string, expiresAt time.Time, files []str
 		seenIPs: make(map[string]struct{}),
 	}
 	s.dirty = true
-	s.save() // 持锁态调用（save 已改为无锁内部版）
+	if err := s.save(); err != nil { // 持锁态调用（save 已改为无锁内部版）
+		delete(s.shares, code)
+		delete(s.stats, code)
+		return nil, err
+	}
 	slog.Info("分享已创建", "id", code, "组", group)
 	// 返回值必须是值拷贝：map 里那份会被 Toggle / MigrateGroupName 在写锁下改，
 	// 而调用方（shares_api.go）是在锁外序列化的。List/Get 早就这么做了，
@@ -199,16 +204,16 @@ func (s *ShareStore) hasDefaultFor(group string) bool {
 // 否则「只能停用不能删除」这个开关就成了摆设。
 //
 // 挂载时机：进程启动、以及每次保存组配置之后（新增的组当场补齐）。
-func (s *ShareStore) EnsureDefaultShares(groups []string) int {
+func (s *ShareStore) EnsureDefaultShares(groups []string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.loadFailed {
 		// 载入失败时连默认分享都不补：补出来的链接写完也存不下，
 		// 却会让面板显示一批重启后就消失的分享。
 		slog.Error("分享数据载入失败，跳过默认分享补齐（只读降级）")
-		return 0
+		return 0, fmt.Errorf("分享数据载入失败，当前为只读降级（请先修复 shares.json）")
 	}
-	created := 0
+	var added []string
 	for _, g := range groups {
 		g = strings.TrimSpace(g)
 		if g == "" || s.hasDefaultFor(g) {
@@ -233,53 +238,66 @@ func (s *ShareStore) EnsureDefaultShares(groups []string) int {
 			PerFile: make(map[string]int),
 			seenIPs: make(map[string]struct{}),
 		}
-		created++
+		added = append(added, code)
 		slog.Info("默认分享已创建", "id", code, "组", g)
 	}
-	if created > 0 {
+	if len(added) > 0 {
 		s.dirty = true
-		s.save()
+		if err := s.save(); err != nil {
+			for _, code := range added {
+				delete(s.shares, code)
+				delete(s.stats, code)
+			}
+			return 0, err
+		}
 	}
-	return created
+	return len(added), nil
 }
 
 // MigrateGroupName 把某组的默认分享改挂到新组名，分享码保持不变。
 //
 // 只动 Default 项：用户手动创建的分享不跟随改名，因为它们可能被有意
 // 命名/引用，改名组与它们无关。分享码不变意味着已发出去的链接继续有效。
-func (s *ShareStore) MigrateGroupName(oldName, newName string) bool {
+func (s *ShareStore) MigrateGroupName(oldName, newName string) (bool, error) {
 	oldName = strings.TrimSpace(oldName)
 	newName = strings.TrimSpace(newName)
 	if oldName == "" || newName == "" || oldName == newName {
-		return false
+		return false, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	changed := false
+	var changed []*Share
 	for _, sh := range s.shares {
 		if sh.Default && sh.GroupName == oldName {
-			sh.GroupName = newName
-			changed = true
-			slog.Info("默认分享跟随组改名", "id", sh.ID, "旧组", oldName, "新组", newName)
+			changed = append(changed, sh)
 		}
 	}
-	if changed {
-		s.dirty = true
-		s.save()
+	for _, sh := range changed {
+		sh.GroupName = newName
+		slog.Info("默认分享跟随组改名", "id", sh.ID, "旧组", oldName, "新组", newName)
 	}
-	return changed
+	if len(changed) > 0 {
+		s.dirty = true
+		if err := s.save(); err != nil {
+			for _, sh := range changed {
+				sh.GroupName = oldName
+			}
+			return false, err
+		}
+	}
+	return len(changed) > 0, nil
 }
 
 // PruneDefaults 删除所属组已不存在的默认分享，返回删除条数。
 //
 // 只删 Default 项。手动分享即使组没了也保留在列表里——那是用户自己建的东西，
 // 不替他做决定。必须在改名迁移之后调用，否则「改名」会被误看成「删旧组+加新组」。
-func (s *ShareStore) PruneDefaults(groups []string) int {
+func (s *ShareStore) PruneDefaults(groups []string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.loadFailed {
 		slog.Error("分享数据载入失败，跳过默认分享清理（只读降级）")
-		return 0
+		return 0, fmt.Errorf("分享数据载入失败，当前为只读降级（请先修复 shares.json）")
 	}
 	keep := make(map[string]bool, len(groups))
 	for _, g := range groups {
@@ -292,24 +310,47 @@ func (s *ShareStore) PruneDefaults(groups []string) int {
 		// 请求体不合法、调用方传错参数、配置尚未加载都会走到这里，
 		// 一 prune 就是把全部默认分享（已发出去的订阅链接）删干净。
 		slog.Warn("分组列表为空，跳过默认分享清理，避免误删全部分享")
-		return 0
+		return 0, nil
 	}
-	removed := 0
+	type removedItem struct {
+		sh *Share
+		st *ShareStats
+	}
+	var removed []removedItem
 	for id, sh := range s.shares {
 		if !sh.Default || keep[sh.GroupName] {
 			continue
 		}
+		removed = append(removed, removedItem{sh: sh, st: s.stats[id]})
 		delete(s.shares, id)
 		delete(s.stats, id) // 统计一并清除，避免孤儿数据累积
-		removed++
 		slog.Info("默认分享跟随组删除", "id", id, "组", sh.GroupName)
 	}
-	if removed > 0 {
+	if len(removed) > 0 {
 		s.dirty = true
-		s.save()
-		s.saveStats()
+		if err := s.save(); err != nil {
+			for _, r := range removed {
+				s.shares[r.sh.ID] = r.sh
+				if r.st != nil {
+					s.stats[r.sh.ID] = r.st
+				}
+			}
+			return 0, err
+		}
+		if err := s.saveStats(); err != nil {
+			// r8appweb-1 取舍同 Delete：shares 已落盘不回滚，内存保持「已删」，
+			// 只恢复统计孤儿并置 dirty 待下次 Flush 对齐，不制造内存/磁盘分叉。
+			for _, r := range removed {
+				if r.st != nil {
+					s.stats[r.sh.ID] = r.st
+				}
+			}
+			s.dirty = true
+			slog.Warn("清理默认分享时统计落盘失败，shares 已提交不回滚，统计待下次 Flush 对齐", "err", err)
+			return 0, err
+		}
 	}
-	return removed
+	return len(removed), nil
 }
 
 // ---------- 与组配置的联动 ----------
@@ -348,7 +389,7 @@ type GroupRename struct {
 // 每条改名都必须先过真伪校验，原因见 validRename：
 // 伪造的 renames 能把一个仍在使用的组的默认分享劫持到别的组，
 // 表现为老链接开始返回另一个组的内容（跨组数据泄漏）。
-func (s *ShareStore) SyncSharesWithGroups(groups []string, renames []GroupRename) {
+func (s *ShareStore) SyncSharesWithGroups(groups []string, renames []GroupRename) error {
 	live := make(map[string]bool, len(groups))
 	for _, g := range groups {
 		if g = strings.TrimSpace(g); g != "" {
@@ -360,14 +401,21 @@ func (s *ShareStore) SyncSharesWithGroups(groups []string, renames []GroupRename
 			slog.Warn("拒绝执行的组改名", "旧组", r.Old, "新组", r.New, "原因", why)
 			continue
 		}
-		s.MigrateGroupName(r.Old, r.New)
+		if _, err := s.MigrateGroupName(r.Old, r.New); err != nil {
+			return err
+		}
 	}
-	if n := s.PruneDefaults(groups); n > 0 {
+	if n, err := s.PruneDefaults(groups); err != nil {
+		return err
+	} else if n > 0 {
 		slog.Info("已清理随组删除的默认分享", "count", n)
 	}
-	if n := s.EnsureDefaultShares(groups); n > 0 {
+	if n, err := s.EnsureDefaultShares(groups); err != nil {
+		return err
+	} else if n > 0 {
 		slog.Info("已补齐默认分享", "count", n)
 	}
+	return nil
 }
 
 // validRename 校验一条改名是否可信，返回空串表示可信，否则返回拒绝原因。
@@ -395,35 +443,72 @@ func validRename(r GroupRename, live map[string]bool) string {
 	return ""
 }
 
-// Delete 删除分享项（统计数据保留在 stats 中并标记 deleted 由调用方处理）。
-func (s *ShareStore) Delete(id string) bool {
+// Delete 删除分享项（统计数据一并删除）。loadFailed 时一律拒绝，
+// 与 Create/Ensure/Prune 对齐：只读降级下删内存态只会造成「面板看不见但磁盘还在」。
+// 落盘失败回滚内存态并返回 error，调用方回 500，不得假报成功。
+//
+// 双文件取舍（r8appweb-1）：shares.json 与 share_stats.json 是两个文件，
+// 无法单次原子写完。第一步 save 已成功落盘后，若第二步 saveStats 失败，
+// 内存必须与「shares 已删、stats 未删」这一已落盘事实一致：不回滚 shares
+// （回滚会制造「内存以为还在、磁盘已删」的分叉，重启后那份分享直接消失），
+// 只把统计恢复为残留孤儿并记 Warn，下次 Flush 会把孤儿统计重新落盘对齐。
+// 方向选「向前对齐」而非「回滚」：shares 是凭据清单，宁可先删、后对齐统计。
+func (s *ShareStore) Delete(id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.shares[id]; !ok {
-		return false
+	if s.loadFailed {
+		return false, fmt.Errorf("分享数据载入失败，当前为只读降级，无法删除分享（请先修复 shares.json）")
 	}
+	sh, ok := s.shares[id]
+	if !ok {
+		return false, nil
+	}
+	stat := s.stats[id]
 	delete(s.shares, id)
 	// 连带删除统计，避免删分享后 stats 残留（含 IP 历史）在内存/磁盘无限积累
 	delete(s.stats, id)
 	s.dirty = true
-	s.save()
-	s.saveStats()
+	if err := s.save(); err != nil {
+		s.shares[id] = sh
+		if stat != nil {
+			s.stats[id] = stat
+		}
+		return false, err
+	}
+	if err := s.saveStats(); err != nil {
+		// shares 已提交：不回滚 shares，只把 stats 恢复回内存对齐「已删」，
+		// 并置 dirty 让下次 Flush 重试落盘（见函数头取舍注释）。
+		if stat != nil {
+			s.stats[id] = stat
+		}
+		s.dirty = true
+		slog.Warn("删除分享时统计落盘失败，shares 已提交不回滚，统计待下次 Flush 对齐", "id", id, "err", err)
+		return false, err
+	}
 	slog.Info("分享已删除", "id", id)
-	return true
+	return true, nil
 }
 
-// Toggle 开关分享。
-func (s *ShareStore) Toggle(id string, enabled bool) bool {
+// Toggle 开关分享。loadFailed 时一律拒绝，与 Create/Ensure/Prune 对齐；
+// 落盘失败回滚 Enabled 并返回 error，调用方回 500，不得假报成功。
+func (s *ShareStore) Toggle(id string, enabled bool) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.loadFailed {
+		return false, fmt.Errorf("分享数据载入失败，当前为只读降级，无法开关分享（请先修复 shares.json）")
+	}
 	sh, ok := s.shares[id]
 	if !ok {
-		return false
+		return false, nil
 	}
+	prev := sh.Enabled
 	sh.Enabled = enabled
 	s.dirty = true
-	s.save()
-	return true
+	if err := s.save(); err != nil {
+		sh.Enabled = prev
+		return false, err
+	}
+	return true, nil
 }
 
 // ---------- 统计 ----------
@@ -496,64 +581,74 @@ func ensureDir(dir string) error {
 	return nil
 }
 
-// atomicWriteFile 原子写：临时文件 + rename，防写坏。
+// atomicWriteFile 原子写：委托 writeFileAtomic（唯一临时名+fsync+目标权限）。
+// shares.json 含分享码（凭据），权限固定 0600；此前固定 .tmp 名 + 0644，
+// 并发写会互覆且文件可被同机其他用户读取。
 func atomicWriteFile(path string, data []byte) error {
 	if err := ensureDir(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("创建目录失败: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return fmt.Errorf("写临时文件失败: %w", err)
-	}
-	return os.Rename(tmp, path)
+	return writeFileAtomic(path, data, 0o600)
 }
 
 // save 落盘 shares.json（仅 dirty 时）。调用方必须已持有 s.mu。
-func (s *ShareStore) save() {
+// 返回 error 由逐层上抛：写失败不得假报成功，调用方须回滚并回 500。
+func (s *ShareStore) save() error {
 	if !s.dirty {
-		return
+		return nil
 	}
 	if s.loadFailed {
 		slog.Error("分享数据载入失败，拒绝用内存状态覆盖 shares.json（只读降级）", "path", s.path)
-		return
+		return fmt.Errorf("分享数据载入失败，拒绝写盘（只读降级）")
 	}
 	list := make([]*Share, 0, len(s.shares))
 	for _, sh := range s.shares {
 		list = append(list, sh)
 	}
-	if data, err := json.MarshalIndent(list, "", "  "); err == nil {
-		if err := atomicWriteFile(s.path, data); err != nil {
-			slog.Error("保存分享配置失败", "err", err)
-		} else {
-			s.dirty = false
-		}
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return fmt.Errorf("序列化分享配置失败: %w", err)
 	}
+	if err := atomicWriteFile(s.path, data); err != nil {
+		slog.Error("保存分享配置失败", "err", err)
+		return err
+	}
+	s.dirty = false
+	return nil
 }
 
 // saveStats 落盘 share_stats.json（独立频控，由 Flush 调用）。
-func (s *ShareStore) saveStats() {
+func (s *ShareStore) saveStats() error {
 	if s.loadFailed {
 		slog.Error("分享统计载入失败，拒绝用内存状态覆盖 share_stats.json（只读降级）", "path", s.statsPath)
-		return
+		return fmt.Errorf("分享数据载入失败，拒绝写盘（只读降级）")
 	}
 	list := make([]*ShareStats, 0, len(s.stats))
 	for _, st := range s.stats {
 		list = append(list, st)
 	}
-	if data, err := json.MarshalIndent(list, "", "  "); err == nil {
-		if err := atomicWriteFile(s.statsPath, data); err != nil {
-			slog.Error("保存分享统计失败", "err", err)
-		}
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return fmt.Errorf("序列化分享统计失败: %w", err)
 	}
+	if err := atomicWriteFile(s.statsPath, data); err != nil {
+		slog.Error("保存分享统计失败", "err", err)
+		return err
+	}
+	// stats 含 IP 历史，权限同样固定 0600（atomicWriteFile 统一保证）。
+	return nil
 }
 
 // Flush 强制把内存态落盘（定时器/退出时调用）。
-func (s *ShareStore) Flush() {
+func (s *ShareStore) Flush() error {
 	s.mu.Lock()
-	s.dirty = true // 强制写 stats
-	s.save()       // 持锁态调用
-	s.saveStats()  // 持锁态调用
+	s.dirty = true  // 强制写 stats
+	err := s.save() // 持锁态调用
+	if serr := s.saveStats(); err == nil {
+		err = serr
+	}
 	s.mu.Unlock()
+	return err
 }
 
 // load 从磁盘加载（shares.json + share_stats.json）。
@@ -607,6 +702,10 @@ func (s *ShareStore) markLoadFailed(path string, cause error) {
 			"path", path, "err", cause, "改名错误", err)
 		return
 	}
+	// r8appweb-6（加固）：含分享码/统计的留存现场收紧到 0o600 再保留。
+	// 改名不改权限，源文件若曾以宽松权限落盘（如 0644）会原样留存；
+	// Windows 忽略该步错误同 writeFileAtomic 既有口径。
+	_ = os.Chmod(backup, 0o600)
 	slog.Error("分享数据载入失败：已把原文件改名保留现场，本次运行只读降级（不再写盘）",
 		"path", path, "备份", backup, "err", cause)
 }
@@ -621,6 +720,10 @@ func (s *ShareStore) genShareCode() (string, error) {
 	return s.genShareCodeLocked()
 }
 
+// shareReadRandom 是分享码生成的随机字节源（生产默认 crypto/rand.Read）。
+// 包级 var 仅供确定性分布测试替身（喂 0..255 全字节断言拒绝采样），生产永不替换。
+var shareReadRandom = rand.Read
+
 // genShareCodeLocked 生成 12 字符 base62 随机码（crypto/rand，不可枚举）。
 // 调用方必须已持有 s.mu（读锁或写锁均可），本函数不再自行加锁，
 // 避免 Create / EnsureDefaultShares 在持写锁时重复加锁造成死锁。
@@ -628,12 +731,19 @@ func (s *ShareStore) genShareCodeLocked() (string, error) {
 	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 	buf := make([]byte, shareCodeLen)
 	for attempt := 0; attempt < shareFileMax; attempt++ {
-		raw := make([]byte, shareCodeLen)
-		if _, err := rand.Read(raw); err != nil {
-			return "", fmt.Errorf("生成分享码失败: %w", err)
-		}
-		for i, b := range raw {
-			buf[i] = alphabet[int(b)%len(alphabet)]
+		// R6 拒绝采样：248 = 256 - 256%62，b>=248 重抽，消除模偏（仿 auth.go randomPassword）。
+		var one [1]byte
+		for i := range buf {
+			for {
+				if _, err := shareReadRandom(one[:]); err != nil {
+					return "", fmt.Errorf("生成分享码失败: %w", err)
+				}
+				if int(one[0]) >= 248 {
+					continue
+				}
+				buf[i] = alphabet[int(one[0])%len(alphabet)]
+				break
+			}
 		}
 		code := string(buf)
 		if _, exists := s.shares[code]; !exists {

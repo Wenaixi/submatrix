@@ -75,7 +75,7 @@ func TestShareStoreToggleAndDelete(t *testing.T) {
 	store := NewShareStore()
 	sh, _ := store.Create("free-b", "", time.Time{}, nil)
 
-	if !store.Toggle(sh.ID, false) {
+	if ok, _ := store.Toggle(sh.ID, false); !ok {
 		t.Fatalf("Toggle 失败")
 	}
 	got, _ := store.Get(sh.ID)
@@ -83,14 +83,14 @@ func TestShareStoreToggleAndDelete(t *testing.T) {
 		t.Fatalf("Toggle(false) 后应禁用")
 	}
 
-	if !store.Delete(sh.ID) {
+	if ok, _ := store.Delete(sh.ID); !ok {
 		t.Fatalf("Delete 失败")
 	}
 	if _, ok := store.Get(sh.ID); ok {
 		t.Fatalf("删除后不应存在")
 	}
 	// 重复删除应 false
-	if store.Delete(sh.ID) {
+	if ok, _ := store.Delete(sh.ID); ok {
 		t.Fatalf("重复删除应返回 false")
 	}
 }
@@ -208,6 +208,7 @@ func TestRateLimitAllowance(t *testing.T) {
 //     节点以 proxies 内联写入，策略组用 include-all 匹配；
 //   - save 层落盘前无条件剥离 token 参数（stripProviderTokens），
 //     覆盖 custom 预设与用户自建模板这两条不受控路径。
+//
 // 真正危险的是「文件内嵌凭据」，不是「文件叫 mihomo.yaml」——
 // 因此这里改成断言「下发内容不含 token」，而不是断言文件名被拒。
 //
