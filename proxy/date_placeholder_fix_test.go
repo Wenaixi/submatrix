@@ -24,7 +24,7 @@ func TestHasDatePlaceholderOnlyMatchesRealPlaceholders(t *testing.T) {
 	}
 	for _, u := range falseCases {
 		if hasDatePlaceholder(u) {
-		t.Errorf("%s 被误判为含日期占位符（会导致失去重试 + 错误归因）", u)
+			t.Errorf("%s 被误判为含日期占位符（会导致失去重试 + 错误归因）", u)
 		}
 	}
 

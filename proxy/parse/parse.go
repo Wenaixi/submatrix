@@ -3,7 +3,6 @@ package parse
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -52,7 +51,7 @@ var sortedProtocolKeys = []string{
 func ParseSubscriptionData(data []byte, subURL string) ([]map[string]any, error) {
 	// 优先尝试带注释的 Sing-Box 配置
 	if nodes := ParseSingBoxWithMetadata(data); len(nodes) > 0 {
-		slog.Debug("解析成功", "订阅", subURL, "格式", "Sing-Box(Metadata)")
+		slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Sing-Box(Metadata)", "节点", len(nodes))
 		return nodes, nil
 	}
 
@@ -65,27 +64,29 @@ func ParseSubscriptionData(data []byte, subURL string) ([]map[string]any, error)
 	// 与 stream.go:82-87 保持同一口径：命中别名即放弃整体解析，返回 nil 交给上层行级兜底。
 	var generic any
 	if hasYamlAlias(data) {
-		slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", subURL)
+		slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", stripURLForLog(subURL))
 	} else if len(data) > fullParseMaxBytes {
 		// 与 convert.go / stream.go 同口径：超大正文不做整份 unmarshal，
 		// 否则分块防护之前先来一次 100~150 倍放大。
-		slog.Warn("订阅体积超过整份解析上限，跳过整体解析", "订阅", subURL, "size", len(data))
+		slog.Warn("订阅体积超过整份解析上限，跳过整体解析", "订阅", stripURLForLog(subURL), "size", len(data))
 	} else if err := yaml.Unmarshal(data, &generic); err == nil {
 		switch val := generic.(type) {
 		case map[string]any:
 			// Clash 格式
 			if proxies, ok := val["proxies"].([]any); ok {
-				slog.Debug("解析成功", "订阅", subURL, "格式", "Mihomo/Clash")
-				return convertListToNodes(proxies), nil
+				nodes := convertListToNodes(proxies)
+				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Mihomo/Clash", "节点", len(nodes))
+				return nodes, nil
 			}
 			// Sing-Box 纯 JSON 格式
 			if outbounds, ok := val["outbounds"].([]any); ok {
-				slog.Debug("解析成功", "订阅", subURL, "格式", "Sing-Box(JSON)")
-				return ConvertSingBoxOutbounds(outbounds), nil
+				nodes := ConvertSingBoxOutbounds(outbounds)
+				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Sing-Box(JSON)", "节点", len(nodes))
+				return nodes, nil
 			}
 			// 非标准 JSON (协议名为 Key, e.g. {"vless": [...], "hysteria": [...]})
 			if nodes := ConvertProtocolMap(val); len(nodes) > 0 {
-				slog.Debug("解析成功", "订阅", subURL, "格式", "Non-Standard JSON", "数量", len(nodes))
+				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Non-Standard JSON", "数量", len(nodes))
 				return nodes, nil
 			}
 		case []any:
@@ -93,7 +94,7 @@ func ParseSubscriptionData(data []byte, subURL string) ([]map[string]any, error)
 				return nil, nil
 			}
 			if _, ok := val[0].(string); ok {
-				slog.Debug("解析成功", "订阅", subURL, "格式", "String List")
+				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "String List", "节点", len(val))
 				strList := make([]string, 0, len(val))
 				for _, v := range val {
 					if s, ok := v.(string); ok {
@@ -104,8 +105,9 @@ func ParseSubscriptionData(data []byte, subURL string) ([]map[string]any, error)
 				return nodes, nil
 			}
 			if _, ok := val[0].(map[string]any); ok {
-				slog.Debug("解析成功", "订阅", subURL, "格式", "General JSON List")
-				return ConvertGeneralJSONArray(val), nil
+				nodes := ConvertGeneralJSONArray(val)
+				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "General JSON List", "节点", len(nodes))
+				return nodes, nil
 			}
 		}
 	}
@@ -134,7 +136,7 @@ func parseLineBasedFormats(data []byte, subURL string) ([]map[string]any, error)
 			merged = append(merged, n)
 		}
 		if added := len(merged) - before; added > 0 {
-			slog.Debug("行级解析命中", "订阅", subURL, "格式", format, "新增", added, "总数", len(merged))
+			slog.Debug("行级解析命中", "订阅", stripURLForLog(subURL), "格式", format, "新增", added, "总数", len(merged))
 		}
 	}
 
@@ -171,7 +173,7 @@ func parseLineBasedFormats(data []byte, subURL string) ([]map[string]any, error)
 	add(ParseBracketKVProxies(data), "Bracket KV")
 
 	if len(merged) > 0 {
-		slog.Debug("行级解析完成", "订阅", subURL, "总数量", len(merged))
+		slog.Debug("行级解析完成", "订阅", stripURLForLog(subURL), "总数量", len(merged))
 		return merged, nil
 	}
 
@@ -239,6 +241,7 @@ func parseRawLinesOpt(data []byte, subURL string, skipStd bool) ([]map[string]an
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		LineFailCount.Add(1)
 		slog.Warn("逐行链接扫描提前结束", "err", err, "已收集行", len(lines))
 	}
 	if len(lines) == 0 {
@@ -250,15 +253,13 @@ func parseRawLinesOpt(data []byte, subURL string, skipStd bool) ([]map[string]an
 // FallbackExtractV2Ray 正则提取兜底
 func FallbackExtractV2Ray(data []byte, subURL string) []map[string]any {
 	decodedData := TryDecodeBase64(data)
-	// string(decodedData) 会整份拷贝一次；日志级别不是 Debug 时不要白白分配
-	if slog.Default().Enabled(context.Background(), slog.LevelDebug) {
-		slog.Debug("base64解码", "decode", string(decodedData))
-	}
+	// 解码正文含节点凭据，只记字节数，不记正文。
+	slog.Debug("base64解码", "bytes", len(decodedData))
 	links := ExtractV2RayLinks(decodedData)
 	if len(links) == 0 {
 		return nil
 	}
-	slog.Debug("正则提取链接", "数量", len(links), "URL", subURL)
+	slog.Debug("正则提取链接", "数量", len(links), "URL", stripURLForLog(subURL))
 	nodes, _ := ParseProxyLinksAndConvert(links, subURL) // ← 兜底路径，忽略去重数
 	return nodes
 }

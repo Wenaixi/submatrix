@@ -3,6 +3,8 @@ package parse
 import (
 	"bytes"
 	"log/slog"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/goccy/go-yaml"
 )
@@ -68,30 +70,114 @@ func looksStructured(data []byte) bool {
 
 // hasYamlAlias 粗略检测 YAML 别名引用（*name）。
 // 别名可能跨块引用前面定义的锚点，分块解析会丢失上下文，检测到时退回整体解析。
-// 判定偏保守：只要 '*' 前是分隔符、后紧跟锚点首字符就视为别名（"*.example.com" 这类通配符不受影响）。
-// 锚点首字符集合照 YAML ns-anchor-char 的合理子集：字母、数字、下划线、连字符——
-// goccy 实测接受纯数字锚点 &1/*1 并展开，只认字母会漏掉数字锚点炸弹。
+//
+// 扫描时跳过三类不可能是别名的位置，否则节点名带星必然误判（误判的后果是整份
+// 订阅被当作含别名而拒绝整体解析）：
+//   - 双引号标量（支持 \" 转义）与单引号标量（支持 ” 转义）内部；
+//   - # 注释（# 前是空白或行首时视为注释起始，此后整行跳过）。
+//
+// 引号仅在词元边界（行首或空白/[/{/,:/- 之后）才进入引号态，普通单词内部的
+// 撇号（如 it's）不算引号起始。
+//
+// 别名必须出现在「节点起始」位置：'*' 之前最近的非空白字符是 : - [ { , 或行首，
+// 或前一个词元以 &（锚）/!（标签）开头。普通标量中段的星（如 name: a*b、节点名
+// 含 " *"）不误判。
+//
+// 首字符判据保守口径：'*' 后不是空白、不是 []{}#, 分隔符、也不是 goccy 必然
+// 报错的标点（! @ % |，如 &!x 这类锚点 goccy 直接报错、无从构造炸弹）时，
+// 一律疑似别名。探针证实 &.a /*！ 这类标点锚点 goccy 同样展开，
+// 只认字母/数字/下划线/连字符会漏掉这类锚点炸弹。
 func hasYamlAlias(data []byte) bool {
-	for off := 0; off < len(data); {
-		i := bytes.IndexByte(data[off:], '*')
-		if i < 0 {
-			return false
-		}
-		p := off + i
-		off = p + 1
-		if p+1 >= len(data) {
-			return false
-		}
-		next := data[p+1]
-		if !(next == '_' || next == '-' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9')) {
-			continue
-		}
-		if p == 0 {
+	boundary := func(i int) bool {
+		if i == 0 {
 			return true
 		}
-		switch data[p-1] {
+		switch data[i-1] {
 		case ' ', '\t', '\n', '\r', '[', '{', ',', ':', '-':
 			return true
+		}
+		return false
+	}
+	atNodeStart := func(p int) bool {
+		j := p - 1
+		for j >= 0 && (data[j] == ' ' || data[j] == '\t') {
+			j--
+		}
+		if j < 0 {
+			return true
+		}
+		switch data[j] {
+		case '\n', '\r', ':', '-', '[', '{', ',':
+			return true
+		}
+		// 前一个词元以 & 或 ! 开头（锚定/打标签的别名节点）。
+		for j >= 0 {
+			switch data[j] {
+			case ' ', '\t', '\n', '\r', '[', '{', ',', ':', '-':
+				c := data[j+1 : p]
+				c = bytes.TrimSpace(c)
+				return len(c) > 0 && (c[0] == '&' || c[0] == '!')
+			}
+			j--
+		}
+		return false
+	}
+	inDouble, inSingle, inComment := false, false, false
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if inComment {
+			if c == '\n' {
+				inComment = false
+			}
+			continue
+		}
+		if inDouble {
+			switch c {
+			case '\\':
+				i++
+			case '"':
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				if i+1 < len(data) && data[i+1] == '\'' {
+					i++
+				} else {
+					inSingle = false
+				}
+			}
+			continue
+		}
+		switch c {
+		case '#':
+			if i == 0 || data[i-1] == ' ' || data[i-1] == '\t' || data[i-1] == '\n' || data[i-1] == '\r' {
+				inComment = true
+			}
+		case '"':
+			if boundary(i) {
+				inDouble = true
+			}
+		case '\'':
+			if boundary(i) {
+				inSingle = true
+			}
+		case '*':
+			if i+1 >= len(data) {
+				return false
+			}
+			next, _ := utf8.DecodeRune(data[i+1:])
+			if unicode.IsSpace(next) {
+				continue
+			}
+			switch next {
+			case '[', ']', '{', '}', ',', '#', '!', '@', '%', '|':
+				continue
+			}
+			if atNodeStart(i) {
+				return true
+			}
 		}
 	}
 	return false
@@ -126,14 +212,22 @@ const (
 )
 
 // streamClashProxies 分块流式解析标准 Clash/Mihomo 配置，见 streamYamlSeq。
-func streamClashProxies(data []byte, yield func(map[string]any) bool) bool {
-	return streamYamlSeq(data, seqClashProxies, yield)
+func streamClashProxies(data []byte, yield func(map[string]any) bool, failCount ...*int) bool {
+	return streamYamlSeq(data, seqClashProxies, yield, failCount...)
 }
 
 // streamRootList 分块流式解析「整份文档是一个节点映射列表」的订阅，见 streamYamlSeq。
 // 元素按 ConvertGeneralJSONArray 的规则转换（兼容旧式 Shadowsocks 导出等）。
-func streamRootList(data []byte, yield func(map[string]any) bool) bool {
-	return streamYamlSeq(data, seqRootList, yield)
+func streamRootList(data []byte, yield func(map[string]any) bool, failCount ...*int) bool {
+	return streamYamlSeq(data, seqRootList, yield, failCount...)
+}
+
+func addFail(failCount []*int, n int) {
+	for _, p := range failCount {
+		if p != nil {
+			*p += n
+		}
+	}
 }
 
 // streamYamlSeq 对形如
@@ -160,7 +254,7 @@ func streamRootList(data []byte, yield func(map[string]any) bool) bool {
 //
 // 与整体解析相比，另有一处刻意的差异：某个节点（或某一块）语法损坏时，只丢弃损坏的部分；
 // 原先整份配置会解析失败，转而依赖后面的行级容错解析器，而容错解析器同样是「一处出错全部作废」。
-func streamYamlSeq(data []byte, mode yamlSeqMode, yield func(map[string]any) bool) (handled bool) {
+func streamYamlSeq(data []byte, mode yamlSeqMode, yield func(map[string]any) bool, failCount ...*int) (handled bool) {
 	root := mode == seqRootList
 	if !root && !bytes.Contains(data, []byte("proxies:")) {
 		return false
@@ -330,6 +424,7 @@ func streamYamlSeq(data []byte, mode yamlSeqMode, yield func(map[string]any) boo
 				bad++
 			}
 		}
+		addFail(failCount, bad)
 		slog.Debug("YAML 分块解析：丢弃损坏的节点", "数量", bad)
 	}
 

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sinspired/checkip/pkg/ipinfo"
 	"github.com/Wenaixi/submatrix/assets"
+	"github.com/sinspired/checkip/pkg/ipinfo"
 )
 
 func TestGetAnalyzed(t *testing.T) {

@@ -20,7 +20,7 @@ func TestLocalContentMixed(t *testing.T) {
 
 	grp := config.ResolvedGroupConfig{
 		Name:         "local-test",
-		LocalContent: uriLine + "\n\n" + b64 + "\n\n" + yamlFrag,
+		LocalContent: strings.ReplaceAll(uriLine+"\n\n"+b64+"\n\n"+yamlFrag, "\n", "\r\n"),
 		URLs:         nil,
 	}
 
@@ -51,5 +51,26 @@ func TestLocalContentMixed(t *testing.T) {
 	}
 	if found < 3 {
 		t.Fatalf("四段至少应命中 3 段，命中 %d, 名称集合=%v", found, names)
+	}
+}
+
+// TestLocalContentSegmentErrorsSurfaced 回归 proxyconf-7：任一段成功不再吞其余段错误。
+func TestLocalContentSegmentErrorsSurfaced(t *testing.T) {
+	content := "ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388#ok-1\n\n这是无法识别的纯文本段\n"
+	nodes, err := fetchGroupLocalContent(content, "local://seg-test")
+	if len(nodes) == 0 {
+		t.Fatalf("成功段应保留节点，err=%v", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "失败") {
+		t.Fatalf("失败段错误必须回显，err=%v", err)
+	}
+	if strings.Contains(err.Error(), "这是无法识别") {
+		t.Fatalf("错误只记类型与计数，不应回显正文: %v", err)
+	}
+	// CRLF 整份优先：单格式整份 CRLF 应直接成功
+	crlf := "ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388#ok-1\r\nss://YWVzLTI1Ni1nY206cGFzcw@example.com:8389#ok-2\r\n"
+	got, err := fetchGroupLocalContent(crlf, "local://seg-test")
+	if err != nil || len(got) < 1 {
+		t.Fatalf("CRLF 整份应成功，got %d err=%v", len(got), err)
 	}
 }

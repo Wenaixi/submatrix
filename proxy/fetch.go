@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -358,7 +359,7 @@ func (b *hostBreaker) clear() {
 //
 // !useProxy 是硬直连策略（回环自拉等）：proxyOverride 不得覆盖它，
 // 否则 127.0.0.1 会被 fetch-proxy/system-proxy 送给上游代理（代理端访问不到客户端回环）。
-// proxyOverride 非空时为组级 fetch-proxy，优先于全局 system-proxy。
+// proxyOverride 非空时为组级显式 fetch-proxy，只走该代理。
 // 返回的键直接作为 getClient 的缓存键，"direct" 表示不走代理。
 func overrideProxyKey(useProxy bool, proxyOverride string) string {
 	if !useProxy {
@@ -368,20 +369,18 @@ func overrideProxyKey(useProxy bool, proxyOverride string) string {
 		return p
 	}
 	if useProxy {
+		if config.GlobalConfig == nil {
+			return ""
+		}
 		return strings.TrimSpace(config.GlobalConfig.SystemProxy)
 	}
 	return "direct"
 }
 
-// FetchSubsData 获取数据 (包含重试、占位符处理、代理策略)
-func FetchSubsData(rawURL string) ([]byte, error) {
-	return fetchSubsDataWithProxy(rawURL, "")
-}
-
-// FetchSubsDataWithProxy 与 FetchSubsData 行为一致，但使用指定代理拉取订阅。
+// FetchSubsDataWithProxy 拉取订阅（包含重试、占位符处理、代理策略）。
 //
-// proxyURL 非空时跳过「系统代理可用性检测 + ghproxy 兜底」策略链，直接走该代理；
-// 为空（或组内未配置 fetch-proxy）时完全等价于 FetchSubsData。
+// proxyURL 非空（组级显式）时只走该代理，不混入默认策略链；
+// 为空（继承全局）时走默认策略链（含直连兜底）。
 func FetchSubsDataWithProxy(rawURL, proxyURL string) ([]byte, error) {
 	return fetchSubsDataWithProxy(rawURL, proxyURL)
 }
@@ -414,6 +413,9 @@ func fetchSubsDataWithProxy(rawURL string, proxyOverride string) ([]byte, error)
 	slog.Debug("正在下载订阅", "URL", stripQuery(rawURL))
 
 	conf := config.GlobalConfig
+	if conf == nil {
+		conf = &config.Config{}
+	}
 	maxRetries := max(1, conf.SubUrlsReTry)
 	timeout := max(10, conf.SubUrlsTimeout)
 
@@ -446,10 +448,10 @@ func fetchSubsDataWithProxy(rawURL string, proxyOverride string) ([]byte, error)
 		// 避免「配了代理却仍从直连拉取」造成用户以为代理已生效的错觉。
 		strategies = append(strategies, strategy{useProxy: true, urlFunc: originFunc})
 	default:
-		if utils.IsSysProxyAvailable && strings.TrimSpace(config.GlobalConfig.SystemProxy) != "" {
+		if utils.IsSysProxyAvailable.Load() && conf.SystemProxy != "" && strings.TrimSpace(conf.SystemProxy) != "" {
 			strategies = append(strategies, strategy{useProxy: true, urlFunc: originFunc})
 		}
-		if utils.IsGhProxyAvailable {
+		if utils.IsGhProxyAvailable.Load() {
 			strategies = append(strategies, strategy{useProxy: false, urlFunc: warpFunc})
 		}
 		strategies = append(strategies, strategy{useProxy: false, urlFunc: originFunc})
@@ -543,9 +545,15 @@ func fetchSubsDataWithProxy(rawURL string, proxyOverride string) ([]byte, error)
 		}
 
 		// 日期占位符的语义是尝试今天和昨天，不再额外重复整轮请求。
-		// ErrIgnore 假定声明于包中其它文件，若非如此请自补定义
+		// 只有「候选耗尽且最后错误确为 404/410」时才返 ErrIgnore（今日/昨日皆不存在）；
+		// 其余（网络/5xx/证书等真实错误）必须透出 lastErr 原状，否则错误归因丢失，
+		// 排障会被引向「日期占位符不可用」这条错误方向。
 		if hasPlaceholder {
-			return nil, ErrIgnore
+			var se *statusError
+			if errors.As(lastErr, &se) && (se.code == http.StatusNotFound || se.code == http.StatusGone) {
+				return nil, ErrIgnore
+			}
+			return nil, redactErrURL(lastErr)
 		}
 
 		if !retryable {
@@ -614,30 +622,32 @@ func lookupViaServers(ctx context.Context, host string, servers []string) []stri
 //
 // Control 在 connect 之前对每个目标调用（含每次重定向），因此一次覆盖全部跳转。
 //
-// allowed 是「用户显式配置、允许指向内网」的主机白名单：宿主代理
-// （host.docker.internal:10801）与本机 API（listenPort/subStorePort）。
+// allowedHosts 是「用户显式配置、允许指向内网」的主机名白名单：宿主代理
+// （host.docker.internal:10801）与本机 API（127.0.0.1/localhost + listenPort）。
 // 这些是用户正当配置，不能与「订阅源被劫持到内网」混为一谈——
 // 一刀切拦截会直接打断组间引用与 fetch-proxy 功能。
-func guardDialer(d *net.Dialer, allowed map[string]bool) *net.Dialer {
+//
+// 比对方式：Control 里按允许主机名动态重解析（localhost/host.docker.internal 等）
+// 得到当前 IP 集，再与目标 IP:port 比对；不再用构建期解析快照——快照里的裸
+// localhost 条目永远命中不了（Control 拿到的是解析后的 IP），且快照会随
+// DNS 变化过时（构建时解析一次，之后 IP 换了就放行不到）。
+func guardDialer(d *net.Dialer, allowedHosts map[string]bool) *net.Dialer {
 	d.Control = func(network, address string, _ syscall.RawConn) error {
 		// Control 拿到的 address 是「已解析的 IP:port」。
-		// 白名单按 host:port 精确匹配，而不是按裸主机名——后者等于
+		// 白名单按「IP 属于允许主机当前解析集 + port 精确」匹配，而不是按裸主机名
+		// 粗放行——后者等于
 		// 对整台内网主机放行全部端口（127.0.0.1 全端口放行意味着
 		// 订阅源被 302 到 http://127.0.0.1:6379/history 时也能连上 Redis）。
-		if allowed[address] {
-			return nil
-		}
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return err
 		}
-		// 兼容只登记主机名（无端口）的旧条目：仅当端口与本机监听端口一致时才放行。
-		if allowed[host] {
-			return nil
-		}
 		ip := net.ParseIP(host)
 		if ip == nil {
 			return fmt.Errorf("无法解析目标地址: %s", address)
+		}
+		if dialAllowedByHost(ip, port, allowedHosts) {
+			return nil
 		}
 		// 用 utils.IsInternalIP 作为唯一口径：它显式包含 100.64.0.0/10（CGNAT），
 		// 而 Go 的 IsPrivate() 不含该段——此前这里只调 IsPrivate，
@@ -650,15 +660,49 @@ func guardDialer(d *net.Dialer, allowed map[string]bool) *net.Dialer {
 	return d
 }
 
-// dialGuardAllowlist 收集「允许指向内网」的**精确端点**（host:port）。
+// dialAllowedByHost 判断目标 IP:port 是否属于允许主机名当前解析集且端口一致。
+// allowedHosts 的键为小写主机名（IPv6 host 不含方括号）；IP 字面量直接比对。
+func dialAllowedByHost(ip net.IP, port string, allowedHosts map[string]bool) bool {
+	for h := range allowedHosts {
+		// h 形如 "host:port" 或裸主机名+port 已拆？统一按 host:port 键解析。
+		ah, ap, err := net.SplitHostPort(h)
+		if err != nil {
+			continue
+		}
+		if ap != port {
+			continue
+		}
+		if pip := net.ParseIP(ah); pip != nil {
+			if pip.Equal(ip) {
+				return true
+			}
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, ah)
+		cancel()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if a.IP.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dialGuardAllowlist 收集「允许指向内网」的**精确端点**（host:port，主机名形态）。
 //
 // 【2026-11-26 加固】此前登记的是裸主机名/IP，等于对整台内网主机放行全部端口：
 // 订阅源被 302 到 http://127.0.0.1:6379/history 时，guardDialer 看到
 // 127.0.0.1 命中白名单直接放行，连接打到 Redis。现在只放行
 // 「本程序自己的监听端口」与「用户显式配置的代理端点端口」。
 //
-// 注意 Control 拿到的是已解析 IP:port，所以主机名必须在这里先解析成 IP
-// 再拼上端口登记，才能命中。
+// 注意 Control 拿到的是已解析 IP:port，所以这里只登记主机名:port，
+// 实际比对时由 guardDialer 按主机名动态重解析当前 IP 集（见 dialAllowedByHost），
+// 不再在构建期解析成 IP 快照——裸 localhost 条目在快照形态下永远命中不了。
 func dialGuardAllowlist(proxyAddr string) map[string]bool {
 	allowed := make(map[string]bool)
 
@@ -680,7 +724,7 @@ func dialGuardAllowlist(proxyAddr string) map[string]bool {
 	}
 	testEndpointsMu.RUnlock()
 
-	// 代理端点的精确 host:port；主机名再解析成 IP 逐个登记。
+	// 代理端点的精确 host:port（主机名形态，拨号时动态重解析）。
 	add := func(host, port string) {
 		if host == "" {
 			return
@@ -688,22 +732,10 @@ func dialGuardAllowlist(proxyAddr string) map[string]bool {
 		if port != "" {
 			allowed[net.JoinHostPort(host, port)] = true
 		}
-		// 主机名解析成 IP 后，逐个拼端口登记
-		if ip := net.ParseIP(host); ip == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			if addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host); err == nil {
-				for _, a := range addrs {
-					if port != "" {
-						allowed[net.JoinHostPort(a.IP.String(), port)] = true
-					}
-				}
-			}
-		}
 	}
 
 	if proxyAddr != "" && proxyAddr != "direct" {
-		if u, err := url.Parse(proxyAddr); err == nil {
+		if u, err := url.Parse(normalizeProxyAddr(proxyAddr)); err == nil {
 			port := u.Port()
 			// 未显式写端口时按 scheme 补默认端口，否则登记不到实际端点
 			if port == "" {
@@ -720,6 +752,21 @@ func dialGuardAllowlist(proxyAddr string) map[string]bool {
 		}
 	}
 	return allowed
+}
+
+// normalizeProxyAddr 给无 scheme 的代理串补 http://（PROXY-12）。
+// 示例配置口径即裸 host:port 按 http 代理处理；空 Host 不放宽，仍会被
+// 上层 scheme/Host 校验拒掉。socks5 等须写全 scheme，裸地址无法区分。
+func normalizeProxyAddr(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.Contains(trimmed, "://") {
+		return s
+	}
+	// host: 空端口形态不补 scheme 默认端口，交由上层校验拒绝（PROXY-12 断言③）。
+	if strings.HasSuffix(trimmed, ":") {
+		return s
+	}
+	return "http://" + trimmed
 }
 
 // dialWithDNSFallback 先用系统 DNS 拨号；仅当失败原因是 DNS 解析失败时，
@@ -804,9 +851,21 @@ func redactErrURL(err error) error {
 	return &redactedError{msg: redacted, err: err}
 }
 
+// clientCacheKey 把配置指纹（TLS 开关 + 监听端口）纳入缓存键：
+// 热重载改了这两项时旧 Client 不会被误复用，不必依赖 ClearCache 时机。
+func clientCacheKey(proxyAddr string) string {
+	insecure := allowInsecureSubURL()
+	port := ""
+	if config.GlobalConfig != nil {
+		port = config.ListenPortNumber(config.GlobalConfig.ListenPort)
+	}
+	return fmt.Sprintf("%s|insecure=%v|listen=%s", proxyAddr, insecure, port)
+}
+
 // getClient 根据代理地址获取复用的 Client
 func getClient(proxyAddr string) *http.Client {
-	if v, ok := clientMapCache.Load(proxyAddr); ok {
+	cacheKey := clientCacheKey(proxyAddr)
+	if v, ok := clientMapCache.Load(cacheKey); ok {
 		return v.(*http.Client)
 	}
 
@@ -816,8 +875,8 @@ func getClient(proxyAddr string) *http.Client {
 		// 这份内容交给任何能插入证书的位置（公共 WiFi、企业透明代理、被劫持的
 		// system-proxy / fetch-proxy）。allow-insecure-sub-url 仅供自签或内网源开启。
 		//
-		// getClient 按 proxyAddr 缓存 *http.Client，热重载该键不会立刻生效：
-		// 需等 ClearCache()（每轮检测结束时调用）或进程重启。
+		// 缓存键已包含 TLS 开关与监听端口指纹（见 clientCacheKey），
+		// 热重载改这两项会自然换新 Client，不依赖 ClearCache 时机。
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: allowInsecureSubURL()},
 		MaxIdleConns:        100,              // 全局最大空闲连接
 		MaxIdleConnsPerHost: 20,               // 每个 Host 最大空闲连接
@@ -836,9 +895,9 @@ func getClient(proxyAddr string) *http.Client {
 		TLSHandshakeTimeout: tlsHandshakeTimeout,
 	}
 
-	// 设置代理
+	// 设置代理（无 scheme 的裸 host:port 按 http 处理，PROXY-12）
 	if proxyAddr != "direct" {
-		if u, err := url.Parse(proxyAddr); err == nil && u.Scheme != "" && u.Host != "" {
+		if u, err := url.Parse(normalizeProxyAddr(proxyAddr)); err == nil && u.Scheme != "" && u.Host != "" {
 			transport.Proxy = http.ProxyURL(u)
 		}
 	} else {
@@ -861,8 +920,17 @@ func getClient(proxyAddr string) *http.Client {
 			if len(via) >= 3 {
 				return http.ErrUseLastResponse
 			}
-			// 跨主机跳转：剥除只对本站有意义的凭据头
+			// https→http 降级跳转直接拒绝（PROXY-1）：明文跳转会把订阅内容
+			// 与已剥头前的凭据暴露点降级到无加密通道，宁可失败不可降级。
+			if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
+				return fmt.Errorf("拒绝 https→http 降级重定向: %s", stripQuery(req.URL.String()))
+			}
+			// 跨主机跳转：剥除只对本站有意义的凭据头。
+			// Referer 由标准库在 CheckRedirect 前写入前一跳完整 URL（含 ?token=），
+			// 必须显式删除；Authorization 不只依赖标准库子域敏感头规则（PROXY-1）。
 			if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+				req.Header.Del("Referer")
+				req.Header.Del("Authorization")
 				req.Header.Del("X-API-Key")
 				req.Header.Del("X-From-Subs-Check-pro")
 				q := req.URL.Query()
@@ -876,7 +944,7 @@ func getClient(proxyAddr string) *http.Client {
 	}
 
 	// LoadOrStore 保证并发安全：如果其他协程已经创建了，就用它的，否则用我的
-	actual, loaded := clientMapCache.LoadOrStore(proxyAddr, newClient)
+	actual, loaded := clientMapCache.LoadOrStore(cacheKey, newClient)
 	if loaded {
 		// 并发竞争中落败：释放自己多建的 Transport，避免连接/goroutine 泄漏
 		transport.CloseIdleConnections()
@@ -899,7 +967,7 @@ func fetchOnce(target string, useProxy bool, timeoutSec int, ua string, proxyOve
 			}
 		}
 
-		proxyURL, err := url.Parse(proxyKey)
+		proxyURL, err := url.Parse(normalizeProxyAddr(proxyKey))
 		if err != nil || proxyURL.Scheme == "" || proxyURL.Host == "" {
 			if err == nil {
 				err = errors.New("代理 URL 缺少协议或主机名")
@@ -990,6 +1058,17 @@ func fetchOnce(target string, useProxy bool, timeoutSec int, ua string, proxyOve
 	subHostBreaker.ok(breakerKey)
 	if proxyBreakerKey != "" {
 		subHostBreaker.ok(proxyBreakerKey)
+	}
+
+	// 重定向超限（ErrUseLastResponse）后 resp 仍是 3xx：提示页正文不是订阅，
+	// 归为 transient 并留状态码，不进 readSubscriptionBody（PROXY-11）。
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 128*1024))
+		slog.Debug("重定向未完成", "url", stripQuery(req.URL.String()), "状态码", resp.StatusCode)
+		return nil, &fetchFailure{
+			err:   fmt.Errorf("重定向超限未完成，状态码 %d", resp.StatusCode),
+			class: failTransient,
+		}
 	}
 
 	if resp.StatusCode >= 400 {
@@ -1156,9 +1235,9 @@ func buildCandidateURLs(u string) ([]string, bool) {
 //	https://sub.example.com/subdays/2026       （含 day）
 //
 // 误判的后果不是"无害"：
-//  1. fetch.go:480 的 `if fail.fatal && !hasPlaceholder { return nil, fail.err }`
+//  1. fetch.go:514 的 `if fail.fatal && !hasPlaceholder { return nil, redactErrURL(fail.err) }`
 //     短路被跳过 —— 404/410 这类确定性失败会继续对所有代理策略重试，白等超时。
-//  2. 全部策略失败后走到 :513 返回 `ErrIgnore`，上游把它记成
+//  2. 全部策略失败后无条件返回 `ErrIgnore`（现已收紧为仅 404/410 候选耗尽），上游把它记成
 //     「日期占位符链接今日/昨日均不可用」——**真实网络错误被错误归因**，
 //     排障时会被引向完全错误的方向。
 //
@@ -1227,11 +1306,114 @@ func isLoopbackLiteral(raw string) bool {
 			return false
 		}
 	}
-	switch strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) {
-	case "localhost", "127.0.0.1", "::1", "0.0.0.0":
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "localhost" {
+		return true
+	}
+	if isLoopbackIPLiteral(host) {
 		return true
 	}
 	return false
+}
+
+// isLoopbackIPLiteral 用 netip 解析主机字面量并判 IsLoopback/IsUnspecified。
+// netip.ParseAddr 只认标准点分/冒号形态，认不了 127.0.0.2 之外的怪写法：
+//   - 整数形态（2130706433）：按 32 位整数还原成点分四元组再判；
+//   - 十六进制形态（0x7f000001）：同样按整数还原；
+//   - v4-mapped IPv6（::ffff:127.0.0.1）：netip 原生认，但 IsLoopback
+//     对映射地址的判定依实现而异，这里先 Unmap 再判，口径统一。
+//
+// 拨号层 guardDialer 仍是最终兜底：它拿到的是已解析 IP，本判定只
+// 服务于「不行的话直接拒绝」的前置文本检查，不替代拨号层。
+func isLoopbackIPLiteral(host string) bool {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		return addr.IsLoopback() || addr.IsUnspecified()
+	}
+	// inet_aton 兼容：127.1、0177.0.0.1、0x7f.0.0.1 等非标准点分写法。
+	if addr, ok := parseInetAton(host); ok {
+		return addr.IsLoopback() || addr.IsUnspecified()
+	}
+	// 整数 / 十六进制形态：0x 前缀按 16 进制，其余纯数字按 10 进制。
+	s := host
+	base := 10
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		base = 16
+		s = s[2:]
+	}
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if base == 10 && (c < '0' || c > '9') {
+			return false
+		}
+		if base == 16 && !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	n, err := strconv.ParseUint(s, base, 32)
+	if err != nil {
+		return false
+	}
+	addr := netip.AddrFrom4([4]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)})
+	return addr.IsLoopback() || addr.IsUnspecified()
+}
+
+// parseInetAton 按 inet_aton 语义解析点分数字形态：
+// 每段可为十进制、八进制（0 前缀）或十六进制（0x 前缀）；
+// 段数 1~4，末段按剩余字节宽度展开（如 127.1 → 127.0.0.1）。
+// 只接受纯数字段组成的字面量，域名直接返回 false。
+func parseInetAton(host string) (netip.Addr, bool) {
+	parts := strings.Split(host, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	vals := make([]uint64, len(parts))
+	for i, p := range parts {
+		if p == "" {
+			return netip.Addr{}, false
+		}
+		base := 10
+		s := p
+		if len(s) > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') {
+			base, s = 16, s[2:]
+		} else if len(s) > 1 && s[0] == '0' {
+			base, s = 8, s[1:]
+			if s == "" {
+				s = "0"
+			}
+		}
+		if s == "" {
+			return netip.Addr{}, false
+		}
+		v, err := strconv.ParseUint(s, base, 32)
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		vals[i] = v
+	}
+	// 非末段必须 ≤255；末段按 (5-n) 字节宽校验。
+	n := len(vals)
+	for i := 0; i < n-1; i++ {
+		if vals[i] > 255 {
+			return netip.Addr{}, false
+		}
+	}
+	maxLast := uint64(1)<<(8*(5-n)) - 1
+	if vals[n-1] > maxLast {
+		return netip.Addr{}, false
+	}
+	var b [4]byte
+	for i := 0; i < n-1; i++ {
+		b[i] = byte(vals[i])
+	}
+	last := vals[n-1]
+	for i := 3; i >= n-1; i-- {
+		b[i] = byte(last)
+		last >>= 8
+	}
+	return netip.AddrFrom4(b), true
 }
 
 // isLocalRequest 判断请求是否指向「本机自己的订阅产物」，这类请求才允许注入订阅凭据。
@@ -1255,15 +1437,16 @@ func isLocalRequest(u *url.URL) bool {
 		return false
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	// 只认明确的本机字面量，不做 DNS 解析（理由见上）
-	switch host {
-	case "localhost", "127.0.0.1", "::1", "0.0.0.0", "":
-	default:
-		// 其他任何主机（含公网域名、公网 IP、裸名）一律不是「本机产物」
+	// 只认明确的本机字面量，不做 DNS 解析（理由见上）；含 inet_aton 非标准回环写法。
+	if host != "" && host != "localhost" && !isLoopbackIPLiteral(host) {
 		return false
 	}
 	// 端口必须与本机监听端口一致：只有本程序自己起的 HTTP 服务才是「本机产物」。
 	// 端口为空时不放行（http://127.0.0.1/path 指向 80，不是本服务）。
+	// GlobalConfig 为 nil（测试/启动前）判非本机，不裸解引用。
+	if config.GlobalConfig == nil {
+		return false
+	}
 	if u.Port() != config.ListenPortNumber(config.GlobalConfig.ListenPort) {
 		return false
 	}

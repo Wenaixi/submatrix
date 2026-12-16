@@ -29,10 +29,10 @@ func TestRenameWithEnhancedTag(t *testing.T) {
 	on := enhancedTag(t, true)
 
 	cases := []struct {
-		name      string
-		country   string
-		tag       string
-		want      string
+		name    string
+		country string
+		tag     string
+		want    string
 	}{
 		{"非 CF 节点", "HK", "HK²", "🇭🇰HK²_1"},
 		{"CF 位置一致", "JP", "JP¹⁺", "🇯🇵JP¹⁺_1"},
@@ -67,11 +67,11 @@ func TestRenameUnknownCountry(t *testing.T) {
 
 func TestCountryCodeToFlag(t *testing.T) {
 	cases := map[string]string{
-		"HK": "🇭🇰",
-		"US": "🇺🇸",
-		"SG": "🇸🇬",
-		"":   "🏴‍☠",
-		"H":  "🏴‍☠",
+		"HK":  "🇭🇰",
+		"US":  "🇺🇸",
+		"SG":  "🇸🇬",
+		"":    "🏴‍☠",
+		"H":   "🏴‍☠",
 		"HKX": "🏴‍☠",
 	}
 	for code, want := range cases {

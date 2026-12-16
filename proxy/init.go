@@ -2,10 +2,22 @@ package proxies
 
 import (
 	"log/slog"
+	"net/url"
 
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/utils"
 )
+
+// proxyLogEndpoint 把代理地址压成 scheme+host:port，只用于日志；
+// 原始地址可能含 userinfo/query 凭据，明文进日志等于凭据外泄。
+// 解析失败或缺 host 时只报「已配置」。
+func proxyLogEndpoint(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "<已配置>"
+	}
+	return u.Scheme + "://" + u.Host
+}
 
 // InitEnvironment 初始化代理环境变量并设置 utils.IsSysProxyAvailable /
 // utils.IsGhProxyAvailable 两个全局标志。
@@ -18,13 +30,13 @@ import (
 // 且日志里没有任何提示。现在改名为导出函数，由 app.checkProxies 入口调用一次。
 func InitEnvironment() {
 	slog.Info("获取系统代理和 Github 代理状态")
-	utils.IsSysProxyAvailable = utils.GetSysProxy()
-	utils.IsGhProxyAvailable = utils.GetGhProxy()
-	if utils.IsSysProxyAvailable {
-		slog.Info("", "-system-proxy", config.GlobalConfig.SystemProxy)
+	utils.IsSysProxyAvailable.Store(utils.GetSysProxy())
+	utils.IsGhProxyAvailable.Store(utils.GetGhProxy())
+	if utils.IsSysProxyAvailable.Load() {
+		slog.Info("", "-system-proxy", proxyLogEndpoint(config.GlobalConfig.SystemProxy))
 	}
-	if utils.IsGhProxyAvailable {
-		slog.Info("", "-github-proxy", config.GlobalConfig.GithubProxy)
+	if utils.IsGhProxyAvailable.Load() {
+		slog.Info("", "-github-proxy", proxyLogEndpoint(config.GlobalConfig.GithubProxy))
 	}
 }
 

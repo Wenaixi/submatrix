@@ -48,7 +48,7 @@ func ConvertsV2RayExtra(buf []byte) ([]map[string]any, error) {
 				continue
 			}
 
-			slog.Debug("Mieru URL", "url", urlMieru.String(), "fragment", urlMieru.Fragment, "host", urlMieru.Hostname())
+			slog.Debug("Mieru URL", "host", urlMieru.Hostname())
 
 			query := urlMieru.Query()
 

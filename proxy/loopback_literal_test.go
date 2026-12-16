@@ -16,6 +16,12 @@ func TestIsLoopbackLiteral(t *testing.T) {
 		"http://[::1]:8199/x",
 		"http://0.0.0.0:8199/x",
 		"localhost:8199/x", // 无 scheme
+		// proxyconf-12：netip 判定补齐的回环形态
+		"http://127.0.0.2:8199/x",
+		"http://0x7f000001:8199/x",
+		"http://2130706433:8199/x",
+		"http://[::ffff:127.0.0.1]:8199/x",
+		"http://[0:0:0:0:0:0:0:1]:8199/x",
 	}
 	for _, u := range loopback {
 		if !isLoopbackLiteral(u) {
@@ -29,6 +35,8 @@ func TestIsLoopbackLiteral(t *testing.T) {
 		"http://192.168.1.10:8199/x", // 私网但非回环，可交给代理
 		"http://10.0.0.5/x",
 		"https://8.8.8.8/sub",
+		"http://134744072:8199/x", // 8.8.8.8 的整数形态，非回环不得误判
+		"http://[::ffff:8.8.8.8]:8199/x",
 	}
 	for _, u := range notLoopback {
 		if isLoopbackLiteral(u) {

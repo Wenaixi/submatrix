@@ -33,7 +33,7 @@ func TestOverrideProxyKeyDirectNotOverridden(t *testing.T) {
 }
 
 func TestStatusErrorKeepsNumericString(t *testing.T) {
-	// logFatal / getErrorReason 依赖 strconv.Atoi(err.Error()) 识别状态码，Error() 必须是纯数字
+	// statusError.Error() 必须保持纯数字：fetch 层 classifyStatus 依赖该形态识别状态码。
 	if got := (&statusError{code: 404}).Error(); got != "404" {
 		t.Fatalf("statusError.Error() = %q, want %q", got, "404")
 	}
@@ -198,14 +198,24 @@ func TestClassifyTransportError(t *testing.T) {
 	}
 }
 
-func TestNodeBatchLevelOrdering(t *testing.T) {
-	if !(keepLevelSuccess > keepLevelHistory && keepLevelHistory > keepLevelNone) {
-		t.Fatal("保留级别必须满足 success > history > none")
+func TestClientCacheKeyIncludesFingerprint(t *testing.T) {
+	withGlobalOpts(t, config.Config{AllowInsecureSubURL: false, ListenPort: ":8199"})
+	a := clientCacheKey("direct")
+	withGlobalOpts(t, config.Config{AllowInsecureSubURL: true, ListenPort: ":8199"})
+	b := clientCacheKey("direct")
+	if a == b {
+		t.Fatal("TLS 开关变化必须改变缓存键")
+	}
+	withGlobalOpts(t, config.Config{AllowInsecureSubURL: false, ListenPort: ":9000"})
+	c := clientCacheKey("direct")
+	if a == c {
+		t.Fatal("监听端口变化必须改变缓存键")
 	}
 }
 
 // TestFetchSubsDataWithProxyUsesProxy 验证组级 fetch-proxy 真正生效：
-// 目标地址 127.0.0.2:1 直连必然被拒（且不属于 IsLocalURL 的回环白名单，不会被强制直连），
+// 目标地址 198.51.100.1:1（TEST-NET-2 文档网段，无监听）直连必然失败，
+// 且不是回环字面量、不会被 isLoopbackLiteral 的策略拦截，
 // 只有经由前置代理才能拿到数据；因此返回正确内容即证明请求确实走了代理。
 func TestFetchSubsDataWithProxyUsesProxy(t *testing.T) {
 	ClearCache()
@@ -222,8 +232,8 @@ func TestFetchSubsDataWithProxyUsesProxy(t *testing.T) {
 		_, _ = io.WriteString(w, want)
 	})
 
-	// 目标：127.0.0.2:1 无监听，直连必失败
-	deadURL := "http://127.0.0.2:1/sub.yaml"
+	// 目标：198.51.100.1:1 无监听，直连必失败（非回环，避免被策略链在代理前拒掉）
+	deadURL := "http://198.51.100.1:1/sub.yaml"
 
 	withGlobalOpts(t, config.Config{SubUrlsTimeout: 10, SubUrlsReTry: 0})
 

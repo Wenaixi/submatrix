@@ -66,6 +66,19 @@ func TestHasYamlAlias(t *testing.T) {
 	}
 }
 
+// TestHasYamlAliasNonASCIIAnchor 回归 proxyconf-4：goccy 接受并展开非 ASCII 锚点
+// （&é/*é、&锚/*锚），按 rune + unicode.IsLetter 判定后必须检出。
+func TestHasYamlAliasNonASCIIAnchor(t *testing.T) {
+	for _, s := range []string{
+		"a: &é {b: 1}\nc: *é\n",
+		"a: &锚 {b: 1}\nc: *锚\n",
+	} {
+		if !hasYamlAlias([]byte(s)) {
+			t.Errorf("非 ASCII 锚点应被检出: %q", s)
+		}
+	}
+}
+
 func TestTryDecodeBase64SkipsNonBase64(t *testing.T) {
 	in := []byte("vless://a@b.com:443#n")
 	out := TryDecodeBase64(in)
@@ -124,6 +137,27 @@ func TestStreamClashProxiesIsolatesBrokenItem(t *testing.T) {
 	}
 	if got := collectClash(t, b.String()); len(got) != 49 {
 		t.Fatalf("坏节点应只丢弃自身: got %d, want 49", len(got))
+	}
+}
+
+// TestStreamChunkFailCount 回归 proxyconf-6：分块坏节点计数必须外传，
+// 不能只停留在 Debug 日志里。
+func TestStreamChunkFailCount(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("proxies:\n")
+	for i := 0; i < 5; i++ {
+		if i == 2 {
+			b.WriteString("  - name: bad\n    type: vmess\n   server: x.com\n      port: [\n")
+			continue
+		}
+		fmt.Fprintf(&b, "  - %s\n", blockItem(i))
+	}
+	stats, err := ParseSubscriptionDataStream([]byte(b.String()), "https://example.com/sub.yaml?token=secret", func(map[string]any) bool { return true })
+	if err != nil {
+		t.Fatalf("流式解析不应报错: %v", err)
+	}
+	if stats["ChunkFailed"] != 1 {
+		t.Fatalf("ChunkFailed 应为 1，实际 %d stats=%v", stats["ChunkFailed"], stats)
 	}
 }
 

@@ -17,7 +17,7 @@ import (
 // 最终被人关掉——那样等于没有测试。
 
 // TestClassifyISPTypePriority 覆盖归并优先级：
-// 机房 > 移动 > 声明值映射 > ip-api 的「非机房非移动」推断。
+// hosting/mobile 同门槛（≥2 源或单源信号）> 声明值多数票 > ip-api 的「非机房非移动」推断。
 func TestClassifyISPTypePriority(t *testing.T) {
 	cases := []struct {
 		desc string
@@ -25,15 +25,15 @@ func TestClassifyISPTypePriority(t *testing.T) {
 		want string
 	}{
 		{
-			desc: "任一方报机房即机房，优先于移动",
+			desc: "Mobile+Hosting 各一信号(signalCount=2,各1票)落投票：平局序移动>住宅/机房",
 			in: []ispSourceResult{
 				{Mobile: true},
 				{Hosting: true},
 			},
-			want: ISPHosting,
+			want: ISPMobile,
 		},
 		{
-			desc: "无人报机房，有人报移动则是移动网络",
+			desc: "单源mobile(1移动+1住宅,平局)按固定序移动胜出，非一票否决",
 			in: []ispSourceResult{
 				{DeclaredType: "isp"},
 				{Mobile: true},
@@ -197,25 +197,23 @@ func TestASNOrgClassification(t *testing.T) {
 	}
 }
 
-// TestResolveISPTagDegradeWithoutDB 守护降级路径：没有任何数据源可用时
-// 不得 panic、不得阻塞，且返回空串让节点名不带 ISP 标签。
+// TestResolveISPTagDegradeWithoutDB 守护在线判定全失败时的空标签：
+// 本地 ASN 降级已删除（r8glue-11），没有任何数据源可用时不得 panic、
+// 不得阻塞，且返回空串让节点名不带 ISP 标签。
 func TestResolveISPTagDegradeWithoutDB(t *testing.T) {
-	// 确保本地 ASN 缓存为空（测试进程内没有库文件时 LookupASN 返回 ok=false）。
-	assets.CloseASNReader()
-
 	// 指向一个必然失败的客户端：所有探源都会立刻出错。
 	failing := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, context.DeadlineExceeded
 	})}
 
-	got := resolveISPTag(failing, ISPModeAuto, "1.2.3.4", "")
+	got := resolveISPTag(context.Background(), failing, ISPModeAuto, "1.2.3.4", "")
 	if got != "" {
 		t.Errorf("无任何可用数据源时应返回空串，得到 %q", got)
 	}
 
-	// local 模式同样不得 panic。
-	if got := resolveISPTag(nil, ISPModeLocal, "1.2.3.4", ""); got != "" {
-		t.Errorf("本地库缺失时 local 模式应返回空串，得到 %q", got)
+	// local 模式删除本地降级后与 auto 等价，同样不得 panic。
+	if got := resolveISPTag(context.Background(), nil, ISPModeLocal, "1.2.3.4", ""); got != "" {
+		t.Errorf("local 模式在线无源时应返回空串，得到 %q", got)
 	}
 }
 
@@ -245,6 +243,86 @@ func TestQueryISPOnlineWithoutIPUsesSelfProbes(t *testing.T) {
 
 	if got := queryISPOnline(context.Background(), srv.Client(), ""); got != ISPHosting {
 		t.Errorf("无 IP 时应仍能用「查自己」的源判定，得到 %q", got)
+	}
+}
+
+// r8checkplat-10：解析器只填 DeclaredType，不再直转 Hosting/Mobile 布尔，
+// hosting/mobile 归一化统一收口 classifyISPType。
+func TestISPParsersOnlyFillDeclaredType(t *testing.T) {
+	// iplocate：company.type=business、is_hosting=false → 只填声明，不碰布尔。
+	res, ok := parseIPLocate([]byte(`{"privacy":{"is_hosting":false},"company":{"type":"business"},"asn":{"type":"business"}}`))
+	if !ok {
+		t.Fatal("应解析成功")
+	}
+	if res.Hosting || res.Mobile {
+		t.Fatalf("解析器不得直转布尔，实际 Hosting=%v Mobile=%v", res.Hosting, res.Mobile)
+	}
+	if res.DeclaredType != "business" {
+		t.Fatalf("应只填 DeclaredType=business，实际 %q", res.DeclaredType)
+	}
+	// iplocate 机房型声明经 classifyISPType 归一为机房标签。
+	res2, ok := parseIPLocate([]byte(`{"privacy":{"is_hosting":false},"company":{"type":"hosting"},"asn":{"type":"hosting"}}`))
+	if !ok || classifyISPType([]ispSourceResult{res2}) != ISPHosting {
+		t.Fatalf("type=hosting 应经归并判机房，res=%+v ok=%v", res2, ok)
+	}
+	// ident.me：只填 DeclaredType。
+	res3, ok := parseIdentMe([]byte(`{"ip":"1.2.3.4","type":"hosting"}`))
+	if !ok || res3.Hosting || res3.Mobile || res3.DeclaredType != "hosting" {
+		t.Fatalf("ident.me 应只填 DeclaredType，res=%+v ok=%v", res3, ok)
+	}
+	// proxycheck 机房布尔归一为 hosting 声明，不直写 Hosting。
+	res4, ok := parseProxyCheck([]byte(`{"detections":{"hosting":true},"network":{"type":"isp"}}`))
+	if !ok || res4.Hosting || res4.DeclaredType != "hosting" {
+		t.Fatalf("proxycheck 应归一为 hosting 声明，res=%+v ok=%v", res4, ok)
+	}
+}
+
+// checkplat-03：proxy=true 不得冒充机房（探测本身经代理，近乎恒真）。
+func TestParseIPAPIDoesNotTreatProxyAsHosting(t *testing.T) {
+	body := []byte(`{"status":"success","isp":"Example VPN","mobile":false,"proxy":true,"hosting":false}`)
+	res, ok := parseIPAPI(body)
+	if !ok {
+		t.Fatal("合法响应必须解析成功")
+	}
+	if res.Hosting {
+		t.Fatal("proxy=true && hosting=false 不得判 Hosting")
+	}
+	if got := classifyISPType([]ispSourceResult{res}); got == ISPHosting {
+		t.Fatalf("proxy 不得冒充机房，结果 %q", got)
+	}
+}
+
+// checkplat-07：多源 declared 异答时结论与到达序无关（多数投票 + 固定平局序）。
+func TestClassifyISPTypeStableAcrossOrder(t *testing.T) {
+	// 同 IP 三源异答：商业(2) vs 住宅(1)，两种排列必须得同一结论。
+	a := []ispSourceResult{{DeclaredType: "business"}, {DeclaredType: "isp"}, {DeclaredType: "business"}}
+	b := []ispSourceResult{{DeclaredType: "isp"}, {DeclaredType: "business"}, {DeclaredType: "business"}}
+	if classifyISPType(a) != ISPBusiness || classifyISPType(b) != ISPBusiness {
+		t.Fatalf("多数投票应稳定为商业: a=%q b=%q", classifyISPType(a), classifyISPType(b))
+	}
+	// 平局 1:1 时固定顺序（商业>移动>住宅）打破，不看谁先到。
+	c := []ispSourceResult{{DeclaredType: "isp"}, {DeclaredType: "business"}}
+	d := []ispSourceResult{{DeclaredType: "business"}, {DeclaredType: "isp"}}
+	if classifyISPType(c) != ISPBusiness || classifyISPType(d) != ISPBusiness {
+		t.Fatalf("平局应按固定序为商业: c=%q d=%q", classifyISPType(c), classifyISPType(d))
+	}
+	// 机房须 ≥2 源才定性：单 Hosting:true + 2 business 不再一票否决。
+	e := []ispSourceResult{{DeclaredType: "business"}, {DeclaredType: "business"}, {Hosting: true}}
+	if classifyISPType(e) != ISPBusiness {
+		t.Fatalf("单源机房不得压过多数商业，得到 %q", classifyISPType(e))
+	}
+}
+
+// checkplat-02：明文 ip-api 已移出探源表，余下端点必须全为 https。
+func TestISPProbesAllHTTPS(t *testing.T) {
+	for _, p := range ispProbes {
+		if p.name == "ip-api.com" {
+			t.Fatal("ip-api.com 明文源应已移出探源表")
+		}
+		u := p.build("1.2.3.4")
+		if u[:8] != "https://" {
+			t.Errorf("探源 %s 非 https: %s", p.name, u)
+		}
 	}
 }
 

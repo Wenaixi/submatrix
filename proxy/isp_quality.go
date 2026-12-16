@@ -86,30 +86,67 @@ func ispDeclaredType(v string) string {
 
 // classifyISPType 是所有探源共用的归并逻辑，对齐 FlClash 的 _pickType：
 //
-//  1. 任一方明确声明机房 → 机房（机房信号最强，误判代价最低）
-//  2. 否则任一方声明移动 → 移动网络
-//  3. 否则按各源声明的类型值映射（isp→住宅，business 等→商业，hosting→机房）
-//  4. 最后，若只有 ip-api 那种「hosting=false && mobile=false」的推断值 → 住宅
+//  1. hosting/mobile 同门槛：≥2 源声明（或仅一源有信号且为该类）才定性；
+//     单源 hosting/mobile 均不得一票否决，须集齐后按声明投票归并。
+//  2. 否则按各源声明的类型值映射多数票（isp→住宅，business 等→商业，
+//     hosting→机房，mobile→移动）
+//  3. 最后，若只有 ip-api 那种「hosting=false && mobile=false」的推断值 → 住宅
 //
 // 顺序不能颠倒：hosting 与 mobile 都可能为真（移动运营商的机房出口），
-// 此时按「机房」判更符合用户选节点的目的（避开被流媒体封禁的 IP）。
+// 此时按「机房」判更符合用户选节点的目的（避开被流移动封禁的 IP）。
+//
+// hosting 归一化统一收口于此（r8checkplat-10）：各解析器只填 DeclaredType，
+// 不再直转 Hosting/Mobile 布尔（删 parseIPLocate 的布尔直转等）；
+// 本函数把 DeclaredType 的 hosting/mobile 变体一并算入优先序，
+// 与布尔字段同口径——解析器改口径只改 DeclaredType 填写，不碰归并。
 func classifyISPType(results []ispSourceResult) string {
 	declared := ""
 	hasResidentialHint := false
+	// 机房门槛：hosting 须 ≥2 源，或集齐后仅一源有信号且为 hosting 才定性机房；
+	// 单源 hosting 不得一票否决压过其余源（1 hosting + 2 residential 走下方投票）。
+	hostingVotes, mobileVotes, signalCount := 0, 0, 0
 	for _, r := range results {
-		if r.Hosting {
-			return ISPHosting
+		if r.Hosting || ispDeclaredType(r.DeclaredType) == ISPHosting {
+			hostingVotes++
 		}
-		if declared == "" {
-			declared = ispDeclaredType(r.DeclaredType)
+		if r.Mobile || ispDeclaredType(r.DeclaredType) == ISPMobile {
+			mobileVotes++
 		}
 		if r.ResidentialHint {
 			hasResidentialHint = true
 		}
+		if r.Hosting || r.Mobile || r.ResidentialHint || ispDeclaredType(r.DeclaredType) != "" {
+			signalCount++
+		}
 	}
+	if hostingVotes >= 2 || (signalCount == 1 && hostingVotes == 1) {
+		return ISPHosting
+	}
+	if mobileVotes >= 2 || (signalCount == 1 && mobileVotes == 1) {
+		return ISPMobile
+	}
+	// 多源投票（修复 declared 漂移破口）：统计各源归一化声明的票数取多数，
+	// 而非取第一个非空声明——到达顺序由 sem 与网络决定，先到先得会让同一 IP
+	// 时而住宅时而商业。平局时按固定序 商业&gt;移动&gt;住宅&gt;机房 打破，与到达序无关；
+	// 机房须严格多票（或上方 ≥2 门槛）才胜出，单票平局不判机房；Mobile 同门槛。
+	// Mobile 与 hosting 同门槛：≥2 源 mobile（或仅一源有信号且为 mobile）
+	// 才定性移动；单源 mobile 不得一票否决，落下方投票（1 mobile+2 isp→住宅）。
+	votes := map[string]int{}
 	for _, r := range results {
-		if r.Mobile {
-			return ISPMobile
+		if d := ispDeclaredType(r.DeclaredType); d != "" {
+			votes[d]++
+		}
+		// Mobile 布尔（无 DeclaredType 时）亦计一票，与 DeclaredType=="mobile" 同口径；
+		// 两者同时出现只计一次（DeclaredType 已计入 mobile 时不重复计布尔）。
+		if r.Mobile && ispDeclaredType(r.DeclaredType) != ISPMobile {
+			votes[ISPMobile]++
+		}
+	}
+	best := 0
+	// 平局固定序 商业&gt;移动&gt;住宅&gt;机房：机房须严格多票才胜出，单票平局不判机房。
+	for _, cand := range []string{ISPBusiness, ISPMobile, ISPResidential, ISPHosting} {
+		if votes[cand] > best {
+			best, declared = votes[cand], cand
 		}
 	}
 	if declared != "" {
@@ -124,7 +161,10 @@ func classifyISPType(results []ispSourceResult) string {
 	return ""
 }
 
-// 探源定义与此前梳理的 FlClash 六个免费端点一致。
+// 探源定义：原 FlClash 六源中 ip-api.com 已移出——其免费端点只有明文 HTTP，
+// HTTPS 属付费 Pro（pro.ip-api.com 需 key），免费 HTTPS 请求直接 403；
+// 明文查询会把节点出口 IP 裸发给第三方，故整源移除（parseIPAPI 保留仅供单测/将来 Pro 接入）。
+// 余下五源均为 HTTPS。
 //
 // 为什么全都查「请求方自己的出口 IP」：本项目的探测请求本身就经过节点代理发出去
 // （caller 传入的是挂了该节点 transport 的 httpClient），所以「我的 IP 是什么」
@@ -136,10 +176,6 @@ var ispProbes = []struct {
 	build   func(ip string) string
 	parse   func(body []byte) (ispSourceResult, bool)
 }{
-	{"ip-api.com", true, func(ip string) string {
-		// fields 限定只取需要的字段，响应体更小、更快。
-		return "http://ip-api.com/json/" + ip + "?fields=status,isp,org,as,mobile,proxy,hosting"
-	}, parseIPAPI},
 	{"ipquery.io", true, func(ip string) string {
 		return "https://api.ipquery.io/" + ip + "?format=json"
 	}, parseIPQuery},
@@ -224,18 +260,14 @@ func queryISPOnline(ctx context.Context, client *http.Client, ip string) string 
 	}()
 
 	// 收集全部可用结果再统一归并：多源交叉比「单个最快源说了算」稳。
-	// 机房信号尤其如此：一个源说机房就该判机房，不必等其它源。
+	// 不再单源 hosting 即提前 return——单源声明可能误报，须集齐后由
+	// classifyISPType 按 ≥2 源/多数票定性（见该函数门槛注释）。
 	var collected []ispSourceResult
 	for a := range answers {
 		if !a.ok {
 			continue
 		}
 		collected = append(collected, a.result)
-		// 拿到明确的机房信号即可提前收工，取消剩余探源。
-		if a.result.Hosting {
-			cancel()
-			return ISPHosting
-		}
 	}
 	return classifyISPType(collected)
 }
@@ -295,11 +327,18 @@ func parseIPAPI(body []byte) (ispSourceResult, bool) {
 	if !strings.EqualFold(raw.Status, "success") {
 		return ispSourceResult{}, false
 	}
-	res := ispSourceResult{Hosting: raw.Hosting, Mobile: raw.Mobile}
-	// proxy=true 且既非机房也非移动，说明是 VPN/代理池，按机房处理更稳妥。
-	if raw.Proxy && !raw.Hosting && !raw.Mobile {
-		res.Hosting = true
+	// 只填 DeclaredType（r8checkplat-10）：hosting/mobile 布尔归一为声明，
+	// 归一化统一交 classifyISPType。双 false 的住宅推断仍保留 ResidentialHint。
+	// proxy 字段刻意不采信：探测请求本身就经节点代理发出，该标志对本项目近乎恒真，
+	// 拿它冒充机房信号会系统性高报「机房」；只认 hosting/mobile 两个明确字段。
+	res := ispSourceResult{}
+	switch {
+	case raw.Hosting:
+		res.DeclaredType = "hosting"
+	case raw.Mobile:
+		res.DeclaredType = "mobile"
 	}
+	_ = raw.Proxy
 	if !raw.Hosting && !raw.Mobile {
 		res.ResidentialHint = true
 	}
@@ -321,10 +360,12 @@ func parseIPQuery(body []byte) (ispSourceResult, bool) {
 		// 该源没有给出任何类型信号，交回上层继续看别的源。
 		return ispSourceResult{}, false
 	}
-	return ispSourceResult{
-		Hosting: raw.Risk.IsDatacenter,
-		Mobile:  raw.Risk.IsMobile,
-	}, true
+	// 只填 DeclaredType（r8checkplat-10）：布尔归一为声明交 classifyISPType。
+	declared := "mobile"
+	if raw.Risk.IsDatacenter {
+		declared = "hosting"
+	}
+	return ispSourceResult{DeclaredType: declared}, true
 }
 
 // parseIPLocate 解析 iplocate.io：privacy.is_hosting、company.type、asn.type。
@@ -343,24 +384,20 @@ func parseIPLocate(body []byte) (ispSourceResult, bool) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return ispSourceResult{}, false
 	}
-	res := ispSourceResult{
-		Hosting:      raw.Privacy.IsHosting,
-		DeclaredType: raw.Company.Type,
+	// 只填 DeclaredType 与原始 is_hosting 布尔，不再在此把 type 字符串
+	// 直转 Hosting/Mobile（r8checkplat-10）：hosting/mobile 归一化统一
+	// 收口 classifyISPType，两处口径漂移的坑只留一个入口。
+	declared := raw.Company.Type
+	if declared == "" {
+		declared = raw.Asn.Type
 	}
-	if res.DeclaredType == "" {
-		res.DeclaredType = raw.Asn.Type
+	if raw.Privacy.IsHosting {
+		declared = "hosting"
 	}
-	// company.type / asn.type 里出现 hosting 也直接算机房。
-	if ispDeclaredType(res.DeclaredType) == ISPHosting {
-		res.Hosting = true
-	}
-	if ispDeclaredType(res.DeclaredType) == ISPMobile {
-		res.Mobile = true
-	}
-	if !res.Hosting && !res.Mobile && res.DeclaredType == "" {
+	if declared == "" {
 		return ispSourceResult{}, false
 	}
-	return res, true
+	return ispSourceResult{DeclaredType: declared}, true
 }
 
 // parseProxyCheck 解析 proxycheck.io v3：detections.hosting、network.type。
@@ -376,17 +413,16 @@ func parseProxyCheck(body []byte) (ispSourceResult, bool) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return ispSourceResult{}, false
 	}
-	res := ispSourceResult{
-		Hosting:      raw.Detections.Hosting,
-		DeclaredType: raw.Network.Type,
+	// 只填 DeclaredType（r8checkplat-10）：hosting 布尔归一为 "hosting" 声明，
+	// mobile 归一化交 classifyISPType，不再在此直转 布尔字段。
+	declared := raw.Network.Type
+	if raw.Detections.Hosting {
+		declared = "hosting"
 	}
-	if ispDeclaredType(res.DeclaredType) == ISPMobile {
-		res.Mobile = true
-	}
-	if !res.Hosting && !res.Mobile && res.DeclaredType == "" {
+	if declared == "" {
 		return ispSourceResult{}, false
 	}
-	return res, true
+	return ispSourceResult{DeclaredType: declared}, true
 }
 
 // parseIPAPIIs 解析 ipapi.is：is_datacenter、is_mobile、company.type。
@@ -401,15 +437,19 @@ func parseIPAPIIs(body []byte) (ispSourceResult, bool) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return ispSourceResult{}, false
 	}
-	res := ispSourceResult{
-		Hosting:      raw.IsDatacenter,
-		Mobile:       raw.IsMobile,
-		DeclaredType: raw.Company.Type,
+	// 只填 DeclaredType（r8checkplat-10）：is_datacenter/is_mobile 布尔
+	// 优先于 company.type 归一为声明，归一化统一交 classifyISPType。
+	declared := raw.Company.Type
+	switch {
+	case raw.IsDatacenter:
+		declared = "hosting"
+	case raw.IsMobile:
+		declared = "mobile"
 	}
-	if !res.Hosting && !res.Mobile && res.DeclaredType == "" {
+	if declared == "" {
 		return ispSourceResult{}, false
 	}
-	return res, true
+	return ispSourceResult{DeclaredType: declared}, true
 }
 
 // parseIdentMe 解析 ident.me/json：type 字段（residential/hosting/...）。
@@ -425,12 +465,7 @@ func parseIdentMe(body []byte) (ispSourceResult, bool) {
 	if raw.Type == "" {
 		return ispSourceResult{}, false
 	}
-	res := ispSourceResult{DeclaredType: raw.Type}
-	switch ispDeclaredType(raw.Type) {
-	case ISPHosting:
-		res.Hosting = true
-	case ISPMobile:
-		res.Mobile = true
-	}
-	return res, true
+	// 只填 DeclaredType（r8checkplat-10）：hosting/mobile 归一化交
+	// classifyISPType，不再在此直转 Hosting/Mobile 布尔。
+	return ispSourceResult{DeclaredType: raw.Type}, true
 }

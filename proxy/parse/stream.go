@@ -3,11 +3,44 @@ package parse
 import (
 	"fmt"
 	"log/slog"
+	"net/url"
+	"strings"
 
 	"github.com/Wenaixi/submatrix/utils"
 	"github.com/goccy/go-yaml"
 	"github.com/metacubex/mihomo/common/convert"
 )
+
+// stripURLForLog 把订阅 URL 脱敏后供日志使用：只记 scheme 与 host，不记 query/userinfo。
+func stripURLForLog(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		u.RawQuery = ""
+		u.User = nil
+		u.Fragment = ""
+		return u.Scheme + "://" + u.Host + u.Path
+	}
+	if i := strings.IndexByte(raw, '?'); i >= 0 {
+		head := raw[:i]
+		if strings.Contains(head, "@") {
+			return "invalid-url"
+		}
+		return head
+	}
+	if i := strings.IndexByte(raw, '#'); i >= 0 {
+		head := raw[:i]
+		if strings.Contains(head, "@") {
+			return "invalid-url"
+		}
+		return head
+	}
+	if strings.Contains(raw, "@") {
+		return "invalid-url"
+	}
+	return raw
+}
 
 // ParseSubscriptionDataStream 流式解析订阅数据，避免在单次调用内构造完整的
 // []map[string]any
@@ -38,34 +71,48 @@ func ParseSubscriptionDataStream(
 
 	// ── 1. Sing-Box with metadata
 	if nodes := ParseSingBoxWithMetadata(data); len(nodes) > 0 {
-		slog.Debug("解析成功", "订阅", subURL, "格式", "Sing-Box(Metadata)")
+		slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Sing-Box(Metadata)", "节点", len(nodes))
 		drain(nodes, "SingBox-Metadata")
 		return stats, nil
 	}
 
 	// ── 2a. 标准 Clash/Mihomo 配置：定位 proxies 块，分块流式解析（峰值内存与订阅大小无关）。
 	//    不适用或没有解析出节点时原样退回下面的整体解析，行为与改动前一致。
+	var chunkFail int
 	if streamClashProxies(data, func(node map[string]any) bool {
 		if !yield(node) {
 			return false
 		}
 		stats["Mihomo/Clash"]++
 		return true
-	}) {
-		slog.Debug("解析成功", "订阅", subURL, "格式", "Mihomo/Clash(分块)")
+	}, &chunkFail) {
+		slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Mihomo/Clash(分块)", "节点", stats["Mihomo/Clash"], "分块失败节点", chunkFail)
+		if chunkFail > 0 {
+			stats["ChunkFailed"] = chunkFail
+		}
 		return stats, nil
+	}
+	if chunkFail > 0 {
+		stats["ChunkFailed"] = chunkFail
 	}
 
 	// ── 2a'. 整份文档是节点映射列表（- {name: …}）：同样分块解析
+	chunkFail = 0
 	if streamRootList(data, func(node map[string]any) bool {
 		if !yield(node) {
 			return false
 		}
 		stats["GeneralJSON"]++
 		return true
-	}) {
-		slog.Debug("解析成功", "订阅", subURL, "格式", "General YAML List(分块)")
+	}, &chunkFail) {
+		slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "General YAML List(分块)", "节点", stats["GeneralJSON"], "分块失败节点", chunkFail)
+		if chunkFail > 0 {
+			stats["ChunkFailed"] = chunkFail
+		}
 		return stats, nil
+	}
+	if chunkFail > 0 {
+		stats["ChunkFailed"] += chunkFail
 	}
 
 	// ── 2b. YAML / JSON 整体解析
@@ -83,10 +130,10 @@ func ParseSubscriptionDataStream(
 	tooLarge := len(data) > fullParseMaxBytes
 	if !looksStructured(data) || hasAlias || tooLarge {
 		if hasAlias {
-			slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", subURL)
+			slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", stripURLForLog(subURL))
 		} else if tooLarge {
 			// 与 convert.go / parse.go 同口径：超大正文交给分块与行级解析。
-			slog.Warn("订阅体积超过整份解析上限，跳过整体解析", "订阅", subURL, "size", len(data))
+			slog.Warn("订阅体积超过整份解析上限，跳过整体解析", "订阅", stripURLForLog(subURL), "size", len(data))
 		}
 		generic = nil
 	} else if err := yaml.Unmarshal(data, &generic); err != nil {
@@ -96,7 +143,7 @@ func ParseSubscriptionDataStream(
 		switch val := generic.(type) {
 		case map[string]any:
 			if proxies, ok := val["proxies"].([]any); ok {
-				slog.Debug("解析成功", "订阅", subURL, "格式", "Mihomo/Clash")
+				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Mihomo/Clash", "节点", len(proxies))
 				for i, p := range proxies {
 					proxies[i] = nil
 					if node, ok := p.(map[string]any); ok {
@@ -109,12 +156,13 @@ func ParseSubscriptionDataStream(
 				return stats, nil
 			}
 			if outbounds, ok := val["outbounds"].([]any); ok {
-				slog.Debug("解析成功", "订阅", subURL, "格式", "Sing-Box(JSON)")
-				drain(ConvertSingBoxOutbounds(outbounds), "SingBox-JSON")
+				nodes := ConvertSingBoxOutbounds(outbounds)
+				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Sing-Box(JSON)", "节点", len(nodes))
+				drain(nodes, "SingBox-JSON")
 				return stats, nil
 			}
 			if nodes := ConvertProtocolMap(val); len(nodes) > 0 {
-				slog.Debug("解析成功", "订阅", subURL, "格式", "Non-Standard JSON")
+				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Non-Standard JSON", "节点", len(nodes))
 				drain(nodes, "NonStandard-JSON")
 				return stats, nil
 			}
@@ -123,7 +171,7 @@ func ParseSubscriptionDataStream(
 				return stats, nil
 			}
 			if _, ok := val[0].(string); ok {
-				slog.Debug("解析成功", "订阅", subURL, "格式", "String List")
+				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "String List", "节点", len(val))
 				strList := make([]string, 0, len(val))
 				for _, v := range val {
 					if s, ok := v.(string); ok {
@@ -136,8 +184,9 @@ func ParseSubscriptionDataStream(
 				return stats, nil
 			}
 			if _, ok := val[0].(map[string]any); ok {
-				slog.Debug("解析成功", "订阅", subURL, "格式", "General JSON List")
-				drain(ConvertGeneralJSONArray(val), "GeneralJSON")
+				nodes := ConvertGeneralJSONArray(val)
+				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "General JSON List", "节点", len(nodes))
+				drain(nodes, "GeneralJSON")
 				return stats, nil
 			}
 		}

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"bufio"
 	"bytes"
@@ -49,6 +50,12 @@ var (
 //
 // 8MB 是「这条整份解析路径仍然安全」的经验上限（约 0.8~1.2GB 峰值）。
 // 超过它的正文交给分块（Clash）与行级解析；真实 sing-box 配置远小于该量级。
+//
+// ponytail: 8MB 内整份解析峰值约 1.2GB/并发，属已接受取舍（R3 推翻「绕上限」后定案，
+// 本批不设新上限、不改判定逻辑）。当前调用链为串行（FetchGroupProxies 逐 URL
+// 同步解析、预检逐条串行试拉），无现成解析并发闸，故总峰值即单份峰值；
+// 若将来改成并发解析，必须先按「单份峰值 × 并发数」算总峰值并加并发闸，
+// 或把 looksStructured 统一到全部整份入口后再谈收紧上限。
 const fullParseMaxBytes = 8 << 20
 
 // ParseSingBoxWithMetadata 解析带注释元数据的 Sing-Box 配置文件
@@ -412,7 +419,7 @@ func ParseProxyLinksAndConvert(links []string, subURL string) ([]map[string]any,
 	// 	links = strings.Split(strings.TrimSpace(decodedStr), "\n")
 	// }
 
-	slog.Debug("统一处理链接列表", "subURL", subURL, "猜测协议", fileGuessedScheme, "条数", len(links))
+	slog.Debug("统一处理链接列表", "subURL", stripURLForLog(subURL), "猜测协议", fileGuessedScheme, "条数", len(links))
 
 	// 逐链接的 Debug 日志即使级别未开启，也会为每个参数做一次接口装箱分配；
 	// 几十万条链接时这是一笔可观的垃圾，提前判断一次。
@@ -443,7 +450,7 @@ func ParseProxyLinksAndConvert(links []string, subURL string) ([]map[string]any,
 		// 2. 标准化链接 或 智能扩展 IP:Port
 		if strings.Contains(link, "://") {
 			if debugOn {
-				slog.Debug("处理标准链接", "raw", subURL, "link", link)
+				slog.Debug("处理标准链接", "raw", stripURLForLog(subURL), "link类型", linkScheme(link))
 			}
 			if !hasMieru && len(link) >= 8 && strings.EqualFold(link[:8], "mieru://") {
 				hasMieru = true
@@ -465,12 +472,12 @@ func ParseProxyLinksAndConvert(links []string, subURL string) ([]map[string]any,
 						// 如果是 "" (未知)，则进入 Else 分支进行激进猜测。
 						if isKnown {
 							if debugOn {
-								slog.Debug("通过文件名猜测到协议", "raw", subURL, "type", fileGuessedScheme)
+								slog.Debug("通过文件名猜测到协议", "raw", stripURLForLog(subURL), "type", fileGuessedScheme)
 							}
 							batchLinks = append(batchLinks, prefix+host+":"+port)
 						} else {
 							if debugOn {
-								slog.Debug("未发现协议，同时生成http(s)/socks5协议", "raw", subURL, "数量", len(links))
+								slog.Debug("未发现协议，同时生成http(s)/socks5协议", "raw", stripURLForLog(subURL), "数量", len(links))
 							}
 							// 直接组装对象，绕过字符串 URI 拼装和 Mihomo 解析
 							if fileGuessedScheme != "all" {
@@ -551,6 +558,8 @@ func ParseProxyLinksAndConvert(links []string, subURL string) ([]map[string]any,
 				if nodes, err := convert.ConvertsV2Ray(data); err == nil && len(nodes) > 0 {
 					slog.Debug("标准转换成功", "数量", len(nodes))
 					chunkNodes = append(chunkNodes, ToNormalizeNodes(nodes)...)
+				} else if err != nil {
+					LineFailCount.Add(1)
 				}
 				// 扩展转换：目前只处理 mieru://，没有 mieru 链接时它只会白白把整块数据
 				// 转成 string、按行切分一遍，然后返回「格式无效」
@@ -736,16 +745,96 @@ func ConvertGeneralJSONArray(list []any) []map[string]any {
 	return nodes
 }
 
+// linkScheme 只取链接的协议头供日志使用，不记正文与凭据。
+func linkScheme(link string) string {
+	if i := strings.Index(link, "://"); i > 0 {
+		return link[:i]
+	}
+	return ""
+}
+
 func convertListToNodes(list []any) []map[string]any {
-	slog.Debug("convertListToNodes", "list", list)
+	slog.Debug("convertListToNodes", "nodes", len(list))
 	res := make([]map[string]any, 0, len(list))
 	for _, item := range list {
 		if m, ok := item.(map[string]any); ok {
 			res = append(res, m)
 		}
 	}
-	slog.Debug("convertListToNodes", "res", res)
+	slog.Debug("convertListToNodes", "res", len(res))
 	return res
+}
+
+// LineFailCount 由解析函数在内部累计失败行数/扫描超限标记，只记计数不回显原文/凭据。
+// 解析内部有并发分块（ParseProxyLinksAndConvert），且 Probe（HTTP）与检测拉取可并行，
+// 故用 atomic.Int64；调用方用 Load() 差值取增量（并发下增量是全局增量，仍近似反映本路失败）。
+var LineFailCount atomic.Int64
+
+// parseFailSnapshot 返回全局行级失败计数当前值，供二选一兜底分支判重。
+func parseFailSnapshot() int64 { return LineFailCount.Load() }
+
+// salvageBlockItems 按顶层 "- " 列表项切分块内容，逐条拼回 proxies 块解析。
+// 返回保住的节点数；整块解析失败时坏条目只丢自己，好条目保留。
+func salvageBlockItems(block []byte, nodes *[]map[string]any) int {
+	text := string(block)
+	lines := strings.Split(text, "\n")
+	var items [][]string
+	var cur []string
+	inItems := false
+	itemIndent := -1
+	for _, ln := range lines {
+		trim := strings.TrimSpace(ln)
+		if strings.HasPrefix(trim, "proxies:") {
+			inItems = true
+			continue
+		}
+		if !inItems {
+			continue
+		}
+		// 顶层节点条目：条目行缩进小于其字段行（条目行以 "- " 起、后跟键名同行）。
+		// 以第一条条目的缩进为基准（通常 0 或 2），嵌套列表行（如 ${ws-opts} 头列表）缩进更大不切分。
+		indent := len(ln) - len(strings.TrimLeft(ln, " \t"))
+		isItem := trim == "-" || strings.HasPrefix(trim, "- ")
+		if isItem && (itemIndent < 0 || indent == itemIndent) {
+			if itemIndent < 0 {
+				itemIndent = indent
+			}
+			if cur != nil {
+				items = append(items, cur)
+			}
+			cur = []string{ln}
+		} else if cur != nil {
+			cur = append(cur, ln)
+		}
+	}
+	if cur != nil {
+		items = append(items, cur)
+	}
+	if len(items) == 0 {
+		return 0
+	}
+	saved := 0
+	for _, item := range items {
+		chunk := "proxies:\n" + strings.Join(item, "\n") + "\n"
+		var c struct {
+			Proxies []map[string]any `yaml:"proxies"`
+		}
+		if err := yaml.Unmarshal([]byte(chunk), &c); err != nil {
+			LineFailCount.Add(1)
+			slog.Warn("proxies 逐项重试条目解析失败，跳过该条目", "errType", fmt.Sprintf("%T", err))
+			continue
+		}
+		for _, p := range c.Proxies {
+			if NormalizeNode(p) {
+				*nodes = append(*nodes, p)
+				saved++
+			} else {
+				LineFailCount.Add(1)
+			}
+		}
+	}
+	// flow 形态单条若未被块式切分命中，由调用方走 ParseYamlFlowList 补救。
+	return saved
 }
 
 // ExtractAndParseProxies 提取分散的 proxies: 块并解析
@@ -788,14 +877,37 @@ func ExtractAndParseProxies(data []byte) []map[string]any {
 		if buffer.Len() == 0 {
 			return
 		}
+		block := buffer.Bytes()
 		var c struct {
 			Proxies []map[string]any `yaml:"proxies"`
 		}
-		// 尝试解析 YAML
-		if err := yaml.Unmarshal(buffer.Bytes(), &c); err == nil {
+		if err := yaml.Unmarshal(block, &c); err == nil {
 			for _, p := range c.Proxies {
 				if NormalizeNode(p) {
 					nodes = append(nodes, p)
+				} else {
+					LineFailCount.Add(1)
+				}
+			}
+		} else {
+			// 整块失败不丢好节点：逐项重试。先按顶层列表项切分逐条解析（块式条目），
+			// 保不住再复用 ParseYamlFlowList 逐行隔离坏行。
+			// 失败只记类型与计数，绝不回显原文（可能含节点凭据）。
+			slog.Warn("proxies 块整块解析失败，逐项重试保好节点", "errType", fmt.Sprintf("%T", err))
+			// salvage 与 flow 二选一：salvage 已逐条计数时不再走 flow，避免对同一项双计。
+			if salvageBlockItems(block, &nodes) == 0 {
+				before := parseFailSnapshot()
+				salvaged := ParseYamlFlowList(block)
+				for _, p := range salvaged {
+					if NormalizeNode(p) {
+						nodes = append(nodes, p)
+					} else {
+						LineFailCount.Add(1)
+					}
+				}
+				if LineFailCount.Load() == before {
+					// flow 也未记失败（如纯块式坏块）时补 1 次整块失败计数。
+					LineFailCount.Add(1)
 				}
 			}
 		}
@@ -843,6 +955,7 @@ func ExtractAndParseProxies(data []byte) []map[string]any {
 	// 最常见的是单行超过 Buffer 上限（已提到 4MB，但仍可能被更极端的数据触发），
 	// 也可能是底层 Reader 读错误。没有这条日志时，用户只能看到「节点变少了」。
 	if err := scanner.Err(); err != nil {
+		LineFailCount.Add(1)
 		slog.Warn("解析 proxies 块时扫描中断，其后内容可能丢失", "err", err, "已解析节点", len(nodes))
 	}
 	return nodes
@@ -886,6 +999,8 @@ func ParseYamlFlowList(data []byte) []map[string]any {
 			// 利用我们刚才修改的 bool 返回值直接拦截
 			if NormalizeNode(m) {
 				nodes = append(nodes, m)
+			} else {
+				LineFailCount.Add(1)
 			}
 		}
 	}
@@ -906,8 +1021,10 @@ func ParseYamlFlowList(data []byte) []map[string]any {
 					e = offs[i+1]
 				}
 				var one []map[string]any
-				if yaml.Unmarshal(b[s:e], &one) == nil {
+				if err := yaml.Unmarshal(b[s:e], &one); err == nil {
 					collect(one)
+				} else {
+					LineFailCount.Add(1)
 				}
 			}
 		}
@@ -969,6 +1086,7 @@ func ParseYamlFlowList(data []byte) []map[string]any {
 	// 同文件其余三处（ExtractAndParseProxies / ParseSingBoxWithMetadata 等）
 	// 都有这道检查，只这里漏了。
 	if err := scanner.Err(); err != nil {
+		LineFailCount.Add(1)
 		slog.Warn("逐行 YAML 解析扫描中断，结果可能不完整", "err", err)
 	}
 
@@ -1008,6 +1126,7 @@ func ParseV2RayJSONLines(data []byte) []map[string]any {
 		var out map[string]any
 		// 使用 YAML 解析器兼容 JSON
 		if yaml.Unmarshal([]byte(line), &out) != nil {
+			LineFailCount.Add(1)
 			continue
 		}
 
@@ -1161,6 +1280,7 @@ func ParseV2RayJSONLines(data []byte) []map[string]any {
 	// 后续行不再被处理。打警告让「节点数比预期少」可被定位；
 	// 仍返回已解析部分（本函数设计为尽力而为）。
 	if err := scanner.Err(); err != nil {
+		LineFailCount.Add(1)
 		slog.Warn("V2Ray JSON 行解析提前结束", "err", err, "已解析", len(nodes))
 	}
 	return nodes
@@ -1352,7 +1472,7 @@ func ExtractV2RayLinks(data []byte) []string {
 		t := strings.Trim(s, "\"'`,;：")
 		if t != "" {
 			if debugOn {
-				slog.Debug("正则捕获", "raw", s, "cleaned", t)
+				slog.Debug("正则捕获", "类型", linkScheme(t))
 			}
 			out = append(out, t)
 		}

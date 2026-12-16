@@ -7,6 +7,12 @@ import (
 	"github.com/Wenaixi/submatrix/utils"
 )
 
+// loopbackHostLiteral 纯文本判定主机段是否为回环字面量（PROXY-2）：
+// 与 utils.IsLoopbackLiteralURL 同口径，零 DNS 调用。
+func loopbackHostLiteral(host string) bool {
+	return utils.IsLoopbackLiteralURL(host)
+}
+
 func EnsureScheme(s string) string {
 	s = strings.TrimSpace(s)
 	if strings.Contains(s, "://") {
@@ -22,8 +28,10 @@ func EnsureScheme(s string) string {
 		return "https://" + s
 	}
 
-	// 本地环境默认 HTTP
-	if utils.IsLocalURL(strings.Split(s, ":")[0]) {
+	// 本地环境默认 HTTP（纯文本回环判定，零 DNS，PROXY-2）
+	// 整串传给 IsLoopbackLiteralURL（其含无 scheme 时的 http:// 前缀回退），
+	// 不能用 strings.Split(s, ":")[0] 取主机段：对 "[::1]:8199/x" 首段恒为 "["，回环短路恒假。
+	if loopbackHostLiteral(s) {
 		return "http://" + s
 	}
 

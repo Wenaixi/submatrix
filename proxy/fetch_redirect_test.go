@@ -1,0 +1,106 @@
+package proxies
+
+// 本文件锁定跨主机重定向的头处理（PROXY-1）与 3xx 超限处理（PROXY-11）。
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func mustReq(t *testing.T, raw string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return req
+}
+
+// TestCrossHostRedirectStripsHeaders 回归 PROXY-1：跨主机跳转必须剥 Referer 与 Authorization。
+func TestCrossHostRedirectStripsHeaders(t *testing.T) {
+	ClearCache()
+	t.Cleanup(ClearCache)
+
+	client := getClient("direct")
+	if client.CheckRedirect == nil {
+		t.Fatal("CheckRedirect 未设置")
+	}
+	via := []*http.Request{mustReq(t, "http://127.0.0.1:8199/group/a/all.yaml?token=secret")}
+
+	// 跨主机：Referer/Authorization/X-API-Key 全部剥除。
+	req := mustReq(t, "https://third.example/sub?token=secret")
+	req.Header.Set("Referer", "http://127.0.0.1:8199/group/a/all.yaml?token=secret")
+	req.Header.Set("Authorization", "Bearer gh-token")
+	req.Header.Set("X-API-Key", "secret-key")
+	if err := client.CheckRedirect(req, via); err != nil {
+		t.Fatalf("跨主机重定向不应报错: %v", err)
+	}
+	if got := req.Header.Get("Referer"); got != "" {
+		t.Errorf("跨主机 Referer 未剥除: %q", got)
+	}
+	if got := req.Header.Get("Authorization"); got != "" {
+		t.Errorf("跨主机 Authorization 未剥除: %q", got)
+	}
+	if got := req.Header.Get("X-API-Key"); got != "" {
+		t.Errorf("跨主机 X-API-Key 未剥除: %q", got)
+	}
+
+	// 同主机：头保留不变。
+	same := mustReq(t, "http://127.0.0.1:8199/group/a/other.yaml")
+	same.Header.Set("Referer", "http://127.0.0.1:8199/group/a/all.yaml?token=secret")
+	same.Header.Set("Authorization", "Bearer gh-token")
+	if err := client.CheckRedirect(same, via); err != nil {
+		t.Fatalf("同主机重定向不应报错: %v", err)
+	}
+	if got := same.Header.Get("Referer"); got == "" {
+		t.Error("同主机 Referer 不应被删")
+	}
+	if got := same.Header.Get("Authorization"); got == "" {
+		t.Error("同主机 Authorization 不应被删")
+	}
+}
+
+// TestHTTPSDowngradeRedirectRejected 回归 PROXY-1：https→http 降级直接拒绝。
+func TestHTTPSDowngradeRedirectRejected(t *testing.T) {
+	ClearCache()
+	t.Cleanup(ClearCache)
+
+	client := getClient("direct")
+	via := []*http.Request{mustReq(t, "https://example.com/sub?token=secret")}
+	req := mustReq(t, "http://example.com/sub")
+	err := client.CheckRedirect(req, via)
+	if err == nil {
+		t.Fatal("https→http 降级跳转必须被拒")
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Errorf("错误文案不得带明文 token: %v", err)
+	}
+}
+
+// TestFetchOnceRedirectLimitNotParsedAsSubscription 回归 PROXY-11：
+// 连续 3xx 超限后，ErrMsg 应含状态码，不把提示页当订阅报「未知格式」。
+func TestFetchOnceRedirectLimitNotParsedAsSubscription(t *testing.T) {
+	ClearCache()
+	t.Cleanup(ClearCache)
+
+	s := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		u, _ := url.Parse(r.URL.String())
+		_ = u
+		http.Redirect(w, r, "/loop", http.StatusFound)
+	})
+	_, fail := fetchOnce(s.URL+"/start?token=secret", false, 10, "ua", "")
+	if fail == nil {
+		t.Fatal("重定向超限应返回失败，而不是把 3xx 正文当订阅")
+	}
+	if !strings.Contains(fail.err.Error(), "重定向") || !strings.Contains(fail.err.Error(), "302") {
+		t.Errorf("ErrMsg 应留重定向状态码，实际: %v", fail.err)
+	}
+	if strings.Contains(fail.err.Error(), "未知格式") {
+		t.Errorf("3xx 正文不应进解析器报未知格式: %v", fail.err)
+	}
+	if fail.class != failTransient {
+		t.Errorf("3xx 超限应为 transient，实际 class=%v", fail.class)
+	}
+}

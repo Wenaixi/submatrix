@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	neturl "net/url"
-	"regexp"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -19,6 +18,35 @@ type ProbeResult struct {
 	OK    bool   `json:"ok"`
 	Nodes int    `json:"nodes"`
 	Error string `json:"error,omitempty"`
+	// FailKind 只记错误类型（不记正文/凭据），FailedNodes 为分块坏节点数。
+	FailKind    string `json:"failKind,omitempty"`
+	FailedNodes int    `json:"failedNodes,omitempty"`
+}
+
+// failKindOf 把解析错误归为短类型词，供预检与统计留痕（不记正文）。
+func failKindOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "未知格式"):
+		return "未知格式"
+	case strings.Contains(msg, "别名"):
+		return "YAML别名"
+	case strings.Contains(msg, "过大") || strings.Contains(msg, "超过"):
+		return "体积超限"
+	default:
+		return "解析失败"
+	}
+}
+
+// fetchProxyForGroup 按三态选拉取代理：显式才独占，继承则走默认策略链（空参）。
+func fetchProxyForGroup(grp config.ResolvedGroupConfig) string {
+	if grp.FetchProxyExplicit {
+		return strings.TrimSpace(grp.FetchProxy)
+	}
+	return ""
 }
 
 // ProbeGroupSources 对一组的全部来源（远程 URLs + 本地内容）逐条试拉：
@@ -33,82 +61,193 @@ func ProbeGroupSources(grp config.ResolvedGroupConfig) []ProbeResult {
 		}
 		fetchURL, err := expandGroupRelativeURL(u)
 		if err != nil {
-			results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(u), Error: err.Error()})
+			results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(u), Error: redactErrURL(err).Error(), FailKind: failKindOf(err)})
 			continue
 		}
-		data, err := FetchSubsDataWithProxy(fetchURL, grp.FetchProxy)
+		data, err := FetchSubsDataWithProxy(fetchURL, fetchProxyForGroup(grp))
 		if err != nil {
-			results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), Error: redactErrURL(err).Error()})
+			results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), Error: redactErrURL(err).Error(), FailKind: failKindOf(err)})
 			continue
 		}
-		nodes, err := fetchGroupSubscription(data, fetchURL)
+		nodes, failed, err := fetchGroupSubscriptionWithFail(data, fetchURL)
 		if err != nil {
-			results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), Error: "解析失败: " + err.Error()})
+			results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), Error: "解析失败: " + redactErrURL(err).Error(), FailKind: failKindOf(err), FailedNodes: failed})
 			continue
 		}
-		results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), OK: true, Nodes: len(nodes)})
+		// 统一口径（与本地一致）：有好节点仍 OK=true（totalNodes 须计入好节点），
+		// 但带 FailedNodes/FailKind/Error 提示，避免页面纯绿误导；仅全无效/空壳/空 body 才 OK=false。
+		pr := ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), Nodes: len(nodes), FailedNodes: failed}
+		switch {
+		case len(nodes) == 0 && len(strings.TrimSpace(string(data))) == 0:
+			pr.FailKind = "空响应"
+			pr.Error = "上游返回空内容"
+		case len(nodes) == 0:
+			pr.FailKind = "解析失败"
+			pr.Error = "解析失败: 上游返回无可识别节点（空壳响应）"
+		case failed > 0:
+			pr.OK = true
+			pr.FailKind = "部分节点失败"
+			pr.Error = fmt.Sprintf("部分节点失败: %d 个节点无法解析（已取好节点 %d 个）", failed, len(nodes))
+		default:
+			pr.OK = true
+		}
+		results = append(results, pr)
 	}
 	if strings.TrimSpace(grp.LocalContent) != "" {
 		localKey := "local://" + grp.Name
-		nodes, err := fetchGroupLocalContent(grp.LocalContent, localKey)
+		nodes, failed, segErrs, segOK, err := fetchGroupLocalContentFull(grp.LocalContent, localKey)
 		if err != nil {
-			results = append(results, ProbeResult{Kind: "local", Ref: localKey, Error: "解析失败: " + err.Error()})
+			// B 口径：部分分段失败但仍有好节点 → OK=true 带提示并保留 Nodes；
+			// 全坏（0 节点）→ OK=false。fetchGroupLocalContentFull 部分失败返回 nodes+err。
+			r := ProbeResult{Kind: "local", Ref: localKey, Nodes: len(nodes), FailedNodes: failed}
+			if len(nodes) > 0 {
+				r.OK = true
+				if len(segErrs) > 0 {
+					r.FailKind = "部分分段失败"
+					r.Error = fmt.Sprintf("部分分段失败: %d/%d 段（%s，已取好节点 %d 个）", len(segErrs), len(segErrs)+segOK, joinFailKinds(segErrs), len(nodes))
+					if r.FailedNodes == 0 {
+						r.FailedNodes = len(segErrs)
+					}
+				} else {
+					r.FailKind = failKindOf(err)
+					r.Error = "解析失败: " + redactErrURL(err).Error()
+				}
+			} else {
+				r.Error = "解析失败: " + redactErrURL(err).Error()
+				r.FailKind = failKindOf(err)
+				if len(segErrs) > 0 {
+					r.FailKind = "部分分段失败"
+				}
+			}
+			results = append(results, r)
 		} else {
-			results = append(results, ProbeResult{Kind: "local", Ref: localKey, OK: true, Nodes: len(nodes)})
+			// 与远程统一口径：有好节点 OK=true 带提示；全无效/全段失败/0节点0失败空壳才 OK=false。
+			r := ProbeResult{Kind: "local", Ref: localKey, OK: true, Nodes: len(nodes), FailedNodes: failed}
+			if len(nodes) == 0 && failed == 0 {
+				// 本地空壳残余：空内容/无可识别节点且无失败计数时此前 OK=true，走空壳假成功。
+				r.OK = false
+				r.FailKind = "空响应"
+				r.Error = "本地内容无可识别节点（空壳响应）"
+			}
+			if len(nodes) == 0 && failed > 0 {
+				r.OK = false
+				r.FailKind = "解析失败节点"
+				r.Error = fmt.Sprintf("解析失败节点 %d，无可用节点", failed)
+			}
+			if len(segErrs) > 0 && len(nodes) > 0 {
+				r.Error = fmt.Sprintf("部分分段失败: %d/%d 段（%s）", len(segErrs), len(segErrs)+segOK, joinFailKinds(segErrs))
+				r.FailKind = "部分分段失败"
+				if failed == 0 {
+					r.FailedNodes = len(segErrs)
+				}
+			}
+			results = append(results, r)
 		}
 	}
 	return results
 }
 
-// fetchGroupLocalContent 解析本地导入文本：现有解析器一次只认一种格式
-//（命中即返回），本地内容支持多段混写（节点 URI 多行 + Base64 段 + YAML 片段），
-// 因此按空行切段逐段走 fetchGroupSubscription 再合并。全程无状态，不碰远程链路。
+func joinFailKinds(errs []error) string {
+	parts := make([]string, 0, len(errs))
+	for _, e := range errs {
+		parts = append(parts, failKindOf(e))
+	}
+	return strings.Join(parts, "、")
+}
+
+// fetchGroupLocalContent 解析本地导入文本：先规范 CRLF→LF 并整份优先解析，
+// 失败再按空行切段逐段走 fetchGroupSubscription 再合并。
+// 任一段成功不再吞其余段错误：错误汇总成一条错误回显，全程无状态，不碰远程链路。
 func fetchGroupLocalContent(content, subURL string) ([]map[string]any, error) {
+	nodes, _, _, _, err := fetchGroupLocalContentFull(content, subURL)
+	return nodes, err
+}
+
+// fetchGroupLocalContentFull 返回本地内容各分段的真实成功数 segOK，替代旧 countSegOK 的 0/1 粗估。
+// 整份短路成功时计 1 段成功；分段路径逐段计数成功/失败。
+func fetchGroupLocalContentFull(content, subURL string) (nodes []map[string]any, failed int, segErrs []error, segOK int, err error) {
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	// 整份优先：单段内容整份直接成功；多段混写时整份解析只认一种格式，
+	// 会漏掉其余段，因此仅当无空行分段时才整份短路。
+	if !strings.Contains(normalized, "\n\n") {
+		if whole, wfailed, ferr := fetchGroupSubscriptionWithFail([]byte(normalized), subURL); ferr == nil && len(whole) > 0 {
+			return whole, wfailed, nil, 1, nil
+		}
+	}
 	var all []map[string]any
-	var lastErr error
 	segments := 0
-	for _, seg := range strings.Split(content, "\n\n") {
+	for _, seg := range strings.Split(normalized, "\n\n") {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
 			continue
 		}
 		segments++
-		nodes, err := fetchGroupSubscription([]byte(seg), subURL)
-		if err != nil {
-			lastErr = err
+		segNodes, segFailed, serr := fetchGroupSubscriptionWithFail([]byte(seg), subURL)
+		failed += segFailed
+		if serr != nil {
+			segErrs = append(segErrs, serr)
 			continue
 		}
-		all = append(all, nodes...)
+		segOK++
+		all = append(all, segNodes...)
 	}
 	if len(all) == 0 {
-		if lastErr != nil {
-			return nil, lastErr
+		if len(segErrs) > 0 {
+			return nil, failed, segErrs, segOK, fmt.Errorf("本地内容全部分段失败（共 %d 段，失败 %d 段：%s）", segments, len(segErrs), joinFailKinds(segErrs))
 		}
-		return nil, fmt.Errorf("本地内容无可识别节点（共 %d 段）", segments)
+		return nil, failed, segErrs, segOK, fmt.Errorf("本地内容无可识别节点（共 %d 段）", segments)
 	}
-	return all, nil
+	if len(segErrs) > 0 {
+		err = fmt.Errorf("本地内容部分分段失败（成功 %d 段，失败 %d 段：%s）", segments-len(segErrs), len(segErrs), joinFailKinds(segErrs))
+		return all, failed, segErrs, segOK, err
+	}
+	return all, failed, segErrs, segOK, nil
 }
 
 // fetchGroupSubscription 解析组订阅：优先走流式解析（避免完整 AST 峰值内存放大，
 // 修掉 50MB 订阅 → 4.5GB 内存的 DoS）；流式未识别格式时回退到整体解析，行为与改动前一致。
 func fetchGroupSubscription(data []byte, subURL string) ([]map[string]any, error) {
+	nodes, _, err := fetchGroupSubscriptionWithFail(data, subURL)
+	return nodes, err
+}
+
+func fetchGroupSubscriptionWithFail(data []byte, subURL string) ([]map[string]any, int, error) {
 	var nodes []map[string]any
+	beforeLineFail := parse.LineFailCount.Load()
 	stats, err := parse.ParseSubscriptionDataStream(data, subURL, func(node map[string]any) bool {
 		if node != nil {
 			nodes = append(nodes, node)
 		}
 		return true
 	})
-	if err == nil && stats != nil && len(nodes) > 0 {
-		return nodes, nil
+	failed := 0
+	if stats != nil {
+		failed = stats["ChunkFailed"]
 	}
-	// 兜底：流式未识别（或空结果）时走原来的整体解析
-	return parse.ParseSubscriptionData(data, subURL)
+	// 行级失败更新（坏行/扫描超限）合并两次解析（流式+兜底），算完总数后统一写回 ErrMsg/计数，
+	// 避免先写 ErrMsg 再被兜底失败覆盖过期。远程/本地同走此函数，口径一致。
+	takeFailed := func() {
+		if d := int(parse.LineFailCount.Load() - beforeLineFail); d > 0 {
+			failed += d
+			beforeLineFail = parse.LineFailCount.Load()
+		}
+	}
+	takeFailed()
+	if err == nil && stats != nil && len(nodes) > 0 {
+		return nodes, failed, nil
+	}
+	// 兜底：流式未识别（或空结果）时走原来的整体解析；兜底失败计数同样计入 failed 后回填 ErrMsg。
+	out, perr := parse.ParseSubscriptionData(data, subURL)
+	takeFailed()
+	if perr != nil {
+		return out, failed, perr
+	}
+	return out, failed, nil
 }
 
 // FetchGroupProxies 按单个组的配置拉取其全部 URL，合并去重后返回节点列表。
 //
-// 与全局 GetProxies 的差异：
 //   - 只拉取本组的 URLs（不涉及 sub-urls-remote / last-result / history）
 //   - 按组协议过滤（grp.MatchesProtocol）在此处完成
 //   - 每个 URL 独立拉取，失败只记 Warn 不中断
@@ -136,10 +275,17 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			// 但存入时已脱敏可防任何未来上层直接打原始 url.Error（Unwrap 链保留）。
 			slog.Warn("组 URL 展开失败，跳过", "组", grp.Name, "url", stripQuery(u), "err", redactErrURL(err))
 			lastErr = redactErrURL(err)
+			// 与拉取/解析失败分支对称留痕：否则展开失败的源在报告里整条消失。
+			statKey := stripQuery(u)
+			SubStatsMutex.Lock()
+			st := SubStats[statKey]
+			st.ErrMsg = fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error())
+			SubStats[statKey] = st
+			SubStatsMutex.Unlock()
 			continue
 		}
 
-		data, err := FetchSubsDataWithProxy(fetchURL, grp.FetchProxy)
+		data, err := FetchSubsDataWithProxy(fetchURL, fetchProxyForGroup(grp))
 		if err != nil {
 			// 日志必须用 stripQuery：fetchURL 展开时已拼入全局 APIKey（?token=xxx），
 			// 直接打印会把密钥明文写进日志文件。
@@ -149,41 +295,53 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			statKey := stripQuery(fetchURL)
 			SubStatsMutex.Lock()
 			st := SubStats[statKey]
-			st.ErrMsg = redactErrURL(err).Error()
+			st.ErrMsg = fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error())
 			SubStats[statKey] = st
 			SubStatsMutex.Unlock()
 			continue
 		}
 
-		nodes, err := fetchGroupSubscription(data, fetchURL)
+		nodes, chunkFailed, err := fetchGroupSubscriptionWithFail(data, fetchURL)
 		if err != nil {
-			slog.Warn("组订阅解析失败，跳过", "组", grp.Name, "url", stripQuery(fetchURL), "err", redactErrURL(err))
+			slog.Warn("组订阅解析失败，跳过", "组", grp.Name, "url", stripQuery(fetchURL), "err", redactErrURL(err), "类型", failKindOf(err), "分块失败节点", chunkFailed)
 			lastErr = redactErrURL(err)
 			// 与拉取失败分支对称留痕：否则报告里该源只剩 0 节点，
-			// 无法区分「源挂了」还是「格式不认识」。
+			// 无法区分「源挂了」还是「格式不认识」。只记错误类型与计数，不记正文/凭据。
 			statKey := stripQuery(fetchURL)
 			SubStatsMutex.Lock()
 			st := SubStats[statKey]
-			st.ErrMsg = redactErrURL(err).Error()
+			st.ErrMsg = fmt.Sprintf("%s（分块失败节点 %d）: %s", failKindOf(err), chunkFailed, redactErrURL(err).Error())
 			SubStats[statKey] = st
 			SubStatsMutex.Unlock()
 			continue
+		}
+		if chunkFailed > 0 {
+			slog.Warn("组订阅部分分块解析失败", "组", grp.Name, "url", stripQuery(fetchURL), "分块失败节点", chunkFailed)
 		}
 
 		// 单 URL 内清洗：字段归一化、有效性校验
 		valid := 0
+		invalid := 0
+		rawBefore := rawCount
 		for _, node := range nodes {
 			rawCount++
 			if node == nil {
+				invalid++
 				continue
 			}
 			typ := strings.ToLower(fmt.Sprintf("%v", node["type"]))
 			if typ == "" || typ == "invalid" {
+				invalid++
 				continue
 			}
 			// 组协议过滤：命中的节点不丢弃，打 skipped 标记保留（不检测但落盘）。
 			// _state 是给前端看的统一状态字段：alive / skipped(协议禁用) / slow(速度禁用)。
 			// 死节点不进任何产物，因此没有 dead 状态。
+			// R8 check NEW-1：拉取总入口先无条件删除上游可能伪造的三键，
+			// 再按本组协议过滤重写本程序口径（与 check 层 sanitizeInboundState 总闸一致）。
+			delete(node, "_state")
+			delete(node, "_state_reason")
+			delete(node, "skipped")
 			if grp.MatchesProtocol(typ) {
 				node["skipped"] = true
 				node["_state"] = "skipped"
@@ -191,6 +349,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			}
 			// 字段语义修正；返回 false 表示该节点无效
 			if !parse.NormalizeNode(node) {
+				invalid++
 				continue
 			}
 			// 打上归属标记，供下游统计与报告使用
@@ -199,13 +358,15 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			all = append(all, node)
 			valid++
 		}
+		_ = rawBefore
 		// 统计订阅源：Total 供质检报告算存活率，Size 供报告展示体积。
-		// 按组拉取不经过 GetProxies，这里不写的话报告里会出现 Success>Total 的错乱
+		// 按组拉取不写这里的话报告里会出现 Success>Total 的错乱
 		// （Success 由 GenerateAnalysisReport 另路累加，Total 缺失就只剩除零保护后的 1）。
 		//
 		// 用「取较大值」而不是累加：同一订阅链接可能被多个组引用（如 free-a 与 free-b
 		// 共用 5 个源），累加会让 Total 与 Success 都按组重复计数。取最大值保证
 		// Total 始终代表「该订阅源自身有多少节点」，与 Success 的口径一致。
+		// 分块失败节点只记计数进 ErrMsg，不记正文/凭据。
 		statKey := stripQuery(fetchURL)
 		SubStatsMutex.Lock()
 		st := SubStats[statKey]
@@ -215,7 +376,16 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 		if len(data) > st.Size {
 			st.Size = len(data)
 		}
-		st.ErrMsg = ""
+		rawThis := rawCount - rawBefore
+		if valid == 0 && rawThis > 0 {
+			st.ErrMsg = fmt.Sprintf("解析无效节点 %d（分块失败节点 %d）", invalid, chunkFailed)
+		} else if chunkFailed > 0 {
+			st.ErrMsg = fmt.Sprintf("分块解析失败节点 %d", chunkFailed)
+		} else if invalid > 0 {
+			st.ErrMsg = fmt.Sprintf("解析无效节点 %d", invalid)
+		} else {
+			st.ErrMsg = ""
+		}
 		SubStats[statKey] = st
 		SubStatsMutex.Unlock()
 
@@ -224,40 +394,54 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 
 	// 本地内容一路：与远程结果走同一清洗/统计/去重口径。本地来源键用
 	// local://<组名>，与任何远程 URL 不碰撞，报告里也能独立成行。
+	// 本地分段失败同样留痕：部分成功时节点仍并入，错误汇总写进 ErrMsg（只记类型与计数）。
 	if strings.TrimSpace(grp.LocalContent) != "" {
 		localKey := "local://" + grp.Name
-		localNodes, perr := fetchGroupLocalContent(grp.LocalContent, localKey)
-		if perr != nil {
-			slog.Warn("组本地内容解析失败，跳过", "组", grp.Name, "err", redactErrURL(perr))
+		localNodes, localFailed, segErrs, _, perr := fetchGroupLocalContentFull(grp.LocalContent, localKey)
+		if perr != nil && len(localNodes) == 0 {
+			slog.Warn("组本地内容解析失败，跳过", "组", grp.Name, "err", redactErrURL(perr), "类型", failKindOf(perr), "分块失败节点", localFailed)
 			lastErr = redactErrURL(perr)
 			SubStatsMutex.Lock()
 			st := SubStats[localKey]
-			st.ErrMsg = redactErrURL(perr).Error()
+			st.ErrMsg = fmt.Sprintf("%s（分块失败节点 %d）: %s", failKindOf(perr), localFailed, redactErrURL(perr).Error())
 			SubStats[localKey] = st
 			SubStatsMutex.Unlock()
 		} else {
+			if perr != nil {
+				slog.Warn("组本地内容部分分段失败", "组", grp.Name, "err", redactErrURL(perr), "失败段数", len(segErrs), "分块失败节点", localFailed)
+			}
 			valid := 0
+			invalid := 0
+			rawBefore := rawCount
 			for _, node := range localNodes {
 				rawCount++
 				if node == nil {
+					invalid++
 					continue
 				}
 				typ := strings.ToLower(fmt.Sprintf("%v", node["type"]))
 				if typ == "" || typ == "invalid" {
+					invalid++
 					continue
 				}
+				// R8 check NEW-1：本地路与远程路同口径，先无条件删除上游伪造三键。
+				delete(node, "_state")
+				delete(node, "_state_reason")
+				delete(node, "skipped")
 				if grp.MatchesProtocol(typ) {
 					node["skipped"] = true
 					node["_state"] = "skipped"
 					node["_state_reason"] = "协议 " + typ + " 在过滤列表内"
 				}
 				if !parse.NormalizeNode(node) {
+					invalid++
 					continue
 				}
 				node["sub_url"] = localKey
 				all = append(all, node)
 				valid++
 			}
+			_ = rawBefore
 			SubStatsMutex.Lock()
 			st := SubStats[localKey]
 			if valid > st.Total {
@@ -266,7 +450,18 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			if len(grp.LocalContent) > st.Size {
 				st.Size = len(grp.LocalContent)
 			}
-			st.ErrMsg = ""
+			rawThis := rawCount - rawBefore
+			if valid == 0 && rawThis > 0 && perr == nil {
+				st.ErrMsg = fmt.Sprintf("解析无效节点 %d（分块失败节点 %d）", invalid, localFailed)
+			} else if perr != nil {
+				st.ErrMsg = fmt.Sprintf("%s（分块失败节点 %d）: %s", failKindOf(perr), localFailed, redactErrURL(perr).Error())
+			} else if localFailed > 0 {
+				st.ErrMsg = fmt.Sprintf("分块解析失败节点 %d", localFailed)
+			} else if invalid > 0 {
+				st.ErrMsg = fmt.Sprintf("解析无效节点 %d", invalid)
+			} else {
+				st.ErrMsg = ""
+			}
 			SubStats[localKey] = st
 			SubStatsMutex.Unlock()
 			slog.Info("组本地内容已解析", "组", grp.Name, "节点数", valid)
@@ -325,6 +520,13 @@ func expandGroupRelativeURL(raw string) (string, error) {
 	if !strings.HasPrefix(u, "/") {
 		return "", fmt.Errorf("组 URL 既不是绝对地址也不是相对路径: %s", u)
 	}
+	// 执行层同口径校验：相对路径必须是本程序产物形态 /group/<组>/(all|all-raw|mihomo).yaml，
+	// 否则（任意相对路径、../ 穿越等）直接拒绝，不拼 token、不_expand 成可拉取地址。
+	// 与保存层 ValidateSubURL 共用同一正则口径（config.groupArtifactRelConfig，
+	// 这里通过 config.ValidateSubURL 复用，避免两份各自漂移）。
+	if err := config.ValidateSubURL(u); err != nil {
+		return "", fmt.Errorf("组内相对引用不合法: %w", err)
+	}
 
 	base := strings.TrimRight(strings.TrimSpace(config.GlobalConfig.PublicURL), "/")
 	// 显式配置了 public-url 却指向本机，仍视为误配并拒绝，
@@ -367,7 +569,9 @@ func expandAbsoluteGroupURL(u string) (string, error) {
 }
 
 // groupArtifactPath 匹配本程序产出的订阅产物路径：/group/<组名>/<产物>.yaml。
-var groupArtifactPath = regexp.MustCompile(`^/group/[A-Za-z0-9_-]+/(all|all-raw|mihomo|history)\.yaml$`)
+// PROXY-4：判定收敛到 config.GroupArtifactRelPath 一处，history 不算产物路径
+// （相对与绝对同源形态一致拒绝，见 config 注释），不再自带一份含 history 的正则。
+var groupArtifactPath = config.GroupArtifactRelPath
 
 func isGroupArtifactURL(raw string) bool {
 	parsed, err := neturl.Parse(raw)
@@ -388,8 +592,12 @@ func configuredPublicURL() string {
 	return "未配置"
 }
 
-// sameOriginAsSelf 判断绝对地址是否指向本程序自己的入口（主机 + 有效端口一致）。
+// sameOriginAsSelf 判断绝对地址是否指向本程序自己的入口（scheme + 主机 + 有效端口一致）。
 // 只对同源地址附加订阅 token：第三方订阅源拿到 token 等于把凭据送出去。
+//
+// scheme 必须比：只比 effectivePort 会把 http://host 与 https://host
+// 在端口都归一成数值时误判同源（http 显式 :443 的 effectivePort 也是 "443"），
+// 于是 http 形态的地址会被当成 https 入口拼上 token。scheme 大小写不敏感。
 func sameOriginAsSelf(raw string) bool {
 	parsed, err := neturl.Parse(raw)
 	if err != nil || parsed.Host == "" {
@@ -406,7 +614,9 @@ func sameOriginAsSelf(raw string) bool {
 		if err != nil || op.Host == "" {
 			continue
 		}
-		if strings.EqualFold(op.Hostname(), parsed.Hostname()) && effectivePort(op) == effectivePort(parsed) {
+		if strings.EqualFold(op.Scheme, parsed.Scheme) &&
+			strings.EqualFold(op.Hostname(), parsed.Hostname()) &&
+			effectivePort(op) == effectivePort(parsed) {
 			return true
 		}
 	}
@@ -467,12 +677,21 @@ func appendSubscriptionToken(full string) (string, error) {
 // Redacted() 完全不遮，token 会顺着 sub_url 进 history.yaml。
 // 因此这里显式把 User 置空，而不是依赖 Redacted()。
 //
-// 解析失败时退回原来的字符串截断，保证行为不至于更差。
+// 解析失败时退回字符串截断；串含 `@` 时绝不原样返回（PROXY-8）：
+// userinfo 形态的凭据（<token>@host）会在此原样漏进日志/落盘，
+// 退回 scheme://host 抽取，无 scheme 则用固定占位 `invalid-url`，与成功路径 u.User=nil 对齐。
 func stripQuery(raw string) string {
 	u, err := neturl.Parse(raw)
 	if err != nil {
 		if idx := strings.IndexByte(raw, '?'); idx >= 0 {
-			return raw[:idx]
+			head := raw[:idx]
+			if strings.Contains(head, "@") {
+				return stripFailedURLHost(head)
+			}
+			return head
+		}
+		if strings.Contains(raw, "@") {
+			return stripFailedURLHost(raw)
 		}
 		return raw
 	}
@@ -482,4 +701,28 @@ func stripQuery(raw string) string {
 	// 这种「凭据放在用户名位」的形态原样返回（详见上方实测注释）。
 	u.User = nil
 	return u.Redacted()
+}
+
+// stripFailedURLHost 从解析失败且含 `@` 的串里抽取 scheme://host 形态（PROXY-8），
+// userinfo 凭据部分整体丢弃；无 scheme 时返回固定占位。
+func stripFailedURLHost(s string) string {
+	i := strings.Index(s, "://")
+	if i < 0 {
+		return "invalid-url"
+	}
+	scheme := s[:i]
+	rest := s[i+3:]
+	// stripFailedURLHost 只应被含 @ 的串调用；无 scheme 无法定位凭据边界，直接占位。
+	at := strings.Index(rest, "@")
+	if at < 0 {
+		return "invalid-url"
+	}
+	hostport := rest[at+1:]
+	if j := strings.IndexAny(hostport, "/?#"); j >= 0 {
+		hostport = hostport[:j]
+	}
+	if hostport == "" {
+		return "invalid-url"
+	}
+	return scheme + "://" + hostport
 }

@@ -8,6 +8,7 @@ package proxies
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -43,6 +44,37 @@ func TestSubscriptionTransportInsecureOnlyWhenConfigured(t *testing.T) {
 
 	if !transportOf(t, getClient("direct")).TLSClientConfig.InsecureSkipVerify {
 		t.Fatal("allow-insecure-sub-url: true 时应跳过证书校验")
+	}
+}
+
+// TestSchemelessFetchProxyRegistered 回归 PROXY-12：裸 host:port 按 http 代理登记与放行。
+func TestSchemelessFetchProxyRegistered(t *testing.T) {
+	withGlobalOpts(t, config.Config{})
+
+	allowed := dialGuardAllowlist("127.0.0.1:10801")
+	if !allowed["127.0.0.1:10801"] {
+		t.Errorf("裸 127.0.0.1:10801 应登记进白名单，实际 %v", allowed)
+	}
+	// 带 scheme 写法行为不变。
+	allowedHTTP := dialGuardAllowlist("http://127.0.0.1:10801")
+	if !allowedHTTP["127.0.0.1:10801"] {
+		t.Errorf("带 scheme 的代理应照常登记，实际 %v", allowedHTTP)
+	}
+	// 空端口仍被拒：host: 形态登记不到端点，归一后 Host 为空端口缺失。
+	if got := dialGuardAllowlist("127.0.0.1:"); got["127.0.0.1:80"] {
+		t.Error("host: 空端口不得登记默认端口端点")
+	}
+	if got := normalizeProxyAddr("host:"); got != "host:" {
+		t.Errorf("host: 空端口形态不应补 scheme，归一结果不符: %q", got)
+	}
+	// fetchOnce 校验放行裸地址：走不到「缺少协议或主机名」的 permanent 拒绝。
+	// 以真实 httptest 拉取验证代理键不再被判死（代理不可达时是连接失败而非校验失败）。
+	s := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("proxies: []\n"))
+	})
+	_, fail := fetchOnce(s.URL, true, 5, "ua", "127.0.0.1:10801")
+	if fail != nil && strings.Contains(fail.err.Error(), "缺少协议或主机名") {
+		t.Errorf("裸代理地址被校验层判死，PROXY-12 未生效: %v", fail.err)
 	}
 }
 

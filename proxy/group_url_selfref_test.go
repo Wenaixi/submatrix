@@ -55,6 +55,49 @@ func TestExpandGroupRelativeURLForeignArtifactRejected(t *testing.T) {
 	}
 }
 
+// TestExpandGroupRelativeURLSchemeMismatchNotSameOrigin 回归 proxyconf-11：
+// https 入口（默认 443）与 http://host:443 形态不得误判同源拼 token。
+// 旧实现只比 effectivePort 时，http 显式 :443 的有效端口也是 "443"，
+// 与 https 入口相等，会把 token 拼到 http 地址上。
+func TestExpandGroupRelativeURLSchemeMismatchNotSameOrigin(t *testing.T) {
+	withGlobalOpts(t, config.Config{PublicURL: "https://sub-s.wenxi.dev", SubscriptionKey: "k"})
+
+	for _, raw := range []string{
+		"http://sub-s.wenxi.dev:443/group/free-a/all.yaml",
+	} {
+		_, err := expandGroupRelativeURL(raw)
+		if err == nil {
+			t.Fatalf("scheme 不同不得判同源拼 token: %s", raw)
+		}
+		if !strings.Contains(err.Error(), "不同源") {
+			t.Fatalf("应明确报不同源，得到: %v", err)
+		}
+	}
+	// 同 scheme 大小写不敏感：函数级断言（大写绝对地址在 expand 入口
+	// 按小写前缀分流时不进绝对分支，这里只锁 sameOriginAsSelf 本身）。
+	if !sameOriginAsSelf("HTTPS://sub-s.wenxi.dev/group/free-a/all.yaml") {
+		t.Fatal("同 scheme 大小写不敏感应判同源")
+	}
+	if sameOriginAsSelf("http://sub-s.wenxi.dev:443/group/free-a/all.yaml") {
+		t.Fatal("scheme 不同不得判同源")
+	}
+	got, err := expandGroupRelativeURL("https://sub-s.wenxi.dev/group/free-a/all.yaml")
+	if err != nil {
+		t.Fatalf("同 scheme 应判同源: %v", err)
+	}
+	if !strings.Contains(got, "token=k") {
+		t.Fatalf("同源应拼 token，得到: %q", got)
+	}
+	// https 显式 443 与 https 入口同源。
+	got, err = expandGroupRelativeURL("https://sub-s.wenxi.dev:443/group/free-a/all.yaml")
+	if err != nil {
+		t.Fatalf("https 显式 443 应判同源: %v", err)
+	}
+	if !strings.Contains(got, "token=k") {
+		t.Fatalf("同源应拼 token，得到: %q", got)
+	}
+}
+
 func TestExpandGroupRelativeURLAbsoluteIgnoresDNS(t *testing.T) {
 	// .invalid 永不解析。旧实现用 utils.IsLocalURL，它在 DNS 失败时保守返回 true，
 	// 于是这条公网地址会被误判成本机并直接报错。

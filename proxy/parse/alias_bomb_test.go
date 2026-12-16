@@ -18,7 +18,9 @@ func buildBomb(depth int) []byte {
 		b.WriteString(string(rune('0' + i)))
 		b.WriteString(" [")
 		for j := 0; j < 10; j++ {
-			if j > 0 { b.WriteString(",") }
+			if j > 0 {
+				b.WriteString(",")
+			}
 			b.WriteString("*a")
 			b.WriteString(string(rune('0' + i - 1)))
 		}
@@ -52,9 +54,42 @@ func TestNumericAnchorBombBlocked(t *testing.T) {
 			t.Errorf("数字锚点输入应被拦截返回 0 节点，实际 %d 个", len(nodes))
 		}
 	}
-	// 对照：通配符域名不应误判
-	if hasYamlAlias([]byte("server: *.example.com\n")) {
+	// 对照：引号内的通配符域名不应误判（未引号的 *.example.com 按 YAML 语义就是别名节点，保守口径命中）
+	if hasYamlAlias([]byte("server: \"*.example.com\"\n")) {
 		t.Error("*.example.com 通配符不应被误判为别名")
+	}
+}
+
+// TestHasYamlAliasSkipsQuotedAndComment 回归 r8proxyconf-1/r8proxyconf-3：
+// 双引号/单引号标量内的 * 与 # 注释里的 * 不误判；真别名仍命中；
+// 首字符保守口径： &.a/*！ 命中，&!x（goccy 报错标点）不误杀。
+func TestHasYamlAliasSkipsQuotedAndComment(t *testing.T) {
+	falseCases := []string{
+		"name: \" *x\"\n",
+		"name: ' *x'\n",
+		"# *note\nname: a\n",
+		"name: plain # *note\n",
+		"name: a*b\n",
+		"name: 星*节点\n",
+		"server: '*.example.com'\n",
+		"name: &!x foo\n",
+		"a: &!x 1\nb: *!x\n",
+	}
+	for _, s := range falseCases {
+		if hasYamlAlias([]byte(s)) {
+			t.Errorf("不应判别名: %q", s)
+		}
+	}
+	trueCases := []string{
+		"a: &x {b: 1}\nc: {<<: *x}\n",
+		"a: &.a [1,2]\nc: {<<: *.a}\n",
+		"a: *！x\n",
+		"name: &x v\ntype: *x\n",
+	}
+	for _, s := range trueCases {
+		if !hasYamlAlias([]byte(s)) {
+			t.Errorf("应判别名: %q", s)
+		}
 	}
 }
 

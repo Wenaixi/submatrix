@@ -32,6 +32,24 @@ func TestStripQueryDropsUserinfoToken(t *testing.T) {
 	}
 }
 
+// TestStripQueryParseFailureStripsUserinfo 回归 PROXY-8：解析失败且含 @ 时不得原样返回凭据。
+func TestStripQueryParseFailureStripsUserinfo(t *testing.T) {
+	// 畸形串触发 url.Parse 失败：userinfo 在 @ 左侧，凭据不得出现在输出。
+	got := stripQuery("https://<token>@host/[畸形")
+	if strings.Contains(got, "<token>") || strings.Contains(got, "@") {
+		t.Errorf("解析失败时 userinfo 凭据泄漏: %q", got)
+	}
+	if got != "https://host" {
+		t.Errorf("期望抽取 scheme://host，实际 %q", got)
+	}
+	// 带 ? 无 @ 的失败串仍按首个 ? 截断（既有行为不变）。
+	got2 := stripQuery("https://host/[畸形?token=abc")
+	if strings.Contains(got2, "token=abc") {
+		t.Errorf("查询串未截断: %q", got2)
+	}
+	// 合法 URL 行为不变在上方用例已覆盖。
+}
+
 // TestStripQueryKeepsFragment 碎片段要保留（组间引用用 #tag 标记来源）。
 func TestStripQueryKeepsFragment(t *testing.T) {
 	got := stripQuery("https://host/sub?token=abc#tag")
