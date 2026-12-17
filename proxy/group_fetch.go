@@ -71,7 +71,14 @@ func ProbeGroupSources(grp config.ResolvedGroupConfig) []ProbeResult {
 		}
 		nodes, failed, err := fetchGroupSubscriptionWithFail(data, fetchURL)
 		if err != nil {
-			results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), Error: "解析失败: " + redactErrURL(err).Error(), FailKind: failKindOf(err), FailedNodes: failed})
+			// err!=nil 但已有部分节点：保留节点并汇总提示，不得整条丢弃。
+			pr := ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), Nodes: len(nodes), FailedNodes: failed, FailKind: failKindOf(err), Error: "解析失败: " + redactErrURL(err).Error()}
+			if len(nodes) > 0 {
+				pr.OK = true
+				pr.FailKind = "部分节点失败"
+				pr.Error = fmt.Sprintf("部分节点失败: %s（失败 %d，已取好节点 %d 个）", failKindOf(err), failed, len(nodes))
+			}
+			results = append(results, pr)
 			continue
 		}
 		// 统一口径（与本地一致）：有好节点仍 OK=true（totalNodes 须计入好节点），
@@ -141,12 +148,55 @@ func ProbeGroupSources(grp config.ResolvedGroupConfig) []ProbeResult {
 					r.FailedNodes = len(segErrs)
 				}
 			}
+			// 本地整份短路残余：nodes>0、failed>0、err=nil 时此前纯绿无提示。
+			if len(nodes) > 0 && failed > 0 && r.FailKind == "" {
+				r.FailKind = "部分节点失败"
+				r.Error = fmt.Sprintf("部分节点失败: %d 个节点无法解析（已取好节点 %d 个）", failed, len(nodes))
+			}
 			results = append(results, r)
 		}
 	}
 	return results
 }
 
+// subStatErrParts 把远程/本地三类计数拼成 ErrMsg 片段，互不掩盖：
+// 分块/行级失败节点数、清洗无效节点数、解析错误汇总。哪类为零就不写哪类，
+// 三类同现时全拼；err 优先带类型与脱敏正文（正文经 redactErrURL 处理，无凭据）。
+func subStatErrParts(chunkFailed, invalid int, err error) []string {
+	var parts []string
+	if chunkFailed > 0 {
+		parts = append(parts, fmt.Sprintf("失败节点 %d", chunkFailed))
+	}
+	if invalid > 0 {
+		parts = append(parts, fmt.Sprintf("解析无效节点 %d", invalid))
+	}
+	if err != nil {
+		parts = append(parts, fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error()))
+	}
+	return parts
+}
+
+// mergeSubStatErrMsg 合并同 URL 多组共用键的 ErrMsg：已有失败不得被后写成功清零掩盖。
+// 新片段为空时保留旧 ErrMsg；否则取「新片段 + 旧片段（若与新片段不同）」拼接，
+// 避免多组同源时先写失败后写成功把失败抹掉（380-388 区旧逻辑直接以 "" 覆盖）。
+func mergeSubStatErrMsg(old, next string) string {
+	old = strings.TrimSpace(old)
+	next = strings.TrimSpace(next)
+	if next == "" {
+		return old
+	}
+	if old == "" {
+		return next
+	}
+	// old 已包含 next 全部片段（含相等）时保留 old，避免丢掉 old 多余的失败片段；
+	// 仅当 next 含 old 未覆盖的新片段时才拼接。
+	if strings.Contains(old, next) {
+		return old
+	}
+	return next + "；" + old
+}
+
+// subStatErrParts 之后的失败分支复用同一合并口径（失败留痕不被成功覆盖）。
 func joinFailKinds(errs []error) string {
 	parts := make([]string, 0, len(errs))
 	for _, e := range errs {
@@ -213,37 +263,46 @@ func fetchGroupSubscription(data []byte, subURL string) ([]map[string]any, error
 }
 
 func fetchGroupSubscriptionWithFail(data []byte, subURL string) ([]map[string]any, int, error) {
+	// P1/P2：每次调用各建一个计数器，流式与兜底互不串扰；胜出路那份替换、另一份作废，
+	// 绝不把流式已计数的坏项在兜底里再数一遍（端到端 3 全坏时 failed 必为 3，不是 6）。
+	streamFC := parse.NewFailCounter()
+	fallbackFC := parse.NewFailCounter()
 	var nodes []map[string]any
-	beforeLineFail := parse.LineFailCount.Load()
-	stats, err := parse.ParseSubscriptionDataStream(data, subURL, func(node map[string]any) bool {
+	stats, serr := parse.ParseSubscriptionDataStreamWithCounter(data, subURL, func(node map[string]any) bool {
 		if node != nil {
 			nodes = append(nodes, node)
 		}
 		return true
-	})
-	failed := 0
+	}, streamFC)
+	chunkFailed := 0
 	if stats != nil {
-		failed = stats["ChunkFailed"]
+		chunkFailed = stats["ChunkFailed"]
 	}
-	// 行级失败更新（坏行/扫描超限）合并两次解析（流式+兜底），算完总数后统一写回 ErrMsg/计数，
-	// 避免先写 ErrMsg 再被兜底失败覆盖过期。远程/本地同走此函数，口径一致。
-	takeFailed := func() {
-		if d := int(parse.LineFailCount.Load() - beforeLineFail); d > 0 {
-			failed += d
-			beforeLineFail = parse.LineFailCount.Load()
-		}
+	streamFailed := chunkFailed + streamFC.Load()
+	if serr == nil && stats != nil && len(nodes) > 0 {
+		// 流式胜出：只认流式计数（chunkFail 与行级失败，行级已含在 streamFC）。
+		return nodes, streamFailed, nil
 	}
-	takeFailed()
-	if err == nil && stats != nil && len(nodes) > 0 {
-		return nodes, failed, nil
-	}
-	// 兜底：流式未识别（或空结果）时走原来的整体解析；兜底失败计数同样计入 failed 后回填 ErrMsg。
-	out, perr := parse.ParseSubscriptionData(data, subURL)
-	takeFailed()
+	// 兜底胜出（含流式部分节点被兜底完整重解析的情形）：计数以兜底那份替换，
+	// 只认兜底计数；流式 ChunkFailed 不再残留叠加。
+	out, fallbackFailed, perr := parse.ParseSubscriptionDataWithCounter(data, subURL, fallbackFC)
+	// 计数口径须与 kept 的产出路一致：kept=out（兜底产出）用 fallbackFailed；
+	// kept=nodes（兜底为空、回落流式已 yield 节点）用 streamFailed，不再把流式节点配兜底计数。
+	// 兜底胜出时流式 ChunkFailed 作废，避免同一批坏项双计（仅回落流式节点时才认流式计数）。
 	if perr != nil {
-		return out, failed, perr
+		if len(out) > 0 {
+			return out, fallbackFailed, perr
+		}
+		return nodes, streamFailed, perr
 	}
-	return out, failed, nil
+	if len(out) == 0 {
+		// 兜底成功但 0 节点：回落流式已 yield 节点时计数认流式路；流式也无节点时认兜底路计数。
+		if len(nodes) > 0 {
+			return nodes, streamFailed, nil
+		}
+		return nodes, fallbackFailed, nil
+	}
+	return out, fallbackFailed, nil
 }
 
 // FetchGroupProxies 按单个组的配置拉取其全部 URL，合并去重后返回节点列表。
@@ -279,7 +338,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			statKey := stripQuery(u)
 			SubStatsMutex.Lock()
 			st := SubStats[statKey]
-			st.ErrMsg = fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error())
+			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error()))
 			SubStats[statKey] = st
 			SubStatsMutex.Unlock()
 			continue
@@ -295,25 +354,27 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			statKey := stripQuery(fetchURL)
 			SubStatsMutex.Lock()
 			st := SubStats[statKey]
-			st.ErrMsg = fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error())
+			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error()))
 			SubStats[statKey] = st
 			SubStatsMutex.Unlock()
 			continue
 		}
 
 		nodes, chunkFailed, err := fetchGroupSubscriptionWithFail(data, fetchURL)
-		if err != nil {
-			slog.Warn("组订阅解析失败，跳过", "组", grp.Name, "url", stripQuery(fetchURL), "err", redactErrURL(err), "类型", failKindOf(err), "分块失败节点", chunkFailed)
+		if err != nil && len(nodes) == 0 {
+			slog.Warn("组订阅解析失败，跳过", "组", grp.Name, "url", stripQuery(fetchURL), "err", redactErrURL(err), "类型", failKindOf(err), "失败节点", chunkFailed)
 			lastErr = redactErrURL(err)
-			// 与拉取失败分支对称留痕：否则报告里该源只剩 0 节点，
-			// 无法区分「源挂了」还是「格式不认识」。只记错误类型与计数，不记正文/凭据。
 			statKey := stripQuery(fetchURL)
 			SubStatsMutex.Lock()
 			st := SubStats[statKey]
-			st.ErrMsg = fmt.Sprintf("%s（分块失败节点 %d）: %s", failKindOf(err), chunkFailed, redactErrURL(err).Error())
+			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, fmt.Sprintf("%s（失败节点 %d）: %s", failKindOf(err), chunkFailed, redactErrURL(err).Error()))
 			SubStats[statKey] = st
 			SubStatsMutex.Unlock()
 			continue
+		}
+		if err != nil {
+			// err!=nil 但已有部分节点：保留节点，错误汇总进后续 ErrMsg，不整条丢弃。
+			slog.Warn("组订阅部分节点解析失败，保留已取节点", "组", grp.Name, "url", stripQuery(fetchURL), "err", redactErrURL(err), "类型", failKindOf(err), "失败节点", chunkFailed, "保留节点", len(nodes))
 		}
 		if chunkFailed > 0 {
 			slog.Warn("组订阅部分分块解析失败", "组", grp.Name, "url", stripQuery(fetchURL), "分块失败节点", chunkFailed)
@@ -377,14 +438,13 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			st.Size = len(data)
 		}
 		rawThis := rawCount - rawBefore
-		if valid == 0 && rawThis > 0 {
-			st.ErrMsg = fmt.Sprintf("解析无效节点 %d（分块失败节点 %d）", invalid, chunkFailed)
-		} else if chunkFailed > 0 {
-			st.ErrMsg = fmt.Sprintf("分块解析失败节点 %d", chunkFailed)
-		} else if invalid > 0 {
-			st.ErrMsg = fmt.Sprintf("解析无效节点 %d", invalid)
+		_ = rawThis
+		// 三类计数拼接不互掩：chunkFailed（分块/行级）+ invalid（清洗无效）+ err 汇总同现。
+		parts := subStatErrParts(chunkFailed, invalid, err)
+		if len(parts) > 0 {
+			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, strings.Join(parts, "；"))
 		} else {
-			st.ErrMsg = ""
+			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, "")
 		}
 		SubStats[statKey] = st
 		SubStatsMutex.Unlock()
@@ -403,7 +463,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			lastErr = redactErrURL(perr)
 			SubStatsMutex.Lock()
 			st := SubStats[localKey]
-			st.ErrMsg = fmt.Sprintf("%s（分块失败节点 %d）: %s", failKindOf(perr), localFailed, redactErrURL(perr).Error())
+			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, fmt.Sprintf("%s（失败节点 %d）: %s", failKindOf(perr), localFailed, redactErrURL(perr).Error()))
 			SubStats[localKey] = st
 			SubStatsMutex.Unlock()
 		} else {
@@ -451,16 +511,12 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 				st.Size = len(grp.LocalContent)
 			}
 			rawThis := rawCount - rawBefore
-			if valid == 0 && rawThis > 0 && perr == nil {
-				st.ErrMsg = fmt.Sprintf("解析无效节点 %d（分块失败节点 %d）", invalid, localFailed)
-			} else if perr != nil {
-				st.ErrMsg = fmt.Sprintf("%s（分块失败节点 %d）: %s", failKindOf(perr), localFailed, redactErrURL(perr).Error())
-			} else if localFailed > 0 {
-				st.ErrMsg = fmt.Sprintf("分块解析失败节点 %d", localFailed)
-			} else if invalid > 0 {
-				st.ErrMsg = fmt.Sprintf("解析无效节点 %d", invalid)
+			_ = rawThis
+			parts := subStatErrParts(localFailed, invalid, perr)
+			if len(parts) > 0 {
+				st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, strings.Join(parts, "；"))
 			} else {
-				st.ErrMsg = ""
+				st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, "")
 			}
 			SubStats[localKey] = st
 			SubStatsMutex.Unlock()
@@ -528,7 +584,7 @@ func expandGroupRelativeURL(raw string) (string, error) {
 		return "", fmt.Errorf("组内相对引用不合法: %w", err)
 	}
 
-	base := strings.TrimRight(strings.TrimSpace(config.GlobalConfig.PublicURL), "/")
+	base := strings.TrimRight(strings.TrimSpace(publicURL()), "/")
 	// 显式配置了 public-url 却指向本机，仍视为误配并拒绝，
 	// 避免把「想配公网域名却填了 127.0.0.1」的配置静默跑通。
 	if base != "" && isLoopbackLiteral(base) {
@@ -579,6 +635,14 @@ func isGroupArtifactURL(raw string) bool {
 		return false
 	}
 	return groupArtifactPath.MatchString(parsed.Path)
+}
+
+// publicURL 是 GlobalConfig.PublicURL 的 nil 安全 getter（与同文件既有守卫同口径）。
+func publicURL() string {
+	if config.GlobalConfig == nil {
+		return ""
+	}
+	return config.GlobalConfig.PublicURL
 }
 
 // configuredPublicURL 仅用于错误文案：未配置时要说清楚「未配置」。
@@ -646,7 +710,7 @@ func effectivePort(u *neturl.URL) string {
 func appendSubscriptionToken(full string) (string, error) {
 	token := config.SubscriptionToken()
 	if token == "" {
-		return full, nil
+		return "", fmt.Errorf("订阅凭据未配置（凭据未配置）: 无法为组间引用附加订阅 token，请先配置 subscription-key")
 	}
 	parsed, err := neturl.Parse(full)
 	if err != nil {

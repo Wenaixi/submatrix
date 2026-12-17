@@ -32,11 +32,11 @@ func TestExpandGroupRelativeURL(t *testing.T) {
 			want:   "https://sub-s.wenxi.dev/group/free-a/all.yaml?token=wenxi-admin",
 		},
 		{
-			name:   "相对路径且 public-url 带尾部斜杠",
-			raw:    "/group/b/all.yaml",
-			public: "https://example.com/",
-			apiKey: "",
-			want:   "https://example.com/group/b/all.yaml",
+			name:    "相对路径且 public-url 带尾部斜杠时空 token 报错不发裸请求",
+			raw:     "/group/b/all.yaml",
+			public:  "https://example.com/",
+			apiKey:  "",
+			wantErr: true,
 		},
 		{
 			name:   "相对路径且 public-url 为空时回退本机端口",
@@ -94,6 +94,17 @@ func TestExpandGroupRelativeURL(t *testing.T) {
 	}
 }
 
+func TestExpandGroupRelativeURLEmptyTokenFails(t *testing.T) {
+	withGlobalOpts(t, config.Config{PublicURL: "https://example.com", SubscriptionKey: ""})
+	_, err := expandGroupRelativeURL("/group/a/all.yaml")
+	if err == nil {
+		t.Fatal("空 token 时相对展开必须报错，不得发裸请求")
+	}
+	if !strings.Contains(err.Error(), "凭据未配置") {
+		t.Fatalf("空 token 报错应含凭据未配置，实际: %v", err)
+	}
+}
+
 func TestExpandGroupRelativeURLFallsBackToListenPort(t *testing.T) {
 	// public-url 为空时回退本机地址，端口必须跟随 listen-port，
 	// 否则改端口后组间引用会指向错误端口。
@@ -101,12 +112,12 @@ func TestExpandGroupRelativeURLFallsBackToListenPort(t *testing.T) {
 		port string
 		want string
 	}{
-		{":9000", "http://127.0.0.1:9000/group/a/all.yaml"},
-		{"0.0.0.0:9100", "http://127.0.0.1:9100/group/a/all.yaml"},
-		{"8080", "http://127.0.0.1:8080/group/a/all.yaml"},
-		{"", "http://127.0.0.1:8199/group/a/all.yaml"},
+		{":9000", "http://127.0.0.1:9000/group/a/all.yaml?token=k"},
+		{"0.0.0.0:9100", "http://127.0.0.1:9100/group/a/all.yaml?token=k"},
+		{"8080", "http://127.0.0.1:8080/group/a/all.yaml?token=k"},
+		{"", "http://127.0.0.1:8199/group/a/all.yaml?token=k"},
 	} {
-		withGlobalOpts(t, config.Config{ListenPort: tc.port})
+		withGlobalOpts(t, config.Config{ListenPort: tc.port, SubscriptionKey: "k"})
 		got, err := expandGroupRelativeURL("/group/a/all.yaml")
 		if err != nil {
 			t.Fatalf("listen-port=%q 时回退不应报错: %v", tc.port, err)

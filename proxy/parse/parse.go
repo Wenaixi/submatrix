@@ -49,10 +49,18 @@ var sortedProtocolKeys = []string{
 
 // ParseSubscriptionData 智能分发解析器
 func ParseSubscriptionData(data []byte, subURL string) ([]map[string]any, error) {
+	nodes, _, err := ParseSubscriptionDataWithCounter(data, subURL, NewFailCounter())
+	return nodes, err
+}
+
+// ParseSubscriptionDataWithCounter 是 ParseSubscriptionData 的计数器版本：
+// 本次调用的行级失败只累加到 fc（调用方每次新建、只认胜出路的计数）。
+// 公开旧签名保持不变，内部统一收敛到这里，避免两份分发逻辑漂移。
+func ParseSubscriptionDataWithCounter(data []byte, subURL string, fc *FailCounter) ([]map[string]any, int, error) {
 	// 优先尝试带注释的 Sing-Box 配置
 	if nodes := ParseSingBoxWithMetadata(data); len(nodes) > 0 {
 		slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Sing-Box(Metadata)", "节点", len(nodes))
-		return nodes, nil
+		return nodes, fc.Load(), nil
 	}
 
 	// 尝试 YAML/JSON 结构化解析
@@ -76,22 +84,22 @@ func ParseSubscriptionData(data []byte, subURL string) ([]map[string]any, error)
 			if proxies, ok := val["proxies"].([]any); ok {
 				nodes := convertListToNodes(proxies)
 				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Mihomo/Clash", "节点", len(nodes))
-				return nodes, nil
+				return nodes, fc.Load(), nil
 			}
 			// Sing-Box 纯 JSON 格式
 			if outbounds, ok := val["outbounds"].([]any); ok {
 				nodes := ConvertSingBoxOutbounds(outbounds)
 				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Sing-Box(JSON)", "节点", len(nodes))
-				return nodes, nil
+				return nodes, fc.Load(), nil
 			}
 			// 非标准 JSON (协议名为 Key, e.g. {"vless": [...], "hysteria": [...]})
-			if nodes := ConvertProtocolMap(val); len(nodes) > 0 {
+			if nodes := ConvertProtocolMapWithCounter(val, fc); len(nodes) > 0 {
 				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Non-Standard JSON", "数量", len(nodes))
-				return nodes, nil
+				return nodes, fc.Load(), nil
 			}
 		case []any:
 			if len(val) == 0 {
-				return nil, nil
+				return nil, fc.Load(), nil
 			}
 			if _, ok := val[0].(string); ok {
 				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "String List", "节点", len(val))
@@ -101,13 +109,13 @@ func ParseSubscriptionData(data []byte, subURL string) ([]map[string]any, error)
 						strList = append(strList, s)
 					}
 				}
-				nodes, _ := ParseProxyLinksAndConvert(strList, subURL) // 非流式路径，忽略批次去重数
-				return nodes, nil
+				nodes, _ := parseProxyLinksAndConvertC(strList, subURL, fc) // 非流式路径，忽略批次去重数
+				return nodes, fc.Load(), nil
 			}
 			if _, ok := val[0].(map[string]any); ok {
 				nodes := ConvertGeneralJSONArray(val)
 				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "General JSON List", "节点", len(nodes))
-				return nodes, nil
+				return nodes, fc.Load(), nil
 			}
 		}
 	}
@@ -117,11 +125,17 @@ func ParseSubscriptionData(data []byte, subURL string) ([]map[string]any, error)
 	// （例如：标准 vless:// + 非标准 mihomo 链接混合）
 	// 统一收集、去重合并，不再短路返回
 	// ---------------------------------------------------------------
-	return parseLineBasedFormats(data, subURL)
+	nodes, err := parseLineBasedFormatsC(data, subURL, fc)
+	return nodes, fc.Load(), err
 }
 
 // parseLineBasedFormats 处理所有行级格式，收集全部结果后去重合并
 func parseLineBasedFormats(data []byte, subURL string) ([]map[string]any, error) {
+	nodes, err := parseLineBasedFormatsC(data, subURL, nil)
+	return nodes, err
+}
+
+func parseLineBasedFormatsC(data []byte, subURL string, fc *FailCounter) ([]map[string]any, error) {
 	seen := make(map[string]struct{})
 	var merged []map[string]any
 
@@ -150,15 +164,15 @@ func parseLineBasedFormats(data []byte, subURL string) ([]map[string]any, error)
 
 	// ② 逐行解析（含 ConvertsV2RayExtra，处理非标准链接）
 	//    与 ① 互补：① 不认识的行，② 的 ConvertsV2RayExtra 可能认识
-	if nodes, _ := parseRawLines(data, subURL); len(nodes) > 0 {
+	if nodes, _ := parseRawLinesC(data, subURL, fc); len(nodes) > 0 {
 		add(nodes, "Raw Lines")
 	}
 
 	// ③ 局部合法的多段 proxies 块
-	add(ExtractAndParseProxies(data), "Multipart Proxies")
+	add(extractAndParseProxiesC(data, fc), "Multipart Proxies")
 
 	// ④ 逐行 YAML flow 格式
-	add(ParseYamlFlowList(data), "YAML Flow List")
+	add(parseYamlFlowListC(data, fc), "YAML Flow List")
 
 	// ⑤ Surge/Surfboard
 	if bytes.Contains(data, []byte("=")) &&
@@ -183,6 +197,11 @@ func parseLineBasedFormats(data []byte, subURL string) ([]map[string]any, error)
 // parseRawLines 读取纯文本行并交给统一解析器
 func parseRawLines(data []byte, subURL string) ([]map[string]any, int) {
 	return parseRawLinesOpt(data, subURL, false)
+}
+
+func parseRawLinesC(data []byte, subURL string, fc *FailCounter) ([]map[string]any, int) {
+	nodes, d := parseRawLinesOptC(data, subURL, false, fc)
+	return nodes, d
 }
 
 // coveredByStdConvert 判断一行是否已被 convert.ConvertsV2Ray(整份数据) 处理过，
@@ -224,6 +243,10 @@ func coveredByStdConvert(raw string) bool {
 // 因此只保留 ConvertsV2Ray 处理不了的行：无协议头（ip:port、base64 片段）、
 // 带前导前缀、wg/ssr/mieru/hy 等非标写法。
 func parseRawLinesOpt(data []byte, subURL string, skipStd bool) ([]map[string]any, int) {
+	return parseRawLinesOptC(data, subURL, skipStd, nil)
+}
+
+func parseRawLinesOptC(data []byte, subURL string, skipStd bool, fc *FailCounter) ([]map[string]any, int) {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	// 放大缓冲区：默认上限 bufio.MaxScanTokenSize（64KB），
 	// 而 base64 编码的订阅常常是「一整行几百 KB」，用默认值会直接
@@ -241,13 +264,13 @@ func parseRawLinesOpt(data []byte, subURL string, skipStd bool) ([]map[string]an
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		LineFailCount.Add(1)
+		addLineFail(fc, 1)
 		slog.Warn("逐行链接扫描提前结束", "err", err, "已收集行", len(lines))
 	}
 	if len(lines) == 0 {
 		return nil, 0
 	}
-	return ParseProxyLinksAndConvert(lines, subURL)
+	return parseProxyLinksAndConvertC(lines, subURL, fc)
 }
 
 // FallbackExtractV2Ray 正则提取兜底

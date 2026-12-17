@@ -53,6 +53,30 @@ func ParseSubscriptionDataStream(
 	subURL string,
 	yield func(map[string]any) bool,
 ) (map[string]int, error) {
+	return ParseSubscriptionDataStreamWithCounter(data, subURL, yield, nil)
+}
+
+// ParseSubscriptionDataStreamWithCounter 是流式入口的计数器版本：
+// 本次调用的行级失败只累加到 fc。fc 为 nil 时内部仍新建计数器（不回写全局差值口径外的值），
+// 调用方要取失败数应传入自有计数器并用 Load() 读取，只认胜出路那一份。
+func ParseSubscriptionDataStreamWithCounter(
+	data []byte,
+	subURL string,
+	yield func(map[string]any) bool,
+	fc *FailCounter,
+) (map[string]int, error) {
+	if fc == nil {
+		fc = NewFailCounter()
+	}
+	return parseSubscriptionDataStreamC(data, subURL, yield, fc)
+}
+
+func parseSubscriptionDataStreamC(
+	data []byte,
+	subURL string,
+	yield func(map[string]any) bool,
+	fc *FailCounter,
+) (map[string]int, error) {
 	stats := make(map[string]int, 6)
 
 	drain := func(nodes []map[string]any, key string) bool {
@@ -161,7 +185,7 @@ func ParseSubscriptionDataStream(
 				drain(nodes, "SingBox-JSON")
 				return stats, nil
 			}
-			if nodes := ConvertProtocolMap(val); len(nodes) > 0 {
+			if nodes := ConvertProtocolMapWithCounter(val, fc); len(nodes) > 0 {
 				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Non-Standard JSON", "节点", len(nodes))
 				drain(nodes, "NonStandard-JSON")
 				return stats, nil
@@ -178,7 +202,7 @@ func ParseSubscriptionDataStream(
 						strList = append(strList, s)
 					}
 				}
-				nodes, d := ParseProxyLinksAndConvert(strList, subURL)
+				nodes, d := parseProxyLinksAndConvertC(strList, subURL, fc)
 				stats["BatchDedup"] += d // ← 批次去重数汇入 stats
 				drain(nodes, "StringList")
 				return stats, nil
@@ -230,7 +254,7 @@ func ParseSubscriptionDataStream(
 			return stats, nil
 		}
 	}
-	if nodes, d := parseRawLinesOpt(data, subURL, v2rayOK); len(nodes) > 0 {
+	if nodes, d := parseRawLinesOptC(data, subURL, v2rayOK, fc); len(nodes) > 0 {
 		anyHit = true
 		stats["BatchDedup"] += d // ← parseRawLines 内部批次去重数
 		if !drainLine(nodes, "RawLines") {
@@ -238,14 +262,14 @@ func ParseSubscriptionDataStream(
 			return stats, nil
 		}
 	}
-	if nodes := ExtractAndParseProxies(data); len(nodes) > 0 {
+	if nodes := extractAndParseProxiesC(data, fc); len(nodes) > 0 {
 		anyHit = true
 		if !drainLine(nodes, "ProxiesBlock") {
 			stats["LineDedup"] = lineDeduped
 			return stats, nil
 		}
 	}
-	if nodes := ParseYamlFlowList(data); len(nodes) > 0 {
+	if nodes := parseYamlFlowListC(data, fc); len(nodes) > 0 {
 		anyHit = true
 		if !drainLine(nodes, "YamlFlow") {
 			stats["LineDedup"] = lineDeduped

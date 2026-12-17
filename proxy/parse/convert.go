@@ -340,6 +340,18 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 
 // ConvertProtocolMap 处理非标准 JSON ({"vless": [...], "hysteria": [...]})
 func ConvertProtocolMap(con map[string]any) []map[string]any {
+	return convertProtocolMapC(con, nil)
+}
+
+// ConvertProtocolMapWithCounter 是 ConvertProtocolMap 的 per-call 计数版本：
+// JSON 源的链接转换失败只累加到 fc（调用方每次新建、只认胜出路那一份），
+// 与 ParseSubscriptionDataStreamWithCounter / ParseSubscriptionDataWithCounter 同传口径。
+// 旧签名转发 nil 保持兼容。
+func ConvertProtocolMapWithCounter(con map[string]any, fc *FailCounter) []map[string]any {
+	return convertProtocolMapC(con, fc)
+}
+
+func convertProtocolMapC(con map[string]any, fc *FailCounter) []map[string]any {
 	var allLinks []string
 
 	// 遍历 Map，查找已知协议
@@ -391,7 +403,7 @@ func ConvertProtocolMap(con map[string]any) []map[string]any {
 	}
 
 	// 这里 subURL 传空即可，因为协议已经在 key 中确定并拼接好了
-	nodes, _ := ParseProxyLinksAndConvert(allLinks, "") // ← 忽略 batchDeduped
+	nodes, _ := parseProxyLinksAndConvertC(allLinks, "", fc) // ← 忽略 batchDeduped
 	return nodes
 }
 
@@ -401,6 +413,10 @@ func ConvertProtocolMap(con map[string]any) []map[string]any {
 //
 // 返回值：(去重后的节点列表, 批次级别去重掉的节点数量)
 func ParseProxyLinksAndConvert(links []string, subURL string) ([]map[string]any, int) {
+	return parseProxyLinksAndConvertC(links, subURL, nil)
+}
+
+func parseProxyLinksAndConvertC(links []string, subURL string, fc *FailCounter) ([]map[string]any, int) {
 	var finalNodes []map[string]any
 	var batchLinks []string
 	var directNodes []map[string]any // 用于存放免解析直接组装的节点
@@ -559,7 +575,7 @@ func ParseProxyLinksAndConvert(links []string, subURL string) ([]map[string]any,
 					slog.Debug("标准转换成功", "数量", len(nodes))
 					chunkNodes = append(chunkNodes, ToNormalizeNodes(nodes)...)
 				} else if err != nil {
-					LineFailCount.Add(1)
+					addLineFail(fc, 1)
 				}
 				// 扩展转换：目前只处理 mieru://，没有 mieru 链接时它只会白白把整块数据
 				// 转成 string、按行切分一遍，然后返回「格式无效」
@@ -765,24 +781,127 @@ func convertListToNodes(list []any) []map[string]any {
 	return res
 }
 
-// LineFailCount 由解析函数在内部累计失败行数/扫描超限标记，只记计数不回显原文/凭据。
-// 解析内部有并发分块（ParseProxyLinksAndConvert），且 Probe（HTTP）与检测拉取可并行，
-// 故用 atomic.Int64；调用方用 Load() 差值取增量（并发下增量是全局增量，仍近似反映本路失败）。
+// FailCounter 是一次解析调用专属的行级失败计数器（per-call）。
+//
+// 此前只有进程级 LineFailCount，调用方靠 Load() 前后差值取增量；
+// Probe 与检测拉取并行时，差值会把另一路的失败串算进来。
+// 现在解析入口每次调用新建一个 FailCounter，内部计数点只往它上面加，
+// 两路并发各算各的，不再串扰。ParseProxyLinksAndConvert 内部有并发分块，
+// 计数点可能并行执行，故底层仍用 atomic，且只属于本次调用。
+type FailCounter struct {
+	n atomic.Int64
+}
+
+// NewFailCounter 新建一次调用专属的失败计数器。
+func NewFailCounter() *FailCounter { return &FailCounter{} }
+
+// Add 给计数器增加 n 次失败（n<=0 时忽略）。
+func (c *FailCounter) Add(n int) {
+	if c != nil && n > 0 {
+		c.n.Add(int64(n))
+	}
+}
+
+// Load 返回累计失败次数。
+func (c *FailCounter) Load() int {
+	if c == nil {
+		return 0
+	}
+	return int(c.n.Load())
+}
+
+// LineFailCount 保留为进程级总量，仅供既有测试与观测读取；
+// 生产计数以 FailCounter 为准，不再靠它的差值归属任何一路。
 var LineFailCount atomic.Int64
 
-// parseFailSnapshot 返回全局行级失败计数当前值，供二选一兜底分支判重。
-func parseFailSnapshot() int64 { return LineFailCount.Load() }
+// addLineFail 同时累加本次调用的计数器与进程级总量。
+// fc 为 nil 时走旧的全局增量路径（无计数器的直调入口），总量仍保持可观察。
+func addLineFail(fc *FailCounter, n int) {
+	if fc != nil {
+		fc.Add(n)
+	}
+	if n > 0 {
+		LineFailCount.Add(int64(n))
+	}
+}
+
+// parseFailSnapshot 返回指定计数器的当前值；fc 为 nil 时回退进程级总量。
+func parseFailSnapshot(fc *FailCounter) int64 {
+	if fc != nil {
+		return fc.n.Load()
+	}
+	return LineFailCount.Load()
+}
 
 // salvageBlockItems 按顶层 "- " 列表项切分块内容，逐条拼回 proxies 块解析。
 // 返回保住的节点数；整块解析失败时坏条目只丢自己，好条目保留。
 func salvageBlockItems(block []byte, nodes *[]map[string]any) int {
+	return salvageBlockItemsC(block, nodes, nil)
+}
+
+// flowItemBadBySalvageIndex 判断 flow 侧坏行是否对应 salvage 已计条目（返工1败集并入用）：
+// flow 未尝试解析纯块式坏条不重复尝试、不加；无法按行对应时 flow 只补 salvage 未尝试形态的失败。
+// 此函数把 flow 的每行条目（单行或多行拼接后的逻辑条目文本）映射回 salvage 切分索引：
+// 仅当该行文本恰等于某 salvage 条目的首行（或 flow 条目文本命中 salvage 条目内容）时才算同一条目。
+// 返回 -1 表示无法对应（flow 独有条目，如纯 flow 形态条目 salvage 未尝试）。
+func flowBadSalvageIndex(flowText string, salvageItems [][]string) int {
+	t := strings.TrimSpace(flowText)
+	if t == "" {
+		return -1
+	}
+	for i, item := range salvageItems {
+		for _, ln := range item {
+			s := strings.TrimSpace(ln)
+			if s == t {
+				return i
+			}
+			// 前缀命中须紧跟分隔边界（, } ] 或行尾）才算同条：防不同坏行互为前缀误判同条少计。
+			if sameFlowItemByPrefix(s, t) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// sameFlowItemByPrefix 判断两行文本是否以「前缀 + 分隔边界」关系构成同一 flow 条目。
+// 边界定义：较短行是较长行的前缀且紧跟字符为 ','、'}'、']' 或文本结束（整行相等由调用方先判）。
+// 仅前缀后紧跟 '/'、':'、字母数字等普通字符时（如两条坏行一条是另一条前缀但后文不同）不算同条。
+func sameFlowItemByPrefix(a, b string) bool {
+	short, long := a, b
+	if len(short) > len(long) {
+		short, long = long, short
+	}
+	if short == "" || len(short) >= len(long) {
+		return false
+	}
+	if !strings.HasPrefix(long, short) {
+		return false
+	}
+	switch long[len(short)] {
+	case ',', '}', ']':
+		return true
+	}
+	return false
+}
+
+// splitSalvageItems 是 salvageBlockItemsC 前半段切分（供计数合并取条目身份复用，同一切分、同一身份）。
+func splitSalvageItems(block []byte) [][]string {
 	text := string(block)
 	lines := strings.Split(text, "\n")
 	var items [][]string
 	var cur []string
 	inItems := false
-	itemIndent := -1
-	for _, ln := range lines {
+	seenItemIndents := map[int]bool{}
+	curIndent := -1
+	var pendingLn string
+	flushPending := func() {
+		if pendingLn != "" && cur != nil {
+			cur = append(cur, pendingLn)
+		}
+		pendingLn = ""
+	}
+	for idx, ln := range lines {
 		trim := strings.TrimSpace(ln)
 		if strings.HasPrefix(trim, "proxies:") {
 			inItems = true
@@ -791,36 +910,124 @@ func salvageBlockItems(block []byte, nodes *[]map[string]any) int {
 		if !inItems {
 			continue
 		}
-		// 顶层节点条目：条目行缩进小于其字段行（条目行以 "- " 起、后跟键名同行）。
-		// 以第一条条目的缩进为基准（通常 0 或 2），嵌套列表行（如 ${ws-opts} 头列表）缩进更大不切分。
 		indent := len(ln) - len(strings.TrimLeft(ln, " \t"))
-		isItem := trim == "-" || strings.HasPrefix(trim, "- ")
-		if isItem && (itemIndent < 0 || indent == itemIndent) {
-			if itemIndent < 0 {
-				itemIndent = indent
+		if pendingLn != "" {
+			deeper := false
+			for j := idx; j < len(lines); j++ {
+				t2 := strings.TrimSpace(lines[j])
+				if t2 == "" || strings.HasPrefix(t2, "#") {
+					continue
+				}
+				ind2 := len(lines[j]) - len(strings.TrimLeft(lines[j], " \t"))
+				pind := len(pendingLn) - len(strings.TrimLeft(pendingLn, " \t"))
+				deeper = ind2 > pind
+				break
 			}
+			if deeper {
+				if cur != nil {
+					items = append(items, cur)
+				}
+				seenItemIndents[len(pendingLn)-len(strings.TrimLeft(pendingLn, " \t"))] = true
+				curIndent = len(pendingLn) - len(strings.TrimLeft(pendingLn, " \t"))
+				cur = []string{pendingLn}
+			} else {
+				flushPending()
+			}
+			pendingLn = ""
+		}
+		isItem := isTopLevelItemLine(trim)
+		inSeen := seenItemIndents[indent]
+		// 统一判据：命中已见缩进集合即新切（更新 curIndent 为该缩进，含 4→2→4 来回跳），
+		// 或缩进 <= 当前条目缩进新切；嵌套更深且未见缩进不切（除 pending 递增延迟判定外）。
+		if isItem && (curIndent < 0 || inSeen || indent <= curIndent) {
+			seenItemIndents[indent] = true
+			curIndent = indent
 			if cur != nil {
 				items = append(items, cur)
 			}
 			cur = []string{ln}
-		} else if cur != nil {
+			continue
+		}
+		if isItem && curIndent >= 0 && indent > curIndent && !inSeen {
+			pendingLn = ln
+			continue
+		}
+		if cur == nil && isItem {
+			seenItemIndents[indent] = true
+			curIndent = indent
+			cur = []string{ln}
+			continue
+		}
+		if cur != nil {
 			cur = append(cur, ln)
 		}
 	}
+	flushPending()
 	if cur != nil {
 		items = append(items, cur)
 	}
+	return items
+}
+
+// isTopLevelItemLine 判断一行是否为顶层节点条目行（-salvage 切分用，简易规则边界见 salvageBlockItemsC 注释）。
+// 顶层条目形态：剥行首「-」后内容以键名同行（name:/type:/server: 等）或 flow「{」起（- {…}）；
+// 嵌套列表条目（如 ws-opts 头列表的「- Host: x」）同以键名同行起，单看本行无法区分，
+// 还要结合缩进集合判定（见下）。
+func isTopLevelItemLine(trim string) bool {
+	if trim == "-" {
+		return true
+	}
+	if !strings.HasPrefix(trim, "- ") && !strings.HasPrefix(trim, "-\t") {
+		return false
+	}
+	rest := strings.TrimSpace(trim[1:])
+	if rest == "" {
+		return true
+	}
+	if strings.HasPrefix(rest, "{") {
+		return true
+	}
+	// 键名同行形态：key: 形式（key 只含字母数字下划线与连字符，冒号后接空白或行尾）。
+	i := strings.Index(rest, ":")
+	if i > 0 {
+		key := rest[:i]
+		okKey := true
+		for _, c := range key {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+				okKey = false
+				break
+			}
+		}
+		if okKey && (i+1 >= len(rest) || rest[i+1] == ' ' || rest[i+1] == '\t') {
+			return true
+		}
+	}
+	return false
+}
+
+func salvageBlockItemsC(block []byte, nodes *[]map[string]any, fc *FailCounter) int {
+	_, saved := salvageBlockItemsWithFails(block, nodes, fc)
+	return saved
+}
+
+// salvageBlockItemsWithFails 在 salvageBlockItemsC 基础上返回失败条目身份集合（索引序）：
+// 切分条目按顺序编号，解析失败或 NormalizeNode 失败的条目标记进败集，供调用方取
+// 「salvage 败集 ∪ flow 败集」并集大小作最终 failed（同一条目两种尝试只计一次）。
+func salvageBlockItemsWithFails(block []byte, nodes *[]map[string]any, fc *FailCounter) (map[int]bool, int) {
+	failedItems := map[int]bool{}
+	items := splitSalvageItems(block)
 	if len(items) == 0 {
-		return 0
+		return failedItems, 0
 	}
 	saved := 0
-	for _, item := range items {
+	for idx, item := range items {
 		chunk := "proxies:\n" + strings.Join(item, "\n") + "\n"
 		var c struct {
 			Proxies []map[string]any `yaml:"proxies"`
 		}
 		if err := yaml.Unmarshal([]byte(chunk), &c); err != nil {
-			LineFailCount.Add(1)
+			failedItems[idx] = true
+			addLineFail(fc, 1)
 			slog.Warn("proxies 逐项重试条目解析失败，跳过该条目", "errType", fmt.Sprintf("%T", err))
 			continue
 		}
@@ -829,16 +1036,21 @@ func salvageBlockItems(block []byte, nodes *[]map[string]any) int {
 				*nodes = append(*nodes, p)
 				saved++
 			} else {
-				LineFailCount.Add(1)
+				failedItems[idx] = true
+				addLineFail(fc, 1)
 			}
 		}
 	}
 	// flow 形态单条若未被块式切分命中，由调用方走 ParseYamlFlowList 补救。
-	return saved
+	return failedItems, saved
 }
 
 // ExtractAndParseProxies 提取分散的 proxies: 块并解析
 func ExtractAndParseProxies(data []byte) []map[string]any {
+	return extractAndParseProxiesC(data, nil)
+}
+
+func extractAndParseProxiesC(data []byte, fc *FailCounter) []map[string]any {
 	// 【安全修复 2026-11-30】含 YAML 别名（*）的数据一律跳过本入口。
 	//
 	// 这里原先是别名防护的唯一缺口：stream.go / parse.go / yamlchunk.go 的整体解析
@@ -886,7 +1098,7 @@ func ExtractAndParseProxies(data []byte) []map[string]any {
 				if NormalizeNode(p) {
 					nodes = append(nodes, p)
 				} else {
-					LineFailCount.Add(1)
+					addLineFail(fc, 1)
 				}
 			}
 		} else {
@@ -894,20 +1106,68 @@ func ExtractAndParseProxies(data []byte) []map[string]any {
 			// 保不住再复用 ParseYamlFlowList 逐行隔离坏行。
 			// 失败只记类型与计数，绝不回显原文（可能含节点凭据）。
 			slog.Warn("proxies 块整块解析失败，逐项重试保好节点", "errType", fmt.Sprintf("%T", err))
-			// salvage 与 flow 二选一：salvage 已逐条计数时不再走 flow，避免对同一项双计。
-			if salvageBlockItems(block, &nodes) == 0 {
-				before := parseFailSnapshot()
-				salvaged := ParseYamlFlowList(block)
+			// salvage 与 flow 是对同一批条目的两种解析尝试，最终 failed 只按「被丢弃条目数」计一次：
+			// salvage 已逐条计数（败集 salvageFails）后，flow 只补 salvage 未尝试形态（flow 形态条目）
+			// 的失败。flow 未尝试解析纯块式坏条（无「{」行）不重复计数——它们已在 salvage 败集内。
+			// 用条目身份去重：flow 产出的节点按 GenerateProxyKey 去重采纳；flow 失败按逻辑条目文本
+			// 映射回 salvage 索引并入败集并集。无法按行对应时 flow 只补未尝试形态的失败数。
+			beforeSalvage := parseFailSnapshot(fc)
+			savedBefore := len(nodes)
+			salvageFails, salvageSaved := salvageBlockItemsWithFails(block, &nodes, fc)
+			_ = salvageSaved
+			salvageDropped := len(salvageFails) > 0
+			if salvageDropped {
+				flowFC := NewFailCounter()
+				flowNodes, flowBadLines := parseYamlFlowListWithBad(block, flowFC)
+				seenFlow := make(map[string]struct{}, len(nodes))
+				for _, n := range nodes {
+					seenFlow[utils.GenerateProxyKey(n)] = struct{}{}
+				}
+				for _, p := range flowNodes {
+					if !NormalizeNode(p) {
+						continue
+					}
+					k := utils.GenerateProxyKey(p)
+					if _, dup := seenFlow[k]; dup {
+						continue
+					}
+					seenFlow[k] = struct{}{}
+					nodes = append(nodes, p)
+				}
+				// 败集并集：salvage 败集（索引序，大小 = salvage 已计失败条目数，已写入 fc）
+				// 与 flow 独有败集（salvage 未尝试的 flow 形态坏条目逻辑行数）合并。
+				// fc 当前已含 salvage 失败数；只把并集中 flow 独有部分补进 fc，恒等于
+				// 「被丢弃条目数」——同一条目两种尝试只计一次，不再做启发式减法。
+				salvageItems := splitSalvageItems(block)
+				flowOnlyFails := 0
+				flowSeenBad := map[int]bool{}
+				for _, badLine := range flowBadLines {
+					idx := flowBadSalvageIndex(badLine, salvageItems)
+					if idx >= 0 {
+						if !flowSeenBad[idx] {
+							flowSeenBad[idx] = true
+						}
+						continue // 已在 salvage 败集（或已尝试）内，不重复计
+					}
+					flowOnlyFails++
+				}
+				if flowOnlyFails > 0 {
+					addLineFail(fc, flowOnlyFails)
+				}
+				_ = beforeSalvage
+			} else if len(nodes) == savedBefore {
+				before := parseFailSnapshot(fc)
+				salvaged := parseYamlFlowListC(block, fc)
 				for _, p := range salvaged {
 					if NormalizeNode(p) {
 						nodes = append(nodes, p)
 					} else {
-						LineFailCount.Add(1)
+						addLineFail(fc, 1)
 					}
 				}
-				if LineFailCount.Load() == before {
+				if parseFailSnapshot(fc) == before {
 					// flow 也未记失败（如纯块式坏块）时补 1 次整块失败计数。
-					LineFailCount.Add(1)
+					addLineFail(fc, 1)
 				}
 			}
 		}
@@ -955,7 +1215,7 @@ func ExtractAndParseProxies(data []byte) []map[string]any {
 	// 最常见的是单行超过 Buffer 上限（已提到 4MB，但仍可能被更极端的数据触发），
 	// 也可能是底层 Reader 读错误。没有这条日志时，用户只能看到「节点变少了」。
 	if err := scanner.Err(); err != nil {
-		LineFailCount.Add(1)
+		addLineFail(fc, 1)
 		slog.Warn("解析 proxies 块时扫描中断，其后内容可能丢失", "err", err, "已解析节点", len(nodes))
 	}
 	return nodes
@@ -968,16 +1228,49 @@ func ExtractAndParseProxies(data []byte) []map[string]any {
 // 为控制内存，每 flowChunkLines 行为一块解析（见 clashChunkItems 的说明）；
 // 某一块解析失败时逐行重试，只丢弃损坏的行，而不是让整份订阅的节点全部作废。
 func ParseYamlFlowList(data []byte) []map[string]any {
+	return parseYamlFlowListC(data, nil)
+}
+
+// flowBraceDepth 数 flow 文本的「{」减「}」：大于 0 表示条目未闭合（多行 flow 的首行）。
+// 只做字节级粗数，不识别引号内的花括号——节点名里含花括号是极小概率，
+// 数错时最多多拼一行或少拼一行，最终由 YAML 解码与计数兜底，不会静默吞节点。
+func flowBraceDepth(b []byte) int {
+	return bytes.Count(b, []byte("{")) - bytes.Count(b, []byte("}"))
+}
+
+// isFlowItemStart 判断一行是否是新的 flow 条目行（"- {" 起头）。
+func isFlowItemStart(line []byte) bool {
+	t := bytes.TrimSpace(line)
+	if bytes.HasPrefix(t, []byte("-")) {
+		t = bytes.TrimSpace(t[1:])
+	}
+	return bytes.HasPrefix(t, []byte("{"))
+}
+
+// parseYamlFlowListWithBad 是 parseYamlFlowListC 的败集版本：额外返回 flow 实际尝试失败的逻辑条目文本清单。
+// 调用方用它与 salvage 败集取并集（同一条目两种尝试只计一次），fc 子计数器只作该子路失败数的可观值。
+func parseYamlFlowListWithBad(data []byte, fc *FailCounter) ([]map[string]any, []string) {
+	nodes, bad := parseYamlFlowListImpl(data, fc)
+	return nodes, bad
+}
+
+func parseYamlFlowListC(data []byte, fc *FailCounter) []map[string]any {
+	nodes, _ := parseYamlFlowListImpl(data, fc)
+	return nodes
+}
+
+func parseYamlFlowListImpl(data []byte, fc *FailCounter) ([]map[string]any, []string) {
+	var badLines []string // flow 实际尝试失败的逻辑条目文本（败集并集用，只记文本不回显给上层）
 	// 【安全修复 2026-11-30】含 YAML 别名（*）的数据一律跳过本入口。
 	// 原因与 ExtractAndParseProxies 同一处（见其上方的详细说明）：
 	// 别名在 Unmarshal 阶段是共享引用不占内存，但会被原样带进节点 map，
 	// 最终在 save 的 yaml.Marshal 阶段逐份展开写出，1 KB 输入可占 11 GB。
 	if hasYamlAlias(data) {
-		return nil
+		return nil, badLines
 	}
 	// 每个节点行都要同时含 "{" 和 "}"，整份数据里没有就不用扫描了
 	if bytes.IndexByte(data, '{') < 0 {
-		return nil
+		return nil, badLines
 	}
 
 	const flowChunkLines = clashChunkItems
@@ -994,13 +1287,20 @@ func ParseYamlFlowList(data []byte) []map[string]any {
 		offs      []int        // 每一行在 batchYaml 中的起始偏移，用于坏块逐行重试
 	)
 
+	// badTextOf 按偏移取 batchYaml 中对应逻辑条目的文本（败集映射 salvage 索引用）。
+	badTextOf := func(b []byte, s, e int) string {
+		if s < 0 || e > len(b) || s >= e {
+			return ""
+		}
+		return string(b[s:e])
+	}
 	collect := func(list []map[string]any) {
 		for _, m := range list {
 			// 利用我们刚才修改的 bool 返回值直接拦截
 			if NormalizeNode(m) {
 				nodes = append(nodes, m)
 			} else {
-				LineFailCount.Add(1)
+				addLineFail(fc, 1)
 			}
 		}
 	}
@@ -1024,7 +1324,10 @@ func ParseYamlFlowList(data []byte) []map[string]any {
 				if err := yaml.Unmarshal(b[s:e], &one); err == nil {
 					collect(one)
 				} else {
-					LineFailCount.Add(1)
+					if t := badTextOf(b, s, e); t != "" {
+						badLines = append(badLines, t)
+					}
+					addLineFail(fc, 1)
 				}
 			}
 		}
@@ -1032,16 +1335,66 @@ func ParseYamlFlowList(data []byte) []map[string]any {
 		offs = offs[:0]
 	}
 
+	// pending 收集多行 flow 的未闭合条目：首行有「{」无「}」时逐行续拼，直到出现闭合「}」。
+	// 旧逻辑要求单行同时含 {}，两行 flow 项在首行被 continue、次行也不是条目行，
+	// 整条静默丢失且不计数。现在未闭合就续行；拼到新条目行或文件尾仍未闭合则计数+Warn。
+	var pending []byte
+	emitFlow := func(clean []byte) {
+		// 多行 pending 首行仍带行首「- 」，统一剥掉后再拼「- {…}」，避免「- - {…}」。
+		if bytes.HasPrefix(clean, []byte("-")) {
+			clean = bytes.TrimSpace(clean[1:])
+		}
+		offs = append(offs, batchYaml.Len())
+		batchYaml.WriteString("- ")
+		batchYaml.Write(clean)
+		batchYaml.WriteString("\n")
+		if len(offs) >= flowChunkLines {
+			flush()
+		}
+	}
+	flushPendingFail := func() {
+		if len(pending) > 0 {
+			badLines = append(badLines, string(pending))
+			addLineFail(fc, 1)
+			slog.Warn("多行 flow 条目未闭合，跳过该条目", "errType", "flow-unclosed")
+			pending = nil
+		}
+	}
+
 	for scanner.Scan() {
+		rawLine := bytes.Clone(scanner.Bytes())
 		lineBytes := bytes.TrimSpace(scanner.Bytes())
+
+		// 多行 flow 续拼中：先判是否是新的条目行；是则上一条未闭合先计数再处理新行，
+		// 否则把本行拼进 pending，闭合（花括号深度回 0 且出现「}」）时整体 emit。
+		if len(pending) > 0 {
+			if isFlowItemStart(rawLine) {
+				flushPendingFail()
+			} else {
+				pending = append(pending, ' ')
+				pending = append(pending, lineBytes...)
+				if flowBraceDepth(pending) <= 0 && bytes.Contains(pending, []byte("}")) {
+					emitFlow(pending)
+					pending = nil
+				}
+				continue
+			}
+		}
 
 		// 1. 结构特征检查：必须包含 key-value 分隔符 ":" 以及 flow 格式的特征 "{", "}"
 		if len(lineBytes) == 0 || !bytes.Contains(lineBytes, []byte(":")) {
 			continue
 		}
 
-		// 依赖 '{' 和 '}' 来判断是否为 flow 格式
-		if !bytes.Contains(lineBytes, []byte("{")) || !bytes.Contains(lineBytes, []byte("}")) {
+		// 无「{」的行不是 flow 条目行；有「{」无「}」进入多行续拼（见上方 pending）。
+		if !bytes.Contains(lineBytes, []byte("{")) {
+			continue
+		}
+		if !bytes.Contains(lineBytes, []byte("}")) {
+			if isFlowItemStart(rawLine) {
+				pending = append([]byte(nil), lineBytes...)
+				continue
+			}
 			continue
 		}
 
@@ -1068,15 +1421,9 @@ func ParseYamlFlowList(data []byte) []map[string]any {
 		// 4. 构造合法的 YAML 列表项字符串
 		// 只有通过了上述所有检查，才进行 string 转换和拼接，这是必要的开销
 		// 构造形式： "- { ... }"
-		offs = append(offs, batchYaml.Len())
-		batchYaml.WriteString("- ")
-		batchYaml.Write(cleanBytes)
-		batchYaml.WriteString("\n")
-
-		if len(offs) >= flowChunkLines {
-			flush()
-		}
+		emitFlow(cleanBytes)
 	}
+	flushPendingFail()
 	flush()
 
 	// 【修复 2026-12-04】补 scanner.Err() 检查（与 C-43 同型缺陷）。
@@ -1086,7 +1433,7 @@ func ParseYamlFlowList(data []byte) []map[string]any {
 	// 同文件其余三处（ExtractAndParseProxies / ParseSingBoxWithMetadata 等）
 	// 都有这道检查，只这里漏了。
 	if err := scanner.Err(); err != nil {
-		LineFailCount.Add(1)
+		addLineFail(fc, 1)
 		slog.Warn("逐行 YAML 解析扫描中断，结果可能不完整", "err", err)
 	}
 
@@ -1094,7 +1441,7 @@ func ParseYamlFlowList(data []byte) []map[string]any {
 		slog.Debug("使用逐行 YAML 容错解析成功", "count", len(nodes))
 	}
 
-	return nodes
+	return nodes, badLines
 }
 
 // ParseV2RayJSONLines 解析 xray-json
@@ -1126,7 +1473,7 @@ func ParseV2RayJSONLines(data []byte) []map[string]any {
 		var out map[string]any
 		// 使用 YAML 解析器兼容 JSON
 		if yaml.Unmarshal([]byte(line), &out) != nil {
-			LineFailCount.Add(1)
+			addLineFail(nil, 1)
 			continue
 		}
 
@@ -1280,7 +1627,7 @@ func ParseV2RayJSONLines(data []byte) []map[string]any {
 	// 后续行不再被处理。打警告让「节点数比预期少」可被定位；
 	// 仍返回已解析部分（本函数设计为尽力而为）。
 	if err := scanner.Err(); err != nil {
-		LineFailCount.Add(1)
+		addLineFail(nil, 1)
 		slog.Warn("V2Ray JSON 行解析提前结束", "err", err, "已解析", len(nodes))
 	}
 	return nodes

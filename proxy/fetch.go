@@ -631,6 +631,198 @@ func lookupViaServers(ctx context.Context, host string, servers []string) []stri
 // 得到当前 IP 集，再与目标 IP:port 比对；不再用构建期解析快照——快照里的裸
 // localhost 条目永远命中不了（Control 拿到的是解析后的 IP），且快照会随
 // DNS 变化过时（构建时解析一次，之后 IP 换了就放行不到）。
+// isLiteralLoopbackHostPort 判断原始 host:port 是否为「字面回环/localhost + 监听口（或白名单端点）」组合。
+// 字面回环指 127.0.0.1 等 IP 字面量（含 inet_aton 形态）或 localhost；端口须命中 allowedHosts 精确端点
+// 或为配置 listen-port。域名解析到回环但原始 host 非此组合时不放行（见 guardedDialContext）。
+func isLiteralLoopbackHostPort(rawHost, rawPort string, allowedHosts map[string]bool) bool {
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
+	if host == "" {
+		return false
+	}
+	isLoop := host == "localhost" || isLoopbackIPLiteral(host)
+	if !isLoop {
+		return false
+	}
+	// 端口须精确命中监听口或白名单端点；无端口时按 default port 不放行。
+	if rawPort == "" {
+		return false
+	}
+	if hp := net.JoinHostPort(host, rawPort); allowedHosts[hp] {
+		return true
+	}
+	if config.GlobalConfig != nil {
+		if p := config.ListenPortNumber(config.GlobalConfig.ListenPort); p != "" && p == rawPort {
+			return true
+		}
+	}
+	// 测试端口经 RegisterLocalEndpointForTest 登记在 allowedHosts，上面已覆盖；
+	// 字面 127.0.0.1:8199 且监听口未知（未配置）时不放行，避免任意本地端口被当成本机 API。
+	return false
+}
+
+// denyNonLiteralLoopbackDial 判断「域名解析到回环/监听口但原始 host 非字面组合」是否应拒。
+// 返回 true 表示应拒绝：原始 host 非字面回环/localhost，且解析后 IP 落在本机（回环或监听相关内网）
+// 并指向监听口/白名单端口附近时拒；字面组合与非监听口公网域名不受影响。
+func denyNonLiteralLoopbackDial(rawHost, rawPort string, resolvedIP net.IP, allowedHosts map[string]bool) bool {
+	if resolvedIP == nil {
+		return false
+	}
+	if isLiteralLoopbackHostPort(rawHost, rawPort, allowedHosts) {
+		return false
+	}
+	// 原始 host 是字面回环但端口不对：交由 Control 层既有白名单/内网判定处理，这里不重复拒。
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
+	if host == "localhost" || isLoopbackIPLiteral(host) {
+		return false
+	}
+	// 域名解析到回环/未指定地址：无论端口都拒（evil.example.com → 127.0.0.1:8199 即此情形）。
+	if resolvedIP.IsLoopback() || resolvedIP.IsUnspecified() {
+		return true
+	}
+	// 域名解析到内网且端口为监听口：拒（防域名指向本机内网监听服务）。
+	lp := ""
+	if config.GlobalConfig != nil {
+		lp = config.ListenPortNumber(config.GlobalConfig.ListenPort)
+	}
+	if lp != "" && rawPort == lp && utils.IsInternalIP(resolvedIP) {
+		return true
+	}
+	return false
+}
+
+// ipLookupFunc 是 dialResolver 的可替换解析函数（测试替身两次解析翻转应拒时注入）。
+type ipLookupFunc func(ctx context.Context, host string) ([]net.IPAddr, error)
+
+var dialLookupIPAddr ipLookupFunc = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+// newGuardedDialerContext 是生产拨号助手（getClient 与替身测共用同一构造）：
+// 预解析成功直拨 IP 集（Control 只认集合内 IP，见 guardDialerWithPreResolved）；
+// 预解析失败直接报错、绝不回落域名二次解析（禁止二次解析翻转窗口），
+// 字面 IP/字面回环原始 host 例外走 guardDialer 白名单口径（字面无解析、翻转无从谈起）。
+func newGuardedDialerContext(proxyAddr string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return newGuardedDialerContextWithInner(proxyAddr, nil)
+}
+
+// newGuardedDialerContextWithInner 是生产助手的可测构造：innerDialFunc 非 nil 时用作内层拨号
+// （测试替身记录实际被拨地址）；nil 时用生产内层（dialWithDNSFallback(guardDialer(...))）。
+// 替身测与生产共用同一构造路径，避免测手拼组合与生产脱节。
+func newGuardedDialerContextWithInner(proxyAddr string, innerDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	allowed := dialGuardAllowlist(proxyAddr)
+	inner := innerDialFunc
+	if inner == nil {
+		inner = dialWithDNSFallback(guardDialer(&net.Dialer{
+			Timeout:   dialTimeout,
+			KeepAlive: 30 * time.Second,
+		}, allowed))
+	}
+	return guardedDialContext(inner, allowed)
+}
+
+// guardedDialContext 在拨号前以原始 hostname 判定并绑定同一次解析结果（防 rebinding）：
+// 域名只解析一次，校验与直拨都用这一次的 IP 集，直拨已校验 IP（Host 语义由 TLS SNI 与
+// HTTP Host 头保留，与 save 侧「解析后直连 IP、原域名不变」的同法一致）。Control 层
+// allowlist 仅对字面回环原始 host 生效；域名解析结果一律以预解析集合为准——
+// Control 拿到的目标 IP 若不在预解析集合内（二次解析翻转到 127.0.0.1:8199）直接拒，
+// 不再按 IP:port 白名单放行。字面 IP/字面回环原始 host 走原路径交 Control 判定。
+// 预解析失败（DNS 错误/空结果）直接报错，不回落域名二次解析——回落即翻转窗口。
+func guardedDialContext(inner func(ctx context.Context, network, addr string) (net.Conn, error), allowedHosts map[string]bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		rawHost, rawPort, err := net.SplitHostPort(addr)
+		if err != nil {
+			return inner(ctx, network, addr)
+		}
+		// 字面 IP 拨号：原始 host 即 IP，不做域名判定，交给 Control 的白名单/内网口径。
+		if net.ParseIP(rawHost) != nil || isLoopbackIPLiteral(strings.ToLower(strings.TrimSuffix(rawHost, "."))) {
+			return inner(ctx, network, addr)
+		}
+		// 域名：只解析这一次；解析失败直接报错，绝不回落域名二次解析（回落即 rebinding 窗口）。
+		ips, lerr := dialLookupIPAddr(ctx, strings.TrimSuffix(rawHost, "."))
+		if lerr != nil || len(ips) == 0 {
+			if lerr != nil {
+				return nil, lerr
+			}
+			return nil, fmt.Errorf("域名解析无结果: %s", rawHost)
+		}
+		allowed := allowedHosts
+		preResolved := make(map[string]bool, len(ips))
+		for _, a := range ips {
+			preResolved[a.IP.String()] = true
+			if denyNonLiteralLoopbackDial(rawHost, rawPort, a.IP, allowed) {
+				return nil, fmt.Errorf("拒绝连接到本地/内网地址: %s（原始主机非字面回环，解析到 %s:%s）", rawHost, a.IP.String(), rawPort)
+			}
+		}
+		// 直拨已校验 IP 集：逐个尝试，任一成功即用，全失败回最后一个错误。
+		// 直拨绕过 inner 的二次解析，Control 拿到的就是预解析 IP，翻转无窗口。
+		var lastErr error
+		for _, a := range ips {
+			ipStr := a.IP.String()
+			// 仅拨预解析集合内的 IP（此处构造的就是该集合，恒真；写明防未来改动绕过）。
+			if !preResolved[ipStr] {
+				continue
+			}
+			target := net.JoinHostPort(ipStr, rawPort)
+			c, derr := inner(ctx, network, target)
+			if derr == nil {
+				return c, nil
+			}
+			lastErr = derr
+			// Control 拒掉的错误不继续试其他 IP（同集合内翻转已由上层拒过）。
+			if strings.Contains(derr.Error(), "拒绝连接到本地/内网地址") {
+				return nil, derr
+			}
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("域名解析无可拨 IP: %s", rawHost)
+	}
+}
+
+// controlAllowIPPort 判定 Control 拿到的 IP:port 是否应放行。
+// 字面回环原始 host 才走 allowlist 白名单；域名路径的 IP 不在预解析集合内直接拒。
+// 此函数供 guardDialer 的 Control 调用：preResolved 为 nil 时退回旧白名单/内网口径（字面直拨）。
+func controlAllowIPPort(ip net.IP, port string, allowedHosts map[string]bool, preResolved map[string]bool) bool {
+	if preResolved != nil {
+		return preResolved[ip.String()]
+	}
+	if dialAllowedByHost(ip, port, allowedHosts) {
+		return true
+	}
+	return !utils.IsInternalIP(ip)
+}
+
+// guardDialerWithPreResolved 是带预解析集合的 Control 拨号器：域名路径只认预解析集合内 IP。
+func guardDialerWithPreResolved(d *net.Dialer, allowedHosts map[string]bool, preResolved map[string]bool) *net.Dialer {
+	d.Control = func(network, address string, _ syscall.RawConn) error {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip := net.ParseIP(host)
+		if ip == nil {
+			return fmt.Errorf("无法解析目标地址: %s", address)
+		}
+		// 预解析集合非 nil（域名路径）：只认同一 次解析结果，翻转到集合外直接拒，
+		// 不走 IP:port 白名单（白名单只对字面回环原始 host 生效，见 guardedDialContext）。
+		if preResolved != nil {
+			if preResolved[ip.String()] {
+				return nil
+			}
+			return fmt.Errorf("拒绝连接到本地/内网地址: %s（端口 %s，解析结果翻转，不在预解析集合内）", host, port)
+		}
+		if dialAllowedByHost(ip, port, allowedHosts) {
+			return nil
+		}
+		if utils.IsInternalIP(ip) {
+			return fmt.Errorf("拒绝连接到本地/内网地址: %s（端口 %s）", host, port)
+		}
+		return nil
+	}
+	return d
+}
+
 func guardDialer(d *net.Dialer, allowedHosts map[string]bool) *net.Dialer {
 	d.Control = func(network, address string, _ syscall.RawConn) error {
 		// Control 拿到的 address 是「已解析的 IP:port」。
@@ -801,6 +993,14 @@ func dialWithDNSFallback(base *net.Dialer) func(ctx context.Context, network, ad
 	}
 }
 
+// githubToken 是 GlobalConfig.GithubToken 的 nil 安全 getter（与同文件既有守卫同口径）。
+func githubToken() string {
+	if config.GlobalConfig == nil {
+		return ""
+	}
+	return config.GlobalConfig.GithubToken
+}
+
 // allowInsecureSubURL 读取「订阅拉取跳过证书校验」开关，默认关闭。
 func allowInsecureSubURL() bool {
 	return config.GlobalConfig != nil && config.GlobalConfig.AllowInsecureSubURL
@@ -888,10 +1088,7 @@ func getClient(proxyAddr string) *http.Client {
 		// guardDialer 在每次实际连接前校验目标 IP（含每次重定向），
 		// 堵住「302 到内网」与「DNS rebinding」两条 SSRF 绕过路径；
 		// 白名单内的宿主代理与本机 API 地址不受影响。
-		DialContext: dialWithDNSFallback(guardDialer(&net.Dialer{
-			Timeout:   dialTimeout,
-			KeepAlive: 30 * time.Second,
-		}, dialGuardAllowlist(proxyAddr))),
+		DialContext: newGuardedDialerContext(proxyAddr),
 		TLSHandshakeTimeout: tlsHandshakeTimeout,
 	}
 
@@ -934,8 +1131,16 @@ func getClient(proxyAddr string) *http.Client {
 				req.Header.Del("X-API-Key")
 				req.Header.Del("X-From-Subs-Check-pro")
 				q := req.URL.Query()
-				if q.Get("from_subs_check") != "" {
-					q.Del("from_subs_check")
+				changed := false
+				for _, k := range []string{"from_subs_check", "token", "api_key", "apikey", "api-key", "X-API-Key", "access_token", "auth", "key", "password", "passwd", "secret"} {
+					for qk := range q {
+						if strings.EqualFold(qk, k) {
+							q.Del(qk)
+							changed = true
+						}
+					}
+				}
+				if changed {
 					req.URL.RawQuery = q.Encode()
 				}
 			}
@@ -1024,7 +1229,7 @@ func fetchOnce(target string, useProxy bool, timeoutSec int, ua string, proxyOve
 			req.Header.Set("Accept", "*/*")
 		}
 		// GitHub 域名：使用 Token 提升速率限制 (未认证 60次/h → 认证 5000次/h)
-		utils.InjectGitHubToken(req, config.GlobalConfig.GithubToken)
+		utils.InjectGitHubToken(req, githubToken())
 	}
 
 	// 4.2 处理本地请求特殊 Header

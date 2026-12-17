@@ -47,9 +47,18 @@ var geoAPIsMe = []string{
 // NewIPInfoClient 创建 ipinfo 检测客户端
 // ispEnabled 传入组级的 ISP 打标开关；全局开关为真时也视为启用。
 // 两者取「或」：任一层想打标就生效，避免组级打开而全局默认 false 时静默失效。
+// globalConfigOrEmpty 是 GlobalConfig 的 nil 安全 getter：未配置时返回空配置，
+// 与同文件既有守卫同口径，调用点不再裸解引用。
+func globalConfigOrEmpty() *config.Config {
+	if config.GlobalConfig == nil {
+		return &config.Config{}
+	}
+	return config.GlobalConfig
+}
+
 func NewIPInfoClient(httpClient *http.Client, db *maxminddb.Reader, ipList, geoList []string, groupISPCheck bool) (*ipinfo.Client, error) {
 	// 从当前项目 (subs-check-pro) 的全局配置中读取 ISP 设置
-	c := config.GlobalConfig
+	c := globalConfigOrEmpty()
 
 	// ISPTimeout 用局部变量归一化，绝不回写 GlobalConfig：
 	// 三个调用点分属不同 goroutine，写共享配置是无锁数据竞态（-race 必报）。
@@ -92,7 +101,7 @@ func NewIPInfoClient(httpClient *http.Client, db *maxminddb.Reader, ipList, geoL
 //
 // - 前两位字母是实际浏览网站识别的位置, -US⁰为使用CF CDN服务的网站识别的位置, 比如GPT, X等
 func GetProxyCountry(httpClient *http.Client, db *maxminddb.Reader, getAnalyzedCtx context.Context, cfLoc string, cfIP string, groupISPCheck bool) (loc, ip, countryCodeTag, ispTag string, err error) {
-	return GetProxyCountryWithMode(httpClient, db, getAnalyzedCtx, cfLoc, cfIP, groupISPCheck, config.GlobalConfig.ISPMode)
+	return GetProxyCountryWithMode(httpClient, db, getAnalyzedCtx, cfLoc, cfIP, groupISPCheck, globalConfigOrEmpty().ISPMode)
 }
 
 // GetProxyCountryWithMode 与 GetProxyCountry 相同，但显式指定 ISP 模式。
@@ -129,7 +138,7 @@ func GetProxyCountryWithMode(httpClient *http.Client, db *maxminddb.Reader, getA
 
 	// 重试次数下限保护为 1：配置写成 0 时 `for range 0` 一次都不执行，
 	// 会直接跳过 MeAPI 分支且 err 保持 nil，上层无法区分「检测失败」和「没检测」。
-	for range max(1, config.GlobalConfig.SubUrlsReTry) {
+	for range max(1, globalConfigOrEmpty().SubUrlsReTry) {
 		loc, ip, countryCodeTag, ispTag, err = cliMe.GetAnalyzed(getAnalyzedCtx, cfLoc, cfIP)
 		if err != nil {
 			slog.Debug("MeAPI 获取节点位置失败", "error", err)
