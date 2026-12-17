@@ -6,7 +6,8 @@ export default defineConfig({
   plugins: [react()],
   build: {
     outDir: path.resolve(__dirname, '../webui/static/dist'),
-    // 多入口共享同一个输出目录，不能清空——否则后构建的入口会清掉前一个的产物
+    // 单次构建内多入口共享同一 outDir：构建开始时清空一次即可（emptyOutDir:true），
+    // 入口之间不会互相清（清空只在构建开始时执行一次），与 Dockerfile 的 rm -rf 对齐防孤儿 hash。
     emptyOutDir: true,
     rollupOptions: {
       input: {

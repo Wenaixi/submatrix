@@ -419,5 +419,36 @@ check('gemini 未知字符串不产 GM（后端枚举外）',
   }, 1, false),
   'HK-hy2-01');
 
+// 二十、openai 缺失零值：字段缺失(===undefined)与后端 bool 零值同构，openaiWeb===true 即产 GPT
+check('openai 缺失 + openaiWeb=true → GPT（后端零值口径）',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['openai'],
+    sample: { unlocked: { openaiWeb: true } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01|GPT');
+check('openai 缺失 + openaiWeb 缺失 → 不产（双零值）',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['openai'],
+    sample: { unlocked: {} },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01');
+check('openai 缺失 + openaiWeb=false → 不产',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['openai'],
+    sample: { unlocked: { openaiWeb: false } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01');
+// copilot 现行判据与后端等价（copilot===true && copilotAPI 真值 → CP，否则 CP⁻）：缺失 copilotAPI 不产 CP
+check('copilot=true 且 copilotAPI 缺失 → CP⁻（与后端 CopilotAPI 零值一致）',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['copilot'],
+    sample: { unlocked: { copilot: true } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01|CP⁻');
+
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
 if (failed > 0) process.exit(1);

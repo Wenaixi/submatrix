@@ -178,8 +178,11 @@ export function platformTagsFor(input, baseName = '') {
   for (const plat of list) {
     switch (plat) {
       case 'openai':
+        // 后端 Res.Openai/OpenaiWeb 是 bool 零值：字段缺失即 false。
+        // JS 侧 openai 缺失(===undefined)与后端零值同构，只认 openai!==true 且 openaiWeb===true 产 GPT；
+        // 此前要求 openai===false 显式给出才产，缺失字段的样例会漏标。
         if (unlocked.openai === true) tags.push('GPT⁺');
-        else if (unlocked.openai === false && unlocked.openaiWeb === true) tags.push('GPT');
+        else if (unlocked.openai !== true && unlocked.openaiWeb === true) tags.push('GPT');
         break;
       case 'copilot':
         if (unlocked.copilot === true && unlocked.copilotAPI) tags.push('CP');

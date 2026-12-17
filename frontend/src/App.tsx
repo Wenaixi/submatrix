@@ -122,6 +122,9 @@ export const App: React.FC = () => {
   // 共用递增会作废在途 loadData/轮询响应，而被作废那轮的 finally 因 stale 不清
   // loadInflightRef，轮询入口又会因 inflight=true 一直跳过 —— 轮询就卡死了。
   const quickCheckSeqRef = useRef(0);
+  // 快速检测同步锁：saving 类 state 是异步的，连点第二次在重渲染前仍会进函数发出第二个 POST。
+  // ref 同步置位，settle（成功或失败）才释放，保证在途只发一次。
+  const quickCheckStartingRef = useRef(false);
   const [telemetry, setTelemetry] = useState<TelemetryStatus | null>(null);
   /**
    * 上次检测的落盘结果。
@@ -291,18 +294,26 @@ export const App: React.FC = () => {
   }, []);
 
   const handleQuickCheck = async () => {
+    // 同步锁防连点双 POST：settle 前再次点击直接忽略。
+    if (quickCheckStartingRef.current) return;
+    quickCheckStartingRef.current = true;
     // 只用独立序号丢弃「自己这条链上已过期」的 getStatus（连点两次时后一次为准）；
     // 不碰 loadSeqRef/loadInflightRef，那一家子只由 loadData 与轮询推进，
     // 这样作废逻辑不会让在途 loadData 的 inflight 悬空、轮询不会被卡住。
     const seq = ++quickCheckSeqRef.current;
     try {
       await triggerCheck();
+      if (seq !== quickCheckSeqRef.current) return;
       showToast("已启动节点测活任务");
       const s = await getStatus();
       if (seq !== quickCheckSeqRef.current) return;
       setTelemetry(s);
     } catch (e: any) {
+      // catch 同样先校验序号：已被更新的请求取代时旧失败不弹 toast。
+      if (seq !== quickCheckSeqRef.current) return;
       showToast(`检测启动失败: ${e.message}`, true);
+    } finally {
+      quickCheckStartingRef.current = false;
     }
   };
 

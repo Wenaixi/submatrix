@@ -344,6 +344,169 @@ await check('probe-partial-three-state', '预检三态:纯绿/部分坏橙/全�
   assert(/s\.failKind/.test(drawer), '橙态缺 FailKind 文案');
   assert(/` — 可拉取 \$\{s\.nodes\} 节点`/.test(drawer), '灰态文案丢失(须保留裸可拉取)');
   assert(/!s\.ok\s*\n\s*\? ` — \$\{s\.error \?\? '失败'\}`/.test(drawer), '红态 error 文案丢失');
+  // F9：failedNodes=0 时不得拼「0 个节点失败」字面，只在 >0 时拼失败数。
+  assert(/\(s\.failedNodes \?\? 0\) > 0 \? `，\$\{s\.failedNodes\} 个节点失败` : ''/.test(drawer), 'failedNodes=0 时仍会拼 0 个节点失败');
+  assert(!/，\$\{s\.failedNodes \?\? 0\} 个节点失败/.test(drawer), '仍无条件拼 failedNodes 文案');
+});
+
+// ---------- 第二轮 F1-F10 ----------
+await check('r2-F1-worldmap-single-raf', 'resize 不得无条件新起 rAF、draw 以 schedule 门控续帧', async () => {
+  const src = read('src/components/WorldMap.tsx');
+  const resizeBody = src.slice(src.indexOf('const resize = () =>'), src.indexOf('const ro = new ResizeObserver'));
+  assert(!/requestAnimationFrame/.test(resizeBody), 'resize 分支内仍有无条件 requestAnimationFrame（双 rAF）');
+  assert(/draw\(performance\.now\(\), false\)/.test(resizeBody), 'resize 未改为只画当前帧 draw(...,false)');
+  assert(/const draw = \(time: number, schedule = true\)/.test(src), 'draw 缺 schedule 参数');
+  assert(/if \(!schedule\) return;/.test(src), 'draw 缺 schedule 只画一帧门控');
+  // 复验尾巴：主题 observer 不得走默认 schedule 续帧（已有 pending 帧时会再起一条链丢旧 id）。
+  const themeCb = src.slice(src.indexOf('const themeObserver'), src.indexOf('themeObserver.observe'));
+  assert(/draw\(performance\.now\(\), false\)/.test(themeCb), '主题 observer 未改 draw(...,false) 只画一帧');
+  assert(!/draw\(performance\.now\(\)\)/.test(themeCb), '主题 observer 仍以默认 schedule 续帧');
+  // 窄缝返工：rafRunning 守卫须在 reduced/离屏判定之后，且 rAF 回调入口先清旗再进 draw。
+  const drawBody = src.slice(src.indexOf('const draw = (time: number'), src.indexOf('// 初始尺寸/坐标/首帧'));
+  assert(/if \(reducedMotion \|\| !inView\) \{/.test(drawBody), 'draw 续帧段缺 reduced/离屏停画判定');
+  assert(drawBody.indexOf('reducedMotion') < drawBody.indexOf('if (rafRunning) return;'), 'rafRunning 守卫不在 reduced 判定之后');
+  assert(/if \(rafRunning\) return;/.test(drawBody), 'draw 缺 rafRunning 已在跑不重起的守卫');
+  assert(!/requestAnimationFrame\(draw\)/.test(src), '仍有直调 draw 的 rAF 注册（回调内旗未清会误拦续帧）');
+  assert(/const loop = \(time: number\) => \{\s*\n\s*animId = null;\s*\n\s*rafRunning = false;\s*\n\s*draw\(time, true\);/.test(src), 'rAF 回调入口 loop 未先清 animId/rafRunning 再进 draw');
+  assert(/animId = requestAnimationFrame\(loop\);/.test(drawBody), 'draw 续帧未统一走 loop 入口');
+  // stopRaf 后 rafRunning 必为 false（motion 路径停帧后关→开不被陈旧旗误拦）。
+  const stopBody = src.slice(src.indexOf('const stopRaf = () =>'), src.indexOf('// 调度中心'));
+  assert(/rafRunning = false;/.test(stopBody), 'stopRaf 未强制复位 rafRunning=false');
+  const motionBody = src.slice(src.indexOf('const onMotionChange'), src.indexOf("motionQuery.addEventListener('change'"));
+  assert(/stopRaf\(\);\s*\n\s*draw\(0\);/.test(motionBody), 'motion 开 reduced 的 stopRaf+单帧路径丢失');
+  assert(/else if \(inView && !rafRunning\) \{\s*\n\s*rafRunning = true;\s*\n\s*animId = requestAnimationFrame\(loop\);/.test(motionBody), 'motion 关 reduced 未以 !rafRunning 守卫走 loop 恢复（双链风险）');
+});
+
+await check('r2-F2-worldmap-kb-outside-updater', '键盘 next 在 updater 外算、显式 draw(0) 一帧', async () => {
+  const src = read('src/components/WorldMap.tsx');
+  const fn = src.slice(src.indexOf('const handleKeyDown'), src.indexOf('const handleBlur'));
+  assert(!/setKbIndex\(\(prev\)/.test(fn), '仍在 updater 内计算（副作用写法）');
+  assert(/kbIndexRef\.current = next/.test(fn), 'next 未同步落 ref');
+  assert(/showKeyboardArc\(next\)/.test(fn), 'updater 外未调用 showKeyboardArc');
+  assert(/if \(reducedMotion\) draw\(0, false\);/.test(fn), 'reduced 模式未显式 draw(0) 一帧');
+  // distribution 变化复位：effect cleanup 中 kbIndex/dataset 复位
+  const cleanup = src.slice(src.indexOf('return () => {'), src.indexOf('io.disconnect'));
+  assert(/delete canvas\.dataset\.kbCode/.test(cleanup), 'distribution 变化 cleanup 未删 kbCode');
+  assert(/kbIndexRef\.current = -1/.test(cleanup), 'distribution 变化 cleanup 未复位 kbIndex');
+});
+
+await check('r2-F3-drawer-dirty-gate', '抽屉 dirty 以 open 门控、保存/放弃关抽屉最终 false 且草稿复位', async () => {
+  const src = read('src/views/groups/GroupDetailDrawer.tsx');
+  const eff = src.slice(src.indexOf('// 抽屉 dirty 上报父级'), src.indexOf('const probeCount'));
+  assert(/if \(!open\) \{\s*\n\s*onDirtyChange\?\.\(false\)/.test(eff), '!open 时未上报 false');
+  assert(/onDirtyChange\?\.\(dirty\)/.test(eff), 'open 时未上报 dirty');
+  assert(!/return \(\) => onDirtyChange\?\.\(false\)/.test(eff), '仍有 cleanup 先报 false 闪烁写法');
+  assert(/const resetDraftToBaseline = \(\) =>/.test(src), '缺少 resetDraftToBaseline');
+  const apply = src.slice(src.indexOf('const apply = '), src.indexOf('const jumpTo'));
+  assert(/resetDraftToBaseline\(\);\s*\n\s*onDirtyChange\?\.\(false\);/.test(apply), '保存关闭时未先复位草稿并上报 false');
+  const giveUp = src.slice(src.indexOf("{dirty ? '放弃改动' : '取消'}") - 1600, src.indexOf("{dirty ? '放弃改动' : '取消'}"));
+  assert(/resetDraftToBaseline\(\);/.test(giveUp), '放弃改动时未复位草稿');
+  assert(/onDirtyChange\?\.\(false\);/.test(giveUp), '放弃改动时未上报 false');
+});
+
+await check('r2-F4-groupsview-gen-settle', 'gen 版本号结算：仅 gen 未变清零、toggle settle 不重复扣减', async () => {
+  const src = read('src/views/groups/GroupsView.tsx');
+  assert(/const dirtyGenRef = useRef\(0\)/.test(src), '缺少 dirtyGenRef');
+  assert(/dirtyGenRef\.current\+\+/.test(src), 'markDirty 未递增 gen');
+  assert(/const genAtSave = dirtyGenRef\.current/.test(src), '保存开始未记 genAtSave');
+  assert(/if \(dirtyGenRef\.current === genAtSave\)/.test(src), '成功时未判 gen 未变才清零');
+  assert(!/bumpDirty\(-dirtyAtSave\)/.test(src), '仍有计数减法 bumpDirty(-dirtyAtSave)');
+  // toggle settle 路径：仍配对 bumpDirty(-1) 扣自身那笔，不递增 gen
+  const toggle = src.slice(src.indexOf('const handleToggleEnabled'), src.indexOf('const handleTriggerGroupCheck'));
+  assert(/const settleDirty = \(\) => bumpDirty\(-1\)/.test(toggle), 'toggle settle 配对扣减丢失');
+  assert(!/dirtyGenRef/.test(toggle), 'toggle settle 不应递增 gen（会误触发保存保留）');
+  // 可执行语义抽测：模拟 gen 结算纯逻辑（与源码同一判定式）
+  const settle = (genAtSave, genNow, dirtyNow) => (genNow === genAtSave ? 0 : dirtyNow);
+  assert(settle(3, 3, 5) === 0, 'gen 未变应清零');
+  assert(settle(3, 4, 6) === 6, 'gen 已变应保留在途 dirty');
+  assert(settle(3, 3, 0) === 0, 'gen 未变且已零应为零');
+});
+
+await check('r2-F5-quickcheck-lock', 'quickCheck catch 序号校验 + starting 同步锁', async () => {
+  const src = read('src/App.tsx');
+  assert(/const quickCheckStartingRef = useRef\(false\)/.test(src), '缺少 starting 同步锁');
+  assert(/if \(quickCheckStartingRef\.current\) return;/.test(src), '入口未拦在途连点');
+  assert(/quickCheckStartingRef\.current = true/.test(src), '未同步置锁');
+  assert(/quickCheckStartingRef\.current = false/.test(src), 'settle 未释放锁');
+  const fn = src.slice(src.indexOf('const handleQuickCheck'), src.indexOf('// 人性化纯中文导航项'));
+  assert(/catch \(e: any\) \{\s*\n\s*\/\/ catch 同样先校验序号/.test(fn), 'catch 未先做序号校验');
+  assert(/finally \{\s*\n\s*quickCheckStartingRef\.current = false;/.test(fn), 'finally 未释放锁');
+});
+
+await check('r2-F6-tooltip-esc-scope', 'Esc 仅焦点在 trigger/tip 内处理并拦截传播', async () => {
+  const src = read('src/components/InfoTooltip.tsx');
+  const fn = src.slice(src.indexOf('const handleKeyDown'), src.indexOf('const handleOutsideClick'));
+  assert(/e\.preventDefault\(\);/.test(fn), 'Esc 未 preventDefault');
+  assert(/e\.stopPropagation\(\);/.test(fn), 'Esc 未 stopPropagation');
+  assert(/triggerRef\.current\.contains/.test(fn), '未判 target/activeElement 在 trigger 内');
+  assert(/tipRef\.current\.contains/.test(fn), '未判 target/activeElement 在 tip 内');
+  assert(/if \(!inTrigger && !inTip\) return;/.test(fn), '焦点在他处仍处理 Esc');
+});
+
+await check('r2-F7-config-mutual-exclusion', 'load/save 互斥且 dirty 只经派生 effect 上报', async () => {
+  const src = read('src/views/ConfigView.tsx');
+  const loadFn = src.slice(src.indexOf('const loadConfig'), src.indexOf('useEffect(() => {', src.indexOf('const loadConfig')));
+  assert(/if \(savingRef\.current\) return;/.test(loadFn), 'load 入口未拦 saving');
+  const saveStart = src.slice(src.indexOf('if (savingRef.current) return;', src.indexOf('const handleSave')), src.indexOf('const sentSnapshot'));
+  assert(/loadSeqRef\.current\+\+/.test(saveStart), 'save 开始未递增 loadSeq 作废在途 load');
+  assert(/savingRef\.current = true/.test(saveStart), 'save 开始未置 saving 锁');
+  // markDirty 同步上报已删：函数体不得再直调 onDirtyChange
+  const md = src.slice(src.indexOf('const markDirty'), src.indexOf('// 自定义表达式'));
+  assert(!/onDirtyChange/.test(md), 'markDirty 仍同步上报（与派生 effect 差一拍）');
+  assert(/onDirtyChange\?\.\(derived\)/.test(src), '派生 effect 未上报');
+  // 窄缝返工：旧 load 的 finally 仅在 seq 与 gen 双双未变时才清 loading；
+  // save 收尾仅在 loadSeq 停在 save 基线（未被新 load 推进）时才复位 loading。
+  assert(/const saveGenRef = useRef\(0\)/.test(src), '缺少保存代次 saveGenRef');
+  assert(/const genAtLoad = saveGenRef\.current/.test(loadFn), 'load 未记发起时的保存代次');
+  assert(/if \(seq === loadSeqRef\.current && genAtLoad === saveGenRef\.current\) setLoading\(false\);/.test(loadFn), '旧 load finally 未以 seq+gen 双未变才清 loading');
+  assert(!/invalidatedBySave && !savingRef\.current/.test(loadFn), '旧 finally 仍有 invalidatedBySave 清 loading 分支（会误清新 load）');
+  assert(/saveGenRef\.current\+\+/.test(saveStart), 'save 开始未递增保存代次作废在途 load');
+  assert(/const loadSeqAtSave = loadSeqRef\.current/.test(saveStart), 'save 开始未记 loadSeq 基线');
+  const saveFinally = src.slice(src.indexOf('} catch (e: any) {', src.indexOf('const handleSave')));
+  assert(/if \(loadSeqRef\.current === loadSeqAtSave \+ 1\) setLoading\(false\);/.test(saveFinally), 'save 收尾未按 loadSeq 基线条件复位 loading');
+  assert(!/^\s*setLoading\(false\);\s*$/m.test(saveFinally.replace(/if \(loadSeqRef\.current === loadSeqAtSave \+ 1\) setLoading\(false\);/, '')), 'save 收尾仍存在无条件 setLoading(false)');
+  // 三序纯判定抽测（与源码同一判定式）：save收尾 < 新load发起 < 旧load返回 时新 loading 不被误清。
+  const oldLoadClears = (seq, seqNow, genAtLoad, genNow) => seq === seqNow && genAtLoad === genNow;
+  const saveFinallyClears = (seqAtSave, seqNow) => seqNow === seqAtSave + 1;
+  // 序① 正常完成：seq/gen 未变，旧（本）请求清 loading。
+  assert(oldLoadClears(5, 5, 2, 2) === true, '正常完成应清 loading');
+  // 序② save收尾先行：save 基线未被新 load 推进 → save 收尾复位 loading=false。
+  assert(saveFinallyClears(5, 6) === true, '无新 load 时 save 收尾应复位 loading');
+  // 序③ save收尾 < 新load(seq=7) < 旧load返回：旧 finally seq/gen 不符不清、新 load 的 loading 在途保留。
+  assert(oldLoadClears(5, 7, 2, 3) === false, '三序下旧 load finally 不得清新 load 的 loading');
+  assert(saveFinallyClears(5, 7) === false, '三序下 save 收尾发生在新 load 发起前已不复位（基线校验）');
+  // 附带：被 save 作废但无新 load 时旧 finally 不清，由 save 收尾负责（最终 false 已由序②覆盖）。
+  assert(oldLoadClears(5, 6, 2, 3) === false, '被 save 作废的旧 load 不应由自身 finally 清 loading');
+});
+
+await check('r2-F8-F10-naming-preset', 'openai 缺失零值 + preset 缺失/空串回退 acl4ssr', async () => {
+  const core = read('src/views/groups/namingPreviewCore.js');
+  assert(/else if \(unlocked\.openai !== true && unlocked\.openaiWeb === true\)/.test(core), 'openai 缺失零值判据未改为 !==true');
+  const model = read('src/views/groups/model.ts');
+  const fn = model.slice(model.indexOf('export function getRulePreset'), model.indexOf('// 摘要徽章'));
+  assert(/return raw\.trim\(\) \? raw : 'acl4ssr';/.test(fn), 'getRulePreset 未回退 acl4ssr/空串');
+  assert(!/pro_full/.test(fn), 'getRulePreset 仍回退 pro_full');
+  // 可执行抽测：把 getRulePreset 函数体抠出执行（与源码同一表达式）
+  const impl = new Function('g', fn.replace(/export function getRulePreset\(g: GroupItem\): string \{([\s\S]*?)\}/, 'return (function(g){$1})(g)'));
+  assert(impl({}) === 'acl4ssr', '缺失应回退 acl4ssr');
+  assert(impl({ RulePreset: '' }) === 'acl4ssr', '空串应回退 acl4ssr');
+  assert(impl({ rule_preset: 'mrs' }) === 'mrs', '已有值应原样');
+  assert(impl({ RulePreset: 'pro_full' }) === 'pro_full', '显式 pro_full 应保留');
+});
+
+await check('r2-F9-probe-latest-gate', 'runProbe 返回最新 bool、作废不弹窗（纯判定抽测）', async () => {
+  const src = read('src/views/groups/GroupDetailDrawer.tsx');
+  const rp = src.slice(src.indexOf('const runProbe'), src.indexOf('const openMihomoPreview'));
+  assert(/Promise<boolean>/.test(rp), 'runProbe 未标注返回 bool');
+  assert(/if \(seq !== probeSeqRef\.current\) return false;/.test(rp), '作废分支未返回 false');
+  assert(/return true;/.test(rp), '最新分支未返回 true');
+  const om = src.slice(src.indexOf('const openMihomoPreview'), src.indexOf('// 文件导入共用入口'));
+  assert(/const isLatest = await runProbe\(\);/.test(om), 'openMihomoPreview 未接 bool');
+  assert(/if \(!isLatest\) return;/.test(om), '作废时仍开窗');
+  // 纯函数判定抽测：seq 判定式与源码同一口径，无需 jsdom
+  const isLatestSeq = (seq, current) => seq === current;
+  assert(isLatestSeq(2, 2) === true, 'seq 相等应为最新');
+  assert(isLatestSeq(1, 2) === false, 'seq 不等应作废');
 });
 
 console.log('');

@@ -44,6 +44,9 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
   const [tooltip, setTooltip] = useState<{ x: number; y: number; text: string } | null>(null);
   // 键盘轮显的当前点位：聚焦 canvas 后用方向键逐个点位浏览，aria-live 同步播报。
   const [kbIndex, setKbIndex] = useState(-1);
+  // kbIndex 同步镜像：keydown 须在 updater 外算 next（updater 内调 setState/画布是副作用），
+  // 闭包里的 state 是挂载时旧值，故用 ref 持最新下标供 handler 同步读取。
+  const kbIndexRef = useRef(-1);
   const [kbAnnouncement, setKbAnnouncement] = useState('');
 
   useEffect(() => {
@@ -91,8 +94,9 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       canvas.style.height = H + 'px';
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       computeArcs();
-      draw(performance.now());
-      if (animId !== null) rafRunning = true;
+      // resize 只画当前帧不新起循环：已有 rAF 循环会续帧；无循环时（如 reduced）画一帧即可。
+      // 此前多调一次 draw 且无条件置 rafRunning=true 会与既有循环并行成双 rAF。
+      draw(performance.now(), false);
     };
     // 初始 resize() 延到 computeArcs/draw 定义之后（见启动处）：此处同步调用会命中 TDZ。
 
@@ -188,18 +192,23 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       if (arcs.length === 0) return;
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
       e.preventDefault();
-      setKbIndex((prev) => {
-        let next = prev;
-        if (e.key === 'ArrowRight') next = prev < 0 ? 0 : (prev + 1) % arcs.length;
-        else if (e.key === 'ArrowLeft') next = prev < 0 ? arcs.length - 1 : (prev - 1 + arcs.length) % arcs.length;
-        else if (e.key === 'Home') next = 0;
-        else next = arcs.length - 1;
-        showKeyboardArc(next);
-        return next;
-      });
+      // next 在 updater 外算：updater 里调 showKeyboardArc（setState+dataset）是副作用，
+      // StrictMode 双调 updater 会双播报/双写；改为同步读 ref 算好再显式驱动。
+      const prev = kbIndexRef.current;
+      let next = prev;
+      if (e.key === 'ArrowRight') next = prev < 0 ? 0 : (prev + 1) % arcs.length;
+      else if (e.key === 'ArrowLeft') next = prev < 0 ? arcs.length - 1 : (prev - 1 + arcs.length) % arcs.length;
+      else if (e.key === 'Home') next = 0;
+      else next = arcs.length - 1;
+      kbIndexRef.current = next;
+      setKbIndex(next);
+      showKeyboardArc(next);
+      // reduced-motion 下无持续循环，补一帧才看得到高亮；动画模式下既有循环下一帧自然重绘。
+      if (reducedMotion) draw(0, false);
     };
     const handleBlur = () => {
       delete canvas.dataset.kbCode;
+      kbIndexRef.current = -1;
       setKbIndex(-1);
       setKbAnnouncement('');
     };
@@ -269,7 +278,9 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
     };
 
     // 动画主循环（r8frontui-2：抽 draw(t)，resize/主题/动效变化统一走此入口重绘）
-    const draw = (time: number) => {
+    // schedule=false 只画一帧不续帧（resize/键盘高亮用）：续帧只能由既有 rAF 循环发起，
+    // 否则 resize 每触发一次就多一条 rAF 链，最后并行出多条循环耗 CPU。
+    const draw = (time: number, schedule = true) => {
       const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
       ctx.clearRect(0, 0, W, H);
 
@@ -349,13 +360,27 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      // 减少动效偏好或离屏时不续帧：前者只保留静态单帧，后者滚动回来再续。
-      if (!reducedMotion && inView) {
-        animId = requestAnimationFrame(draw);
-      } else {
+      // 续帧判定顺序：先判 reduced/离屏（停画并清旗），再判 rafRunning（已有 pending 帧则不重起）。
+      // rafRunning 守卫不能放在 reduced 判定之前、也不能在入口无条件拦：
+      // rAF 回调执行时本帧已被浏览器消费，守卫按「回调入口先清旗」（见 loop）维护，
+      // 同步入口（主题/motion）进来时 rafRunning=true 表示确有 pending 帧，只画帧不双链。
+      if (!schedule) return;
+      if (reducedMotion || !inView) {
         animId = null;
         rafRunning = false;
+        return;
       }
+      if (rafRunning) return;
+      animId = requestAnimationFrame(loop);
+      rafRunning = true;
+    };
+
+    // rAF 回调入口：本帧已被消费，先清 animId/rafRunning 再进 draw，
+    // 这样回调内的续帧判定不会被自己挂着的旧旗误拦停画；同步重绘调用不走此入口，旗保持准确。
+    const loop = (time: number) => {
+      animId = null;
+      rafRunning = false;
+      draw(time, true);
     };
 
     // 初始尺寸/坐标/首帧：延到此处（computeArcs、draw 均已定义），再按动效偏好续帧。
@@ -366,7 +391,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       draw(0);
     } else {
       rafRunning = true;
-      animId = requestAnimationFrame(draw);
+      animId = requestAnimationFrame(loop);
     }
 
     // 离屏暂停、入屏恢复：地图滚出视口后继续跑 rAF 纯属白烧 CPU。
@@ -378,14 +403,16 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
           stopRaf();
         } else if (!rafRunning) {
           rafRunning = true;
-          animId = requestAnimationFrame(draw);
+          animId = requestAnimationFrame(loop);
         }
       }
     });
     io.observe(container);
 
     // r8frontui-2：data-theme 变化（深浅模式切换）时重绘，颜色不依赖整页重挂载。
-    const themeObserver = new MutationObserver(() => draw(performance.now()));
+    // 只画当前帧不续帧：已有动画循环会自己续帧，无循环时（如 reduced/离屏）画一帧即可看到新主题。
+    // 若走默认 schedule=true，在已有 pending 帧时会再起一条 rAF 链、旧 animId 被覆盖丢失成双循环。
+    const themeObserver = new MutationObserver(() => draw(performance.now(), false));
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
     // r8frontui-2：系统减少动效偏好实时变化时切换——开则停帧只留静态单帧，
@@ -397,12 +424,17 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
         draw(0);
       } else if (inView && !rafRunning) {
         rafRunning = true;
-        animId = requestAnimationFrame(draw);
+        animId = requestAnimationFrame(loop);
       }
     };
     motionQuery.addEventListener('change', onMotionChange);
 
     return () => {
+      // distribution 变化触发本 effect 重跑：先复位键盘轮显状态，避免新点位沿用旧下标/旧高亮代码。
+      delete canvas.dataset.kbCode;
+      kbIndexRef.current = -1;
+      setKbIndex(-1);
+      setKbAnnouncement('');
       stopRaf();
       io.disconnect();
       ro.disconnect();

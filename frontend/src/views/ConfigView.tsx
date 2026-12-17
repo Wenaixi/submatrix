@@ -316,9 +316,9 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
   // 打开时（及上次保存后）的 yamlContent 基线串。dirty 全量派生为当前值与基线比较，
   // 不再靠各处手动 markDirty(true) 置位——手动置位只进不出，改回去仍显示未保存。
   const [baselineYaml, setBaselineYaml] = useState('');
-  // 脏标记同步出去给 App 层：主壳据此决定 beforeunload 是否拦截。
-  // 用同步回调而非 effect，避免保存后 effect 滞后一拍把已干净状态又报成脏。
-  const markDirty = (v: boolean) => { setDirty(v); onDirtyChange?.(v); };
+  // 脏标记只经派生 effect 同步上报给 App（见下方 derived effect）：各处手动
+  // markDirty 同步上报会与派生值差一拍（先报 true 再被 effect 修正），故只设本地 state。
+  const markDirty = (v: boolean) => { setDirty(v); };
   // 自定义表达式与间隔的本地草稿（null 表示「跟 YAML 同步」）。
   // 直接把输入框绑到 YAML 会让每次击键都「写 YAML → 读回 → trim 掉尾随空格」，
   // 逐字键入 0 2 * * * 只能得到 02；草稿期间完全不写盘，失焦才提交。
@@ -347,8 +347,15 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
 
   // r8frontviews-09 顺手防御：并发 loadConfig 只认最新 seq，慢的旧响应不覆盖新结果。
   const loadSeqRef = useRef(0);
+  // 保存代次：save 开始递增并记在途基线 seq。被 save 作废的 load 在其 finally 里
+  // seq 已不等，必须等 saving 结束才能清 loading——否则保存进行中误清会让重载按钮
+  // 提前恢复；保存结束后由 save 的 finally 统一复位（见 handleSave finally）。
+  const saveGenRef = useRef(0);
   const loadConfig = async () => {
+    // load/save 互斥：保存进行中拒绝载入，避免慢载入覆盖在途保存的基线。
+    if (savingRef.current) return;
     const seq = ++loadSeqRef.current;
+    const genAtLoad = saveGenRef.current;
     setLoading(true);
     try {
       const res = await getConfig();
@@ -369,7 +376,11 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
       if (seq !== loadSeqRef.current) return;
       showToast(`加载配置失败: ${e.message}`, true);
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      // 仅当「本请求仍是 loadSeq 最新且保存代次未变」才清 loading：
+      // 被 save 作废的旧 load 返回时 seq/gen 任一不符，绝不触碰 loading——
+      // 保存收尾已统一复位时它不再挂起，保存收尾后新起的 load 其 loading
+      // 也不会被这条旧 finally 误清。三序（save收尾<新load发起<旧load返回）以此成立。
+      if (seq === loadSeqRef.current && genAtLoad === saveGenRef.current) setLoading(false);
     }
   };
 
@@ -449,6 +460,13 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
     // 锁只罩 await 段——双击的第二下必在第一下抵达 await 之后才进来，正好被挡。
     if (savingRef.current) return;
     savingRef.current = true;
+    // save 开始记下当时的 loadSeq 基线：收尾复位 loading 时据此确认期间没有
+    // 新一轮 load 被发起（loadSeq 未再变化才由本次收尾负责复位，不误清新 load）。
+    const loadSeqAtSave = loadSeqRef.current;
+    // save 开始先递增 loadSeq 作废任何在途 load：即便 load 入口已拦，竞速窗口里的
+    // 慢响应回来也因 seq 不符直接丢弃，不会覆盖保存刚定的基线。
+    loadSeqRef.current++;
+    saveGenRef.current++;
     setSaving(true);
     // r8frontviews-06：记已发快照，成功后仅当当前 yamlContent 仍等于快照才回写，
     // 否则只更新 baseline 保留在途编辑并保持 dirty（dirty 由 effect 派生）。
@@ -470,6 +488,11 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
     } finally {
       savingRef.current = false;
       setSaving(false);
+      // 被本次 save 作废的在途 load 其 finally 不再清 loading（seq/gen 不符），
+      // 这里在保存收尾时统一复位，保证 loading 最终为 false（保存后重载按钮恢复）。
+      // 仅当 loadSeq 停在 save 开始递增后的基线（loadSeqAtSave+1）时才复位：
+      // 期间若已起新一轮 load（seq 再次变化），loading 已由新请求接管，不误清。
+      if (loadSeqRef.current === loadSeqAtSave + 1) setLoading(false);
     }
   };
 

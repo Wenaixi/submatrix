@@ -118,8 +118,18 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   // 点击外部自动关闭；浮层本身内的点击不算外部（里面的关闭按钮要能正常工作）。
   useEffect(() => {
     // Escape 关闭并回焦：键盘路径关闭浮层后焦点不能留在已卸载的节点上。
+    // 仅当焦点在 trigger 或浮层内时才处理：hover 已可见但焦点在他处时按 Esc
+    // 不应被本组件抢去回焦（那是给别处的 Esc）。外部点击只关不回焦保持不变。
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeAndRefocus();
+      if (e.key !== 'Escape') return;
+      const target = e.target as Node | null;
+      const active = document.activeElement as Node | null;
+      const inTrigger = !!triggerRef.current && (!!target && triggerRef.current.contains(target) || !!active && triggerRef.current.contains(active));
+      const inTip = !!tipRef.current && (!!target && tipRef.current.contains(target) || !!active && tipRef.current.contains(active));
+      if (!inTrigger && !inTip) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeAndRefocus();
     };
     const handleOutsideClick = (e: MouseEvent) => {
       const target = e.target as Node;

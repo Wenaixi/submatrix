@@ -404,10 +404,27 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 抽屉 dirty 上报父级 GroupsView → App 的 loadData 覆盖门：
   // 只靠 GroupsView 列表的 dirty 计数拦不住「列表没变、抽屉草稿在改」的情形，
   // App.loadData 整份替换 groups 会让抽屉草稿被静默覆盖。
+  // 以 open 为门：关闭即上报 false；不再用 cleanup 先报 false——cleanup 在每次
+  // dirty 变化重跑时都会先闪一拍 false，可能误放行 App 的整份覆盖。
   useEffect(() => {
+    if (!open) {
+      onDirtyChange?.(false);
+      return;
+    }
     onDirtyChange?.(dirty);
-    return () => onDirtyChange?.(false);
-  }, [dirty, onDirtyChange]);
+  }, [dirty, open, onDirtyChange]);
+
+  // 放弃改动 / 保存成功关闭时同步重置草稿回基线：draft 及三处文本草稿一并复位，
+  // 否则关抽屉后 dirty 残留在旧草稿上，重开同组前/关闭态上报会被陈旧脏态干扰。
+  // 保存路径的 committed 值已传给父组件 onApply，本地复位不影响已提交内容。
+  const resetDraftToBaseline = () => {
+    if (!baseline) return;
+    const init = JSON.parse(baseline) as GroupItem;
+    setDraft(init);
+    setUrlsText(getGroupUrls(init).join('\n'));
+    setRulesText((init.RuleOverrides?.rules ?? init.rule_overrides?.rules ?? []).join('\n'));
+    setNumTexts(numTextsFromDraft(init));
+  };
 
   const probeCount = checkAlive
     ? [checkSpeed, mediaCheck, ispCheck, dropOnFail, useHistoryResult].filter(Boolean).length
@@ -531,30 +548,34 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     return next;
   };
 
-  const runProbe = async () => {
+  // 返回本次预检是否仍是最新 seq：被草稿变更作废的结果不得再开预览窗。
+  const runProbe = async (): Promise<boolean> => {
     const seq = ++probeSeqRef.current;
     setProbing(true);
     try {
       const res = await previewGroup(buildCommittedDraft(draft));
       // 草稿变更已递增 seq 作废：旧结果直接丢，不写状态
-      if (seq !== probeSeqRef.current) return;
+      if (seq !== probeSeqRef.current) return false;
       setProbe(res.sources);
       setRenderError(res.renderError ?? null);
       setMihomoPreview(res.mihomoYaml ?? null);
+      return true;
     } catch (e) {
-      if (seq !== probeSeqRef.current) return;
+      if (seq !== probeSeqRef.current) return false;
       // 预检失败不得保留旧结果（F-03）：与 URL 编辑同一口径清空。
       setProbe(null);
       setMihomoPreview(null);
       setRenderError(null);
       setErr(e instanceof Error ? e.message : '预检失败');
+      return true;
     } finally {
       if (seq === probeSeqRef.current) setProbing(false);
     }
   };
 
   const openMihomoPreview = async () => {
-    await runProbe();
+    const isLatest = await runProbe();
+    if (!isLatest) return;
     const d = previewDialogRef.current;
     if (d && !d.open) d.showModal();
   };
@@ -605,6 +626,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     }
     setErr(null);
     setWarn(false);
+    // 保存成功（父关闭）前先复位草稿回基线并同步上报干净：随后的关闭 effect
+    // 也会以 open 门上报 false，这里先落一拍保证最终态干净、无闪烁。
+    resetDraftToBaseline();
+    onDirtyChange?.(false);
     onApply(committed);
   };
 
@@ -1170,7 +1195,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                         {!s.ok
                           ? ` — ${s.error ?? '失败'}`
                           : partial
-                            ? ` — 可拉取 ${s.nodes} 节点，${s.failedNodes ?? 0} 个节点失败${s.failKind ? `（${s.failKind}）` : ''}${s.error ? `：${s.error}` : ''}`
+                            ? ` — 可拉取 ${s.nodes} 节点${(s.failedNodes ?? 0) > 0 ? `，${s.failedNodes} 个节点失败` : ''}${s.failKind ? `（${s.failKind}）` : ''}${s.error ? `：${s.error}` : ''}`
                             : ` — 可拉取 ${s.nodes} 节点`}
                       </li>
                       );
@@ -1262,6 +1287,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                 // 叠加 Esc 被 onCancel 的 preventDefault 拦截、点遮罩有 !dirty 守卫，
                 // 用户被**困在抽屉里**：要么点「保存本组」，要么删组，没有第三条路。
                 // 用户明确点了「放弃改动」，就是表达「我不要这些改动了」，直接关闭即可。
+                // 关闭前先把草稿复位回基线并上报干净，避免关闭态残留旧脏草稿。
+                resetDraftToBaseline();
+                onDirtyChange?.(false);
                 onClose();
               }}
             >

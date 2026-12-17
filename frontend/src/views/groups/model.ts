@@ -94,9 +94,10 @@ export function getPriority(g: GroupItem): number {
   return g.Priority ?? g.priority ?? 0;
 }
 
-/** 规则预设读取：三键兜底，缺失回退默认 pro_full（r8frontui-7，抽屉与摘要共用）。 */
+/** 规则预设读取：三键兜底，缺失或空串回退 acl4ssr（与后端 DefaultRulePreset 一致，r8frontui-7）。 */
 export function getRulePreset(g: GroupItem): string {
-  return g.RulePreset ?? g.rule_preset ?? g.rulePreset ?? 'pro_full';
+  const raw = g.RulePreset ?? g.rule_preset ?? g.rulePreset ?? '';
+  return raw.trim() ? raw : 'acl4ssr';
 }
 
 // 摘要徽章：由若干布尔与枚举推导，不含副作用。

@@ -85,12 +85,19 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   // 分享面板当前瞄准的组下标，null 表示面板关闭
   const [sharesIdx, setSharesIdx] = useState<number | null>(null);
   const [dirty, setDirty] = useState(0);
-  // F1：dirty 同步镜像。保存结算读 dirtyRef 而非在 setDirty updater 里回填外变量——
-  // 后者依赖 React eager 求值，有并发更新时读到的 remaining 不可靠。
+  // F4：dirty 版本号替代计数减法结算。计数减法在「保存期间又 markDirty / toggle settle(-1)」
+  // 场景会重复扣减，把在途新编辑的 dirty 吞掉；改用 gen：每次 markDirty 递增 gen
+  // 并记 dirtyGen，保存开始记 genAtSave，成功时仅 gen 未变才清零，gen 已变则保留 dirty。
+  // 保留既有保存基数语义：成功仍整份 onRefresh 仅当无在途新编辑时执行（避免覆盖在途编辑）。
+  const dirtyGenRef = useRef(0);
   const dirtyRef = useRef(0);
   const bumpDirty = (delta: number) => {
     dirtyRef.current = Math.max(0, dirtyRef.current + delta);
     setDirty(dirtyRef.current);
+  };
+  const markDirty = () => {
+    dirtyGenRef.current++;
+    bumpDirty(1);
   };
   // 导出面板当前瞄准的组名，null 表示面板关闭
   const [exportGroup, setExportGroup] = useState<string | null>(null);
@@ -118,7 +125,12 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     };
   }, []);
 
-  const markDirty = () => bumpDirty(1);
+  // 保存时记下 genAtSave：await 期间的 markDirty（新编辑）或 toggle settle 的配对
+  // bumpDirty(-1) 都不得把已保存基数误算。仅 gen 未变才整份清零并 onRefresh；
+  // gen 已变说明有在途新编辑，保留 dirty 且不整份 onRefresh 覆盖在途编辑。
+  // toggle 的 settle(-1) 只扣它自己那笔 +1，不递增 gen，故不触发误保留；
+  // 但若 toggle 在保存期间 settle 又恰有新 markDirty，gen 已变同样保留，待下次保存结算。
+
 
   // 把「有未保存改动」上报给 App：App 的 loadData 会在页面切回前台、保存后刷新时
   // 整体替换 groups，覆盖会让这里的编辑静默回到磁盘值，而 dirty 标记还亮着。
@@ -360,15 +372,22 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       .map(([old, next]) => ({ old, new: next }));
     savingRef.current = true;
     setSaving(true);
-    // F1：基数读同步镜像而非渲染期捕获的 dirty state（后者在并发更新时可能已过期）。
-    const dirtyAtSave = dirtyRef.current;
+    // F4：基数改为 gen 快照而非计数读数；结算只认 gen 是否变化，不做计数减法。
+    const genAtSave = dirtyGenRef.current;
     try {
       await saveGroups(groups, renames);
       pendingRenames.current.clear();
-      bumpDirty(-dirtyAtSave);
-      const remaining = dirtyRef.current;
-      showToast('配置已保存并立即生效');
-      if (remaining === 0) onRefresh();
+      if (dirtyGenRef.current === genAtSave) {
+        // 无在途新编辑：整份清零，并按既有语义整份刷新对齐磁盘状态。
+        dirtyRef.current = 0;
+        setDirty(0);
+        showToast('配置已保存并立即生效');
+        onRefresh();
+      } else {
+        // gen 已变：保存期间有新 markDirty 或 toggle 在途编辑，保留 dirty 不整份覆盖。
+        // toggle 自身的 settle(-1) 已在 await 期间扣回它那笔，这里不重复扣减基数。
+        showToast('配置已保存并立即生效');
+      }
     } catch (err) {
       // 保存失败时保留未保存状态，不清 dirty，也不清 renames（下次重试还要用）。
       showToast(`保存失败: ${err instanceof Error ? err.message : String(err)}`, true);
