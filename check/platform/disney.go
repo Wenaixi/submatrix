@@ -19,12 +19,12 @@ var (
 
 // disneyStatusGate 统一一小步的状态码口径（与第一批哨兵口径一致）：
 // 429/5xx 回裹 ErrRetryableStatus 的哨兵错误走重试；确定性 4xx 回 (false, nil)
-// 无结论；2xx 放行读正文。第三个返回值区分两种非成功出口，仅供内部判定。
-func disneyStatusGate(step string, code int) (retryable bool, proceed bool) {
+// 无结论；2xx 放行读正文。
+func disneyStatusGate(code int) (proceed bool) {
 	if code >= 200 && code < 300 {
-		return false, true
+		return true
 	}
-	return retryableStatus(code), false
+	return false
 }
 
 func CheckDisney(ctx context.Context, httpClient *http.Client) (bool, error) {
@@ -53,9 +53,9 @@ func CheckDisney(ctx context.Context, httpClient *http.Client) (bool, error) {
 	}
 	defer resp.Body.Close()
 
-	if retryable, proceed := disneyStatusGate("devices", resp.StatusCode); !proceed {
-		if retryable {
-			return false, retryableStatusError("disney devices", resp.StatusCode)
+	if !disneyStatusGate(resp.StatusCode) {
+		if retryableStatus(resp.StatusCode) {
+			return false, retryableStatusErrorWithRetryAfter("disney devices", resp.StatusCode, resp.Header)
 		}
 		return false, nil
 	}
@@ -99,9 +99,9 @@ func CheckDisney(ctx context.Context, httpClient *http.Client) (bool, error) {
 	}
 	defer resp.Body.Close()
 
-	if retryable, proceed := disneyStatusGate("token", resp.StatusCode); !proceed {
-		if retryable {
-			return false, retryableStatusError("disney token", resp.StatusCode)
+	if !disneyStatusGate(resp.StatusCode) {
+		if retryableStatus(resp.StatusCode) {
+			return false, retryableStatusErrorWithRetryAfter("disney token", resp.StatusCode, resp.Header)
 		}
 		return false, nil
 	}
@@ -164,9 +164,9 @@ func CheckDisney(ctx context.Context, httpClient *http.Client) (bool, error) {
 	}
 	defer resp.Body.Close()
 
-	if retryable, proceed := disneyStatusGate("graphql", resp.StatusCode); !proceed {
-		if retryable {
-			return false, retryableStatusError("disney graphql", resp.StatusCode)
+	if !disneyStatusGate(resp.StatusCode) {
+		if retryableStatus(resp.StatusCode) {
+			return false, retryableStatusErrorWithRetryAfter("disney graphql", resp.StatusCode, resp.Header)
 		}
 		return false, nil
 	}

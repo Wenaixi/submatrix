@@ -3,7 +3,6 @@ package platform
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -63,7 +62,7 @@ func CheckX(ctx context.Context, httpClient *http.Client) (bool, error) {
 		return true, nil
 	}
 	if retryableStatus(resp.StatusCode) {
-		return false, fmt.Errorf("%w: x guest token http status %d", ErrRetryableStatus, resp.StatusCode)
+		return false, retryableStatusErrorWithRetryAfter("x guest token", resp.StatusCode, resp.Header)
 	}
 	// 403/403 之外的 4xx：明确拒绝，不重试。
 	// PLATFORM-6 可观测：确定性拒绝 = 节点不可用或 bearer 已被轮换失效，

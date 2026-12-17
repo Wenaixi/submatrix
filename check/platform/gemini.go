@@ -130,7 +130,7 @@ func CheckGemini(ctx context.Context, client *http.Client) (GeminiStatus, error)
 			return GeminiStatus{}, ErrGeminiRegionBlocked
 		}
 		if retryableStatus(resp.StatusCode) {
-			return GeminiStatus{}, retryableStatusError("gemini", resp.StatusCode)
+			return GeminiStatus{}, retryableStatusErrorWithRetryAfter("gemini", resp.StatusCode, resp.Header)
 		}
 		return GeminiStatus{}, fmt.Errorf("gemini: unexpected status %d", resp.StatusCode)
 	}

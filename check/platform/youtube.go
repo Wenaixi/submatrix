@@ -11,15 +11,10 @@ import (
 // reYoutubeGL 提取 INNERTUBE_CONTEXT_GL 国家码（大写 ISO 3166-1 alpha-2）
 var reYoutubeGL = regexp.MustCompile(`"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"`)
 
-// cnSignals CN 封锁信号集，任意命中即判定为 CN
-// www.google.cn  —— 送中跳转残留链接
-// "gl":"CN"      —— JSON state 中的地区标记（小写 key，部分页面）
-// youtube.com/unsupported_browser —— CN IP 常见落地页之一
-var cnSignals = []string{
-	"www.google.cn",
-	`"gl":"CN"`,
-	`youtube.com/unsupported_browser`,
-}
+// reYoutubeGLCN 正文结构化 gl 字段（"gl":"CN"）。仅认结构化信号：
+// 页脚普通文本里的 google.cn 链接不得判 CN。落地 host/path 的
+// google.cn 系与 /sorry、unsupported_browser 在下方落地检查处理。
+var reYoutubeGLCN = regexp.MustCompile(`"gl"\s*:\s*"CN"`)
 
 // youtubeURL 与 youtubeBodyLimit 抽成变量/常量，便于 httptest 覆盖状态码分支。
 var youtubeURL = "https://www.youtube.com/premium"
@@ -39,6 +34,12 @@ var youtubeAllowedHosts = map[string]bool{
 }
 
 func youtubeAllowedHost(host string) bool { return youtubeAllowedHosts[host] }
+
+// isGoogleCNHost 落地 host 是否为 google.cn 系（www.google.cn、google.cn 子域）。
+func isGoogleCNHost(host string) bool {
+	host = strings.ToLower(host)
+	return host == "google.cn" || strings.HasSuffix(host, ".google.cn")
+}
 
 // isTestServerHost 放行 httptest 回环地址（127.0.0.1/::1/localhost），
 // 与既有测试用 newTestClient 打 httptest 的约定一致；生产端点为公网 https，
@@ -84,11 +85,21 @@ func CheckYoutube(ctx context.Context, httpClient *http.Client) (string, error) 
 	// 改为校验最终落地 URL（照 copilot.go 验法）：host 须在允许集内、path 不含
 	// /sorry|unsupported_browser；落地到 google.cn / sorry 一律判 CN，
 	// 落到其它非允许 host 返回无结论（""），不再拿正文里的 GL 当地区。
+	// 状态码闸前置于落地/consent 判断：429/5xx 落地 consent 时仍回
+	// 可重试哨兵走 withRetry；403 等仍 ("", nil)。200 落地 consent 才
+	// 按下方无结论（"", nil）。此处不读正文。
+	if resp.StatusCode >= 400 {
+		if retryableStatus(resp.StatusCode) {
+			return "", retryableStatusErrorWithRetryAfter("youtube", resp.StatusCode, resp.Header)
+		}
+		return "", nil
+	}
+
 	if resp.Request != nil && resp.Request.URL != nil {
 		fu := resp.Request.URL
 		host := strings.ToLower(fu.Hostname())
 		path := strings.ToLower(fu.Path)
-		if strings.Contains(host, "google.cn") || strings.Contains(path, "/sorry") || strings.Contains(path, "unsupported_browser") {
+		if isGoogleCNHost(host) || strings.Contains(path, "/sorry") || strings.Contains(path, "unsupported_browser") {
 			return "CN", nil
 		}
 		// /consent（GDPR 同意页，落在允许 host 上）不是地区结论：正文 GL 来自
@@ -101,21 +112,6 @@ func CheckYoutube(ctx context.Context, httpClient *http.Client) (string, error) 
 		}
 	}
 
-	// 4xx/5xx（429 限流页、403 挑战页、5xx 错误页）不是 YouTube 页面，
-	// 正文里既没有地区特征也没有 CN 信号。旧实现照常解析，等于拿错误页当
-	// 「可访问但解析不出地区」，再被调用方用 Google 地区兜底顶上一个未经
-	// YouTube 验证的地区。这里直接判「无结论」。
-	//
-	// 注意：要让「429/403 不再触发 Google 地区兜底」真正生效，check.go 的
-	// case 分支还需同步收紧（见交接清单）；平台侧先保证不产生假地区。
-	if resp.StatusCode >= 400 {
-		// 仅 429/5xx 回可重试哨兵；403 等确定性拒绝仍 ("", nil) 无结论。
-		if retryableStatus(resp.StatusCode) {
-			return "", retryableStatusErrorWithRetryAfter("youtube", resp.StatusCode, resp.Header)
-		}
-		return "", nil
-	}
-
 	// INNERTUBE_CONTEXT_GL 在页面前 256KB 内，超出无需读取
 	body, err := io.ReadAll(io.LimitReader(resp.Body, youtubeBodyLimit))
 	if err != nil && err != io.EOF {
@@ -125,17 +121,13 @@ func CheckYoutube(ctx context.Context, httpClient *http.Client) (string, error) 
 	// 统一转换一次，避免重复 string(body)
 	bodyStr := string(body)
 
-	// CN 多信号检测（顺序：快速字符串匹配优先于正则）
-	for _, sig := range cnSignals {
-		if strings.Contains(bodyStr, sig) {
-			return "CN", nil
-		}
-	}
-
-	// 提取地区码
+	// 提取地区码（明确 GL 优先于散文 CN 信号）
 	region := ""
 	if m := reYoutubeGL.FindStringSubmatch(bodyStr); len(m) > 1 {
 		region = m[1]
+	}
+	if region == "" && reYoutubeGLCN.MatchString(bodyStr) {
+		return "CN", nil
 	}
 
 	// Premium 不支持：保留地区码，附加 ⁻ 后缀供调用方识别

@@ -345,27 +345,46 @@ func parseIPAPI(body []byte) (ispSourceResult, bool) {
 	return res, true
 }
 
-// parseIPQuery 解析 ipquery.io：risk.is_datacenter、risk.is_mobile。
+// parseIPQuery 解析 ipquery.io：risk.is_datacenter、risk.is_mobile（及
+// is_residential 若有）。用 *bool 区分字段缺失与显式 false：显式双 false
+// （is_datacenter=false 且 is_mobile=false，或等价 is_residential=true）
+// 产 ResidentialHint 票交归并兜底为住宅；字段缺失不产信号。
+// ipquery 真实返回还带 risk.is_residential/is_business 等，顺带兼容。
 func parseIPQuery(body []byte) (ispSourceResult, bool) {
 	var raw struct {
 		Risk struct {
-			IsDatacenter bool `json:"is_datacenter"`
-			IsMobile     bool `json:"is_mobile"`
+			IsDatacenter  *bool `json:"is_datacenter"`
+			IsMobile      *bool `json:"is_mobile"`
+			IsResidential *bool `json:"is_residential"`
+			IsBusiness    *bool `json:"is_business"`
+			IsHosting     *bool `json:"is_hosting"`
 		} `json:"risk"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return ispSourceResult{}, false
 	}
-	if !raw.Risk.IsDatacenter && !raw.Risk.IsMobile {
-		// 该源没有给出任何类型信号，交回上层继续看别的源。
+	dc := raw.Risk.IsDatacenter != nil && *raw.Risk.IsDatacenter
+	mob := raw.Risk.IsMobile != nil && *raw.Risk.IsMobile
+	hr := raw.Risk.IsHosting != nil && *raw.Risk.IsHosting
+	if dc || hr {
+		return ispSourceResult{DeclaredType: "hosting"}, true
+	}
+	if mob {
+		return ispSourceResult{DeclaredType: "mobile"}, true
+	}
+	if raw.Risk.IsBusiness != nil && *raw.Risk.IsBusiness {
+		return ispSourceResult{DeclaredType: "business"}, true
+	}
+	// 显式双 false => ResidentialHint（需两字段都出现，缺失不算）。
+	explicitBothFalse := raw.Risk.IsDatacenter != nil && raw.Risk.IsMobile != nil && !dc && !mob
+	if explicitBothFalse || (raw.Risk.IsResidential != nil && *raw.Risk.IsResidential) {
+		return ispSourceResult{ResidentialHint: true}, true
+	}
+	if raw.Risk.IsDatacenter == nil && raw.Risk.IsMobile == nil && raw.Risk.IsResidential == nil {
 		return ispSourceResult{}, false
 	}
-	// 只填 DeclaredType（r8checkplat-10）：布尔归一为声明交 classifyISPType。
-	declared := "mobile"
-	if raw.Risk.IsDatacenter {
-		declared = "hosting"
-	}
-	return ispSourceResult{DeclaredType: declared}, true
+	// 仅一字段显式 false、另一缺失：不产结论。
+	return ispSourceResult{}, false
 }
 
 // parseIPLocate 解析 iplocate.io：privacy.is_hosting、company.type、asn.type。

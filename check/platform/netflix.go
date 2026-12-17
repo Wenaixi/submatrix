@@ -19,22 +19,45 @@ const (
 	netflixBodyLimit = 64 * 1024
 )
 
-// netflixGeoBlockMarkers 地区封锁提示页的正文特征（统一按小写比较）。
+// netflixGeoBlockMarkers 地区封锁句（只查可见文本，见 stripNetflixScriptStyle）。
+// "does not support" 裸词不单独列：须与 not available 类组合成具体短语才误杀。
 var netflixGeoBlockMarkers = []string{
 	"not available in your region",
 	"not available in your country",
-	"does not support",
+	"does not support this title",
 	"isn't available",
-	"is not available",
 	"unavailable in this country",
 	"unavailable in your country",
 	"not available in this country",
 	"isn't available in this country",
 	"isn't available in your country",
+	// 法语封锁句
+	"n'est pas disponible dans votre pays",
+	"n'est pas disponible dans votre région",
+	"n'est pas disponible dans ce pays",
+	"indisponible dans votre pays",
+	"indisponible dans ce pays",
+	"pas disponible dans votre pays",
 }
 
-// reNetflixOgTitle 片名页正向证据：og:title meta（片名页真实结构）。
-var reNetflixOgTitle = regexp.MustCompile(`(?i)<meta[^>]*property=["']og:title["'][^>]*content=["'][^"']+["']|<meta[^>]*content=["'][^"']+["'][^>]*property=["']og:title["']`)
+// reNetflixOgTitle 片名页正向证据：og:title meta。
+// content 在双引号属性里取到正常结束引号，含撇（Ocean's）不截断：
+// 用 [^"]+ 而非 [^"']+。
+var reNetflixOgTitle = regexp.MustCompile(`(?i)<meta[^>]*property=["']og:title["'][^>]*content="[^"]+"|<meta[^>]*content="[^"]+"[^>]*property=["']og:title["']`)
+
+var (
+	reNetflixScript = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`)
+	reNetflixStyle  = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`)
+)
+
+// netflixVisibleTextLower 剥 script/style 后小写，仅可见文本参与封锁词匹配——
+// 脚本里的 "is not available" 提示字符串不得误杀合法 og 页；
+// 合法页脚注的 "is not available" 也不在词表（见 markers），只认完整封锁短语。
+func netflixVisibleTextLower(body []byte) string {
+	s := reNetflixScript.ReplaceAllString(string(body), " ")
+	s = reNetflixStyle.ReplaceAllString(s, " ")
+	return strings.ToLower(s)
+}
 
 // reNetflixTitleTag 片名页 <title>Watch ...</title> 形态亦作正向证据。
 var reNetflixTitleTag = regexp.MustCompile(`(?i)<title[^>]*>\s*Watch\s+[^<]+</title>`)
@@ -120,11 +143,16 @@ func CheckNetflix(ctx context.Context, httpClient *http.Client) (bool, error) {
 	if len(strings.TrimSpace(string(body))) == 0 {
 		return false, nil
 	}
-	lower := strings.ToLower(string(body))
+	lower := netflixVisibleTextLower(body)
 	for _, marker := range netflixGeoBlockMarkers {
 		if strings.Contains(lower, marker) {
 			return false, nil
 		}
+	}
+	// "does not support" 裸词：须与 not available 类同现才算封锁，
+	// 避免合法页脚注/兼容性说明误杀。
+	if strings.Contains(lower, "does not support") && strings.Contains(lower, "not available") {
+		return false, nil
 	}
 	// 无正向证据 fail-closed：正文非空不算证据，须命中片名页结构
 	// （og:title 非空 或 <title>Watch ...</title>）才判解锁。

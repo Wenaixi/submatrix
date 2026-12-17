@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -207,210 +206,93 @@ func TestCheckSpeedConcurrently(t *testing.T) {
 // - speed_filter_slow.csv  (Avg <  threshold)
 // - speed_filter_all.csv   (全量并带有 fast/slow 分类)
 func TestAggregateSpeedResults(t *testing.T) {
-	outDir := "test_output"
-	entries, err := os.ReadDir(outDir)
-	if err != nil {
-		t.Logf("read dir error: %v", err)
-		return
+	outDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outDir, "speed_results_20260101.csv"), []byte("rank,url,speed_kb_s,error,placeholder_flag\n1,https://fast.example.com/a.bin,2048,, \n2,https://fast.example.com/a.bin,2048,,\n3,https://slow.example.com/b.bin,300,,\n4,https://slow.example.com/b.bin,100,timeout,\n5,https://err.example.com/c.bin,0,timeout,\n6,https://higherr.example.com/d.bin,4096,timeout,\n7,https://higherr.example.com/d.bin,4096,timeout,\n8,https://pin.example.com/e.bin,3072,,\n9,https://pin.example.com/e.bin,3072,,contains-latest"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	var files []string
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() {
-			continue
+	if err := filepath.WalkDir(outDir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && filepath.Ext(d.Name()) == ".csv" && strings.HasPrefix(d.Name(), "speed_results_") {
+			files = append(files, p)
 		}
-		if filepath.Ext(name) != ".csv" {
-			continue
-		}
-		if name == "speed_results.csv" || (len(name) >= 14 && name[:14] == "speed_results_") {
-			files = append(files, filepath.Join(outDir, name))
-		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if len(files) == 0 {
-		t.Log("no speed_results*.csv found, skip aggregation")
-		return
+		t.Fatal("合成 CSV 未找到，聚合无输入")
 	}
 
-	type agg struct {
-		URL    string
-		Speeds []float64
-		Errors int
-		Note   string
+	rows, err := aggregateSpeedFiles(files)
+	if err != nil {
+		t.Fatalf("aggregate: %v", err)
 	}
-	ingest := func(m map[string]*agg, path string) error {
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		r := csv.NewReader(f)
-		recs, err := r.ReadAll()
-		if err != nil {
-			return err
-		}
-		if len(recs) == 0 {
-			return nil
-		}
-		for i := 1; i < len(recs); i++ {
-			rec := recs[i]
-			if len(rec) < 5 {
-				continue
-			}
-			url := rec[1]
-			sp, _ := strconv.ParseFloat(rec[2], 64)
-			errStr := rec[3]
-			note := rec[4]
-			a := m[url]
-			if a == nil {
-				a = &agg{URL: url}
-				m[url] = a
-			}
-			if sp > 0 {
-				a.Speeds = append(a.Speeds, sp)
-			}
-			if errStr != "" {
-				a.Errors++
-			}
-			if a.Note == "" && note != "" {
-				a.Note = note
-			}
-		}
-		return nil
+	if len(rows) != 4 {
+		t.Fatalf("rows=%v，期望 fast/higherr/pin/slow 四行（err-only 行应被丢弃）", rows)
 	}
-
-	m := map[string]*agg{}
-	for _, f := range files {
-		if err := ingest(m, f); err != nil {
-			t.Logf("ingest error: %s %v", f, err)
-		}
+	// 聚合数值必须精确（按 Avg 降序）：fast=2048；higherr=4096,errors=2；pin=3072,note=contains-latest；slow 大值在前 min 取后值 100
+	if rows[0].URL != "https://higherr.example.com/d.bin" || rows[0].Avg != 4096 || rows[0].Min != 4096 || rows[0].Max != 4096 || rows[0].Count != 2 || rows[0].Errors != 2 {
+		t.Errorf("higherr 聚合错误（错误率须 100%%）: %+v", rows[0])
 	}
-
-	type row struct {
-		URL    string
-		Avg    float64
-		Min    float64
-		Max    float64
-		Count  int
-		Errors int
-		Note   string
+	if rows[1].URL != "https://pin.example.com/e.bin" || rows[1].Avg != 3072 || rows[1].Count != 2 || rows[1].Errors != 0 || rows[1].Note != "contains-latest" {
+		t.Errorf("pin 聚合错误（note 须 contains-latest）: %+v", rows[1])
 	}
-	var rows []row
-	for _, a := range m {
-		if len(a.Speeds) == 0 {
-			continue
-		}
-		minVal, maxVal, sum := a.Speeds[0], a.Speeds[0], 0.0
-		for _, v := range a.Speeds {
-			if v < minVal {
-				minVal = v
-			}
-			if v > maxVal {
-				maxVal = v
-			}
-			sum += v
-		}
-		avg := sum / float64(len(a.Speeds))
-		rows = append(rows, row{URL: a.URL, Avg: avg, Min: minVal, Max: maxVal, Count: len(a.Speeds), Errors: a.Errors, Note: a.Note})
+	if rows[2].URL != "https://fast.example.com/a.bin" || rows[2].Avg != 2048 || rows[2].Min != 2048 || rows[2].Max != 2048 || rows[2].Count != 2 || rows[2].Errors != 0 {
+		t.Errorf("fast 聚合错误: %+v", rows[2])
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Avg > rows[j].Avg })
-
-	writeCSV := func(path string, rows []row, threshold float64, isPrimary bool) {
-		f, err := os.Create(path)
-		if err != nil {
-			t.Logf("create %s: %v", path, err)
-			return
-		}
-		defer f.Close()
-		w := csv.NewWriter(f)
-		_ = w.Write([]string{"url", "avg_kb_s", "min_kb_s", "max_kb_s", "samples", "errors"})
-		for _, r := range rows {
-			cond := r.Avg >= threshold
-			if cond != isPrimary {
-				continue
-			}
-			_ = w.Write([]string{
-				r.URL,
-				fmt.Sprintf("%.2f", r.Avg),
-				fmt.Sprintf("%.2f", r.Min),
-				fmt.Sprintf("%.2f", r.Max),
-				fmt.Sprintf("%d", r.Count),
-				fmt.Sprintf("%d", r.Errors),
-			})
-		}
-		w.Flush()
-		if err := w.Error(); err != nil {
-			t.Logf("write %s: %v", path, err)
-		}
-	}
-
-	writeClassified := func(path string, rows []row, threshold float64) error {
-		f, err := os.Create(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		w := csv.NewWriter(f)
-		_ = w.Write([]string{"url", "avg_kb_s", "min_kb_s", "max_kb_s", "samples", "errors", "category"})
-		for _, r := range rows {
-			cat := "slow"
-			if r.Avg >= threshold {
-				cat = "fast"
-			}
-			_ = w.Write([]string{
-				r.URL,
-				fmt.Sprintf("%.2f", r.Avg),
-				fmt.Sprintf("%.2f", r.Min),
-				fmt.Sprintf("%.2f", r.Max),
-				fmt.Sprintf("%d", r.Count),
-				fmt.Sprintf("%d", r.Errors),
-				cat,
-			})
-		}
-		w.Flush()
-		return w.Error()
+	if rows[3].URL != "https://slow.example.com/b.bin" || rows[3].Avg != 200 || rows[3].Min != 100 || rows[3].Max != 300 || rows[3].Count != 2 || rows[3].Errors != 1 {
+		t.Errorf("slow 聚合错误（min 须取后出现的 100 而非首样本 300）: %+v", rows[3])
 	}
 
 	const threshold = 1024.0 // KB/s
-	fastPath := filepath.Join(outDir, "speed_filter_fast.csv")
-	slowPath := filepath.Join(outDir, "speed_filter_slow.csv")
-	writeCSV(fastPath, rows, threshold, true)
-	writeCSV(slowPath, rows, threshold, false)
-	if err := writeClassified(filepath.Join(outDir, "speed_filter_all.csv"), rows, threshold); err != nil {
-		t.Logf("write classified error: %v", err)
+	if err := writeSpeedFilterCSVs(outDir, rows, threshold); err != nil {
+		t.Fatalf("write classified: %v", err)
+	}
+	readCSV := func(name string) [][]string {
+		f, e := os.Open(filepath.Join(outDir, name))
+		if e != nil {
+			t.Fatalf("读 %s: %v", name, e)
+		}
+		defer f.Close()
+		recs, e := csv.NewReader(f).ReadAll()
+		if e != nil {
+			t.Fatalf("读 %s: %v", name, e)
+		}
+		return recs
+	}
+	// 分类必须绑定到具体 URL 与数值：整体互换 fast/slow 标签也要红
+	all := readCSV("speed_filter_all.csv")
+	cat := map[string]string{}
+	for i := 1; i < len(all); i++ {
+		if len(all[i]) >= 7 {
+			cat[all[i][0]] = all[i][6]
+		}
+	}
+	if len(cat) != 4 || cat["https://fast.example.com/a.bin"] != "fast" || cat["https://slow.example.com/b.bin"] != "slow" || cat["https://higherr.example.com/d.bin"] != "fast" || cat["https://pin.example.com/e.bin"] != "fast" {
+		t.Errorf("分类错误 cat=%v，期望 fast.example.com/higherr/pin=fast、slow.example.com=slow", cat)
+	}
+	if recs := readCSV("speed_filter_fast.csv"); len(recs) != 4 || recs[1][0] != "https://higherr.example.com/d.bin" || recs[1][1] != "4096.00" || recs[2][0] != "https://pin.example.com/e.bin" || recs[2][1] != "3072.00" || recs[3][0] != "https://fast.example.com/a.bin" || recs[3][1] != "2048.00" {
+		t.Errorf("fast 文件错误: %v", recs)
+	}
+	if recs := readCSV("speed_filter_slow.csv"); len(recs) != 2 || recs[1][0] != "https://slow.example.com/b.bin" || recs[1][1] != "200.00" {
+		t.Errorf("slow 文件错误: %v", recs)
 	}
 
 	// 生成被 speed.go 检测并覆盖使用的变量文件：check/platform/speed_var.go
-	// 选择策略：
-	// - 平均速度 >= threshold（默认 1024 KB/s）
-	// - 错误率 < 50%（errors/(errors+samples) < 0.5）
-	// - 排除含有 placeholder 标记（contains-latest）
-	// - 按平均速度降序
-	type sel struct {
-		URL    string
-		Avg    float64
-		Count  int
-		Errors int
-		Note   string
+	// 选择策略：平均速度 >= threshold、错误率 < 50%、排除 placeholder 标记、按平均速度降序（见 selectCuratedSpeedURLs）
+	selected := selectCuratedSpeedURLs(rows, threshold)
+
+	if len(selected) != 1 || selected[0].URL != "https://fast.example.com/a.bin" {
+		t.Errorf("selected=%v，期望仅 fast.example.com 一条入选", selected)
 	}
-	var selected []sel
-	for _, r := range rows {
-		total := r.Count + r.Errors
-		if total == 0 {
-			continue
+	for _, s := range selected {
+		if s.URL == "https://higherr.example.com/d.bin" {
+			t.Errorf("higherr（错误率 100%%）不应入选，说明生产错误率判断失效")
 		}
-		errRate := float64(r.Errors) / float64(total)
-		if r.Avg < threshold {
-			continue
+		if s.URL == "https://pin.example.com/e.bin" {
+			t.Errorf("pin（contains-latest）不应入选，说明生产 placeholder 排除失效")
 		}
-		if errRate >= 0.5 {
-			continue
-		}
-		if strings.Contains(strings.ToLower(r.Note), "contains-latest") {
-			continue
-		}
-		selected = append(selected, sel{URL: r.URL, Avg: r.Avg, Count: r.Count, Errors: r.Errors, Note: r.Note})
 	}
-	sort.Slice(selected, func(i, j int) bool { return selected[i].Avg > selected[j].Avg })
 
 	// 组装 Go 源码
 	// 采用直接声明并初始化变量：var fastSpeedTestURLs = []string{...}
@@ -423,8 +305,7 @@ func TestAggregateSpeedResults(t *testing.T) {
 		return
 	}
 	if len(selected) == 0 {
-		t.Log("聚合结果为空，跳过生成 speed_var.go（避免覆盖成空列表）")
-		return
+		t.Fatalf("聚合结果为空，拒绝生成 speed_var.go")
 	}
 	// 数量下限：样本过少时覆盖现有列表属于隐性退化，宁可保留旧数据并报错。
 	// 现有列表越大，越要警惕一次小样本刷新把它砍掉。
@@ -435,15 +316,13 @@ func TestAggregateSpeedResults(t *testing.T) {
 	}
 	genPath := "speed_var.go"
 	if err := os.MkdirAll(filepath.Dir(genPath), 0o755); err != nil {
-		t.Logf("mkdir for speed_var.go error: %v", err)
-		return
+		t.Fatalf("mkdir for speed_var.go: %v", err)
 	}
 	// 先写临时文件再原子改名：中途失败不会留下半截 speed_var.go 导致包编译失败。
 	tmpPath := genPath + ".tmp"
 	f, err := os.Create(tmpPath)
 	if err != nil {
-		t.Logf("create temp file error: %v", err)
-		return
+		t.Fatalf("create temp file: %v", err)
 	}
 	defer func() {
 		_ = f.Close()
@@ -459,28 +338,23 @@ package platform
 var fastSpeedTestURLs = []string{
 `, time.Now().Format("2006-01-02 15:04:05"))
 	if _, err := f.WriteString(header); err != nil {
-		t.Logf("write header error: %v", err)
-		return
+		t.Fatalf("write header: %v", err)
 	}
 	for _, s := range selected {
 		line := fmt.Sprintf("\t\"%s\", // avg: %.2f KB/s, samples: %d, errors: %d\n", s.URL, s.Avg, s.Count, s.Errors)
 		if _, err := f.WriteString(line); err != nil {
-			t.Logf("write line error: %v", err)
-			return
+			t.Fatalf("write line: %v", err)
 		}
 	}
 	if _, err := f.WriteString("}\n"); err != nil {
-		t.Logf("write tail error: %v", err)
-		return
+		t.Fatalf("write tail: %v", err)
 	}
 	// 关闭后再改名，Windows 上打开的文件无法 rename。
 	if err := f.Close(); err != nil {
-		t.Logf("close temp file error: %v", err)
-		return
+		t.Fatalf("close temp file: %v", err)
 	}
 	if err := os.Rename(tmpPath, genPath); err != nil {
-		t.Logf("rename temp to speed_var.go error: %v", err)
-		return
+		t.Fatalf("rename temp to speed_var.go: %v", err)
 	}
 	t.Logf("generated curated list: %s (items=%d)", genPath, len(selected))
 }

@@ -2,12 +2,16 @@ package platform
 
 import (
 	"context"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -106,19 +110,25 @@ func CheckSpeed(ctx context.Context, httpClient *http.Client, getNetBytes func()
 		slog.Debug("测速 URL 为空，跳过测速", "downloadMB", downloadMB)
 		return 0, 0, nil
 	}
-	pick := func(exclude string) string {
+	// pick 排除全部已试 URL 集合；池=1 时只试一次（调用方据 tried 决定停）。
+	pick := func(tried map[string]bool) string {
 		if !isRandom {
 			return url
 		}
 		for tries := 0; tries < 8; tries++ {
 			cand := testURLs[rand.IntN(len(testURLs))]
-			if cand != exclude {
+			if !tried[cand] {
 				return cand
 			}
 		}
-		return testURLs[rand.IntN(len(testURLs))]
+		for _, cand := range testURLs {
+			if !tried[cand] {
+				return cand
+			}
+		}
+		return ""
 	}
-	url = pick("")
+	url = pick(nil)
 	slog.Debug("使用的测速URL", "url", url)
 
 	speedClient := *httpClient
@@ -139,47 +149,69 @@ func CheckSpeed(ctx context.Context, httpClient *http.Client, getNetBytes func()
 	if ctxTimeout <= 0 {
 		ctxTimeout = 30 * time.Second
 	}
-	// 超时取父子交集：父 ctx 无期限时退化为 ctxTimeout 上限；
-	// 父 ctx 有更早 deadline 或被取消时，子 ctx 立即收敛。
+	// 超时取父子交集：每 attempt 从父 ctx 派生子 ctx 预算（总预算/attempts），
+	// 保持总时长不膨胀 attempts 倍。
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, ctxTimeout)
-	defer cancel()
-
-	// 换源重试：random 时失败换不同 URL 重测（至多 3 次、每次不同源），
-	// 自定义单 URL 不换源（用户显式指定的源，换源会静默改变测速对象）。
-	// 含非2xx/连接失败/零字节；全失败才返回最后一次错误。
-	// 阈值取舍：duration 含 0.1s 下限，小字节样本下速度噪声大，故保留
-	// 128KiB 门槛——中途断开已读 ≥128KiB 直接计速，<128KiB 换源重测
-	// 一次仍失败才判失败。100KB 后 reset 的回归样本走换源路径，
-	// 无第二源时按「>0字节按实测计速」兜底返回，兼顾两条口径。
+	// attempts 提前算：池=1 时只试一次。
 	attempts := 1
 	if isRandom {
 		attempts = 3
+		if attempts > len(testURLs) {
+			attempts = len(testURLs)
+		}
+		if attempts <= 0 {
+			attempts = 1
+		}
 	}
+	perAttempt := ctxTimeout
+	if attempts > 1 {
+		perAttempt = ctxTimeout / time.Duration(attempts)
+		if perAttempt <= 0 {
+			perAttempt = ctxTimeout
+		}
+	}
+	// 换源重试：random 时失败换不同 URL 重测，自定义单 URL 不换源。
+	// <128KiB 规则：中途断开已读 ≥128KiB 直接按实测计速；<128KiB 样本
+	// 速度噪声大，标记 partial 换源重测；无更多源/最后一试仍有 >0 字节
+	// 则按已得最佳 partial 计速，不整弃（见下方 best 兜底）。
 	tried := map[string]bool{url: true}
 	var lastErr error
+	var bestSpeed int
+	var bestBytes int64
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
-			next := pick(url)
-			for i := 0; i < 8 && tried[next]; i++ {
-				next = pick(url)
+			next := pick(tried)
+			if next == "" {
+				break
 			}
 			url = next
 			tried[url] = true
 		}
-		speedKB, netBytes, lastErr = speedOnce(ctx, speedClient, getNetBytes, url, downloadMB)
-		if lastErr == nil {
-			return speedKB, netBytes, nil
+		attemptCtx, cancelAttempt := context.WithTimeout(ctx, perAttempt)
+		kb, nb, err := speedOnce(attemptCtx, speedClient, getNetBytes, url, downloadMB)
+		cancelAttempt()
+		lastErr = err
+		if err == nil {
+			return kb, nb, nil
 		}
-		if speedKB > 0 {
-			// <128KiB 但非零的部分计速不完整，换源重测；无更多源时兜底返回部分结果。
+		// 保留跨 attempt 最佳 partial：后续全零/失败时返回已得最佳而非丢弃。
+		if kb > 0 && kb > bestSpeed {
+			bestSpeed, bestBytes = kb, nb
+		}
+		if kb > 0 {
 			if attempt == attempts-1 {
-				return speedKB, netBytes, nil
+				return kb, nb, nil
 			}
 			continue
 		}
+		if attempt == attempts-1 && bestSpeed > 0 {
+			return bestSpeed, bestBytes, nil
+		}
+	}
+	if bestSpeed > 0 {
+		return bestSpeed, bestBytes, nil
 	}
 	if lastErr != nil {
 		return 0, 0, lastErr
@@ -216,6 +248,11 @@ func speedOnce(ctx context.Context, speedClient http.Client, getNetBytes func() 
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return 0, 0, fmt.Errorf("http status %d", resp.StatusCode)
+	}
+	// 2xx 响应拒 text/html 正文劫持（劫持/提示页常以 html 冒充数据）：
+	// 直接失败换源，不计速。
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+		return 0, 0, fmt.Errorf("text/html hijack response")
 	}
 
 	var limit uint64
@@ -303,4 +340,139 @@ func speedOnce(ctx context.Context, speedClient http.Client, getNetBytes func() 
 		return speed, totalBytes, fmt.Errorf("partial speed below threshold: %d bytes", copiedBytes)
 	}
 	return speed, totalBytes, nil
+}
+
+// speedAggRow 是单条测速 URL 的聚合结果，生成路径与测试共用同一实现。
+type speedAggRow struct {
+	URL    string
+	Avg    float64
+	Min    float64
+	Max    float64
+	Count  int
+	Errors int
+	Note   string
+}
+
+// aggregateSpeedFiles 读入 speed_results CSV，按 URL 聚合速度样本并算 avg/min/max。
+// 无有效速度样本（speed>0）的 URL（纯错误行）被丢弃，结果按 Avg 降序。
+func aggregateSpeedFiles(paths []string) ([]speedAggRow, error) {
+	type agg struct {
+		speeds []float64
+		errors int
+		note   string
+	}
+	m := map[string]*agg{}
+	for _, path := range paths {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		recs, rerr := csv.NewReader(f).ReadAll()
+		cerr := f.Close()
+		if rerr != nil {
+			return nil, rerr
+		}
+		if cerr != nil {
+			return nil, cerr
+		}
+		for i := 1; i < len(recs); i++ {
+			rec := recs[i]
+			if len(rec) < 5 {
+				continue
+			}
+			a := m[rec[1]]
+			if a == nil {
+				a = &agg{}
+				m[rec[1]] = a
+			}
+			if sp, _ := strconv.ParseFloat(rec[2], 64); sp > 0 {
+				a.speeds = append(a.speeds, sp)
+			}
+			if rec[3] != "" {
+				a.errors++
+			}
+			if a.note == "" && rec[4] != "" {
+				a.note = rec[4]
+			}
+		}
+	}
+	var rows []speedAggRow
+	for url, a := range m {
+		if len(a.speeds) == 0 {
+			continue
+		}
+		minVal, maxVal, sum := a.speeds[0], a.speeds[0], 0.0
+		for _, v := range a.speeds {
+			if v < minVal {
+				minVal = v
+			}
+			if v > maxVal {
+				maxVal = v
+			}
+			sum += v
+		}
+		rows = append(rows, speedAggRow{URL: url, Avg: sum / float64(len(a.speeds)), Min: minVal, Max: maxVal, Count: len(a.speeds), Errors: a.errors, Note: a.note})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Avg > rows[j].Avg })
+	return rows, nil
+}
+
+// selectCuratedSpeedURLs 从聚合结果挑精选测速 URL：Avg>=threshold、错误率<50%、不含 placeholder 标记，按 Avg 降序。
+func selectCuratedSpeedURLs(rows []speedAggRow, threshold float64) []speedAggRow {
+	var selected []speedAggRow
+	for _, r := range rows {
+		total := r.Count + r.Errors
+		if total == 0 || r.Avg < threshold {
+			continue
+		}
+		if float64(r.Errors)/float64(total) >= 0.5 {
+			continue
+		}
+		if strings.Contains(strings.ToLower(r.Note), "contains-latest") {
+			continue
+		}
+		selected = append(selected, r)
+	}
+	sort.Slice(selected, func(i, j int) bool { return selected[i].Avg > selected[j].Avg })
+	return selected
+}
+
+// writeSpeedFilterCSVs 写出 fast/slow/all 三份分类 CSV：fast 为 Avg>=threshold，all 额外带 category 列。
+func writeSpeedFilterCSVs(outDir string, rows []speedAggRow, threshold float64) error {
+	writeOne := func(name string, classified bool, keep func(speedAggRow) bool) error {
+		f, err := os.Create(filepath.Join(outDir, name))
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		w := csv.NewWriter(f)
+		header := []string{"url", "avg_kb_s", "min_kb_s", "max_kb_s", "samples", "errors"}
+		if classified {
+			header = append(header, "category")
+		}
+		_ = w.Write(header)
+		for _, r := range rows {
+			if !keep(r) {
+				continue
+			}
+			rec := []string{r.URL, fmt.Sprintf("%.2f", r.Avg), fmt.Sprintf("%.2f", r.Min), fmt.Sprintf("%.2f", r.Max), fmt.Sprintf("%d", r.Count), fmt.Sprintf("%d", r.Errors)}
+			if classified {
+				cat := "slow"
+				if r.Avg >= threshold {
+					cat = "fast"
+				}
+				rec = append(rec, cat)
+			}
+			_ = w.Write(rec)
+		}
+		w.Flush()
+		return w.Error()
+	}
+	if err := writeOne("speed_filter_fast.csv", false, func(r speedAggRow) bool { return r.Avg >= threshold }); err != nil {
+		return err
+	}
+	if err := writeOne("speed_filter_slow.csv", false, func(r speedAggRow) bool { return r.Avg < threshold }); err != nil {
+		return err
+	}
+	return writeOne("speed_filter_all.csv", true, func(speedAggRow) bool { return true })
 }

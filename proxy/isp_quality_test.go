@@ -126,10 +126,19 @@ func TestISPParsersMapToClassification(t *testing.T) {
 			t.Errorf("is_mobile=true 应判移动网络")
 		}
 	})
-	t.Run("ipquery 无信号不采纳", func(t *testing.T) {
+	t.Run("ipquery 显式双false住宅票", func(t *testing.T) {
 		body := []byte(`{"risk":{"is_datacenter":false,"is_mobile":false}}`)
-		if _, ok := parseIPQuery(body); ok {
-			t.Fatal("两个 flag 都 false 时该源没有给出类型，不应采纳")
+		res, ok := parseIPQuery(body)
+		if !ok || !res.ResidentialHint || classifyISPType([]ispSourceResult{res}) != ISPResidential {
+			t.Fatalf("显式双false应产ResidentialHint并判住宅, ok=%v res=%+v", ok, res)
+		}
+	})
+	t.Run("ipquery 缺失不采纳", func(t *testing.T) {
+		if _, ok := parseIPQuery([]byte(`{"risk":{}}`)); ok {
+			t.Fatal("字段缺失不得冒充显式false")
+		}
+		if _, ok := parseIPQuery([]byte(`{}`)); ok {
+			t.Fatal("无risk不得采纳")
 		}
 	})
 	t.Run("iplocate 机房", func(t *testing.T) {

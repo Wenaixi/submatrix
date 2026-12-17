@@ -35,7 +35,7 @@ func CheckIPRisk(ctx context.Context, httpClient *http.Client, ip string) (strin
 	// 确定性 4xx（如 403）口径不动，仍回普通 error。
 	if resp.StatusCode != http.StatusOK {
 		if retryableStatus(resp.StatusCode) {
-			return "", retryableStatusError("scamalytics", resp.StatusCode)
+			return "", retryableStatusErrorWithRetryAfter("scamalytics", resp.StatusCode, resp.Header)
 		}
 		return "", fmt.Errorf("scamalytics status %d", resp.StatusCode)
 	}

@@ -247,17 +247,31 @@ func FetchCFTrace(httpClient *http.Client, ctx context.Context, baseURL string) 
 			ts = strings.TrimPrefix(line, "ts=")
 		}
 	}
-	// 格式加固（主体「仅 loc/ip 非空」已证伪，须 https trace 才成立）：
-	// loc 须大写双字母、ip 须合法 IP、fl/ts 至少一存在（真 trace 恒有）。
+	// 组合判定：fl 与 ts 同时出现时至少其一须像真值（fl 含 FPS 或 ts 数字），
+	// 否则伪四行 fl=x/ts=y 会蒙混；单字段出现时各自宽松：单 ts 须数字、
+	// 单 fl 至少非纯空白（现行回归样例 fl=abc/ts=数字不得误伤）。
 	loc = strings.TrimSpace(loc)
 	ip = strings.TrimSpace(ip)
-	if !reCFLoc.MatchString(loc) || net.ParseIP(ip) == nil || (fl == "" && ts == "") {
+	flT := strings.TrimSpace(fl)
+	tsT := strings.TrimSpace(ts)
+	if flT != "" && tsT != "" {
+		if !strings.Contains(flT, "FPS") && !reCFNumeric.MatchString(tsT) {
+			return "", ""
+		}
+	} else if tsT != "" {
+		if !reCFNumeric.MatchString(tsT) {
+			return "", ""
+		}
+	}
+	if !reCFLoc.MatchString(loc) || net.ParseIP(ip) == nil || (flT == "" && tsT == "") {
 		return "", ""
 	}
 	return loc, ip
 }
 
 var reCFLoc = regexp.MustCompile(`^[A-Z]{2}$`)
+
+var reCFNumeric = regexp.MustCompile(`^\d+$`)
 
 // checkCFEndpoint 检查指定的 Cloudflare 端点是否可达，并返回是否成功和错误信息。
 //

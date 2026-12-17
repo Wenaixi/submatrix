@@ -35,33 +35,9 @@ func TestCheckGemini(t *testing.T) {
 		return
 	}
 
-	// 模拟 check.go 标签生成逻辑，nodeCountry 为节点 IP 归属（留空模拟一致/不一致两种场景）
-	for _, nodeCountry := range []string{status.Region, "XX"} {
-		tag := geminiTag(status, nodeCountry)
-		t.Logf("nodeCountry=%-4s → tag=%q", nodeCountry, tag)
-	}
-}
-
-// geminiTag 与 check.go 中标签生成逻辑保持一致
-func geminiTag(g GeminiStatus, nodeCountry string) string {
-	if g.Region == "" {
-		return ""
-	}
-	switch g.Access {
-	case AccessBlocked:
-		return ""
-	case AccessSuspect:
-		return "GMˀ"
-	default: // AccessNormal
-		tag := "GM"
-		if g.IsEU {
-			tag = "GM⁻"
-		}
-		if g.Region != nodeCountry {
-			tag = tag + "-" + g.Region
-		}
-		return tag
-	}
+	// Gemini 标签逻辑已抽到 check.GeminiTag（生产 platformTagsFor 共用同一函数），
+	// 五态表驱动在 check 包内 TestGeminiTag 覆盖；此处仅保留外网冒烟。
+	_ = status
 }
 
 func TestCheckCopilot_Success(t *testing.T) {

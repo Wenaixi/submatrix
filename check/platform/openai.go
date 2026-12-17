@@ -20,9 +20,9 @@ var ErrRetryableStatus = errors.New("platform: retryable http status")
 // Retry-After 给出的等待时长，供总控集成阶段在 withRetry 里取
 // max(退避, RetryAfter)（封顶 60s、受 ctx 约束）。当前未接线，见交接报告。
 type RetryableStatusError struct {
-	StatusCode  int
-	RetryAfter  time.Duration
-	Source      string
+	StatusCode int
+	RetryAfter time.Duration
+	Source     string
 }
 
 func (e *RetryableStatusError) Error() string {
@@ -45,8 +45,8 @@ func RetryAfterFromError(err error) time.Duration {
 	return 0
 }
 
-// parseRetryAfter 解析 Retry-After 头：纯数字秒，或 HTTP-date（相对 now 计）。
-// 非法、过期、负值一律返回 0（不额外等待）。
+// parseRetryAfter 解析 Retry-After 头：整数秒、小数秒（"1.5"→1500ms），
+// 或 HTTP-date（相对 now 计）。非法、过期、负值一律返回 0（不额外等待）。
 func parseRetryAfter(v string, now time.Time) time.Duration {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -57,6 +57,12 @@ func parseRetryAfter(v string, now time.Time) time.Duration {
 			return 0
 		}
 		return time.Duration(secs) * time.Second
+	}
+	if f, err := strconv.ParseFloat(v, 64); err == nil {
+		if f < 0 {
+			return 0
+		}
+		return time.Duration(f * float64(time.Second))
 	}
 	if t, err := http.ParseTime(v); err == nil {
 		if d := t.Sub(now); d > 0 {

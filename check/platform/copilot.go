@@ -43,7 +43,7 @@ func CheckCopilot(ctx context.Context, httpClient *http.Client) (homeOK, apiOK b
 	resp.Body.Close()
 
 	if retryableStatus(statusCode) {
-		return false, false, retryableStatusError("copilot home", statusCode)
+		return false, false, retryableStatusErrorWithRetryAfter("copilot home", statusCode, resp.Header)
 	}
 	if statusCode >= 400 ||
 		strings.Contains(finalURL, "cn.bing") ||
@@ -70,7 +70,7 @@ func CheckCopilot(ctx context.Context, httpClient *http.Client) (homeOK, apiOK b
 	case apiResp.StatusCode == http.StatusOK || apiResp.StatusCode == http.StatusUnauthorized:
 		return true, true, nil
 	case retryableStatus(apiResp.StatusCode):
-		return true, false, retryableStatusError("copilot api", apiResp.StatusCode)
+		return true, false, retryableStatusErrorWithRetryAfter("copilot api", apiResp.StatusCode, apiResp.Header)
 	default:
 		return true, false, nil // 403 等明确语义，不重试
 	}

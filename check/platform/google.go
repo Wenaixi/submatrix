@@ -8,13 +8,6 @@ import (
 	"net/http"
 )
 
-func CheckGoogle(httpClient *http.Client, ctx context.Context) (bool, error) {
-	if success, err := checkGoogleEndpoint(httpClient, ctx, "https://gstatic.com/generate_204", 204); err == nil && success {
-		return checkGoogleEndpoint(httpClient, ctx, "https://www.google.com/generate_204", 204)
-	}
-	return false, nil
-}
-
 func CheckGstatic(httpClient *http.Client, ctx context.Context) (bool, error) {
 	return checkGoogleEndpoint(httpClient, ctx, "https://gstatic.com/generate_204", 204)
 }

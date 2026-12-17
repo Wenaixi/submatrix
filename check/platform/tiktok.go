@@ -2,7 +2,6 @@ package platform
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -24,10 +23,10 @@ func CheckTikTok(ctx context.Context, httpClient *http.Client) (string, error) {
 	}
 	defer resp.Body.Close()
 
-	// 仅 429/5xx 回可重试哨兵；403 等确定性拒绝仍 ("", nil)。
+	// 仅 429/5xx 回可重试哨兵（带 Retry-After）；403 等仍 ("", nil)。
 	if resp.StatusCode != http.StatusOK {
 		if retryableStatus(resp.StatusCode) {
-			return "", fmt.Errorf("%w: tiktok http status %d", ErrRetryableStatus, resp.StatusCode)
+			return "", retryableStatusErrorWithRetryAfter("tiktok", resp.StatusCode, resp.Header)
 		}
 		return "", nil
 	}

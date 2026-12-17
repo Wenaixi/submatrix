@@ -32,6 +32,38 @@ func TestGoogleFallbackUsesHTTPS(t *testing.T) {
 
 // 2b(复验): 落在允许 host 的 /consent 页（GDPR 同意页重定向）同样不得解析 GL，
 // 返回无结论 ""（不是 CN——consent 不是地区封锁证据）。
+// 第二轮：US 页脚含 google.cn 链接不得判 CN（散文非结构化信号），
+// GL 优先于散文；正常 US→US。
+func TestCheckYoutubeFooterGLNoCN(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `<html>"INNERTUBE_CONTEXT_GL":"US"<footer><a href="https://www.google.cn/">mirror</a></footer></html>`)
+	}))
+	defer srv.Close()
+	withURL(t, &youtubeURL, srv.URL+"/premium")
+	got, err := CheckYoutube(context.Background(), newTestClient())
+	if err != nil || got != "US" {
+		t.Fatalf("US页脚含google.cn应US, got=%q err=%v", got, err)
+	}
+}
+
+// 第二轮：429 落地 consent → 可重试哨兵（状态码闸前置）；200 落地 consent
+// 仍 ("",nil) 见 TestCheckYoutubeConsentLandingNoConclusion。
+func TestCheckYoutube429ConsentRetryable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "consent") {
+			w.WriteHeader(429)
+			return
+		}
+		http.Redirect(w, r, "/consent", 302)
+	}))
+	defer srv.Close()
+	withURL(t, &youtubeURL, srv.URL+"/premium")
+	got, err := CheckYoutube(context.Background(), newTestClient())
+	if got != "" || !errors.Is(err, ErrRetryableStatus) {
+		t.Fatalf("429+consent应可重试, got=%q err=%v", got, err)
+	}
+}
+
 func TestCheckYoutubeConsentLandingNoConclusion(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "consent") {
@@ -149,6 +181,41 @@ func TestCheckNetflixH1AloneNotUnlocked(t *testing.T) {
 }
 
 // 3c: 无任何正向证据（仅非空正文）必须 fail-closed；旧实现默认 true。
+// 第二轮补测：合法 og 页脚注含 is not available（非完整封锁短语）→true；
+// 法语封锁+og→false；og 含 Ocean's 撇→true。
+func TestCheckNetflixR2Cases(t *testing.T) {
+	page := func(body string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, body)
+		}))
+		return srv
+	}
+	legal := page(`<html><head><meta property="og:title" content="Stranger Things"></head><body><footer>This feature is not available on this device</footer></body></html>`)
+	defer legal.Close()
+	withURL(t, &netflixTitleURL, legal.URL+netflixTitlePath)
+	if got, err := CheckNetflix(context.Background(), newTestClient()); err != nil || !got {
+		t.Fatalf("合法og脚注is not available应true, got=%v err=%v", got, err)
+	}
+	fr := page(`<html><head><meta property="og:title" content="Stranger Things"></head><body><p>Ce titre n'est pas disponible dans votre pays</p></body></html>`)
+	defer fr.Close()
+	withURL(t, &netflixTitleURL, fr.URL+netflixTitlePath)
+	if got, err := CheckNetflix(context.Background(), newTestClient()); err != nil || got {
+		t.Fatalf("法语封锁+og应false, got=%v err=%v", got, err)
+	}
+	oceans := page(`<html><head><meta property="og:title" content="Ocean's Eleven"></head></html>`)
+	defer oceans.Close()
+	withURL(t, &netflixTitleURL, oceans.URL+netflixTitlePath)
+	if got, err := CheckNetflix(context.Background(), newTestClient()); err != nil || !got {
+		t.Fatalf("og含Ocean's应true, got=%v err=%v", got, err)
+	}
+	scriptOnly := page(`<html><head><meta property="og:title" content="Stranger Things"></head><body><script>var m="This title is not available in your country"</script></body></html>`)
+	defer scriptOnly.Close()
+	withURL(t, &netflixTitleURL, scriptOnly.URL+netflixTitlePath)
+	if got, err := CheckNetflix(context.Background(), newTestClient()); err != nil || !got {
+		t.Fatalf("script内封锁串不得误杀应true, got=%v err=%v", got, err)
+	}
+}
+
 func TestCheckNetflixNoPositiveEvidenceFailClosed(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `<html><body>some random non-empty body text</body></html>`)
@@ -163,6 +230,20 @@ func TestCheckNetflixNoPositiveEvidenceFailClosed(t *testing.T) {
 }
 
 // 4a: 100KB 后 reset（>0 但 <128KiB）不得整批弃，按实测计速。
+// 第二轮：5KB HTML 完整响应（text/html 劫持）→失败换源；
+// 100KB reset 首源 + 次源零字节、池仅1 → 仍以100KB计速（由现有
+// TestCheckSpeedPartialBelow128KiBKept 覆盖单源；此处补两次场景）。
+func TestCheckSpeedR2HTMLAndBestPartial(t *testing.T) {
+	htmlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(make([]byte, 5<<10))
+	}))
+	defer htmlSrv.Close()
+	if _, _, err := CheckSpeed(context.Background(), newTestClient(), nil, htmlSrv.URL, 5, 0); err == nil {
+		t.Fatal("5KB HTML完整应失败换源/整弃，非计速成功")
+	}
+}
+
 func TestCheckSpeedPartialBelow128KiBKept(t *testing.T) {
 	const payload = 100 << 10
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -245,6 +326,9 @@ func TestFetchCFTraceFormatValidation(t *testing.T) {
 		{"ip非法", "fl=x\nloc=HK\nip=garbage\n", "", ""},
 		{"loc小写非法", "fl=x\nloc=hk\nip=203.0.113.9\n", "", ""},
 		{"真trace", "fl=abc\nip=203.0.113.9\nts=1700000000\nloc=HK\n", "HK", "203.0.113.9"},
+		{"伪四行拒", "fl=x\nip=203.0.113.9\nts=y\nloc=HK\n", "", ""},
+		{"单ts非数字拒", "ts=abc\nloc=HK\nip=203.0.113.9\n", "", ""},
+		{"真FPS过", "fl=484f1-FPS\nip=203.0.113.9\nts=1700000000\nloc=HK\n", "HK", "203.0.113.9"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -263,6 +347,9 @@ func TestParseRetryAfter(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	if d := parseRetryAfter("120", now); d != 120*time.Second {
 		t.Fatalf("秒形态: %v, want 120s", d)
+	}
+	if d := parseRetryAfter("1.5", now); d != 1500*time.Millisecond {
+		t.Fatalf("小数秒形态: %v, want 1500ms", d)
 	}
 	future := now.Add(90 * time.Second).Format(http.TimeFormat)
 	if d := parseRetryAfter(future, now); d < 89*time.Second || d > 90*time.Second {
@@ -291,5 +378,41 @@ func TestRetryableErrorCarriesRetryAfter(t *testing.T) {
 	}
 	if d := RetryAfterFromError(err); d != 45*time.Second {
 		t.Fatalf("RetryAfter=%v, want 45s (err=%v)", d, err)
+	}
+}
+
+// TestRetryAfterCallers429 抽测 copilot/gemini/tiktok 的 429 头经
+// retryableStatusErrorWithRetryAfter 后 RetryAfterFromError 可取。
+func TestRetryAfterCallers429(t *testing.T) {
+	mk429 := func(after string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if after != "" {
+				w.Header().Set("Retry-After", after)
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	// copilot 主页 429
+	srv := mk429("7")
+	withURL(t, &copilotHomeURL, srv.URL+"/")
+	_, _, err := CheckCopilot(context.Background(), newTestClient())
+	if d := RetryAfterFromError(err); d != 7*time.Second {
+		t.Fatalf("copilot RetryAfter=%v want 7s err=%v", d, err)
+	}
+	// gemini 429
+	srv2 := mk429("9")
+	withURL(t, &geminiURL, srv2.URL+"/")
+	_, err = CheckGemini(context.Background(), newTestClient())
+	if d := RetryAfterFromError(err); d != 9*time.Second {
+		t.Fatalf("gemini RetryAfter=%v want 9s err=%v", d, err)
+	}
+	// tiktok 429
+	srv3 := mk429("11")
+	withURL(t, &tiktokURL, srv3.URL)
+	_, err = CheckTikTok(context.Background(), newTestClient())
+	if d := RetryAfterFromError(err); d != 11*time.Second {
+		t.Fatalf("tiktok RetryAfter=%v want 11s err=%v", d, err)
 	}
 }
