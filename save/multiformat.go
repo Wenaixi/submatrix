@@ -61,6 +61,12 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 		slog.Warn("端口非法节点已跳过，未写入多格式产物", "组", grp.Name, "数量", skippedBadPort)
 	}
 	if len(ps) == 0 {
+		// S9：全坏 port（或入参非空但全被 ValidPort 滤掉）时删六旧文件，与零产出删旧口径一致；
+		// 主产物 all.yaml 不在此加新闸（S1 零 alive 同代补建语义由 save.go 守）。
+		for _, t := range multiFormatTargets {
+			_ = os.Remove(filepath.Join(dir, t.file))
+		}
+		slog.Warn("多格式节点全被端口闸过滤，已移除六旧文件", "组", grp.Name)
 		return false
 	}
 

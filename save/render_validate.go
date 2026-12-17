@@ -67,7 +67,22 @@ func validateRenderedTemplate(content []byte) error {
 			}
 			typ, _ := pm["type"].(string)
 			typ = strings.TrimSpace(typ)
+			// S2：file/inline 无 url 语义时放行 url 必填校验（合法 inline 空 url 过）；
+			// 但有 url 时仍校验其合法性（inline url={{x}} 由 scanTemplatePlaceholders 拒，
+			// 此处 url 非 http/https 绝对地址亦拒）。无 url 放行保持。
 			if strings.EqualFold(typ, "file") || strings.EqualFold(typ, "inline") {
+				rawURL, _ := pm["url"].(string)
+				rawURL = strings.TrimSpace(rawURL)
+				if rawURL == "" {
+					continue
+				}
+				if placeholderRe.MatchString(rawURL) {
+					return fmt.Errorf("模板占位符残留未替换（provider %s 条目 %s url 仍含占位符）: %q", section, name, rawURL)
+				}
+				u, perr := url.Parse(rawURL)
+				if perr != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+					return fmt.Errorf("provider %s 条目 %s 的 url 非法（须为绝对 http/https 地址）: %q", section, name, rawURL)
+				}
 				continue
 			}
 			rawURL, _ := pm["url"].(string)

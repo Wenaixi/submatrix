@@ -70,11 +70,14 @@ func scanTemplatePlaceholders(content []byte) error {
 	for _, section := range []string{"proxy-providers", "rule-providers"} {
 		providers, _ := m[section].(map[string]any)
 		for name, pv := range providers {
+			if placeholderRe.MatchString(name) {
+				return fmt.Errorf("模板占位符残留未替换（%s.%s）: %q", section, name, name)
+			}
 			pm, ok := pv.(map[string]any)
 			if !ok {
 				continue
 			}
-			for _, field := range []string{"url", "path", "header"} {
+			for _, field := range []string{"url", "path", "header", "payload"} {
 				if err := hit(section+"."+name+"."+field, pm[field]); err != nil {
 					return err
 				}
@@ -101,6 +104,9 @@ func scanTemplatePlaceholders(content []byte) error {
 	}
 	if subs, ok := m["sub-rules"].(map[string]any); ok {
 		for key, sv := range subs {
+			if placeholderRe.MatchString(key) {
+				return fmt.Errorf("模板占位符残留未替换（sub-rules.%s）: %q", key, key)
+			}
 			sm, ok := sv.(map[string]any)
 			if !ok {
 				continue
@@ -132,6 +138,9 @@ func findPlaceholderString(v any) (string, string, bool) {
 		}
 	case map[string]any:
 		for k, inner := range val {
+			if placeholderRe.MatchString(k) {
+				return k, "map.key", true
+			}
 			if s, frag, ok := findPlaceholderString(inner); ok {
 				return s, "map." + k + "." + frag, true
 			}
@@ -209,9 +218,13 @@ func readLocalMihomoTemplate(source string) ([]byte, error) {
 }
 
 // guardedDialContext 是 save 远程模板的最小拨号守卫（S8）：
-// transport.Proxy 可配时拨号目标是代理端点，字面量私网拦截不能套在代理连接上，
-// 故仅在无代理时做「字面量私网 IP + localhost 字面量」拦截（DNS 名不做解析，
-// 与 proxy guardDialer 的解析后 IP 校验存在残留差异，待集成统一）。
+// transport.Proxy 可配时拨号目标是代理端点，故仅在无代理时做解析后 IP 校验：
+// 解析 hostname 得到 IP 集，任一私网 IP 即拒；校验通过后直拨已解析 IP:port，
+// 不再以原 hostname 二次 DialContext——二次解析存在 TOCTOU 窗口（校验时公网 IP、
+// 拨号时重绑定到私网 IP）。直拨 IP 不影响 TLS：纯 Dial 层只决定 TCP 目标，
+// http.Transport 的 TLS ServerName 由请求 URL 的 Host 决定，与拨号地址无关。
+// 例外与 proxy/fetch.go 的 guardDialer 同口径：仅本程序 listen-port 上的回环/
+// 未指定地址放行（组间自拉），其余端口全拒。
 func guardedDialContext(allowPrivate bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	d := &net.Dialer{Timeout: 10 * time.Second}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -220,16 +233,45 @@ func guardedDialContext(allowPrivate bool) func(ctx context.Context, network, ad
 			if err != nil {
 				return nil, err
 			}
+			_, port, _ := net.SplitHostPort(addr)
 			h := strings.TrimSpace(strings.ToLower(host))
-			if h == "localhost" || h == "::1" {
-				return nil, fmt.Errorf("拒绝连接本地地址: %s", addr)
+			listenPort := ""
+			if config.GlobalConfig != nil {
+				listenPort = config.ListenPortNumber(config.GlobalConfig.ListenPort)
 			}
-			if ip := net.ParseIP(h); ip != nil && utils.IsInternalIP(ip) {
+			var ips []net.IP
+			if ip := net.ParseIP(h); ip != nil {
+				ips = []net.IP{ip}
+			} else {
+				addrs, lerr := lookupIPAddr(ctx, h)
+				if lerr != nil {
+					return nil, lerr
+				}
+				for _, a := range addrs {
+					ips = append(ips, a.IP)
+				}
+			}
+			for _, ip := range ips {
+				if !utils.IsInternalIP(ip) {
+					continue
+				}
+				if listenPort != "" && port == listenPort && (ip.IsLoopback() || ip.IsUnspecified()) {
+					continue
+				}
 				return nil, fmt.Errorf("拒绝连接本地/内网地址: %s", addr)
+			}
+			// 直拨已解析 IP 集中的首个目标（已通过同一 IP 集校验，不再二次解析）。
+			if len(ips) > 0 {
+				return d.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
 			}
 		}
 		return d.DialContext(ctx, network, addr)
 	}
+}
+
+// lookupIPAddr 是可替身的解析点（测试注入重绑定场景：先公网后私网）。
+var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
 }
 
 // guardedTransport 组装远程模板 transport：限 3 跳 + https→http 降级拒绝在 CheckRedirect。
@@ -373,7 +415,8 @@ func deduplicateByProxyKey(proxies []map[string]any) []map[string]any {
 	}
 
 	// 在历史节点物理去重后，再进行一次名称唯一性处理
-	utils.RenameDuplicateNodes(result)
+	// S4：名称唯一化不在此做——history 落盘在排序+截断后先 resolveIndexPlaceholders
+	// 编号，再 RenameDuplicateNodes 兜底纯重名；在此先编号会与截断后序号错位。
 
 	return result
 }
@@ -498,10 +541,37 @@ func sanitizeYAMLValue(v any) any {
 			out[k] = sanitizeYAMLValue(inner)
 		}
 		return out
+	case map[string]string:
+		if val == nil {
+			return nil
+		}
+		out := make(map[string]any, len(val))
+		for k, inner := range val {
+			out[k] = sanitizeYAMLValue(inner)
+		}
+		return out
 	case []any:
 		out := make([]any, len(val))
 		for i, elem := range val {
 			out[i] = sanitizeYAMLValue(elem)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = sanitizeYAMLValue(elem)
+		}
+		return out
+	case []map[string]string:
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = sanitizeYAMLValue(elem)
+		}
+		return out
+	case []string:
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = elem
 		}
 		return out
 	default:
@@ -587,7 +657,7 @@ func fetchLocalOrAssetTemplate(filename string) ([]byte, error) {
 	}
 	// 其次读工作目录下的 assets/（本机直接跑二进制时存在）
 	assetCandidate := filepath.Join("assets", filename)
-	if data, err := os.ReadFile(assetCandidate); err == nil && len(data) > 0 {
+	if data, err := readFileWithinDir("assets", assetCandidate); err == nil && len(data) > 0 {
 		// r8saveconv-8：磁盘 assets 分支同格式遮蔽 Warn，source 标 assets 候选路径，
 		// 与 output 分支口径对齐（它同样遮蔽 embed，改了内置模板不生效需可观测）。
 		slog.Warn("规则模板命中 assets 磁盘副本（遮蔽内置 embed）", "file", filename, "source", assetCandidate)
@@ -874,6 +944,26 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	// 这条分支永远走不到——恰好是最需要它生效的组（长期运行、有历史积累）失效。
 	// 实测：第一轮 1 个 alive，第二轮零可用 + historyPool 非空 → all.yaml 被覆盖成空。
 	// historyPool 只影响 history.yaml，不参与 proxiesList 构建，不该决定是否覆盖当前可用集。
+	// 主产物 port 闸（S9）：免检直通可达坏 port，未过滤时 all.yaml/mihomo.yaml 会带非法端口。
+	// 只能在此过滤 alive 集合；rawList/history 视图口径不变（过滤仅作用于 proxiesList，
+	// 实现方式：alive 判定后端口非法者同时标 skipped 保留于 rawList）。
+	badPortCount := 0
+	for _, r := range results {
+		if r.Proxy == nil {
+			continue
+		}
+		st, _ := r.Proxy["_state"].(string)
+		isAlive := st == "alive" || (st == "" && !func() bool { sk, _ := r.Proxy["skipped"].(bool); return sk }())
+		// countAlive 口径：无标记视为 alive。port 用 converter/model 同口径解析后判 1-65535。
+		if isAlive && !validProxyPort(r.Proxy) {
+			badPortCount++
+			r.Proxy["_state"] = "skipped"
+			r.Proxy["_state_reason"] = "端口非法"
+		}
+	}
+	if badPortCount > 0 {
+		slog.Warn("端口非法节点已跳过，未写入主产物", "组", grp.Name, "数量", badPortCount)
+	}
 	skipPrimaryArtifacts := countAlive(results) == 0
 	if skipPrimaryArtifacts {
 		slog.Warn("本轮无可用节点，保留 all.yaml / mihomo.yaml 的磁盘现状（其余产物照常更新）",
@@ -990,15 +1080,18 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	case skipPrimaryArtifacts && allYamlExists && mihomoYamlExists:
 		slog.Warn("已有 all.yaml/mihomo.yaml 且本轮无可用节点，保留其磁盘现状不覆盖", "组", grp.Name)
 	case skipPrimaryArtifacts && allYamlExists && !mihomoYamlExists:
-		// 同代补建：用旧 all 节点集（而非本轮空 proxiesList）经 writeGroupYAML 构造裸节点/融合 mihomo，
-		// 内联节点与旧 all 同代；writeGroupYAML 成对写后以 writeGroupFile 原子还原旧 all 字节（禁止非原子 WriteFile）。
+		// 同代补建（S1）：用旧 all 节点集（而非本轮空 proxiesList）经 writeGroupYAML 构造融合 mihomo，
+		// 同步用同集重写六格式多产物，保证六产物同代；最后原子还原旧 all 字节。
+		// 旧 all 不可解析时绝不用空集补建空 mihomo（跨代+清掉可用订阅），只 Warn 保留旧 all。
 		allPath := filepath.Join(groupDir, "all.yaml")
 		oldAll, rerr := os.ReadFile(allPath)
 		ok := false
+		oldCount := 0
 		if rerr == nil {
 			var oldDoc map[string]any
 			var oldProxies []map[string]any
-			if uerr := yaml.Unmarshal(oldAll, &oldDoc); uerr == nil {
+			uerr := yaml.Unmarshal(oldAll, &oldDoc)
+			if uerr == nil {
 				if arr, ok2 := oldDoc["proxies"].([]any); ok2 {
 					for _, e := range arr {
 						if mm, ok3 := e.(map[string]any); ok3 {
@@ -1006,20 +1099,25 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 						}
 					}
 				}
+				oldCount = len(oldProxies)
+				ok = writeGroupYAML(grp, oldProxies)
+				if ok {
+					writeGroupMultiFormat(groupDir, grp, oldProxies)
+				}
+				if !writeGroupFile(allPath, oldAll) {
+					slog.Error("还原已有 all.yaml 失败", "组", grp.Name)
+					ok = false
+				}
 			}
-			ok = writeGroupYAML(grp, oldProxies)
-			if !writeGroupFile(allPath, oldAll) {
-				slog.Error("还原已有 all.yaml 失败", "组", grp.Name)
-				ok = false
+			if uerr != nil {
+				slog.Warn("已有 all.yaml 不可解析，不补建 mihomo.yaml（保留旧 all）", "组", grp.Name, "err", uerr)
 			}
 		}
 		if ok {
-			slog.Info("组产物已落盘（补缺失 mihomo.yaml，已有 all.yaml 保留）", "组", grp.Name, "节点", len(proxiesList), "历史", len(historyPool))
+			slog.Info("组产物已落盘（补缺失 mihomo.yaml，已有 all.yaml 保留）", "组", grp.Name, "节点", oldCount, "历史", len(historyPool))
 		} else {
 			slog.Error("组产物落盘不完整", "组", grp.Name)
 		}
-	case skipPrimaryArtifacts && allYamlExists:
-		slog.Warn("已有 all.yaml 且本轮无可用节点，保留其磁盘现状不覆盖", "组", grp.Name)
 	default:
 		if writeGroupYAML(grp, proxiesList) {
 			slog.Info("组产物已落盘", "组", grp.Name, "节点", len(proxiesList), "历史", len(historyPool))
@@ -1071,19 +1169,20 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 			// 而它只清洗类型不删键，_state 就跟着进了文件。
 			pool = append(pool, sanitizeProxyForYAML(stripInternalStateForHistory(p)))
 		}
-		// 历史池里的节点同样可能带着 index 占位符（它们是从本轮结果回收的），
-		// 落盘前必须填成真实序号，否则 history.yaml 里会留下 NUL 字符。
-		resolveIndexPlaceholders(pool, grp.EffectiveSeparator())
 		// S7：按 history_score 降序截断 TopN；上限 5000 与既有「大组数千节点」量级一致（free 组曾数千节点），
 		// 截断保证 history.yaml 体积有界，缺 type/缺分数按 0 分处理不擅自改过期滤判定。
 		sortHistoryByScoreDesc(pool)
 		deduped := deduplicateByProxyKey(pool)
 		if len(deduped) > maxHistoryPoolSize {
+			slog.Warn("历史池超上限截断", "组", grp.Name, "原数量", len(deduped), "截取后", maxHistoryPoolSize)
 			deduped = deduped[:maxHistoryPoolSize]
 		}
 		if deduped == nil {
 			deduped = []map[string]any{}
 		}
+		// S4：排序+去重+截断之后再编号（序号在最终保留集上连续，且占位符最终落盘前必清）。
+		resolveIndexPlaceholders(deduped, grp.EffectiveSeparator())
+		utils.RenameDuplicateNodes(deduped)
 		if data, err := yaml.Marshal(map[string]any{"proxies": deduped}); err != nil {
 			slog.Error("序列化组历史池失败", "组", grp.Name, "err", err)
 		} else {
@@ -1094,8 +1193,28 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	// 6. 产出各客户端平台的配置格式（Surge / Loon / QX / sing-box / Stash / Egern）。
 	// 用 converter 包在本地转，不依赖任何外部服务：客户端按平台直接取对应文件。
 	// 失败只记日志不影响主产物 —— YAML 已经在上面落盘了，多格式是增强不是必需。
-	if len(proxiesList) > 0 {
+	// S1 零 alive 同代补建分支已在上方用 oldProxies 重写六格式，此处只处理本轮有 alive 的常规路径；
+	// S9：非 skip 且 proxiesList 非空时 multiformat 内部全坏 port（防御层）会删六旧文件。
+	// skipPrimaryArtifacts 含两种子情形须分开（取舍）：
+	//  A) 本轮 alive 全被 S9 port 闸过滤（rawList 非空、全 skipped 皆因端口非法）：主产物走
+	//     「已有 all+mihomo 保留现状」同代语义，但六文件须删——坏 port 节点已不可用，
+	//     留旧六文件等于继续分发死节点。故调 multiformat 空集收口删六旧（入参为 proxiesList 空集
+	//     时走 len(proxies)==0 分支删旧？该分支 return false 不删，故直接在此删六旧并 Warn）。
+	//  B) 本轮真零 alive（results 空或全 skipped/slow 非端口原因）且旧 all+mihomo 在：六文件同代保留。
+	// 新组无旧 all 时 writeGroupYAML 已写空主产物，proxiesList 空亦须收口删六旧（防残留分发）。
+	if !skipPrimaryArtifacts && len(proxiesList) > 0 {
 		writeGroupMultiFormat(groupDir, grp, proxiesList)
+	} else if skipPrimaryArtifacts && badPortCount > 0 && len(proxiesList) == 0 {
+		// S9 A：全坏 port → 删六旧文件（主产物同代保留不动）。
+		for _, t := range multiFormatTargets {
+			_ = os.Remove(filepath.Join(groupDir, t.file))
+		}
+		slog.Warn("本轮节点全被端口闸过滤，已移除六旧多格式产物", "组", grp.Name)
+	} else if skipPrimaryArtifacts && !allYamlExists && len(rawList) > 0 {
+		for _, t := range multiFormatTargets {
+			_ = os.Remove(filepath.Join(groupDir, t.file))
+		}
+		slog.Warn("零可用新组无旧主产物，已移除六旧多格式产物", "组", grp.Name)
 	}
 
 	// 成功日志已在调用 writeGroupYAML 之后打印（据其返回值决定），此处不再重复
@@ -1124,6 +1243,49 @@ func countAlive(results []check.Result) int {
 		n++
 	}
 	return n
+}
+
+// validProxyPort 按 converter/model.Port 同口径解析 port 并判 1-65535（S9 主产物闸）。
+func validProxyPort(p map[string]any) bool {
+	var port int
+	switch v := p["port"].(type) {
+	case int:
+		port = v
+	case int8:
+		port = int(v)
+	case int16:
+		port = int(v)
+	case int32:
+		port = int(v)
+	case int64:
+		port = int(v)
+	case uint:
+		port = int(v)
+	case uint8:
+		port = int(v)
+	case uint16:
+		port = int(v)
+	case uint32:
+		port = int(v)
+	case uint64:
+		if v > 65535 {
+			return false
+		}
+		port = int(v)
+	case float32:
+		port = int(v)
+	case float64:
+		port = int(v)
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return false
+		}
+		port = n
+	default:
+		return false
+	}
+	return port >= 1 && port <= 65535
 }
 
 // maxHistoryPoolSize 是 history 落盘 TopN 上限（S7）：与既有「大组数千节点」量级一致的 5000，
@@ -1192,10 +1354,37 @@ func stripValue(v any, opts stripOptions) any {
 			out[k] = stripValue(inner, opts)
 		}
 		return out
+	case map[string]string:
+		out := make(map[string]any, len(val))
+		for k, inner := range val {
+			if shouldStripKey(k, false, opts) {
+				continue
+			}
+			out[k] = stripValue(inner, opts)
+		}
+		return out
 	case []any:
 		out := make([]any, len(val))
 		for i, e := range val {
 			out[i] = stripValue(e, opts)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = stripValue(e, opts)
+		}
+		return out
+	case []map[string]string:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = stripValue(e, opts)
+		}
+		return out
+	case []string:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = e
 		}
 		return out
 	default:
@@ -1208,7 +1397,11 @@ func historyScoreOf(p map[string]any) float64 {
 	switch n := v.(type) {
 	case int:
 		return float64(n)
+	case int32:
+		return float64(n)
 	case int64:
+		return float64(n)
+	case uint32:
 		return float64(n)
 	case uint64:
 		return float64(n)
