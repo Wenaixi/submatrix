@@ -1,4 +1,4 @@
-# Subs-Check⁺ PRO
+# SubMatrix
 
 <p align="center">
 <a href="https://github.com/Wenaixi/submatrix/releases"><img src="https://img.shields.io/github/v/release/Wenaixi/submatrix?logo=github&include_prereleases"/></a>
@@ -14,7 +14,7 @@
 
 同时也提供了基于 **Wails v3** 现代化框架开发的跨平台本地图形界面客户端 [subs-free](https://github.com/sinspired/subs-free)，已支持 Android 手机和 `Windows` `Linux` `Mac`。
 
-![preview](https://wenxiloveyou.github.io/submatrix/img/Subs-Check-PRO_OG.png)
+![preview](https://wenxiloveyou.github.io/submatrix/img/SubMatrix_OG.png)
 
 ## ⚡️ 快速入口
 
@@ -35,7 +35,7 @@
 
 WebUI 集成了配置编辑、订阅分享、订阅管理、检测结果分析报告、日志查看等功能，请务必使用 WebUI 作为主要管理入口
 
-请主动修改 `config.yaml` `api-key` 作为 WebUI 访问密码，如未设置，请查看终端日志获取 `api-key`
+首次启动后，WebUI 初始密码写入 `auth-initial-password.txt`（0600）：打开该文件读取初始密码登录，登录后完成初始化改账号改密码；文件在初始化后自动删除。`api-key` 仅用于订阅下载与程序化 API，不用于 WebUI 登录。
 
 浏览器输入 `http://localhost:8199/admin` 或 `http://127.0.0.1:8199/admin` 访问 WebUI
 

@@ -1,7 +1,7 @@
 {
   "name": "submatrix-docs",
   "version": "1.0.0",
-  "description": "Subs-Check⁺ PRO - 高性能代理订阅检测工具文档",
+  "description": "SubMatrix - 高性能代理订阅检测工具文档",
   "private": true,
   "scripts": {
     "docusaurus": "docusaurus",

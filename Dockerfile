@@ -1,23 +1,48 @@
 # 前端多阶段：镜像内现场构建前端，避免本地 docker build 静默使用旧的
 # webui/static/dist（CLAUDE.md §7/§20 陷阱）。下方 builder 的代理清空、
 # GOTOOLCHAIN=auto、apt 安装与 ARG 既有处理一律保留，勿误删。
+# 基础镜像未 pin digest（无网络查证真实 digest，不编造）：保持浮动标签，待有网络时按
+# `docker buildx imagetools inspect node:22-bookworm-slim` 的 digest 钉住并同步三处镜像。
 FROM node:22-bookworm-slim AS frontend
 WORKDIR /src
-ENV HTTP_PROXY= HTTPS_PROXY= http_proxy= https_proxy= ALL_PROXY= all_proxy=
+# 代理只经 build-arg 透传（HTTP_PROXY 等），需要时由 `docker build --build-arg` 注入，
+# 不在此写死 127.0.0.1（那是容器自己的回环，必然连不上），不传时为空直连。
+ARG HTTP_PROXY=
+ARG HTTPS_PROXY=
+ARG http_proxy=
+ARG https_proxy=
+ARG ALL_PROXY=
+ARG all_proxy=
+ARG NO_PROXY=
+ARG no_proxy=
+ENV HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY} http_proxy=${http_proxy} https_proxy=${https_proxy} ALL_PROXY=${ALL_PROXY} all_proxy=${all_proxy} NO_PROXY=${NO_PROXY} no_proxy=${no_proxy}
 COPY frontend/package.json frontend/package-lock.json ./frontend/
 RUN cd frontend && npm ci
 COPY frontend/ ./frontend/
 RUN cd frontend && npm run build
 
 # 适配 Glibc 动态链接与 CGO
+# 待 pin digest（无网络查证真实 digest，不编造）：有网络时按 imagetools inspect 结果钉住。
 FROM golang:1.24-bookworm AS builder
 
-# 安装 CGO 编译工具链（换阿里云源，国内网络）
-RUN apt-get update -o Acquire::Check-Valid-Until=false -o Acquire::http::Timeout=60 -o Acquire::Retries=5 && apt-get install -y gcc g++ && rm -rf /var/lib/apt/lists/*
-
 WORKDIR /src
+# 代理只经 build-arg 透传；先把代理清空再跑 apt，避免 daemon 的 proxies 段
+# （容器内 127.0.0.1 回环）污染 apt 把安装拖死。需要代理时用 --build-arg 注入，
+# apt 阶段保持清空（见下 ARG/ENV），后续 Go 下载阶段再按透传值生效。
+ARG HTTP_PROXY=
+ARG HTTPS_PROXY=
+ARG http_proxy=
+ARG https_proxy=
+ARG ALL_PROXY=
+ARG all_proxy=
+ARG NO_PROXY=
+ARG no_proxy=
 ENV HTTP_PROXY= HTTPS_PROXY= http_proxy= https_proxy= ALL_PROXY= all_proxy=
 ENV NO_PROXY=localhost,127.0.0.1
+# 安装 CGO 编译工具链（换阿里云源，国内网络）——已在清代理之后执行
+RUN apt-get update -o Acquire::Check-Valid-Until=false -o Acquire::http::Timeout=60 -o Acquire::Retries=5 && apt-get install -y gcc g++ && rm -rf /var/lib/apt/lists/*
+# apt 完成后恢复透传代理，供后续 go mod download / go build 使用
+ENV HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY} http_proxy=${http_proxy} https_proxy=${https_proxy} ALL_PROXY=${ALL_PROXY} all_proxy=${all_proxy} NO_PROXY=${NO_PROXY} no_proxy=${no_proxy}
 ENV GOTOOLCHAIN=auto
 ENV GOPROXY=https://goproxy.cn,direct
 
@@ -25,7 +50,9 @@ COPY go.mod go.sum ./
 RUN go mod download -x 2>&1 | tail -20; GOTOOLCHAIN=auto go mod download
 COPY . .
 # 用多阶段刚构建的前端产物覆盖入库 dist（COPY . . 已把 context 里的 dist
-# 拷进来，必须以 frontend 阶段产物为准；同时 emptyOutDir=true 保证无孤儿 chunk）。
+# 拷进来，必须以 frontend 阶段产物为准；先 rm -rf 清掉旧 hash 残留再 COPY --from，
+# 避免已删除 chunk 的旧文件与新文件在同一层合并残留；vite emptyOutDir=true 保证无孤儿）。
+RUN rm -rf webui/static/dist
 COPY --from=frontend /src/webui/static/dist/ ./webui/static/dist/
 
 # 【修复 2026-11-30】CI 传了 GITHUB_SHA / VERSION 两个 build-arg，
@@ -43,6 +70,7 @@ RUN CGO_CFLAGS="-Os -g0" CGO_ENABLED=1 \
     -o /app/submatrix .
 
 # 基础镜像使用带有 glibc 的 busybox
+# 待 pin digest（无网络查证真实 digest，不编造）：有网络时按 imagetools inspect 结果钉住。
 FROM busybox:glibc
 
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/

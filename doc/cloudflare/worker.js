@@ -1,23 +1,44 @@
-const createResponse = (data, status = 200, contentType = 'application/json') => {
-    const body = contentType === 'application/json' ? JSON.stringify(data) : data;
-    return new Response(body, {
-        status,
-        headers: {
-            'Content-Type': `${contentType}; charset=utf-8`,
-            'Access-Control-Allow-Origin': '*',
-            'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type, Authorization'
-        }
-    });
+// 私有部署须配置 AUTH_TOKEN 环境变量；未配置时 validateToken 一律拒绝（fail-closed）。
+// CORS 来源收紧为配置白名单（env.ALLOWED_ORIGINS，逗号分隔），默认无 *；
+// 命中白名单的 Origin 才回显，否则不带 Access-Control-Allow-Origin 头。
+const corsOrigin = (request, env) => {
+    const origin = request.headers.get('Origin');
+    if (!origin || !env || !env.ALLOWED_ORIGINS) return null;
+    const allowed = env.ALLOWED_ORIGINS.split(',').map(s => s.trim()).filter(Boolean);
+    return allowed.includes(origin) ? origin : null;
 };
 
-const handleError = (message, status = 500) => {
-    return createResponse({ code: status, message }, status);
+const corsHeaders = (request, env) => {
+    const origin = corsOrigin(request, env);
+    const h = {
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+    };
+    if (origin) h['Access-Control-Allow-Origin'] = origin;
+    return h;
+};
+
+const createResponse = (data, status = 200, contentType = 'application/json', env, request) => {
+    const body = contentType === 'application/json' ? JSON.stringify(data) : data;
+    const headers = {
+        'Content-Type': `${contentType}; charset=utf-8`,
+        ...(env && request ? corsHeaders(request, env) : {})
+    };
+    return new Response(body, { status, headers });
+};
+
+// handleError 统一出口：所有调用点必须传 env, request，才能带上配置白名单的 CORS 头，
+// 否则 400/401/500 无 CORS 头时跨源浏览器读不到错误体。签名 (message, status, env, request)。
+const handleError = (message, status = 500, env, request) => {
+    return createResponse({ code: status, message }, status, 'application/json', env, request);
 };
 
 const routeHandlers = {
 
-    async github(request, url) {
+    async github(request, url, env) {
+        if (!await validateToken(url, env)) {
+            return handleError('未授权访问', 401, env, request);
+        }
         try {
             const githubPath = url.pathname.replace('/github/', '');
             const githubUrl = `https://api.github.com/${githubPath}`;
@@ -33,20 +54,18 @@ const routeHandlers = {
             return new Response(await githubResponse.text(), {
                 status: githubResponse.status,
                 headers: {
-                    'Access-Control-Allow-Origin': '*',
-                    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-                    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+                    ...corsHeaders(request, env),
                     'Content-Type': 'application/json'
                 }
             });
         } catch (error) {
-            return handleError('GitHub API 请求失败: ' + error.message);
+            return handleError('GitHub API 请求失败: ' + error.message, 500, env, request);
         }
     },
 
     async gist(request, url, env) {
         if (!await validateToken(url, env)) {
-            return handleError('未授权访问', 401);
+            return handleError('未授权访问', 401, env, request);
         }
 
         try {
@@ -54,53 +73,56 @@ const routeHandlers = {
             const timestamp = Date.now();
             const gistUrl = `https://gist.githubusercontent.com/${env.GITHUB_USER}/${env.GITHUB_ID}/raw/${key}?timestamp=${timestamp}`;
             const gistContent = await fetch(gistUrl).then(res => res.text());
-            return createResponse(gistContent, 200, 'text/plain');
+            return createResponse(gistContent, 200, 'text/plain', env, request);
         } catch (error) {
-            return handleError('获取 Gist 内容失败: ' + error.message);
+            return handleError('获取 Gist 内容失败: ' + error.message, 500, env, request);
         }
     },
 
     async storage(request, url, env) {
         if (!await validateToken(url, env)) {
-            return handleError('未授权访问', 401);
+            return handleError('未授权访问', 401, env, request);
         }
 
         if (request.method === 'GET') {
             const filename = url.searchParams.get('filename');
             if (!filename) {
-                return handleError('请提供文件名', 400);
+                return handleError('请提供文件名', 400, env, request);
             }
 
             try {
                 const object = await env.SUB_BUCKET.get(filename);
                 if (object === null) {
-                    return handleError('未找到该键对应的值', 404);
+                    return handleError('未找到该键对应的值', 404, env, request);
                 }
-                return createResponse(await object.text(), 200, 'text/plain');
+                return createResponse(await object.text(), 200, 'text/plain', env, request);
             } catch (error) {
-                return handleError('读取数据失败: ' + error.message);
+                return handleError('读取数据失败: ' + error.message, 500, env, request);
             }
         } else if (request.method === 'POST') {
             try {
                 const { filename, value } = await request.json();
                 if (!filename || !value) {
-                    return handleError('请提供文件名和值', 400);
+                    return handleError('请提供文件名和值', 400, env, request);
                 }
 
                 await env.SUB_BUCKET.put(filename, value);
-                return createResponse({ code: 200, message: '数据写入成功' });
+                return createResponse({ code: 200, message: '数据写入成功' }, 200, 'application/json', env, request);
             } catch (error) {
-                return handleError('数据写入失败: ' + error.message);
+                return handleError('数据写入失败: ' + error.message, 500, env, request);
             }
         }
 
-        return handleError('不支持的请求方法', 405);
+        return handleError('不支持的请求方法', 405, env, request);
     },
     async speedtest(request, url, env) {
+        if (!await validateToken(url, env)) {
+            return handleError('未授权访问', 401, env, request);
+        }
         try {
             const bytes = url.searchParams.get('bytes');
             if (!bytes) {
-                return handleError('请提供测试大小(bytes)', 400);
+                return handleError('请提供测试大小(bytes)', 400, env, request);
             }
 
             const speedTestUrl = `https://speed.cloudflare.com/__down?bytes=${bytes}`;
@@ -116,22 +138,25 @@ const routeHandlers = {
             return new Response(response.body, {
                 status: response.status,
                 headers: {
-                    'Access-Control-Allow-Origin': '*',
+                    ...corsHeaders(request, env),
                     'Access-Control-Allow-Methods': 'GET, OPTIONS',
                     'Access-Control-Allow-Headers': 'Content-Type',
                     'Content-Type': 'application/octet-stream'
                 }
             });
         } catch (error) {
-            return handleError('测速失败: ' + error.message);
+            return handleError('测速失败: ' + error.message, 500, env, request);
         }
     },
-    async raw(request, url) {
+    async raw(request, url, env) {
+        if (!await validateToken(url, env)) {
+            return handleError('未授权访问', 401, env, request);
+        }
         try {
             // 从 pathname 中提取 /raw 后的部分
             const inputPath = url.pathname.replace('/raw', '');
             if (!inputPath || inputPath == '/') {
-                return handleError('请提供 GitHub 相关路径', 400);
+                return handleError('请提供 GitHub 相关路径', 400, env, request);
             }
 
             let targetUrl;
@@ -148,7 +173,7 @@ const routeHandlers = {
                 if (githubPath.includes('/releases/download/') || githubPath.includes('/archive/')) {
                     targetUrl = `https://github.com${githubPath}`;
                 } else {
-                    return handleError('仅支持 raw 文件、release 或 archive 路径', 400);
+                    return handleError('仅支持 raw 文件、release 或 archive 路径', 400, env, request);
                 }
             } else {
                 // 不含域名，假设是 raw 文件路径或 release/archive 路径
@@ -171,28 +196,49 @@ const routeHandlers = {
             });
 
             if (!response.ok) {
-                return handleError('GitHub 下载失败', response.status);
+                return handleError('GitHub 下载失败', response.status, env, request);
             }
 
             const contentType = response.headers.get('Content-Type') || 'application/octet-stream';
             return new Response(response.body, {
                 status: response.status,
                 headers: {
-                    'Access-Control-Allow-Origin': '*',
+                    ...corsHeaders(request, env),
                     'Access-Control-Allow-Methods': 'GET, OPTIONS',
                     'Access-Control-Allow-Headers': 'Content-Type',
                     'Content-Type': contentType
                 }
             });
         } catch (error) {
-            return handleError('GitHub 代理失败: ' + error.message);
+            return handleError('GitHub 代理失败: ' + error.message, 500, env, request);
         }
     }
 };
 
 async function validateToken(url, env) {
+    // 私有部署须配 AUTH_TOKEN；空 env 一律拒（fail-closed），避免空 token 误放行。
+    if (!env || !env.AUTH_TOKEN) return false;
     const token = url.searchParams.get('token');
-    return token === env.AUTH_TOKEN;
+    if (!token) return false;
+    // 恒定时间比较：优先 SubtleCrypto.digest 后逐字节比对摘要，避免计时侧信道；
+    // SubtleCrypto 不可用时至少做长度预检 + 逐字比，并在此注明（ponytail: 摘要不可达时降级逐字比）。
+    try {
+        if (typeof crypto !== 'undefined' && crypto.subtle) {
+            const enc = new TextEncoder();
+            const [a, b] = await Promise.all([
+                crypto.subtle.digest('SHA-256', enc.encode(token)),
+                crypto.subtle.digest('SHA-256', enc.encode(env.AUTH_TOKEN))
+            ]);
+            const ba = new Uint8Array(a), bb = new Uint8Array(b);
+            let diff = ba.length ^ bb.length;
+            for (let i = 0; i < Math.min(ba.length, bb.length); i++) diff |= ba[i] ^ bb[i];
+            return diff === 0;
+        }
+    } catch (e) { /* fall through */ }
+    if (token.length !== env.AUTH_TOKEN.length) return false;
+    let diff = 0;
+    for (let i = 0; i < token.length; i++) diff |= token.charCodeAt(i) ^ env.AUTH_TOKEN.charCodeAt(i);
+    return diff === 0;
 }
 
 export default {
@@ -202,11 +248,11 @@ export default {
             const pathname = url.pathname;
 
             const routes = {
-                '/github/': () => routeHandlers.github(request, url),
+                '/github/': () => routeHandlers.github(request, url, env),
                 '/gist': () => routeHandlers.gist(request, url, env),
                 '/storage': () => routeHandlers.storage(request, url, env),
                 '/speedtest': () => routeHandlers.speedtest(request, url, env),
-                '/raw': () => routeHandlers.raw(request, url)
+                '/raw': () => routeHandlers.raw(request, url, env)
             };
 
             for (const [route, handler] of Object.entries(routes)) {
@@ -215,9 +261,9 @@ export default {
                 }
             }
 
-            return handleError('未找到该路径', 404);
+            return handleError('未找到该路径', 404, env, request);
         } catch (error) {
-            return handleError('服务器错误: ' + error.message);
+            return handleError('服务器错误: ' + error.message, 500, env, request);
         }
     }
 };

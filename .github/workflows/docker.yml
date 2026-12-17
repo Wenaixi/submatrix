@@ -55,15 +55,11 @@ jobs:
           git diff --exit-code -- webui/static/dist
           test -z "$(git status --porcelain -- webui/static/dist)"
 
-      # G6: share page HTML fragments must stay Go constants only (no user/config interpolation)
-      - name: Assert share HTML fields are constants only
-        run: |
-          test "$(grep -c "dangerouslySetInnerHTML={{ __html:" frontend/src/auth/SharePage.tsx)" -eq 3
-          grep -q "dangerouslySetInnerHTML.*HeaderIcon" frontend/src/auth/SharePage.tsx
-          grep -q "dangerouslySetInnerHTML.*Description" frontend/src/auth/SharePage.tsx
-          grep -q "dangerouslySetInnerHTML.*ExtraHint" frontend/src/auth/SharePage.tsx
-          ! grep -rnE "(HeaderIcon|Description|ExtraHint):.*(\+|Sprintf)" app/share_handler.go app/share_utils.go
-          ! grep -rnE "(HeaderIcon|Description|ExtraHint):[^\n]*\b(config\.|c\.Query|c\.PostForm|groupName|share\.)" app/share_handler.go app/share_utils.go
+      # G6: share page HTML fragments must stay Go constants only (no user/config interpolation).
+      # AST 门禁先行：跑 app/sharepage_const_test.go 解析 share_handler.go/share_utils.go，
+      # 拼接/变量中转/配置输入应红；旧同行 grep 计数已删（脆弱且误伤合法多行写法）。
+      - name: Assert share HTML fields are constants only (AST)
+        run: go test ./app/ -run TestSharePageHTMLFieldsAreConstantOnly -count=1 -v
 
   docker:
     needs: verify

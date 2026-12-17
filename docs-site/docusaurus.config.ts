@@ -3,7 +3,7 @@ import type { Config } from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 
 const config: Config = {
-  title: 'Subs-Check⁺ PRO',
+  title: 'SubMatrix',
   tagline: '高性能代理订阅检测工具 - 支持测活、测速、媒体解锁',
   favicon: 'img/favicon.ico',
 
@@ -40,11 +40,11 @@ const config: Config = {
   ],
 
   themeConfig: {
-    image: 'img/Subs-Check-PRO_OG.png',
+    image: 'img/SubMatrix_OG.png',
     colorMode: { respectPrefersColorScheme: true },
     navbar: {
-      title: 'Subs-Check⁺ PRO',
-      logo: { alt: 'Subs-Check-PRO Logo', src: 'img/favicon.ico' },
+      title: 'SubMatrix',
+      logo: { alt: 'SubMatrix Logo', src: 'img/favicon.ico' },
       items: [
         { type: 'docSidebar', sidebarId: 'mainSidebar', position: 'left', label: '文档' },
         {

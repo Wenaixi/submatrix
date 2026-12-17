@@ -103,6 +103,9 @@ jobs:
           npm ci
           npm run build
 
+      - name: Check naming preview
+        run: node frontend/scripts/check-naming-preview.mjs
+
       - name: Verify committed dist is up to date
         run: |
           test -s webui/static/dist/app.js
