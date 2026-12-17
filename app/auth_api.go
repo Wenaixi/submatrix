@@ -76,11 +76,11 @@ func (app *App) handleLogin(c *gin.Context) {
 		// 能走到这里的是表内来源的错误密码；同样失败关闭：回 429 而不是
 		// 401——继续回 401 等于告诉攻击者「限流没生效，放心继续打」。
 		if !throttle.fail(source, time.Now()) {
-			slog.Warn("登录失败但限流表已满，失败关闭", "ip", source, "username", req.Username)
+			slog.Warn("登录失败但限流表已满，失败关闭", "ip", source, "username", sanitizeLogValue(req.Username))
 			rejectThrottled(c)
 			return
 		}
-		slog.Warn("登录失败", "ip", source, "username", req.Username)
+		slog.Warn("登录失败", "ip", source, "username", sanitizeLogValue(req.Username))
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "用户名或密码错误"})
 		return
 	}

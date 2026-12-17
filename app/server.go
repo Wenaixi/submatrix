@@ -307,7 +307,7 @@ func (app *App) ensureCredentials() {
 //
 // 【修复 2026-12-04】随机生成后必须写回配置文件。
 //
-// config.yaml.example 默认 `api-key: ”`，于是首次部署走的就是随机生成分支。
+// config.yaml.example 默认 `api-key: ''`，于是首次部署走的就是随机生成分支。
 // 原实现只写内存：重启后磁盘上还是空的，再生成一个新 key，
 // 结果是所有依赖该凭据的客户端访问集体失效；日志又用 maskSecret 打码，
 // 用户拿不到新值，只能手动翻配置文件。
@@ -435,24 +435,43 @@ func (app *App) silentLoggerMiddleware() gin.HandlerFunc {
 }
 
 // accessLogSensitiveQueries 是访问日志里必须打码的 query 参数。
-var accessLogSensitiveQueries = []string{"token", "api_key", "code", "password"}
+// 键比对走 EqualFold（大小写不敏感）：?TOKEN=、?Token=、?API_KEY= 均须打码，
+// 此前用 q.Has(k) 精确匹配只能命中小写原样，大小写变体明文进日志。
+var accessLogSensitiveQueries = []string{"token", "api_key", "apikey", "key", "secret", "password", "code"}
+
+// sanitizeLogValue 把任意字符串净化成可安全进日志的一行：
+// <0x20、0x7f、U+2028/U+2029/U+0085 统一替换为 '_'，
+// 防换行伪造日志行、ESC 序列与双向控制符（U+202A-202E/U+2066-2069）
+// 在终端里伪造视觉行。accessLog 与 auth_api 的 username 共用此辅助。
+func sanitizeLogValue(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '\u2028' || r == '\u2029' || r == '\u0085' || r == '\u202a' || r == '\u202b' || r == '\u202c' || r == '\u202d' || r == '\u202e' || (r >= '\u2066' && r <= '\u2069') {
+			return '_'
+		}
+		return r
+	}, s)
+}
 
 // formatAccessLog 生成一行访问日志（与 gin 默认格式同形），凭据类参数已打码。
 func formatAccessLog(c *gin.Context, start time.Time) string {
 	path := redactAccessLogPath(c.Request.URL.Path)
 	if q := c.Request.URL.Query(); len(q) > 0 {
-		for _, k := range accessLogSensitiveQueries {
-			if q.Has(k) {
-				q.Set(k, "***")
+		for k := range q {
+			for _, sensitive := range accessLogSensitiveQueries {
+				if strings.EqualFold(k, sensitive) {
+					q.Set(k, "***")
+					break
+				}
 			}
 		}
 		if enc := q.Encode(); enc != "" {
 			path += "?" + enc
 		}
 	}
+	path = sanitizeLogValue(path)
 	return fmt.Sprintf("[GIN] %v | %3d | %13v | %15s | %-7s %s\n",
 		start.Format(LogTimeFormat), c.Writer.Status(), time.Since(start),
-		getClientIP(c), c.Request.Method, path)
+		sanitizeLogValue(getClientIP(c)), sanitizeLogValue(c.Request.Method), path)
 }
 
 // redactAccessLogPath 打码路径段形式的凭据。
@@ -468,14 +487,9 @@ func formatAccessLog(c *gin.Context, start time.Time) string {
 // 注意 gin 会把 /share/... 请求的 URL.Path 保持为原路径，此处是纯文本替换，
 // 不走路由解析。
 func redactAccessLogPath(path string) string {
-	// R2：剥控制符（<0x20、0x7f）防 %0a/%0d 注入伪造日志行；
-	// URL.Path 是已解码形态，字面 %0a 到这里已是 \n，必须在此剥离。
-	path = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return '_'
-		}
-		return r
-	}, path)
+	// 剥控制符防 %0a/%0d 注入伪造日志行；URL.Path 是已解码形态，
+	// 字面 %0a 到这里已是 \n，必须在此剥离。净化口径与 sanitizeLogValue 共用。
+	path = sanitizeLogValue(path)
 	if strings.HasPrefix(path, "/share/") {
 		rest := strings.TrimPrefix(path, "/share/")
 		if i := strings.Index(rest, "/"); i > 0 {

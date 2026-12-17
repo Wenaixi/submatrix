@@ -16,6 +16,19 @@ import (
 	"github.com/Wenaixi/submatrix/save/method"
 )
 
+// maskShareCode 分享码日志掩码：仅前 4 位 + 长度（如 Ab3x…(12)），
+// 完整码永不落日志——/api/logs 以会话或 api-key 可读，
+// 明文等于持任意凭据即可枚举/拉取他人分享。
+func maskShareCode(code string) string {
+	if code == "" {
+		return ""
+	}
+	if len(code) <= 4 {
+		return "***(" + fmt.Sprint(len(code)) + ")"
+	}
+	return code[:4] + "…(" + fmt.Sprint(len(code)) + ")"
+}
+
 // ---------- 数据模型 ----------
 
 // Share 是一个按组分发项，独立于组配置存在（可增删/开关）。
@@ -173,7 +186,7 @@ func (s *ShareStore) Create(group, note string, expiresAt time.Time, files []str
 		delete(s.stats, code)
 		return nil, err
 	}
-	slog.Info("分享已创建", "id", code, "组", group)
+	slog.Info("分享已创建", "id", maskShareCode(code), "组", group)
 	// 返回值必须是值拷贝：map 里那份会被 Toggle / MigrateGroupName 在写锁下改，
 	// 而调用方（shares_api.go）是在锁外序列化的。List/Get 早就这么做了，
 	// 只有 Create 漏掉 —— 创建响应与并发停用/改名同时发生就是 data race。
@@ -239,7 +252,7 @@ func (s *ShareStore) EnsureDefaultShares(groups []string) (int, error) {
 			seenIPs: make(map[string]struct{}),
 		}
 		added = append(added, code)
-		slog.Info("默认分享已创建", "id", code, "组", g)
+		slog.Info("默认分享已创建", "id", maskShareCode(code), "组", g)
 	}
 	if len(added) > 0 {
 		s.dirty = true
@@ -274,7 +287,7 @@ func (s *ShareStore) MigrateGroupName(oldName, newName string) (bool, error) {
 	}
 	for _, sh := range changed {
 		sh.GroupName = newName
-		slog.Info("默认分享跟随组改名", "id", sh.ID, "旧组", oldName, "新组", newName)
+		slog.Info("默认分享跟随组改名", "id", maskShareCode(sh.ID), "旧组", oldName, "新组", newName)
 	}
 	if len(changed) > 0 {
 		s.dirty = true
@@ -324,7 +337,7 @@ func (s *ShareStore) PruneDefaults(groups []string) (int, error) {
 		removed = append(removed, removedItem{sh: sh, st: s.stats[id]})
 		delete(s.shares, id)
 		delete(s.stats, id) // 统计一并清除，避免孤儿数据累积
-		slog.Info("默认分享跟随组删除", "id", id, "组", sh.GroupName)
+		slog.Info("默认分享跟随组删除", "id", maskShareCode(id), "组", sh.GroupName)
 	}
 	if len(removed) > 0 {
 		s.dirty = true
@@ -482,10 +495,10 @@ func (s *ShareStore) Delete(id string) (bool, error) {
 			s.stats[id] = stat
 		}
 		s.dirty = true
-		slog.Warn("删除分享时统计落盘失败，shares 已提交不回滚，统计待下次 Flush 对齐", "id", id, "err", err)
+		slog.Warn("删除分享时统计落盘失败，shares 已提交不回滚，统计待下次 Flush 对齐", "id", maskShareCode(id), "err", err)
 		return false, err
 	}
-	slog.Info("分享已删除", "id", id)
+	slog.Info("分享已删除", "id", maskShareCode(id))
 	return true, nil
 }
 

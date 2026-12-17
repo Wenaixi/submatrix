@@ -461,7 +461,7 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 		return
 	}
 	if cleaned, stripped := stripSharedTokenParams(string(raw)); stripped {
-		slog.Warn("分享出口已剥离凭据参数", "file", fileName, "share", code)
+		slog.Warn("分享出口已剥离凭据参数", "file", fileName, "share", maskShareCode(code))
 		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(cleaned))
 		return
 	}

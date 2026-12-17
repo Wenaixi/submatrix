@@ -98,6 +98,82 @@ func TestAccessLogRedactsPathCredentials(t *testing.T) {
 	}
 }
 
+// TestAccessLogRedactsCaseInsensitiveQueries 锁定 W2：
+// ?TOKEN=SECRET 等大小写变体的凭据参数不得明文进访问日志；
+// 六键（token/api_key/apikey/key/secret/password）与沿用至今的 code 全打码。
+func TestAccessLogRedactsCaseInsensitiveQueries(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct{ url, forbidden string }{
+		{"/x?TOKEN=SECRET", "SECRET"},
+		{"/x?Token=SECRET2", "SECRET2"},
+		{"/x?API_KEY=SECRET3", "SECRET3"},
+		{"/x?ApiKey=SECRET4", "SECRET4"},
+		{"/x?Key=SECRET5", "SECRET5"},
+		{"/x?SECRET=SECRET6", "SECRET6"},
+		{"/x?password=SECRET7", "SECRET7"},
+		{"/x?CODE=SECRET8", "SECRET8"},
+		{"/x?a=1&TOKEN=SECRET9&b=2", "SECRET9"},
+	}
+	for _, tc := range cases {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, tc.url, nil)
+		got := formatAccessLog(c, time.Now())
+		if strings.Contains(got, tc.forbidden) {
+			t.Errorf("URL %s 的凭据 %q 不得明文进日志（大小写不敏感打码），实际=%q", tc.url, tc.forbidden, got)
+		}
+		if !strings.Contains(got, "***") && !strings.Contains(got, "%2A%2A%2A") {
+			t.Errorf("URL %s 应有打码占位，实际=%q", tc.url, got)
+		}
+	}
+}
+
+// TestSanitizeLogValueKeepsSingleLine 锁定 W2 净化辅助：
+// 换行/ESC/行分隔符/双向控制符一律换 '_'，保证输出恒为单行。
+func TestSanitizeLogValueKeepsSingleLine(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"a\nb", "a_b"},
+		{"a\rb", "a_b"},
+		{"a\x1b[31mb", "a_[31mb"},
+		{"a\x00b", "a_b"},
+		{"a\x7fb", "a_b"},
+		{"a b", "a_b"},
+		{"a b", "a_b"},
+		{"ab", "a_b"},
+		{"a‮b", "a_b"},
+		{"a‭b", "a_b"},
+		{"a⁦b", "a_b"},
+		{"normal-user_1", "normal-user_1"},
+	}
+	for _, tc := range cases {
+		got := sanitizeLogValue(tc.in)
+		if got != tc.want {
+			t.Errorf("sanitizeLogValue(%q)=%q want %q", tc.in, got, tc.want)
+		}
+		if strings.Count(got, "\n") != 0 {
+			t.Errorf("净化后仍含换行 %q（输入 %q）", got, tc.in)
+		}
+	}
+}
+
+// TestMaskShareCode 锁定 W3：掩码仅前 4 位 + 长度，完整码不得出现。
+func TestMaskShareCode(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"Ab3xK9mQ2zRv", "Ab3x…(12)"},
+		{"Ab3xK", "Ab3x…(5)"},
+		{"Ab3", "***" + "(3)"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := maskShareCode(tc.in); got != tc.want {
+			t.Errorf("maskShareCode(%q)=%q want %q", tc.in, got, tc.want)
+		}
+	}
+	if got := maskShareCode("Ab3xK9mQ2zRv"); strings.Contains(got, "K9mQ2zRv") {
+		t.Errorf("完整码不得出现在掩码中：%q", got)
+	}
+}
+
 // TestCorsWailsExactHost 锁定 CORS 来源判定（W-12）：
 // 此前用子串 contains 判断，带 wails.localhost 子串的任意 Origin
 // 都会被回显为 Allow-Origin。现在必须 url.Parse 后 Hostname 精确等于
