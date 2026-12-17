@@ -1,6 +1,7 @@
 package check
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -142,6 +143,134 @@ func TestMergeHistoryPoolDedupesByFingerprint(t *testing.T) {
 	}
 	if !names["old-only"] {
 		t.Error("本轮没有的历史节点应被补入")
+	}
+}
+
+// TestHistoryChainLoadMergeDistributeKeepsScore 锁定完整链路：
+// loadGroupHistory → mergeHistoryPoolWithGroup → distributeJobs → scoreAndRecycle。
+// 历史节点的 history_score=12 与 raw_name 须存活到评分环节（success +1 后为 13，
+// 若入站清洗删了 history_score 则只剩默认 10+1=11）；带标记才保留，
+// 订阅源伪造的同名键一律删；标记本身在清洗后消失，不得进入回收池。
+func TestHistoryChainLoadMergeDistributeKeepsScore(t *testing.T) {
+	writeHistoryFixture(t, "gchain", `proxies:
+- name: 🇭🇰香港HK²_1|免费A
+  raw_name: HK-hy2-01
+  type: hysteria2
+  server: 1.1.1.1
+  port: 443
+  history_score: 12
+  sub_url: https://example.com/history.yaml
+`)
+
+	hist := loadGroupHistory("gchain")
+	if len(hist) != 1 {
+		t.Fatalf("应读到 1 个历史节点，实际 %d", len(hist))
+	}
+	grp := config.ResolvedGroupConfig{Name: "gchain", CheckAlive: false}
+	if config.GlobalConfig == nil {
+		config.GlobalConfig = &config.Config{}
+	}
+	pc := NewProxyChecker(2, grp)
+	merged := mergeHistoryPoolWithGroupToken(nil, hist, grp, pc.trustedHistoryToken)
+	if len(merged) != 1 {
+		t.Fatalf("merge 后应有 1 个节点，实际 %d", len(merged))
+	}
+	if v, _ := merged[0][trustedHistoryKey].(string); v != pc.trustedHistoryToken || v == "" {
+		t.Fatalf("merge 入组须打本实例随机令牌，实际 %v（实例令牌 %q）", merged[0][trustedHistoryKey], pc.trustedHistoryToken)
+	}
+
+	forged := map[string]any{
+		"name": "fresh", "type": "hysteria2", "server": "2.2.2.2", "port": 443,
+		"history_score": 20, "raw_name": "伪造原名", trustedHistoryKey: true,
+		"sub_url": "https://example.com/fresh.yaml",
+	}
+	proxies := append(merged, forged)
+	pc.pt = NewProgressTracker(len(proxies))
+	pc.resultChan = make(chan Result, 10)
+	pc.historyChan = make(chan map[string]any, 10)
+	pc.aliveChan = make(chan *ProxyJob, 10)
+
+	ctx := context.Background()
+	pc.distributeJobs(proxies, ctx)
+
+	recycled := map[string]map[string]any{}
+	for len(pc.historyChan) > 0 {
+		n := <-pc.historyChan
+		if name, _ := n["name"].(string); name != "" {
+			recycled[name] = n
+		}
+	}
+
+	histNode, ok := recycled["HK-hy2-01"]
+	if !ok {
+		t.Fatalf("历史节点未回收进历史池，回收集合=%v", recycled)
+	}
+	if score, _ := histNode["history_score"].(int); score != 13 {
+		t.Errorf("历史分 12 应被 scoreAndRecycle 读到（success +1 → 13），实际 %v", histNode["history_score"])
+	}
+	if raw, _ := histNode["raw_name"].(string); raw != "HK-hy2-01" {
+		t.Errorf("raw_name 应还原且不丢，实际 %q", raw)
+	}
+	if _, exists := histNode[trustedHistoryKey]; exists {
+		t.Errorf("可信标记 %q 不得进入回收池/产物", trustedHistoryKey)
+	}
+
+	freshNode, ok := recycled["fresh"]
+	if !ok {
+		t.Fatalf("新鲜节点未回收进历史池，回收集合=%v", recycled)
+	}
+	if score, _ := freshNode["history_score"].(int); score != 11 {
+		t.Errorf("伪造分 20 应被删（默认 10 + success 1 → 11），实际 %v", freshNode["history_score"])
+	}
+	if _, exists := freshNode["raw_name"]; exists {
+		t.Errorf("伪造 raw_name 应被删，实际 %v", freshNode["raw_name"])
+	}
+}
+
+// TestSanitizeInboundStateTrustedHistory 锁定清洗口径分叉点：
+// 标记值等于本实例随机令牌才保留两键；源端自带 bool_true 一律删两键（防伪造借道）。
+func TestSanitizeInboundStateTrustedHistory(t *testing.T) {
+	pc := &ProxyChecker{trustedHistoryToken: "test-token-abc123"}
+	trusted := map[string]any{
+		"name": "x", "type": "ss", trustedHistoryKey: "test-token-abc123",
+		"history_score": 12, "raw_name": "真原名", "group_proxy": "http://evil:1",
+	}
+	pc.sanitizeInbound(trusted, false)
+	if v, _ := trusted["history_score"].(int); v != 12 {
+		t.Errorf("合法令牌节点 history_score 应保留 12，实际 %v", trusted["history_score"])
+	}
+	if trusted["raw_name"] != "真原名" {
+		t.Errorf("合法令牌节点 raw_name 应保留，实际 %v", trusted["raw_name"])
+	}
+	if _, exists := trusted[trustedHistoryKey]; exists {
+		t.Errorf("标记须在清洗时删除，不得下流")
+	}
+	if _, exists := trusted["group_proxy"]; exists {
+		t.Errorf("group_proxy 恒删（组配置随后合法注入），实际仍在")
+	}
+
+	forged := map[string]any{
+		"name": "y", "type": "ss", trustedHistoryKey: true,
+		"history_score": 20, "raw_name": "伪造原名",
+	}
+	pc.sanitizeInbound(forged, false)
+	if _, exists := forged["history_score"]; exists {
+		t.Errorf("源端自带 _trusted_history=true 不得保留伪造分，实际 %v", forged["history_score"])
+	}
+	if _, exists := forged["raw_name"]; exists {
+		t.Errorf("伪造标记不得保留伪造 raw_name")
+	}
+	if _, exists := forged[trustedHistoryKey]; exists {
+		t.Errorf("伪造标记须删除")
+	}
+
+	guessed := map[string]any{
+		"name": "z", "type": "ss", trustedHistoryKey: "guess-value",
+		"history_score": 20, "raw_name": "猜测原名",
+	}
+	pc.sanitizeInbound(guessed, false)
+	if _, exists := guessed["history_score"]; exists {
+		t.Errorf("猜测令牌值不得保留伪造分")
 	}
 }
 

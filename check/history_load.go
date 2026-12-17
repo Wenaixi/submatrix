@@ -112,6 +112,14 @@ func normalizeHistoryScore(v any) int {
 	}
 }
 
+// trustedHistoryKey 是历史节点的内部可信标记键，值为本实例随机令牌。
+//
+// 历史节点带有 history_score 与 raw_name，这两个字段在入站清洗时会被删除
+// （防订阅源伪造）。merge 入组时以 ProxyChecker 实例的随机令牌打标，清洗仅当
+// 标记值等于该实例令牌才保留两键并随即删标记。bool_true 等自带值一律不命中。
+// 键名带下划线前缀：save 层的 stripInternalState 会剥除所有 _ 前缀键，不进产物。
+const trustedHistoryKey = "_trusted_history"
+
 // mergeHistoryPool 把历史节点并入本轮候选池，按物理指纹去重，并按当前组协议过滤重打 skipped。
 //
 // 本轮订阅源带来的节点优先：同一个节点如果这次也拉到了，用新鲜数据
@@ -120,7 +128,7 @@ func normalizeHistoryScore(v any) int {
 //
 // 历史节点上一轮没被生成时没有 skipped 标记。若本轮组过滤了其协议，
 // 必须重打 skipped，否则它会走完整检测误进入 all.yaml。
-func mergeHistoryPoolWithGroup(current []map[string]any, history []map[string]any, grp config.ResolvedGroupConfig) []map[string]any {
+func mergeHistoryPoolWithGroupToken(current []map[string]any, history []map[string]any, grp config.ResolvedGroupConfig, trustedToken string) []map[string]any {
 	if len(history) == 0 {
 		return current
 	}
@@ -137,6 +145,13 @@ func mergeHistoryPoolWithGroup(current []map[string]any, history []map[string]an
 			continue
 		}
 		seen[key] = struct{}{}
+		// 打可信标记：本节节点来自本机 history.yaml（见 loadGroupHistory），
+		// 其 history_score 与 raw_name 是上一轮检测的真实记录，须在入站清洗时保留。
+		// 标记值为本实例随机令牌；订阅源自带 bool/猜测值会在清洗时被删并删两键。
+		// 令牌为空（无实例上下文的历史合并，如单元直调）时不打标，清洗走默认删键。
+		if trustedToken != "" {
+			p[trustedHistoryKey] = trustedToken
+		}
 		if pType, _ := p["type"].(string); grp.MatchesProtocol(pType) {
 			p["skipped"] = true
 			p["_state"] = "skipped"
@@ -150,6 +165,10 @@ func mergeHistoryPoolWithGroup(current []map[string]any, history []map[string]an
 		slog.Info("已并入历史节点", "数量", added, "其中本轮过滤跳过", skippedAdded, "历史池总数", len(history))
 	}
 	return merged
+}
+
+func mergeHistoryPoolWithGroup(current []map[string]any, history []map[string]any, grp config.ResolvedGroupConfig) []map[string]any {
+	return mergeHistoryPoolWithGroupToken(current, history, grp, "")
 }
 
 func mergeHistoryPool(current []map[string]any, history []map[string]any) []map[string]any {

@@ -137,6 +137,49 @@ func (pt *ProgressTracker) CountAlive(success bool) {
 	pt.refresh()
 }
 
+// RollbackAliveSuccess 回滚一次已计的 CountAlive(true)：与 CountAlive 数值对称递减。
+// 仅由 abandonJob 在 countedAvail CAS 成功（确曾占名额并计活）时调用，保证
+// aliveDone/aliveSuccess 与 results 分母一致；不单独暴露给普通路径。
+func (pt *ProgressTracker) RollbackAliveSuccess() {
+	for {
+		cur := pt.aliveDone.Load()
+		if cur <= 0 {
+			break
+		}
+		if pt.aliveDone.CompareAndSwap(cur, cur-1) {
+			break
+		}
+	}
+	for {
+		cur := pt.aliveSuccess.Load()
+		if cur <= 0 {
+			break
+		}
+		if pt.aliveSuccess.CompareAndSwap(cur, cur-1) {
+			break
+		}
+	}
+	for {
+		cur := Processed.Load()
+		if cur == 0 {
+			break
+		}
+		if Processed.CompareAndSwap(cur, cur-1) {
+			break
+		}
+	}
+	for {
+		cur := AliveCount.Load()
+		if cur == 0 {
+			break
+		}
+		if AliveCount.CompareAndSwap(cur, cur-1) {
+			break
+		}
+	}
+	pt.refresh()
+}
+
 // CountSpeed 标记一个速度测试已完成，并更新进度。
 func (pt *ProgressTracker) CountSpeed(success bool) {
 	pt.speedDone.Add(1)

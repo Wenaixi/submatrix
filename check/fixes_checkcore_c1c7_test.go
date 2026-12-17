@@ -179,7 +179,10 @@ func TestRollbackWiringAST(t *testing.T) {
 				ast.Inspect(fn, func(nn ast.Node) bool {
 					if ce, ok := nn.(*ast.CallExpr); ok {
 						s := exprString(ce)
-						if s == "pc.decrementAvailable" {
+						// 直通 panic 回滚现走统一助手 rollbackCountedJob
+						// （内部仍 decrementAvailable + RollbackAliveSuccess），
+						// 认新名；旧名 decrementAvailable 仅作兼容。
+						if s == "pc.rollbackCountedJob" || s == "pc.decrementAvailable" {
 							directRollback = true
 						}
 					}
@@ -196,7 +199,37 @@ func TestRollbackWiringAST(t *testing.T) {
 		}
 	}
 	if !directRollback {
-		t.Fatal("distributeJobs 直通 panic 回滚未调用 decrementAvailable（接线丢失）")
+		t.Fatal("distributeJobs 直通 panic 回滚未调用 rollbackCountedJob（接线丢失）")
+	}
+}
+
+// TestMediaGateWiringAST 锁定 mediaCheck 必须经生产助手排队：函数体内须有
+// pc.acquireMediaGate 或 pc.acquireMediaGateWithBudget 调用至少一处。
+// 删 1716 调用改裸 utils.NetGuard.Acquire → 本测必红（助手直测锁语义，AST 锁接线）。
+func TestMediaGateWiringAST(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "check.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "mediaCheck" {
+			continue
+		}
+		ast.Inspect(fn, func(n ast.Node) bool {
+			if ce, ok := n.(*ast.CallExpr); ok {
+				s := exprString(ce)
+				if s == "pc.acquireMediaGate" || s == "pc.acquireMediaGateWithBudget" {
+					found++
+				}
+			}
+			return true
+		})
+	}
+	if found < 1 {
+		t.Fatal("mediaCheck 未调用 acquireMediaGate/acquireMediaGateWithBudget（多波排队接线丢失）")
 	}
 }
 
