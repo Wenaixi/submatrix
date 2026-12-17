@@ -66,10 +66,63 @@ func sanitizeMihomoProxy(m map[string]any, opts Options) map[string]any {
 		for k, v := range m {
 			if v == nil || strings.HasPrefix(k, "_") {
 				delete(m, k)
+				continue
 			}
+			m[k] = normalizeValueAndStripUnderscore(v)
 		}
 	}
 	return m
+}
+
+// normalizeValueAndStripUnderscore 归一 map[string]string/[]map 等异型到 map[string]any
+// 并递归删 _ 前缀键（S3 同型缺口：headers 等 map[string]string 里的 _键此前透传）。
+func normalizeValueAndStripUnderscore(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, inner := range val {
+			if strings.HasPrefix(k, "_") {
+				continue
+			}
+			out[k] = normalizeValueAndStripUnderscore(inner)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]any, len(val))
+		for k, inner := range val {
+			if strings.HasPrefix(k, "_") {
+				continue
+			}
+			out[k] = normalizeValueAndStripUnderscore(inner)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = normalizeValueAndStripUnderscore(e)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = normalizeValueAndStripUnderscore(e)
+		}
+		return out
+	case []map[string]string:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = normalizeValueAndStripUnderscore(e)
+		}
+		return out
+	case []string:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = e
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // produceJSON 输出结构化节点 JSON，便于调试与脚本消费。

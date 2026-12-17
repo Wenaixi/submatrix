@@ -206,13 +206,53 @@ func hasReality(p model.Proxy) bool {
 
 // realityOptString 统一读 reality-opts 的字符串字段，支持 map[string]any 与
 // map[string]string 两种形态（与 pluginOptsMap 同口径）。
+// short-id 数值形态（uint64/int/float 整数，Clash YAML 裸数字解为 uint64 是主路径）
+// 转字符串输出 "1234"；非字符串非数值异型整跳（调用方以返回 "" 判缺失后整条跳过）。
+// public-key 数值异型维持整跳：公钥须为字符串。
 func realityOptString(p model.Proxy, key string) string {
-	switch ro := p.Get("reality-opts").(type) {
+	raw := p.Get("reality-opts")
+	switch ro := raw.(type) {
 	case map[string]any:
-		v, _ := ro[key].(string)
-		return v
+		v := ro[key]
+		if s, ok := v.(string); ok {
+			return s
+		}
+		if key == "short-id" {
+			return numericString(v)
+		}
+		return ""
 	case map[string]string:
 		return ro[key]
+	default:
+		return ""
+	}
+}
+
+// numericString 把整数/浮整数值转十进制字符串；非数值或浮点非整数返回 ""。
+func numericString(v any) string {
+	switch n := v.(type) {
+	case uint64:
+		return strconv.FormatUint(n, 10)
+	case uint32:
+		return strconv.FormatUint(uint64(n), 10)
+	case uint:
+		return strconv.FormatUint(uint64(n), 10)
+	case int:
+		return strconv.Itoa(n)
+	case int32:
+		return strconv.FormatInt(int64(n), 10)
+	case int64:
+		return strconv.FormatInt(n, 10)
+	case float64:
+		if n == float64(int64(n)) {
+			return strconv.FormatInt(int64(n), 10)
+		}
+		return ""
+	case float32:
+		if float64(n) == float64(int32(n)) {
+			return strconv.FormatInt(int64(n), 10)
+		}
+		return ""
 	default:
 		return ""
 	}
@@ -249,8 +289,8 @@ func pluginOptsMap(p model.Proxy) (map[string]any, bool) {
 // pluginValueWrongType 报告已解析的 plugin-opts 里关键值是否异型。
 // mode/host/path 若存在且非 string（nil 也算异型：键在但值不可表达），
 // 调用方必须整条跳过，不得取空串后套默认 http/websocket 丢掉真实参数。
-// tls 是已知的非字符串字段（bool），不在此检查：由读取处按 bool 断言，
-// 非 bool 时按未设置处理既有语义。
+// tls 是 bool 字段：存在且非 bool（如字符串 "true"）纳入异型整跳（S7），
+// 不得静默按未设置降级丢掉真实 TLS 语义。
 func pluginValueWrongType(opts map[string]any, keys ...string) bool {
 	if opts == nil {
 		return false
@@ -258,6 +298,12 @@ func pluginValueWrongType(opts map[string]any, keys ...string) bool {
 	for _, k := range keys {
 		v, present := opts[k]
 		if !present {
+			continue
+		}
+		if k == "tls" {
+			if _, ok := v.(bool); !ok {
+				return true
+			}
 			continue
 		}
 		if _, ok := v.(string); !ok {
@@ -316,6 +362,12 @@ func stripBrackets(host string) string {
 		// 走到此处只剩裸 IPv6（多冒号）/裸域名/裸 IPv4，均保留原样。
 		// 例外：[::1]extra 类尾随垃圾已在上方“[开头而非]结尾”分支归空，
 		// 本分支不误判 2001:db8::1 与 ::1。
+		// S8：多冒号且非合法 IP、且非「域名:数字端口」合法形态 → 归空整跳
+		// （如 example.com:443:extra）。合法域名:数字端口在上方 SplitHostPort 已拆 host，
+		// 走到此处的多冒号只剩裸 IPv6 或坏形态：裸 IPv6 用 ParseIP 认，认不出即坏形态。
+		if strings.Count(host, ":") >= 2 && net.ParseIP(host) == nil {
+			return ""
+		}
 		break
 	}
 	return host
@@ -378,7 +430,7 @@ type ssObfs struct {
 // 把 mode=websocket 硬塞成 obfs=ws 写的是另一个协议，节点照样连不上。
 // 因此：插件无从表达时返回 ok=false，由调用方整条跳过并计数。
 func parseSSObfs(p model.Proxy) (ssObfs, bool) {
-	plugin := strings.ToLower(p.GetString("plugin"))
+	plugin := strings.ToLower(strings.TrimSpace(p.GetString("plugin")))
 	if plugin == "" {
 		return ssObfs{}, true
 	}
@@ -388,13 +440,13 @@ func parseSSObfs(p model.Proxy) (ssObfs, bool) {
 		return ssObfs{}, false
 	}
 	opts, known := pluginOptsMap(p)
-	if !known || pluginValueWrongType(opts, "mode", "host") {
+	if !known || pluginValueWrongType(opts, "mode", "host", "tls") {
 		return ssObfs{}, false
 	}
 	mode := "http"
 	if opts != nil {
 		if m, _ := opts["mode"].(string); m != "" {
-			mode = strings.ToLower(m)
+			mode = strings.ToLower(strings.TrimSpace(m))
 		}
 	}
 	if mode != "http" && mode != "tls" {

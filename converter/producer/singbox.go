@@ -85,7 +85,7 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 			lower := strings.ToLower(plugin)
 			optsMap, known := pluginOptsMap(p)
 			// path 按分支收窄：obfs 不查 path，仅 v2ray-plugin 分支内查。
-			if !known || pluginValueWrongType(optsMap, "mode", "host") {
+			if !known || pluginValueWrongType(optsMap, "mode", "host", "tls") {
 				return nil, false
 			}
 			optStr := func(key string) string {
@@ -115,7 +115,7 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 				// sing-box plugin_opts 是字符串（如 "obfs=tls;obfs-host=x"），不是对象
 				ob["plugin_opts"] = po
 			case "v2ray-plugin":
-				if pluginValueWrongType(optsMap, "path") {
+				if pluginValueWrongType(optsMap, "path", "tls") {
 					return nil, false
 				}
 				if m := strings.ToLower(strings.TrimSpace(optStr("mode"))); m != "" && m != "websocket" {
@@ -287,15 +287,63 @@ func buildSingBoxTransport(p model.Proxy) map[string]any {
 	}
 }
 
-// stripUnderscoreAndNil 递归删除 _ 前缀字段与 nil 值。
+// normalizeValueForOutput 归一 map[string]string/[]map 等切片形态到 map[string]any（S3 同型缺口）。
+func normalizeValueForOutput(v any) any {
+	switch val := v.(type) {
+	case map[string]string:
+		out := make(map[string]any, len(val))
+		for k, inner := range val {
+			out[k] = normalizeValueForOutput(inner)
+		}
+		return out
+	case []any:
+		// []any 内的异型 map 元素（如 map[string]string）须递归归一，否则 strip 时透传 _ 键。
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = normalizeValueForOutput(e)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = normalizeValueForOutput(e)
+		}
+		return out
+	case []map[string]string:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = normalizeValueForOutput(e)
+		}
+		return out
+	case []string:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = e
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// stripUnderscoreAndNil 递归删除 _ 前缀字段与 nil 值（先归一异型 map/slice 再递归）。
 func stripUnderscoreAndNil(m map[string]any) {
 	for k, v := range m {
 		if v == nil || strings.HasPrefix(k, "_") {
 			delete(m, k)
 			continue
 		}
+		v = normalizeValueForOutput(v)
+		m[k] = v
 		if child, ok := v.(map[string]any); ok {
 			stripUnderscoreAndNil(child)
+		}
+		if list, ok := v.([]any); ok {
+			for _, e := range list {
+				if em, ok := e.(map[string]any); ok {
+					stripUnderscoreAndNil(em)
+				}
+			}
 		}
 	}
 }

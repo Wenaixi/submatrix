@@ -86,7 +86,7 @@ func ssToURI(p model.Proxy, name string) (string, error) {
 		return base + "#" + name, nil
 	}
 	opts, known := pluginOptsMap(p)
-	if !known || pluginValueWrongType(opts, "mode", "host") {
+	if !known || pluginValueWrongType(opts, "mode", "host", "tls") {
 		return "", fmt.Errorf("ss plugin-opts 形态不可识别")
 	}
 	pluginOptStr := func(key string) string {
@@ -115,7 +115,7 @@ func ssToURI(p model.Proxy, name string) (string, error) {
 			pluginValue += ";obfs-host=" + host
 		}
 	case "v2ray-plugin":
-		if pluginValueWrongType(opts, "path") {
+		if pluginValueWrongType(opts, "path", "tls") {
 			return "", fmt.Errorf("ss plugin-opts path 形态不可识别")
 		}
 		pluginValue = "v2ray-plugin"
