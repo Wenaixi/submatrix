@@ -211,7 +211,10 @@ func (app *App) Initialize() error {
 	// 隧道部署但没配白名单时提示后果（只警告，不阻断）
 	warnTrustedProxyMissing()
 
-	httpPortAvailable := app.CheckPortConflict()
+	httpPortAvailable, portErr := app.CheckPortConflict()
+	if portErr != nil {
+		return fmt.Errorf("端口冲突预探失败（加载配置失败）: %w", portErr)
+	}
 
 	if config.GlobalConfig.ListenPort != "" && !httpPortAvailable {
 		listenAddr := normalizeListenAddr(config.GlobalConfig.ListenPort)
@@ -258,8 +261,9 @@ func (app *App) Initialize() error {
 	// Shutdown 完成（或第二次调用阻塞到首遍结束）后取消信号兜底定时器：
 	// 正常停机最坏约 5.5s（单一 5s 总 deadline 统管 cron 等待、checking
 	// 等待与 HTTP 关闭，外加 500ms 收尾，见下方 shutdownDeadline），
-	// 已落在 8s 兜底之内。取消后真挂死仍由定时器兜底，只是窗口从信号
-	// 到达起算，不再从 Shutdown 完成起算。
+	// 已落在 8s 兜底之内。取消后不再兜底（R2-4）：兜底仅靠 8s 先行于
+	// Shutdown 完成前这段窗口，窗口自信号到达起算；Shutdown 一旦返回
+	// 即视为正常完成，无需再靠定时器兜底清尾。
 	utils.ShutdownDoneHook = func() { utils.CancelExitTimer() }
 
 	// 设置信号处理器
@@ -273,6 +277,12 @@ func (app *App) Initialize() error {
 
 // Run 运行应用程序主循环
 func (app *App) Run() {
+	// R2-4：CancelExitTimer 必须是全部 defer 清理完成后的最后一步
+	// （外层 defer 的最后动作）。此前主路径 <-stopCh 后 Shutdown 返回
+	// 即直接取消，defer 清理（watcher/cron/ticker）跟在 defer 里后跑：
+	// 清理窗口内定时器已被取消、再无兜底，真挂死时进程永不退出。
+	// 改为先跑完本函数全部 defer 清理，最后再取消。
+	defer func() { utils.CancelExitTimer() }()
 	defer func() {
 		if app.watcher != nil {
 			_ = app.watcher.Close()
@@ -324,8 +334,9 @@ func (app *App) Run() {
 		slog.Error("关闭应用失败", "err", err)
 	}
 	// 主路径停机完成同样取消兜底（与 ShutdownHook 路径同一语义）；
-	// 真挂死时 Shutdown 不返回，定时器照常兜底。
-	utils.CancelExitTimer()
+	// 取消动作已移至函数头外层 defer 的最后一步（见上），此处不再调用：
+	// 真挂死时 Shutdown 不返回，定时器照常兜底；正常返回后全部 defer
+	// 清理跑完再取消，清理窗口内仍有兜底。
 }
 
 // GetRouter 供 Wails GUI 复用同一路由
@@ -506,16 +517,19 @@ func (app *App) TriggerCheck() {
 }
 
 // deferRecoverCheck 处理 triggerCheck/triggerGroupCheck 的 panic 恢复值
-// （APPCORE-12）。调用方必须在自己的 defer 闭包里直接 recover() 再把
-// 恢复值传进来：Go 的 recover 只能在直接 defer 的那一层生效，闭包内
-// 再嵌一层 defer 调用本函数时，本函数里的 recover 恒为 nil，panic 会
-// 继续穿透崩掉进程。恢复值非 nil 时复位 checking 并置 released；
-// 正常返回（r==nil）时什么都不做，释放仍只由入口尾部的单处归零完成。
+// （APPCORE-12）。调用方必须在自己的 defer 闭包里直接 recover() 并在
+// 同一闭包内取全栈（debug.Stack()），把恢复值与栈一起传进来：Go 的
+// recover 只能在直接 defer 的那一层生效，闭包内再嵌一层 defer 调用本
+// 函数时，本函数里的 recover 恒为 nil，panic 会继续穿透崩掉进程；
+// 而在助手内部后取的 debug.Stack() 只剩助手自己的帧，看不到 panic 点。
+// 恢复值非 nil 时记日志（含 panic 点函数名）、置失败态、复位 checking
+// 并置 released；正常返回（r==nil）时什么都不做，释放仍只由入口尾部
+// 的单处归零完成。
 // recover 只兜同 goroutine；checkProxies 内部 worker 的 panic 不在此列
 // （部分路径自带 recover，属 check 包范围）——此为既有天花板。
-func deferRecoverCheck(app *App, released *bool, r any) {
+func deferRecoverCheck(app *App, released *bool, r any, stack []byte) {
 	if r != nil {
-		slog.Error("检测 panic 已恢复", "panic", r, "stack", string(debug.Stack()))
+		slog.Error("检测 panic 已恢复", "panic", r, "stack", string(stack))
 		check.CurrentStepName.Store("检测失败")
 		if !*released {
 			app.checking.Store(false)
@@ -546,7 +560,11 @@ func (app *App) triggerCheck() {
 	// 永久为真，后续所有检测都被 CAS 拒绝（表现为「服务再也不检测」）。
 	released := false
 	defer func() {
-		deferRecoverCheck(app, &released, recover())
+		// 在 deferred 闭包内直接 recover() 并取全栈：闭包外取栈只剩本帧，
+		// 看不到 panic 点（R2-5）；栈必须在 recover 同层取后传入助手。
+		r := recover()
+		stack := debug.Stack()
+		deferRecoverCheck(app, &released, r, stack)
 		if !released {
 			app.checking.Store(false)
 		}
@@ -602,28 +620,41 @@ func (app *App) triggerCheck() {
 // triggerGroupCheck 单组启动：与全量轮共用同一把 checking 互斥
 // （CAS 失败即已有检测在跑，handler 据此回 409），跑完同样走
 // releaseMemory + applyPendingReload + 释放，绝不与全量轮并发。
-func (app *App) triggerGroupCheck(onlyGroup string) bool {
+//
+// 返回 (started, err) 三态的最小分工：started=false 表示 CAS 失败
+// （已有检测，未启动）；started=true 表示已启动并跑完本轮；
+// err 非 nil 表示本轮执行失败（panic 已恢复或 checkProxies 报错），
+// 调用方异步回 200 时至少要在日志里留下失败标记。
+func (app *App) triggerGroupCheck(onlyGroup string) (started bool, err error) {
 	if !app.checking.CompareAndSwap(false, true) {
 		slog.Warn("已有检测正在进行，跳过单组触发", "组", onlyGroup)
-		return false
+		return false, nil
 	}
 	released := false
 	defer func() {
-		deferRecoverCheck(app, &released, recover())
+		// 在 deferred 闭包内直接 recover() 并取全栈（见 deferRecoverCheck）。
+		r := recover()
+		stack := debug.Stack()
+		panicked := r != nil
+		deferRecoverCheck(app, &released, r, stack)
+		if panicked && err == nil {
+			err = fmt.Errorf("单组检测 panic 已恢复: %v", r)
+		}
 		if !released {
 			app.checking.Store(false)
 		}
 	}()
-	if err := app.checkProxies(onlyGroup); err != nil {
+	if cerr := app.checkProxies(onlyGroup); cerr != nil {
 		check.CurrentStepName.Store("检测失败")
-		slog.Error("单组检测失败", "组", onlyGroup, "error", err)
+		slog.Error("单组检测失败", "组", onlyGroup, "error", cerr)
+		err = cerr
 	}
 	check.CurrentStepName.Store("检测完成")
 	releaseMemory()
 	app.applyPendingReload()
 	app.checking.Store(false)
 	released = true
-	return true
+	return true, err
 }
 
 // checkAborted 报告本轮检测是否已被要求中止。

@@ -75,6 +75,26 @@ func (app *App) rollbackConfigFromDisk() error {
 	return app.loadConfig()
 }
 
+// loadConfigIntoTemp 在临时副本上加载磁盘配置并返回结果，绝不触碰
+// *config.GlobalConfig（不整结构替换、不回写任何字段）。
+// 供只需读取端口等少量字段的预探路径使用（如 CheckPortConflict）：
+// 加载失败时返回 error，调用方据此区分「加载失败」与「端口占用」。
+// 磁盘文件不存在时与 loadConfig 同口径返回默认配置副本（不写盘）。
+func (app *App) loadConfigIntoTemp() (config.Config, error) {
+	raw, err := os.ReadFile(app.configPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return *config.OriginDefaultConfig, nil
+		}
+		return config.Config{}, fmt.Errorf("读取配置文件失败: %w", err)
+	}
+	loaded := *config.OriginDefaultConfig
+	if err := yaml.Unmarshal(raw, &loaded); err != nil {
+		return config.Config{}, fmt.Errorf("解析配置文件失败: %w", err)
+	}
+	return loaded, nil
+}
+
 // tryRecoverFromBackup 在配置解析失败时，用最近一份备份覆盖当前文件。
 //
 // 两道保护：

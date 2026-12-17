@@ -521,6 +521,22 @@ func (app *App) CheckUpdateAndRestart(silentUpdate bool) {
 	originExePath = exe
 
 	// 更新策略逻辑
+	if runUpdateStrategies(latest, exe, tryUpdateOnce, func() { succeedAndRestart(currentVersion, latest.Version()) }) {
+		return
+	}
+}
+
+// updateStrategyFunc 是单条更新策略的可替换形态（生产为 tryUpdateOnce）。
+type updateStrategyFunc func(latest *selfupdate.Release, exe string, assetURL, validationURL string, clearProxy bool, label string, useToken bool) error
+
+// runUpdateStrategies 按现行三策略顺序执行整轮更新：任一非末位策略
+// 返回包装 errUpdateAborted（下载 goroutine 超时未退出）即整轮中止，
+// 不进下一策略；成功由 onSuccess 收尾并返回 true，全部失败返回 false
+// 并记「所有更新策略均失败」收尾日志。
+// 策略函数参数化只为行为级测试替身注入（替身序列第一策略返回包装
+// errUpdateAborted 时断言第二策略调用次数为 0），生产传 tryUpdateOnce。
+func runUpdateStrategies(latest *selfupdate.Release, exe string, tryOnce updateStrategyFunc, onSuccess func()) bool {
+	// 更新策略逻辑
 	ghProxyCh := make(chan bool, 1)
 	go func() { ghProxyCh <- utils.GetGhProxy() }()
 
@@ -538,13 +554,13 @@ func (app *App) CheckUpdateAndRestart(silentUpdate bool) {
 
 	if isSysProxy.Load() {
 		// 策略 1：系统代理 - 直连官方地址 -> 安全，允许带 Token (useToken: true)
-		if err := tryUpdateOnce(latest, exe, latest.AssetURL, latest.ValidationAssetURL, false, "使用系统代理", true); err == nil {
-			succeedAndRestart(currentVersion, latest.Version())
-			return
+		if err := tryOnce(latest, exe, latest.AssetURL, latest.ValidationAssetURL, false, "使用系统代理", true); err == nil {
+			onSuccess()
+			return true
 		} else {
 			slog.Error("策略更新失败", slog.String("strategy", "使用系统代理"), slog.Any("err", err))
 			if aborted(err) {
-				return
+				return false
 			}
 		}
 
@@ -559,21 +575,21 @@ func (app *App) CheckUpdateAndRestart(silentUpdate bool) {
 		// 策略 2：GitHub 代理 - 走第三方地址 -> 危险！必须禁用 Token (useToken: false)
 		if isGhProxy {
 			ghProxy := utils.GithubProxyUsed() // appcore-5-1：命中值走 atomic 快照，不读 GlobalConfig
-			if err := tryUpdateOnce(latest, exe, ghProxy+latest.AssetURL, getProxyValURL(ghProxy, latest.ValidationAssetURL), true, "使用 GitHub 代理", false); err == nil {
-				succeedAndRestart(currentVersion, latest.Version())
-				return
+			if err := tryOnce(latest, exe, ghProxy+latest.AssetURL, getProxyValURL(ghProxy, latest.ValidationAssetURL), true, "使用 GitHub 代理", false); err == nil {
+				onSuccess()
+				return true
 			} else {
 				slog.Error("策略更新失败", slog.String("strategy", "使用 GitHub 代理"), slog.Any("err", err))
 				if aborted(err) {
-					return
+					return false
 				}
 			}
 		}
 
 		// 策略 3：原始链接直连兜底 - 官方地址 -> 安全，允许带 Token (useToken: true)
-		if err := tryUpdateOnce(latest, exe, latest.AssetURL, latest.ValidationAssetURL, true, "使用原始链接", true); err == nil {
-			succeedAndRestart(currentVersion, latest.Version())
-			return
+		if err := tryOnce(latest, exe, latest.AssetURL, latest.ValidationAssetURL, true, "使用原始链接", true); err == nil {
+			onSuccess()
+			return true
 		} else {
 			slog.Error("策略更新失败", slog.String("strategy", "使用原始链接"), slog.Any("err", err))
 		}
@@ -589,25 +605,26 @@ func (app *App) CheckUpdateAndRestart(silentUpdate bool) {
 		// 策略 1：GitHub 代理 - 危险！禁用 Token (useToken: false)
 		if isGhProxy {
 			ghProxy := utils.GithubProxyUsed() // appcore-5-1：命中值走 atomic 快照，不读 GlobalConfig
-			if err := tryUpdateOnce(latest, exe, ghProxy+latest.AssetURL, getProxyValURL(ghProxy, latest.ValidationAssetURL), true, "使用 GitHub 代理", false); err == nil {
-				succeedAndRestart(currentVersion, latest.Version())
-				return
+			if err := tryOnce(latest, exe, ghProxy+latest.AssetURL, getProxyValURL(ghProxy, latest.ValidationAssetURL), true, "使用 GitHub 代理", false); err == nil {
+				onSuccess()
+				return true
 			} else {
 				slog.Error("策略更新失败", slog.String("strategy", "使用 GitHub 代理"), slog.Any("err", err))
 				if aborted(err) {
-					return
+					return false
 				}
 			}
 		}
 
 		// 策略 2：原始链接 - 安全，允许带 Token (useToken: true)
-		if err := tryUpdateOnce(latest, exe, latest.AssetURL, latest.ValidationAssetURL, true, "使用原始链接", true); err == nil {
-			succeedAndRestart(currentVersion, latest.Version())
-			return
+		if err := tryOnce(latest, exe, latest.AssetURL, latest.ValidationAssetURL, true, "使用原始链接", true); err == nil {
+			onSuccess()
+			return true
 		} else {
 			slog.Error("策略更新失败", slog.String("strategy", "使用原始链接"), slog.Any("err", err))
 		}
 	}
 
 	slog.Error("所有更新策略均失败，请稍后重试或手动更新", slog.String("url", latest.AssetURL))
+	return false
 }

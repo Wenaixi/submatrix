@@ -124,24 +124,40 @@ func (app *App) setTheme(c *gin.Context) {
 // 需先初始化配置加载
 //
 // err := app.InitConfigLoad()
-func (app *App) CheckPortConflict() (httpPortAvailable bool) {
-	if config.GlobalConfig.ListenPort == "" {
-		if err := app.rollbackConfigFromDisk(); err != nil {
-			return false
+//
+// 返回 (可用, 加载错误)：加载失败时 error 非 nil，调用方必须据此报
+// 「加载失败」而非「端口占用」。本路径禁止整结构替换 *GlobalConfig
+// （rollbackConfigFromDisk 会把全局配置整份换掉），只允许：
+//   - 已加载配置的 ListenPort 非空 → 直接探端口；
+//   - 为空 → 在临时副本上判 loadConfig 结果（不回写全局）。
+func (app *App) CheckPortConflict() (httpPortAvailable bool, err error) {
+	port := config.GlobalConfig.ListenPort
+	if port == "" {
+		loaded, lerr := app.loadConfigIntoTemp()
+		if lerr != nil {
+			return false, fmt.Errorf("加载配置失败（端口冲突预探）: %w", lerr)
 		}
+		port = loaded.ListenPort
 	}
 
-	if config.GlobalConfig.ListenPort != "" {
-		listenAddr := normalizeListenAddr(config.GlobalConfig.ListenPort)
-		return checkPortFree(listenAddr)
+	if port != "" {
+		listenAddr := normalizeListenAddr(port)
+		return checkPortFree(listenAddr), nil
 	}
-	return true
+	return true, nil
 }
 
 // SetPorts 更新端口配置。
+//
+// 空端口（任一为 ""，含全空白或仅冒号）直接拒错：不改内存、不写盘。
+// 此前空值走「跳过键」语义，调用方以为已清空端口，实际旧值原地不动。
 func (app *App) SetPorts(httpPort, subStorePort string) error {
 	httpPort = normalizePort(httpPort)
 	subStorePort = normalizePort(subStorePort)
+
+	if httpPort == "" || subStorePort == "" {
+		return fmt.Errorf("端口不能为空: listen-port=%q sub-store-port=%q", httpPort, subStorePort)
+	}
 
 	oldHTTP := config.GlobalConfig.ListenPort
 	oldSubStore := config.GlobalConfig.SubStorePort
@@ -191,6 +207,12 @@ func (app *App) savePortsToYAML(httpPort, subStorePort string) error {
 		}
 
 		updated := updatePortsInYAMLContent(string(raw), httpPort, subStorePort)
+
+		// 无变化不写盘、不备份：与迁移侧 changed 门控一致，避免无谓改写
+		// 触发热重载与 .bak 轮换。
+		if updated == string(raw) {
+			return nil
+		}
 
 		// 写前预检：行级替换若产生语法错误，落盘会让下次启动解析失败。
 		typed := *config.OriginDefaultConfig
