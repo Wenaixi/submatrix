@@ -109,13 +109,13 @@ func loadConfig(path string) (*config.Config, error) {
 // （参照 app/config_migrate.go 的 renameKeyLine），属独立工作量。
 // 在做到那一步之前，至少保证「不会写坏文件」。
 func saveConfig(path string, cfg *config.Config) error {
-	// C8：结构体 Marshal 往返会丢未知键。低成本 map 合并需重写整条
-	// 写盘链（键序/注释已注记既有损失），本轮不做——改在写前比对：
-	// 磁盘原文含结构体不认识的顶层键即报错中止，禁止静默丢键假成功。
-	// 判定口径：原文件顶层键集合 ⊄ Marshal(cfg) 顶层键集合。
+	// C8/R5：结构体 Marshal 往返会丢未知键。低成本 map 合并需重写整条
+	// 写盘链（键序/注释已注记既有损失），本轮选报错中止：写前递归比对
+	// 磁盘 YAML any 树与 Marshal 后 any 树，嵌套未知键（groups/sub-process 等）
+	// 指名路径报错且文件不变（或保留键，选报错中止最小实现）。
 	if raw, rerr := os.ReadFile(path); rerr == nil {
-		if unknown := unknownTopLevelKeys(raw, cfg); len(unknown) > 0 {
-			return fmt.Errorf("原配置文件含未知顶层键 %v，subctl 结构体往返会丢失它们，已中止保存（请先删除未知键或改用文本编辑）", unknown)
+		if unknown := unknownNestedKeys(raw, cfg); len(unknown) > 0 {
+			return fmt.Errorf("原配置文件含未知键 %v，subctl 结构体往返会丢失它们，已中止保存（请先删除未知键或改用文本编辑）", unknown)
 		}
 	}
 	data, err := yaml.Marshal(cfg)
@@ -203,6 +203,89 @@ func unknownTopLevelKeys(raw []byte, cfg *config.Config) []string {
 		}
 	}
 	return unknown
+}
+
+// unknownNestedKeys 递归比对磁盘 YAML any 树与 Marshal(cfg) any 树，
+// 返回磁盘有、Marshal 后没有的键路径（如 groups.0.bogus）。解析失败返回 nil。
+// ponytail: map 字段（ProxyServerNameserverPolicy、RuleOverrides.Providers）与
+// interface 字段的值是用户数据不是键契约，Marshal 后键集仍在，递归比对天然通过。
+func unknownNestedKeys(raw []byte, cfg *config.Config) []string {
+	// 磁盘解析失败 fail-open（返回 nil）：坏 YAML 的报错由 loadConfig 负责，
+	// 此处不叠加假未知键。Marshal 失败同样放行（真正的序列化错误在写盘路径报错）。
+	var disk any
+	if err := yaml.Unmarshal(raw, &disk); err != nil {
+		return nil
+	}
+	out, err := yaml.Marshal(cfg)
+	if err != nil {
+		return nil
+	}
+	var keep any
+	if err := yaml.Unmarshal(out, &keep); err != nil {
+		return nil
+	}
+	// 已知零值键放行表：Marshal 后 omitempty/零值省略的已知键不是未知键，
+	// 不能误报（priority:0 是结构体已知字段，值为 0 时 yaml 省略）。
+	knownZeroValued := knownOmittedKeys(cfg)
+	var unknown []string
+	var walk func(diskV, keepV any, path string)
+	walk = func(diskV, keepV any, path string) {
+		switch d := diskV.(type) {
+		case map[string]any:
+			k, ok := keepV.(map[string]any)
+			if !ok {
+				return
+			}
+			for key, dv := range d {
+				p := key
+				if path != "" {
+					p = path + "." + key
+				}
+				kv, ok := k[key]
+				if !ok {
+					// 区分「结构体已知零值键被省略」与「真未知键」：
+					// 已知键（如 groups.N.priority=0）放行，真未知键（bogus）仍拦。
+					if _, known := knownZeroValued[p]; known {
+						continue
+					}
+					unknown = append(unknown, p)
+					continue
+				}
+				walk(dv, kv, p)
+			}
+		case []any:
+			karr, ok := keepV.([]any)
+			if !ok {
+				return
+			}
+			for i, dv := range d {
+				if i >= len(karr) {
+					continue
+				}
+				walk(dv, karr[i], fmt.Sprintf("%s.%d", path, i))
+			}
+		}
+	}
+	walk(disk, keep, "")
+	return unknown
+}
+
+// knownOmittedKeys 列出「结构体已知但 Marshal 后被省略」的键路径。
+// 当前已知 omitempty 零值键只有 groups.N.priority（int，0 省略）与
+// name-blocks[].text（string，空省略，omitempty）；其余键无 omitempty，
+// 缺键一律按真未知键处理。此表与 config.GroupConfig 的 yaml tag 同步维护。
+func knownOmittedKeys(cfg *config.Config) map[string]bool {
+	out := map[string]bool{}
+	for i := range cfg.Groups {
+		out[fmt.Sprintf("groups.%d.priority", i)] = true
+		for j := range cfg.Groups[i].NameBlocks {
+			out[fmt.Sprintf("groups.%d.name-blocks.%d.text", i, j)] = true
+		}
+	}
+	for j := range cfg.NameBlocks {
+		out[fmt.Sprintf("name-blocks.%d.text", j)] = true
+	}
+	return out
 }
 
 // dropNilNameBlocksKeys 与 app 的同名函数同口径：把整份 Marshal 输出中

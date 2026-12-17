@@ -21,6 +21,108 @@ func yamlMarshal(v any) (string, error) {
 	return string(out), nil
 }
 
+// credentialWarnings 返回启动自愈类凭据警告（与 ensureCredentials 同口径）：
+// api-key 空、subscription-key 空或与 api-key 等值都只警告、不计 problems。
+// 走全局统一出口，validate 与 set/toggle 保存前校验共用同一判据。
+func credentialWarnings(cfg *config.Config) []string {
+	var warns []string
+	if strings.TrimSpace(cfg.APIKey) == "" {
+		warns = append(warns, "api-key 为空，启动时将自动生成（环境变量 API_KEY 优先）")
+	}
+	if strings.TrimSpace(cfg.SubscriptionKey) == "" {
+		warns = append(warns, "subscription-key 为空，启动时将自动生成独立凭据（永不回退 api-key）")
+	} else if cfg.SubscriptionKey == cfg.APIKey {
+		warns = append(warns, "subscription-key 与 api-key 等值，隔离未生效，启动时将自动拆分生成独立凭据")
+	}
+	return warns
+}
+
+// collectProblems 收集配置的全部问题项（validate 与 set/toggle 保存前校验共用）。
+// 已知口径变化（见回报）：
+//   - api-key 空从 problems 改为警告（与 ensureCredentials 一致：启动生成并落盘）；
+//   - 新增全局 sub-urls/sub-urls-remote 逐条校验（原来 validate 只查组 urls，
+//     全局不合法地址此前无人拦）；
+//   - 新增 progress-mode/s3-bucket-lookup/platforms 已知值校验（R2 白名单来自消费端）。
+func collectProblems(cfg *config.Config) []string {
+	var problems []string
+	if cfg.ListenPort == "" {
+		problems = append(problems, "listen-port 为空")
+	}
+	if !config.IsKnownISPMode(cfg.ISPMode) {
+		problems = append(problems, fmt.Sprintf("全局 isp-mode 未知: %s（合法值: %s）", cfg.ISPMode, strings.Join(config.KnownISPModes(), ", ")))
+	}
+	if !config.IsKnownProgressMode(cfg.ProgressMode) {
+		problems = append(problems, fmt.Sprintf("全局 progress-mode 未知: %s（合法值: %s）", cfg.ProgressMode, strings.Join(config.KnownProgressModes(), ", ")))
+	}
+	if !config.IsKnownS3BucketLookup(cfg.S3BucketLookup) {
+		problems = append(problems, fmt.Sprintf("全局 s3-bucket-lookup 未知: %s（合法值: %s）", cfg.S3BucketLookup, strings.Join(config.KnownS3BucketLookups(), ", ")))
+	}
+	for _, p := range cfg.Platforms {
+		if !config.IsKnownPlatform(p) {
+			problems = append(problems, fmt.Sprintf("全局 platforms 未知平台: %s（合法值: %s）", p, strings.Join(config.KnownPlatforms(), ", ")))
+		}
+	}
+	for _, b := range cfg.NameBlocks {
+		if !config.IsKnownNameBlockType(b.Type) {
+			problems = append(problems, fmt.Sprintf("全局 name-blocks 未知类型: %s（合法值: %s）", b.Type, strings.Join(config.KnownNameBlockTypes(), ", ")))
+		}
+	}
+	// 全局订阅地址同组 urls 口径逐条校验（原来只查了来源存在性，坏地址能蒙混过关）。
+	for _, u := range cfg.SubUrls {
+		if err := config.ValidateSubURL(strings.TrimSpace(u)); err != nil {
+			problems = append(problems, fmt.Sprintf("全局 sub-urls 不合法 %s: %s", redactURLForPrint(u), redactErrorText(err.Error())))
+		}
+	}
+	for _, u := range cfg.SubUrlsRemote {
+		if err := config.ValidateSubURL(strings.TrimSpace(u)); err != nil {
+			problems = append(problems, fmt.Sprintf("全局 sub-urls-remote 不合法 %s: %s", redactURLForPrint(u), redactErrorText(err.Error())))
+		}
+	}
+	hasLocal := false
+	for _, g := range cfg.Groups {
+		if strings.TrimSpace(g.LocalContent) != "" {
+			hasLocal = true
+			break
+		}
+	}
+	if len(cfg.SubUrls) == 0 && len(cfg.Groups) == 0 && len(cfg.SubUrlsRemote) == 0 && !hasLocal {
+		problems = append(problems, "没有任何订阅来源（sub-urls / groups / sub-urls-remote 全空）")
+	}
+
+	seen := make(map[string]bool)
+	for _, g := range cfg.Groups {
+		if strings.TrimSpace(g.Name) == "" {
+			problems = append(problems, "存在组名为空的组")
+		} else if err := config.ValidateGroupName(g.Name); err != nil {
+			problems = append(problems, "组名不合法: "+g.Name+": "+redactErrorText(err.Error()))
+		}
+		if seen[g.Name] {
+			problems = append(problems, "组名重复: "+g.Name)
+		}
+		seen[g.Name] = true
+		if !config.IsKnownRulePreset(g.RulePreset) {
+			problems = append(problems, fmt.Sprintf("组 %s 未知 rule-preset: %s", g.Name, g.RulePreset))
+		}
+		if g.ISPMode != nil && !config.IsKnownISPMode(*g.ISPMode) {
+			problems = append(problems, fmt.Sprintf("组 %s 未知 isp-mode: %s（合法值: %s）", g.Name, *g.ISPMode, strings.Join(config.KnownISPModes(), ", ")))
+		}
+		for _, b := range g.NameBlocks {
+			if !config.IsKnownNameBlockType(b.Type) {
+				problems = append(problems, fmt.Sprintf("组 %s name-blocks 未知类型: %s（合法值: %s）", g.Name, b.Type, strings.Join(config.KnownNameBlockTypes(), ", ")))
+			}
+		}
+		for _, u := range g.URLs {
+			if err := config.ValidateSubURL(u); err != nil {
+				problems = append(problems, fmt.Sprintf("组 %s 订阅 URL 不合法 %s: %s", g.Name, redactURLForPrint(u), redactErrorText(err.Error())))
+			}
+		}
+		if len(g.URLs) == 0 && strings.TrimSpace(g.LocalContent) == "" {
+			problems = append(problems, "组 "+g.Name+" 没有任何订阅 URL")
+		}
+	}
+	return problems
+}
+
 // validateCmd 校验配置文件语法与关键字段
 var validateCmd = &cli.Command{
 	Name:  "validate",
@@ -30,73 +132,10 @@ var validateCmd = &cli.Command{
 		if err != nil {
 			return err
 		}
-
-		var problems []string
-		if cfg.ListenPort == "" {
-			problems = append(problems, "listen-port 为空")
+		for _, w := range credentialWarnings(cfg) {
+			fmt.Println("警告:", w)
 		}
-		if cfg.APIKey == "" {
-			problems = append(problems, "api-key 为空")
-		}
-		// C5：与 ensureCredentials 同口径——subscription-key 留空或与 api-key
-		// 等值时启动会自动生成/拆分，validate 只强告警不判失败（problems），
-		// 避免把「启动即自愈」说成「校验不通过」误拦 CI。
-		if strings.TrimSpace(cfg.SubscriptionKey) == "" {
-			fmt.Println("警告: subscription-key 为空，启动时将自动生成独立凭据（永不回退 api-key）")
-		} else if cfg.SubscriptionKey == cfg.APIKey {
-			fmt.Println("警告: subscription-key 与 api-key 等值，隔离未生效，启动时将自动拆分生成独立凭据")
-		}
-		if !config.IsKnownISPMode(cfg.ISPMode) {
-			problems = append(problems, fmt.Sprintf("全局 isp-mode 未知: %s（合法值: %s）", cfg.ISPMode, strings.Join(config.KnownISPModes(), ", ")))
-		}
-		for _, b := range cfg.NameBlocks {
-			if !config.IsKnownNameBlockType(b.Type) {
-				problems = append(problems, fmt.Sprintf("全局 name-blocks 未知类型: %s（合法值: %s）", b.Type, strings.Join(config.KnownNameBlockTypes(), ", ")))
-			}
-		}
-		hasLocal := false
-		for _, g := range cfg.Groups {
-			if strings.TrimSpace(g.LocalContent) != "" {
-				hasLocal = true
-				break
-			}
-		}
-		if len(cfg.SubUrls) == 0 && len(cfg.Groups) == 0 && len(cfg.SubUrlsRemote) == 0 && !hasLocal {
-			problems = append(problems, "没有任何订阅来源（sub-urls / groups / sub-urls-remote 全空）")
-		}
-
-		seen := make(map[string]bool)
-		for _, g := range cfg.Groups {
-			if strings.TrimSpace(g.Name) == "" {
-				problems = append(problems, "存在组名为空的组")
-			} else if err := config.ValidateGroupName(g.Name); err != nil {
-				problems = append(problems, "组名不合法: "+g.Name+": "+redactErrorText(err.Error()))
-			}
-			if seen[g.Name] {
-				problems = append(problems, "组名重复: "+g.Name)
-			}
-			seen[g.Name] = true
-			if !config.IsKnownRulePreset(g.RulePreset) {
-				problems = append(problems, fmt.Sprintf("组 %s 未知 rule-preset: %s", g.Name, g.RulePreset))
-			}
-			if g.ISPMode != nil && !config.IsKnownISPMode(*g.ISPMode) {
-				problems = append(problems, fmt.Sprintf("组 %s 未知 isp-mode: %s（合法值: %s）", g.Name, *g.ISPMode, strings.Join(config.KnownISPModes(), ", ")))
-			}
-			for _, b := range g.NameBlocks {
-				if !config.IsKnownNameBlockType(b.Type) {
-					problems = append(problems, fmt.Sprintf("组 %s name-blocks 未知类型: %s（合法值: %s）", g.Name, b.Type, strings.Join(config.KnownNameBlockTypes(), ", ")))
-				}
-			}
-			for _, u := range g.URLs {
-				if err := config.ValidateSubURL(u); err != nil {
-					problems = append(problems, fmt.Sprintf("组 %s 订阅 URL 不合法 %s: %s", g.Name, redactURLForPrint(u), redactErrorText(err.Error())))
-				}
-			}
-			if len(g.URLs) == 0 && strings.TrimSpace(g.LocalContent) == "" {
-				problems = append(problems, "组 "+g.Name+" 没有任何订阅 URL")
-			}
-		}
-
+		problems := collectProblems(cfg)
 		fmt.Printf("配置文件: %s\n", c.String("config"))
 		fmt.Printf("监听端口: %s  鉴权: %s\n", cfg.ListenPort, maskKeyForCLI(cfg.APIKey))
 		if cfg.SubscriptionKey != "" {
@@ -183,20 +222,65 @@ func isSensitiveYAMLKey(key string) bool {
 	return false
 }
 
-// stripURLQueryForRedact 剥掉字符串里 URL 的查询并脱敏 userinfo。
-// 先 Redacted() 掩 userinfo 密码，再剥 query；非 URL 原样返回。
-func stripURLQueryForRedact(s string) string {
+// credentialQueryKeys 是 query 里算凭据的参数键名单（精确键名、大小写不敏感）。
+// 来源：app 网关接受 token/api_key 两种凭据键（app/gateway.go:51,83），
+// 访问日志打码名单含 token/api_key/apikey/key/secret/password/code（app/server.go:440）；
+// 分享出口 utils.StripCredentialQueryParams 与 token/api_key 大小写不敏感比对
+// （app/share_handler.go:474）。下划线形态 api_key/access_token 及
+// auth_token/refresh_token/client_secret 同属 OAuth 凭据键名，一并收录；
+// 复合键 max-tokens/max_tokens 精确匹配不命中，不误掩。
+var credentialQueryKeys = map[string]bool{
+	"token": true, "api-key": true, "apikey": true, "api_key": true,
+	"secret": true, "password": true, "key": true,
+	"access_token": true, "auth_token": true,
+	"refresh_token": true, "client_secret": true,
+}
+
+// queryHasCredentialKey 判断 query 串是否含凭据键：按 & 与 = 切键后精确比对
+// （归一小写后查名单）。max-tokens 这类复合键不命中（键名以 -/_ 分词、精确匹配才掩）。
+// 无 = 的参数（?SECRET）不算 query 参数、不剥——两遍分歧按此最小口径。
+func queryHasCredentialKey(q string) bool {
+	for _, part := range strings.Split(q, "&") {
+		k, _, hasEq := strings.Cut(part, "=")
+		if !hasEq {
+			continue
+		}
+		if credentialQueryKeys[strings.ToLower(strings.TrimSpace(k))] {
+			return true
+		}
+	}
+	return false
+}
+
+// isURLFieldPath 判断路径末段是否为 URL 字段（urls/sub-urls/sub-urls-remote 等）。
+func isURLFieldPath(path string) bool {
+	segs := strings.Split(path, ".")
+	last := strings.ToLower(segs[len(segs)-1])
+	switch last {
+	case "urls", "sub-urls", "sub-urls-remote", "suburls", "suburlsremote":
+		return true
+	}
+	return false
+}
+
+// stripURLQueryHonorsCredentialKeys 在 URL 字段路径上剥 query + 掩 userinfo。
+// 绝对 URL 直接 Redacted 后剥 query；相对串仅当 query 含凭据键时剥，无 = 不剥。
+func stripURLQueryHonorsCredentialKeys(s string, urlField bool) string {
+	if s == "" {
+		return s
+	}
 	u, err := url.Parse(s)
 	if err != nil {
-		// 解析失败但含 ? 的整串仍可能藏 token，按位置截断兜底。
+		// 解析失败：URL 字段截断到 ? 兜底；非 URL 字段仅凭据键命中才截断。
 		if i := strings.IndexByte(s, '?'); i >= 0 {
-			return s[:i]
+			if urlField || queryHasCredentialKey(s[i+1:]) {
+				return s[:i]
+			}
 		}
 		return s
 	}
 	if u.Scheme == "" && u.Host == "" {
-		// 相对/裸串（/foo?token=x）：query 带 = 才剥，避免误伤普通含 ? 文本。
-		if strings.Contains(u.RawQuery, "=") {
+		if urlField || queryHasCredentialKey(u.RawQuery) {
 			u.RawQuery = ""
 			u.ForceQuery = false
 			u.Fragment = ""
@@ -204,16 +288,31 @@ func stripURLQueryForRedact(s string) string {
 		}
 		return s
 	}
-	u.RawQuery = ""
-	u.ForceQuery = false
-	u.Fragment = ""
-	return u.Redacted()
+	// 绝对 URL：URL 字段全剥；非 URL 字段仅在凭据键命中或 userinfo 带密码时剥
+	// （Redacted 只掩 userinfo 密码，query 保持原样以免误伤普通文本里的 ?）。
+	if urlField || queryHasCredentialKey(u.RawQuery) || u.User != nil {
+		u.RawQuery = ""
+		u.ForceQuery = false
+		u.Fragment = ""
+		return u.Redacted()
+	}
+	return s
+}
+
+// stripURLQueryForRedact 剥掉字符串里 URL 的查询并脱敏 userinfo。
+// 先 Redacted() 掩 userinfo 密码，再剥 query；非 URL 原样返回。
+func stripURLQueryForRedact(s string) string {
+	return stripURLQueryHonorsCredentialKeys(s, false)
 }
 
 // redactErrorToken 脱敏单个空白分隔的 token：
 //   - 含 :// 的绝对 URL → redactURLForPrint（剥 query + 掩 userinfo 密码）；
 //   - 无 scheme 但含 ? 且 query 中带 = 的相对/裸串（如 /foo?token=x、a?key=y）→
 //     剥掉整个 query（url.Parse 对相对串也成立），无 ? 原样返回。
+//
+// 口径差异（保留 fail-safe 过剥，勿改成泄漏）：错误文本路径整剥 query，
+// 比主脱敏路径（仅凭据键命中才剥普通串）更激进——错误文本进日志/终端，
+// 过剥只丢可读性，泄漏则伤凭据；两条路径故意不同，不要为“一致”收窄此路径。
 func redactErrorToken(tok string) string {
 	if strings.Contains(tok, "://") {
 		return redactURLForPrint(tok)
@@ -258,10 +357,15 @@ func redactErrorText(s string) string {
 }
 
 // redactYAMLValue 递归脱敏一个已解码为 any 的 yaml 值：
-// 命中敏感键的值整体替换为脱敏串；其余字符串若能解析为带 query 的 URL
-// 则剥 query；map/slice 递归处理。（ponytail: 用 any 树而非行级文本替换，
+// 命中敏感键的值整体替换为脱敏串；其余字符串按 R3 口径剥 query：
+// URL 字段（urls/sub-urls/sub-urls-remote）全剥，普通字符串仅 query 命中凭据键时剥；
+// map/slice 递归处理。（ponytail: 用 any 树而非行级文本替换，
 // 实现最短；键序/注释不保留是 subctl 既有 marshal 口径，本条不改。）
 func redactYAMLValue(v any) any {
+	return redactYAMLValueField(v, false)
+}
+
+func redactYAMLValueField(v any, urlField bool) any {
 	switch t := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(t))
@@ -270,17 +374,17 @@ func redactYAMLValue(v any) any {
 				out[k] = maskKeyForCLI(fmt.Sprint(val))
 				continue
 			}
-			out[k] = redactYAMLValue(val)
+			out[k] = redactYAMLValueField(val, isURLFieldPath(k))
 		}
 		return out
 	case []any:
 		out := make([]any, len(t))
 		for i, val := range t {
-			out[i] = redactYAMLValue(val)
+			out[i] = redactYAMLValueField(val, urlField)
 		}
 		return out
 	case string:
-		return stripURLQueryForRedact(t)
+		return stripURLQueryHonorsCredentialKeys(t, urlField)
 	default:
 		return v
 	}
@@ -423,7 +527,7 @@ func maskSensitiveValue(v reflect.Value, path string) any {
 		if isSensitiveKeyPath(path) {
 			return maskKeyForCLI(s)
 		}
-		return stripURLQueryForRedact(s)
+		return stripURLQueryHonorsCredentialKeys(s, isURLFieldPath(path))
 	}
 	if cur.Kind() == reflect.Slice || cur.Kind() == reflect.Map || cur.Kind() == reflect.Struct {
 		if raw, err := yaml.Marshal(v.Interface()); err == nil {
@@ -452,12 +556,36 @@ var setCmd = &cli.Command{
 			return err
 		}
 
-		// 写入前拦未知枚举，避免坏值落盘后静默回退。
+		// 写入前归一枚举大小写并拦未知值：消费端 switch 精确匹配小写，
+		// STAGE/DNS/OpenAI 这类变体校验放行后若原样落盘会走 default——须归一到 canonical。
+		// validate 与 set 同判：校验仍大小写不敏感，落盘/生效值必为小写。
 		if isRulePresetPath(path) && !config.IsKnownRulePreset(raw) {
 			return fmt.Errorf("未知 rule-preset: %s（合法值: %s）", raw, strings.Join(config.KnownRulePresets(), ", "))
 		}
 		if isISPModePath(path) && !config.IsKnownISPMode(raw) {
 			return fmt.Errorf("未知 isp-mode: %s（合法值: %s）", raw, strings.Join(config.KnownISPModes(), ", "))
+		}
+		if isProgressModePath(path) {
+			if !config.IsKnownProgressMode(raw) {
+				return fmt.Errorf("未知 progress-mode: %s（合法值: %s）", raw, strings.Join(config.KnownProgressModes(), ", "))
+			}
+			raw = config.NormalizeProgressMode(raw)
+		}
+		if isS3BucketLookupPath(path) {
+			if !config.IsKnownS3BucketLookup(raw) {
+				return fmt.Errorf("未知 s3-bucket-lookup: %s（合法值: %s）", raw, strings.Join(config.KnownS3BucketLookups(), ", "))
+			}
+			raw = config.NormalizeS3BucketLookup(raw)
+		}
+		if isPlatformsPath(path) {
+			parts := strings.Split(raw, ",")
+			for i, p := range parts {
+				if p = strings.TrimSpace(p); !config.IsKnownPlatform(p) {
+					return fmt.Errorf("未知 platforms 平台: %s（合法值: %s）", p, strings.Join(config.KnownPlatforms(), ", "))
+				}
+				parts[i] = strings.ToLower(p)
+			}
+			raw = strings.Join(parts, ",")
 		}
 		// C2 CLI：全局 separator 是普通 string，空串无法表达显式空，
 		// 实际生效仍回落默认 "|"——直接拒绝并指路组级写法，避免“已写入”假成功。
@@ -465,10 +593,20 @@ var setCmd = &cli.Command{
 		if isGlobalSeparatorPath(path) && strings.TrimSpace(raw) == "" {
 			return fmt.Errorf("全局 separator 置空无效（全局为普通字符串，空串实际生效默认分隔符 \"|\"）：如需显式空请写组级 groups.<序号>.separator \"\"，如需改全局分隔符请填非空值")
 		}
+		// R1：普通 string 同样拦字面 null/~（yaml.Unmarshal 会解成 nil 再塞进 string
+		// 字段而报错或写成空串，与组级 *string 的 null=清继承不是一回事）。
+		// separator 的 null/~ 与空串同理拒绝并指路组级显式空写法；
+		// node-prefix 等本就可置空的普通 string 写空串仍放行（走 setPath 的 string 分支）。
+		if t, lerr := lookupPath(reflect.ValueOf(cfg), path); lerr == nil && t.Kind() != reflect.Ptr && t.Kind() == reflect.String {
+			if trimmed := strings.TrimSpace(raw); trimmed == "null" || trimmed == "~" {
+				return fmt.Errorf("普通字符串字段 %s 不能写字面 null/~（全局为普通字符串，无三态语义）：如需显式空请填空串，如需清继承请写组级指针字段", path)
+			}
+		}
 		target, err := setPath(reflect.ValueOf(cfg), path, raw)
 		if err != nil {
 			return err
 		}
+		normalizeEnumsForSave(cfg)
 		// C4/C9：保存前全量校验每组——组名合法且不重名、preset 合法、
 		// URL 合法、块类型已知、isp-mode 已知。任一失败中止不落盘，
 		// 杜绝 ../evil 这类坏名经 set 直达磁盘。
@@ -498,6 +636,27 @@ func isISPModePath(path string) bool {
 	return last == "isp-mode" || strings.EqualFold(last, "ISPMode")
 }
 
+// isProgressModePath 判断 set 路径是否指向 progress-mode 字段。
+func isProgressModePath(path string) bool {
+	segs := strings.Split(path, ".")
+	last := segs[len(segs)-1]
+	return last == "progress-mode" || strings.EqualFold(last, "ProgressMode")
+}
+
+// isS3BucketLookupPath 判断 set 路径是否指向 s3-bucket-lookup 字段。
+func isS3BucketLookupPath(path string) bool {
+	segs := strings.Split(path, ".")
+	last := segs[len(segs)-1]
+	return last == "s3-bucket-lookup" || strings.EqualFold(last, "S3BucketLookup")
+}
+
+// isPlatformsPath 判断 set 路径是否指向 platforms 字段。
+func isPlatformsPath(path string) bool {
+	segs := strings.Split(path, ".")
+	last := segs[len(segs)-1]
+	return last == "platforms" || strings.EqualFold(last, "Platforms")
+}
+
 // isGlobalSeparatorPath 判断路径是否直指全局 separator（单段），
 // 与组级 groups.N.separator 区分：后者走 *string 三态，前者普通 string。
 func isGlobalSeparatorPath(path string) bool {
@@ -512,6 +671,17 @@ func validateGlobalsForSave(cfg *config.Config) error {
 	if !config.IsKnownISPMode(cfg.ISPMode) {
 		return fmt.Errorf("全局 isp-mode 未知: %s（合法值: %s）", cfg.ISPMode, strings.Join(config.KnownISPModes(), ", "))
 	}
+	if !config.IsKnownProgressMode(cfg.ProgressMode) {
+		return fmt.Errorf("全局 progress-mode 未知: %s（合法值: %s）", cfg.ProgressMode, strings.Join(config.KnownProgressModes(), ", "))
+	}
+	if !config.IsKnownS3BucketLookup(cfg.S3BucketLookup) {
+		return fmt.Errorf("全局 s3-bucket-lookup 未知: %s（合法值: %s）", cfg.S3BucketLookup, strings.Join(config.KnownS3BucketLookups(), ", "))
+	}
+	for _, p := range cfg.Platforms {
+		if !config.IsKnownPlatform(p) {
+			return fmt.Errorf("全局 platforms 未知平台: %s（合法值: %s）", p, strings.Join(config.KnownPlatforms(), ", "))
+		}
+	}
 	for _, b := range cfg.NameBlocks {
 		if !config.IsKnownNameBlockType(b.Type) {
 			return fmt.Errorf("全局 name-blocks 未知类型: %s（合法值: %s）", b.Type, strings.Join(config.KnownNameBlockTypes(), ", "))
@@ -520,39 +690,32 @@ func validateGlobalsForSave(cfg *config.Config) error {
 	return nil
 }
 
-// validateGroupsForSave 保存前全量校验每组（set 入口专用）：
-// 组名合法（ValidateGroupName）且不重名、rule-preset 已知（空走默认）、
-// 每条 URL 合法、name-blocks 类型已知、isp-mode 已知。
-// 全局枚举由 validateGlobalsForSave 一并把关；错误文本统一脱敏，返回首个问题。
+// normalizeEnumsForSave 保存前把枚举归一为 canonical 小写：progress-mode、
+// s3-bucket-lookup、isp-mode 与 platforms 每元素。校验虽大小写不敏感，
+// 消费端 switch 精确匹配小写——不归一直落盘会在加载后走 default 分支。
+func normalizeEnumsForSave(cfg *config.Config) {
+	cfg.ProgressMode = config.NormalizeProgressMode(cfg.ProgressMode)
+	cfg.S3BucketLookup = config.NormalizeS3BucketLookup(cfg.S3BucketLookup)
+	cfg.ISPMode = config.NormalizeISPMode(cfg.ISPMode)
+	cfg.Platforms = config.NormalizePlatforms(cfg.Platforms)
+	for i := range cfg.Groups {
+		if cfg.Groups[i].ISPMode != nil {
+			v := config.NormalizeISPMode(*cfg.Groups[i].ISPMode)
+			cfg.Groups[i].ISPMode = &v
+		}
+	}
+}
+
+// validateGroupsForSave 保存前全量校验（set/toggle 共用）：先走全局校验，
+// 再走 collectProblems 全量口径（与 validate 同判：组 urls 为空、全局 sub-urls
+// 不合法、listen-port 等一并拦截）；凭据空值按启动自愈警告放行，不在此拦截。
+// 返回首个问题，错误文本统一脱敏。
 func validateGroupsForSave(cfg *config.Config) error {
 	if err := validateGlobalsForSave(cfg); err != nil {
 		return err
 	}
-	seen := make(map[string]bool, len(cfg.Groups))
-	for _, g := range cfg.Groups {
-		if err := config.ValidateGroupName(g.Name); err != nil {
-			return fmt.Errorf("组名不合法: %s: %s", g.Name, redactErrorText(err.Error()))
-		}
-		if seen[g.Name] {
-			return fmt.Errorf("组名重复: %s", g.Name)
-		}
-		seen[g.Name] = true
-		if !config.IsKnownRulePreset(g.RulePreset) {
-			return fmt.Errorf("组 %s 未知 rule-preset: %s（合法值: %s）", g.Name, g.RulePreset, strings.Join(config.KnownRulePresets(), ", "))
-		}
-		for _, u := range g.URLs {
-			if err := config.ValidateSubURL(u); err != nil {
-				return fmt.Errorf("组 %s 订阅 URL 不合法 %s: %s", g.Name, redactURLForPrint(u), redactErrorText(err.Error()))
-			}
-		}
-		for _, b := range g.NameBlocks {
-			if !config.IsKnownNameBlockType(b.Type) {
-				return fmt.Errorf("组 %s name-blocks 未知类型: %s（合法值: %s）", g.Name, b.Type, strings.Join(config.KnownNameBlockTypes(), ", "))
-			}
-		}
-		if g.ISPMode != nil && !config.IsKnownISPMode(*g.ISPMode) {
-			return fmt.Errorf("组 %s 未知 isp-mode: %s（合法值: %s，空串表示继承）", g.Name, *g.ISPMode, strings.Join(config.KnownISPModes(), ", "))
-		}
+	if problems := collectProblems(cfg); len(problems) > 0 {
+		return fmt.Errorf("配置校验未通过: %s", strings.Join(problems, "; "))
 	}
 	return nil
 }
@@ -608,6 +771,11 @@ var groupsCmd = &cli.Command{
 				for i := range cfg.Groups {
 					if cfg.Groups[i].Name == name {
 						cfg.Groups[i].Enabled = &on
+						normalizeEnumsForSave(cfg)
+						// R2：toggle 保存前走与 set 相同的全量校验（含全局），失败不落盘。
+						if err := validateGroupsForSave(cfg); err != nil {
+							return err
+						}
 						if err := saveConfig(c.String("config"), cfg); err != nil {
 							return err
 						}

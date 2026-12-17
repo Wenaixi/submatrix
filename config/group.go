@@ -133,6 +133,86 @@ func IsKnownISPMode(mode string) bool {
 	return false
 }
 
+// KnownProgressModes 返回合法 progress-mode 取值（空值视为未配置走默认）。
+// 来源：check/progress.go 的 refresh() switch 只认 "stage"，其余（含空/auto）走 refreshDynamic。
+func KnownProgressModes() []string { return []string{"auto", "stage"} }
+
+// IsKnownProgressMode 判断 progress-mode 是否合法（大小写/空白不敏感，空值合法）。
+func IsKnownProgressMode(mode string) bool {
+	p := strings.ToLower(strings.TrimSpace(mode))
+	if p == "" {
+		return true
+	}
+	for _, k := range KnownProgressModes() {
+		if p == k {
+			return true
+		}
+	}
+	return false
+}
+
+// KnownS3BucketLookups 返回合法 s3-bucket-lookup 取值（空值视为未配置走 auto）。
+// 来源：save/method/minio.go 的 switch 只认 dns/path/auto，default 回落 auto。
+func KnownS3BucketLookups() []string { return []string{"dns", "path", "auto"} }
+
+// IsKnownS3BucketLookup 判断 s3-bucket-lookup 是否合法（大小写/空白不敏感，空值合法）。
+func IsKnownS3BucketLookup(mode string) bool {
+	p := strings.ToLower(strings.TrimSpace(mode))
+	if p == "" {
+		return true
+	}
+	for _, k := range KnownS3BucketLookups() {
+		if p == k {
+			return true
+		}
+	}
+	return false
+}
+
+// KnownPlatforms 返回合法 platforms 元素全集。
+// 来源：check/check.go 的 checkOnePlatform switch（真正执行检测的平台）与
+// platformTagsFor switch（产出节点标签的平台）取并集，两处一致、无多余项。
+func KnownPlatforms() []string {
+	return []string{"x", "openai", "copilot", "netflix", "disney", "youtube", "gemini", "tiktok", "iprisk"}
+}
+
+// IsKnownPlatform 判断单个 platforms 元素是否合法（大小写/空白不敏感；空元素非法）。
+func IsKnownPlatform(p string) bool {
+	plat := strings.ToLower(strings.TrimSpace(p))
+	if plat == "" {
+		return false
+	}
+	for _, k := range KnownPlatforms() {
+		if plat == k {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeProgressMode 归一 progress-mode 为 canonical 小写（空值原样）。
+// 消费端 switch 精确匹配小写：校验放行大小写变体后，不归一就会落进 default 分支。
+func NormalizeProgressMode(mode string) string { return strings.ToLower(strings.TrimSpace(mode)) }
+
+// NormalizeS3BucketLookup 归一 s3-bucket-lookup 为 canonical 小写（空值原样）。
+func NormalizeS3BucketLookup(mode string) string { return strings.ToLower(strings.TrimSpace(mode)) }
+
+// NormalizePlatforms 归一每个平台元素为 canonical 小写并去空白（nil 保持 nil）。
+func NormalizePlatforms(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, p := range in {
+		out[i] = strings.ToLower(strings.TrimSpace(p))
+	}
+	return out
+}
+
+// NormalizeISPMode 归一 isp-mode 为 canonical 小写（空值原样）。
+// 消费端 ISPModeOf 已做 ToLower，但落盘归一后全局/组级两处口径一致。
+func NormalizeISPMode(mode string) string { return strings.ToLower(strings.TrimSpace(mode)) }
+
 // KnownRulePresets 返回合法 rule-preset 取值全集（空值不算，保存时回退默认）。
 func KnownRulePresets() []string {
 	return []string{
@@ -407,6 +487,73 @@ func (r ResolvedGroupConfig) MatchesProtocol(protocol string) bool {
 	return false
 }
 
+// cloneAnyValue 递归深拷贝 any 值中的 map/slice（不限层数）。
+// RuleOverrides.Providers 的 value 含 headers 等嵌套结构，两层拷贝改三层会回污染源。
+func cloneAnyValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[k] = cloneAnyValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = cloneAnyValue(val)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// cloneRuleOverrides 深拷贝规则覆盖：Providers 逐层递归拷贝、Rules 切片拷一份。
+func cloneRuleOverrides(o *RuleOverrides) *RuleOverrides {
+	if o == nil {
+		return nil
+	}
+	out := &RuleOverrides{Rules: append([]string(nil), o.Rules...)}
+	if o.Providers != nil {
+		out.Providers = make(map[string]map[string]any, len(o.Providers))
+		for name, fields := range o.Providers {
+			if fields == nil {
+				out.Providers[name] = nil
+				continue
+			}
+			cp := make(map[string]any, len(fields))
+			for k, v := range fields {
+				cp[k] = cloneAnyValue(v)
+			}
+			out.Providers[name] = cp
+		}
+	}
+	return out
+}
+
+// cloneStrings 拷一份字符串切片（nil 保持 nil，区分未配与显式空）。
+func cloneStrings(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	return append([]string(nil), in...)
+}
+
+// CloneResolved 对出口切片/指针做深拷贝后再返回：调用方改 URLs/FilterProtocols/
+// Platforms/NameBlocks 元素或 RuleOverrides 内部 map 时，不回写 g/global。
+// 同时归一枚举大小写：Platforms 每元素小写（消费端精确匹配），ISPMode 小写。
+func (r ResolvedGroupConfig) CloneResolved() ResolvedGroupConfig {
+	r.URLs = cloneStrings(r.URLs)
+	r.FilterProtocols = cloneStrings(r.FilterProtocols)
+	r.Platforms = NormalizePlatforms(r.Platforms)
+	r.ISPMode = NormalizeISPMode(r.ISPMode)
+	if r.NameBlocks != nil {
+		r.NameBlocks = append([]NameBlock(nil), r.NameBlocks...)
+	}
+	r.RuleOverrides = cloneRuleOverrides(r.RuleOverrides)
+	return r
+}
+
 // ResolveGroup 将单组配置与全局配置级联合并
 func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 	enabled := true
@@ -497,7 +644,7 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 	// 组级 isp-mode：非 nil 即采纳（与同函数其它三态字段口径一致），
 	// 空串仍视作「继承全局」，避免 yaml 里写 `isp-mode: ""` 把模式悄悄清空。
 	if g.ISPMode != nil && strings.TrimSpace(*g.ISPMode) != "" {
-		res.ISPMode = strings.TrimSpace(*g.ISPMode)
+		res.ISPMode = NormalizeISPMode(*g.ISPMode)
 	}
 
 	// 块列表：nil 才继承全局，显式空列表（[]NameBlock{}）表示本组不用块。
@@ -553,51 +700,50 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 		res.CheckSpeed = false
 	}
 
-	return res
+	return res.CloneResolved()
 }
 
 // ResolveAllGroups 解析全局配置并导出所有生效的组配置
 func ResolveAllGroups(global Config) []ResolvedGroupConfig {
 	if len(global.Groups) == 0 {
 		cleanUrls := filterCleanUrls(global.SubUrls)
-		return []ResolvedGroupConfig{
-			{
-				Name:       "default",
-				Remark:     "默认组",
-				Enabled:    true, // 必须显式写：布尔零值是 false，app/app.go 会跳过禁用组
-				CheckAlive: true,
-				// 与 ResolveGroup 保持一致：测速地址为空时不得开启测速，
-				// 否则测速环节会构造空 URL 请求并必然失败，把可用节点全判成 speed_fail。
-				CheckSpeed:         strings.TrimSpace(global.SpeedTestURL) != "",
-				MinSpeed:           global.MinSpeed,
-				Timeout:            GroupDefaultTimeout,
-				DropOnFail:         true,
-				MediaCheck:         global.MediaCheck,
-				EnhancedTag:        global.EnhancedTag,
-				RulePreset:         DefaultRulePreset,
-				OverwriteURL:       "",
-				URLs:               cleanUrls,
-				Proxy:              "",
-				FetchProxy:         "",
-				FetchProxyExplicit: false,
-				FilterProtocols:    []string{"http"},
-				SuccessLimit:       global.SuccessLimit,
-				DownloadMB:         GroupDefaultDownloadMB,
-				DownloadTimeout:    GroupDefaultDownloadTimeout,
-				MediaCheckTimeout:  GroupDefaultMediaCheckTimeout,
-				UseHistoryResult:   true,
-				// 组级继承（default 组等价于全局配置）
-				SpeedTestURL: global.SpeedTestURL,
-				Platforms:    global.Platforms,
-				NodePrefix:   global.NodePrefix,
-				Suffix:       global.Suffix,
-				UnifyName:    global.UnifyName,
-				ISPCheck:     global.ISPCheck,
-				ISPMode:      global.ISPMode,
-				NameBlocks:   global.NameBlocks,
-				Separator:    global.Separator,
-			},
+		def := ResolvedGroupConfig{
+			Name:       "default",
+			Remark:     "默认组",
+			Enabled:    true, // 必须显式写：布尔零值是 false，app/app.go 会跳过禁用组
+			CheckAlive: true,
+			// 与 ResolveGroup 保持一致：测速地址为空时不得开启测速，
+			// 否则测速环节会构造空 URL 请求并必然失败，把可用节点全判成 speed_fail。
+			CheckSpeed:         strings.TrimSpace(global.SpeedTestURL) != "",
+			MinSpeed:           global.MinSpeed,
+			Timeout:            GroupDefaultTimeout,
+			DropOnFail:         true,
+			MediaCheck:         global.MediaCheck,
+			EnhancedTag:        global.EnhancedTag,
+			RulePreset:         DefaultRulePreset,
+			OverwriteURL:       "",
+			URLs:               cleanUrls,
+			Proxy:              "",
+			FetchProxy:         "",
+			FetchProxyExplicit: false,
+			FilterProtocols:    []string{"http"},
+			SuccessLimit:       global.SuccessLimit,
+			DownloadMB:         GroupDefaultDownloadMB,
+			DownloadTimeout:    GroupDefaultDownloadTimeout,
+			MediaCheckTimeout:  GroupDefaultMediaCheckTimeout,
+			UseHistoryResult:   true,
+			// 组级继承（default 组等价于全局配置）
+			SpeedTestURL: global.SpeedTestURL,
+			Platforms:    global.Platforms,
+			NodePrefix:   global.NodePrefix,
+			Suffix:       global.Suffix,
+			UnifyName:    global.UnifyName,
+			ISPCheck:     global.ISPCheck,
+			ISPMode:      global.ISPMode,
+			NameBlocks:   global.NameBlocks,
+			Separator:    global.Separator,
 		}
+		return []ResolvedGroupConfig{def.CloneResolved()}
 	}
 
 	res := make([]ResolvedGroupConfig, 0, len(global.Groups))
