@@ -490,6 +490,14 @@ func FindBestGhProxy(manualProxy string, isManual bool) FindBestGhProxyResult {
 	return FindBestGhProxyResult{Error: "所有配置的 GitHub 代理均不可用"}
 }
 
+// findBestGhProxyForTest 仅供测试注入替身（生产恒 nil）。
+var findBestGhProxyForTest func(manualProxy string, isManual bool) FindBestGhProxyResult
+
+// SetFindBestGhProxyForTest 注入替身（仅测试用）；传 nil 还原。
+func SetFindBestGhProxyForTest(f func(manualProxy string, isManual bool) FindBestGhProxyResult) {
+	findBestGhProxyForTest = f
+}
+
 // GetGhProxy 检测 github 代理是否可用。
 // appcore-5-1：与 GetSysProxy 同口径，不回写 GlobalConfig.GithubProxy——
 // GlobalConfig 是无锁整结构替换的共享态，并发回写会与 loadConfig 的
@@ -504,7 +512,11 @@ func GetGhProxy() bool {
 	}
 
 	// 后端自动调用时，isManual 传 false，走常规逻辑
-	result := FindBestGhProxy("", false)
+	findBest := FindBestGhProxy
+	if findBestGhProxyForTest != nil {
+		findBest = findBestGhProxyForTest
+	}
+	result := findBest("", false)
 
 	if result.OK {
 		// appcore-5-1：命中值存 atomic 快照供下载侧读取，不回写 GlobalConfig。

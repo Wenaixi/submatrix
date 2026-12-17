@@ -208,8 +208,10 @@ func updateSubs(ctx context.Context, client httpClient, names []string) error {
 
 	ok := 0
 	var lastErr error
+	budgetTruncated := false
 	for _, name := range names {
 		if ctx.Err() != nil {
+			budgetTruncated = true
 			slog.Warn("订阅更新超出总预算，停止剩余 provider", "已完成", ok, "总数", len(names))
 			break
 		}
@@ -235,8 +237,25 @@ func updateSubs(ctx context.Context, client httpClient, names []string) error {
 	}
 
 	slog.Info("订阅更新结果", "成功", ok, "总数", len(names))
-	if ok == 0 {
-		return fmt.Errorf("%d 个 provider 全部更新失败: %w", len(names), lastErr)
+	// 部分失败 / 预算截断一律返回合并错误：否则上层会把「2/5 成功」误报为整轮完成。
+	// lastErr 为空时（预算在首个 provider 前耗尽）用 ctx.Err() 补一个可读原因。
+	if budgetTruncated {
+		cause := lastErr
+		if cause == nil {
+			cause = ctx.Err()
+		}
+		if cause == nil {
+			cause = fmt.Errorf("context 已结束")
+		}
+		return fmt.Errorf("订阅更新预算截断：成功 %d/%d，失败 %d，未处理 %d: %w",
+			ok, len(names), len(names)-ok, len(names)-ok, cause)
+	}
+	if ok < len(names) {
+		failed := len(names) - ok
+		if lastErr == nil {
+			lastErr = fmt.Errorf("原因未知")
+		}
+		return fmt.Errorf("订阅更新部分失败：成功 %d/%d，失败 %d: %w", ok, len(names), failed, lastErr)
 	}
 	return nil
 }

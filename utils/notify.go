@@ -181,14 +181,14 @@ func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
 		case NotifyNodeStatus:
 			q.Set("footer", "节点状态更新")
 		case NotifyGeoDBUpdate:
-			q.Set("footer", "Subs-Check-Pro 资源更新")
+			q.Set("footer", "SubMatrix 资源更新")
 		case NotifySelfUpdate:
-			q.Set("footer", "Subs-Check-Pro 主体更新")
+			q.Set("footer", "SubMatrix 主体更新")
 		case NotifySubStoreAssetsUpdate:
-			q.Set("footer", "Subs-Check-Pro 资源更新")
+			q.Set("footer", "SubMatrix 资源更新")
 		}
 	case "mailto", "mailtos":
-		q.Set("from", "Subs-Check-PRO")
+		q.Set("from", "SubMatrix")
 	}
 
 	// 重新组装 URL
@@ -463,7 +463,7 @@ func SendNotifySubStoreAssets(frontendUpdated bool, frontendVer string, backendU
 		return
 	}
 
-	title := "🧩 Subs-Check-Pro 资源更新"
+	title := "🧩 SubMatrix 资源更新"
 	var lines []string
 
 	// 动态拼接消息体，使用语义化 Emoji 替代重复的 ✅
@@ -489,7 +489,7 @@ func SendNotifySubStoreAssets(frontendUpdated bool, frontendVer string, backendU
 
 // SendNotifyGeoDBUpdate 发送 GeoDB 更新通知
 func SendNotifyGeoDBUpdate(version string) {
-	title := "🧩 Subs-Check-Pro 资源更新"
+	title := "🧩 SubMatrix 资源更新"
 	body := "🌍 MMDB 数据库：" + version +
 		"  \n🕒 " + GetCurrentTime()
 
@@ -502,7 +502,7 @@ func SendNotifyGeoDBUpdate(version string) {
 // 若走异步广播，重启会在通知真正送达前就发生，通知基本必丢。
 // 其余通知（检测结果、资源更新、新版本提醒）维持异步，不在此改动范围。
 func SendNotifySelfUpdate(current, latest string) {
-	title := "📦 Subs-Check-Pro 自动更新"
+	title := "📦 SubMatrix 自动更新"
 	body := "✅ " + current + " -> " + latest +
 		"  \n🕒 " + GetCurrentTime()
 
@@ -511,7 +511,7 @@ func SendNotifySelfUpdate(current, latest string) {
 
 // SendNotifyDetectLatestRelease 发送新版本通知
 func SendNotifyDetectLatestRelease(current, latest string, isDocker, isGUI bool, downloadURL string) {
-	title := "📦 Subs-Check-Pro 有新版本"
+	title := "📦 SubMatrix 有新版本"
 	var body string
 
 	switch {
@@ -537,7 +537,7 @@ func SendNotifyDetectLatestRelease(current, latest string, isDocker, isGUI bool,
 
 // SendNotifyTestTo 向指定渠道列表发送测试通知
 func SendNotifyTestTo(recipients []string) []NotifyTestResult {
-	title := "🎉 Subs-Check-Pro 通知测试"
+	title := "🎉 SubMatrix 通知测试"
 	body := "✅ 通知渠道配置正确！恭喜！\n🔗 可查看 [Apprise_Vercel](https://github.com/sinspired/apprise_vercel) 部署自己的通知服务  \n🕒 " + GetCurrentTime()
 	proxies := buildProxyList()
 

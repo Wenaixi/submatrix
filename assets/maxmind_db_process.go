@@ -59,8 +59,13 @@ type githubRelease struct {
 }
 
 // OpenMaxMindDB 使用指定路径或默认路径打开 MaxMind 数据库
+// 自定义路径同样纳入 mmdbPublishMu 全程持锁打开：外部文件只读打开是慢路径
+// （386 架构下要整文件读入内存），持锁可接受；这样自定义路径的打开不会与
+// 并发 publish 的 rename 交错（publish 的退避重试已保证目标仍是上一版完整库）。
 func OpenMaxMindDB(dbPath string) (*maxminddb.Reader, error) {
 	if dbPath != "" {
+		mmdbPublishMu.Lock()
+		defer mmdbPublishMu.Unlock()
 		return openDBWithArch(dbPath)
 	}
 	mmdbPath, err := resolveDBPath()
@@ -470,7 +475,17 @@ func validateMMDBFileExpected(path, family string) error {
 }
 
 // restoreStaleMMDBBackup 修复旧版本遗留的「线上库缺失、只剩 .bak」状态。
+// 恢复 rename 与 Open/publish 共用 mmdbPublishMu 全程持锁：否则恢复与并发
+// publish 的 rename 交错时可能把刚发布的新版覆盖回 .bak 旧版，或删掉刚恢复的库。
+// 本助手只在锁内执行 rename，不再重入加锁入口（publishMMDBAtomically 自带锁）。
 func restoreStaleMMDBBackup(dbPath string) {
+	mmdbPublishMu.Lock()
+	defer mmdbPublishMu.Unlock()
+	restoreStaleMMDBBackupLocked(dbPath)
+}
+
+// restoreStaleMMDBBackupLocked 是恢复段无锁内层：调用方必须已持 mmdbPublishMu。
+func restoreStaleMMDBBackupLocked(dbPath string) {
 	bakPath := dbPath + ".bak"
 	if _, err := os.Stat(dbPath); err == nil {
 		return
@@ -478,7 +493,7 @@ func restoreStaleMMDBBackup(dbPath string) {
 	if _, err := os.Stat(bakPath); err != nil {
 		return
 	}
-	if err := os.Rename(bakPath, dbPath); err == nil {
+	if err := mmdbRenameFn(bakPath, dbPath); err == nil {
 		slog.Warn("已从 .bak 恢复线上 GeoLite2 库")
 	}
 }

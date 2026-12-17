@@ -57,6 +57,11 @@ type netGuard struct {
 	everDegraded atomic.Bool // 本次检测中是否出现过拥塞（决定收尾 / 通知前是否需要等待）
 	recheckLeft  atomic.Int64
 
+	// lifeMu 串行 Start 与 stopGen 的代际切换：curGen 只在锁内读写，
+	// running 与代际同步置位，避免旧 goroutine 的迟到 stop 关掉新一轮状态。
+	lifeMu sync.Mutex
+	curGen uint64
+
 	// 统计：用于检测结束后输出一行摘要，便于判断保护机制是否介入、介入了多久
 	shrinkCount   atomic.Int64
 	degradedNanos atomic.Int64
@@ -104,15 +109,17 @@ func (g *netGuard) probe(ctx context.Context) bool {
 // gate 单个阶段的自适应并发闸门（FIFO 等待队列）。
 type gate struct {
 	mu       sync.Mutex
-	capacity int // 配置的最大在途数，0 表示不限制（闸门关闭）
-	limit    int // 当前允许的在途数，capacity 以内浮动
+	gen      uint64 // 所属启动代际；close 只关本代，防旧 goroutine 误关新一轮闸门
+	capacity int    // 配置的最大在途数，0 表示不限制（闸门关闭）
+	limit    int    // 当前允许的在途数，capacity 以内浮动
 	minFloor int
 	inflight int
 	waiters  []chan struct{} // 被授予许可时 channel 被关闭
 }
 
-func (g *gate) reset(capacity, minFloor int) {
+func (g *gate) reset(capacity, minFloor int, gen uint64) {
 	g.mu.Lock()
+	g.gen = gen
 	g.capacity = max(capacity, 0)
 	g.limit = g.capacity
 	g.minFloor = minFloor
@@ -203,8 +210,14 @@ func (g *gate) grow() {
 }
 
 // close 关闭闸门并放行所有等待者。
-func (g *gate) close() {
+// gen 不匹配（闸门已被新一轮 Start 接管）时直接跳过：否则旧 goroutine 迟到的
+// stop 会把新一轮刚 reset 好的闸门关掉，表现为新一轮检测无闸门保护。
+func (g *gate) close(gen uint64) {
 	g.mu.Lock()
+	if g.gen != gen {
+		g.mu.Unlock()
+		return
+	}
 	g.capacity, g.limit, g.inflight = 0, 0, 0
 	for _, ch := range g.waiters {
 		close(ch)
@@ -236,13 +249,28 @@ func (g *netGuard) growAll() {
 	}
 }
 
-// stop 停止保护：关闭所有闸门并放行所有等待者。
-func (g *netGuard) stop() {
+// stopGen 停止 gen 代的保护：只关本代闸门并清本代运行标记。
+// 若代际已被新一轮 Start 取代（curGen 已递增），直接返回，不动新一轮状态。
+func (g *netGuard) stopGen(gen uint64) {
+	g.lifeMu.Lock()
+	if g.curGen != gen {
+		g.lifeMu.Unlock()
+		return
+	}
 	g.running.Store(false)
+	g.lifeMu.Unlock()
 	g.markRecovered()
 	for i := range g.gates {
-		g.gates[i].close()
+		g.gates[i].close(gen)
 	}
+}
+
+// stop 停止当前代保护（无代际参数的兼容入口）。
+func (g *netGuard) stop() {
+	g.lifeMu.Lock()
+	gen := g.curGen
+	g.lifeMu.Unlock()
+	g.stopGen(gen)
 }
 
 // markDegraded 进入拥塞状态（幂等）。返回是否为本轮首次进入。
@@ -272,23 +300,32 @@ func (g *netGuard) markRecovered() bool {
 //
 // 本函数不阻塞。若启动阶段所有探测都失败，说明探针目标在当前环境不可用，自动关闭保护（不影响检测）。
 func (g *netGuard) Start(ctx context.Context, caps GateCaps, recheckBudget int) {
-	if !g.running.CompareAndSwap(false, true) {
+	g.lifeMu.Lock()
+	if g.running.Load() {
+		g.lifeMu.Unlock()
 		return
 	}
+	g.curGen++
+	myGen := g.curGen
+	g.running.Store(true)
+	g.lifeMu.Unlock()
 
 	g.degraded.Store(false)
 	g.degradedSince.Store(0)
+	// everOK 必须每轮复位：它是「本轮探针目标可用」的证据，沿用上轮成功会让
+	// WaitSettled 在本轮探针全失败时误判目标可用，白等满整个 maxWait 才返回。
+	g.everOK.Store(false)
 	g.everDegraded.Store(false)
 	g.shrinkCount.Store(0)
 	g.degradedNanos.Store(0)
 	g.recheckLeft.Store(int64(max(recheckBudget, 0)))
 
-	g.gates[GateAlive].reset(caps.Alive, gateMinFloor[GateAlive])
-	g.gates[GateSpeed].reset(caps.Speed, gateMinFloor[GateSpeed])
-	g.gates[GateMedia].reset(caps.Media, gateMinFloor[GateMedia])
+	g.gates[GateAlive].reset(caps.Alive, gateMinFloor[GateAlive], myGen)
+	g.gates[GateSpeed].reset(caps.Speed, gateMinFloor[GateSpeed], myGen)
+	g.gates[GateMedia].reset(caps.Media, gateMinFloor[GateMedia], myGen)
 
 	go func() {
-		defer g.stop()
+		defer g.stopGen(myGen)
 
 		// 启动校验：能连通至少一次，才说明探针目标在本环境可用，否则关闭保护。
 		okOnce := false

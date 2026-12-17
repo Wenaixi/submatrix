@@ -30,7 +30,8 @@ var (
 // app Shutdown 现行最坏约 5.5s（单一 5s 总 deadline 统管 cron 等待、
 // checking 等待与 HTTP 关闭，外加 500ms 收尾，与 app.go shutdownDeadline
 // 同口径），已落在 8s 兜底之内。兜底定时器仍在 Shutdown 完成时通过
-// CancelExitTimer 取消：正常停机不被砍，真挂死仍有兜底退出。
+// CancelExitTimer 取消：正常停机不被砍。取消后不再兜底（R2-4）：
+// 兜底靠 8s 先行于 Shutdown 完成前这段窗口，窗口自信号到达起算。
 // 8 秒仍留在容器默认 10 秒宽限内；最坏总耗时仍由 8 秒兜底界住。
 var exitTimeout = 8 * time.Second
 
