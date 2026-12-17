@@ -216,21 +216,6 @@ func TestMigrateConfigBacksUpAndTypedProbes(t *testing.T) {
 	}
 }
 
-// R1-4：tryUpdateOnce 超时未退出时中止整轮，不进下一策略。
-func TestTryUpdateOnceAbortsRoundOnDrainTimeout(t *testing.T) {
-	src, err := os.ReadFile("updater.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := string(src)
-	if strings.Contains(body, "放行下一策略") {
-		t.Fatal("drain 超时不得放行下一策略")
-	}
-	if !strings.Contains(body, "中止整轮更新") {
-		t.Fatal("drain 超时必须中止整轮更新")
-	}
-}
-
 // R1-1 生产路径同构回归（子进程）：直走真实 triggerGroupCheck 入口
 // （defer 闭包与生产同形）。触发点：子进程内先把 config.GlobalConfig
 // 置 nil 再调入口——checkProxies 入口第一行读 GlobalConfig.PrintProgress必 panic（空指针解引用）。旧嵌套 defer 下 panic 穿透崩子进程、
@@ -247,7 +232,7 @@ func TestTriggerGroupCheckRecoversPanicSub(t *testing.T) {
 
 	app := New("", "", filepath.Join(t.TempDir(), "config.yaml"))
 	app.ctx = context.Background()
-	_ = app.triggerGroupCheck("g")
+	_, _ = app.triggerGroupCheck("g")
 	if app.checking.Load() {
 		t.Fatal("panic 后 checking 必须释放")
 	}

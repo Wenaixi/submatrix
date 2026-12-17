@@ -69,6 +69,32 @@ func TestDecayInvariants(t *testing.T) {
 	}
 }
 
+// 五函数多点位精确黄金值（±1）：不变式挡不住「参数漂移、形状不变」的回归，
+// 这里把 amp=500/base=100、各自构造参数下的 RoundInt(fn(x)) 钉死。
+func TestDecayGoldenPoints(t *testing.T) {
+	const amp, base = 500.0, 100.0
+	xs := []float64{0, 10, 100, 500, 1000, 5000, 20000, 100000, 1000000}
+	cases := []struct {
+		name string
+		fn   DecayFunc
+		want []int
+	}{
+		{"exp", NewExpDecay(amp, 0.001, base), []int{100, 105, 148, 297, 416, 597, 600, 600, 600}},
+		{"log", NewLogDecay(amp, 0.01, base), []int{100, 144, 305, 421, 453, 499, 521, 537, 551}},
+		{"power", NewPowerDecay(amp, 1.1, 32.0, base), []int{100, 241, 516, 583, 592, 599, 600, 600, 600}},
+		{"inv", NewInverseDecay(amp, 50.0, base), []int{100, 183, 433, 555, 576, 595, 599, 600, 600}},
+		{"tanh", NewTanhDecay(amp, 0.0004, base), []int{100, 102, 120, 199, 290, 582, 600, 600, 600}},
+	}
+	for _, c := range cases {
+		for i, x := range xs {
+			got := RoundInt(c.fn(x))
+			if d := got - c.want[i]; d < -1 || d > 1 {
+				t.Errorf("%s: RoundInt(f(%v))=%d，期望 %d±1", c.name, x, got, c.want[i])
+			}
+		}
+	}
+}
+
 // 具体取值：固定输入必须出固定结果，防止「参数调了但不变式仍成立」的静默漂移。
 func TestLogDecayConcreteValues(t *testing.T) {
 	fn := NewLogDecay(400, 0.005, 400)

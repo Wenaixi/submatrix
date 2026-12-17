@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -281,7 +282,7 @@ func TestR4DeferRecoverCheck(t *testing.T) {
 	app.checking.Store(true)
 	released := false
 	func() {
-		defer func() { deferRecoverCheck(app, &released, recover()) }()
+		defer func() { r := recover(); deferRecoverCheck(app, &released, r, debug.Stack()) }()
 		panic("r4 boom")
 	}()
 	if app.checking.Load() {
@@ -294,7 +295,7 @@ func TestR4DeferRecoverCheck(t *testing.T) {
 	app.checking.Store(true)
 	released2 := false
 	func() {
-		defer func() { deferRecoverCheck(app, &released2, recover()) }()
+		defer func() { r := recover(); deferRecoverCheck(app, &released2, r, debug.Stack()) }()
 	}()
 	if released2 {
 		t.Fatal("正常返回时助手不得置 released")
@@ -308,7 +309,8 @@ func TestR4DeferRecoverCheck(t *testing.T) {
 // 再传助手 + !released 时的 checking 归零），供生产路径同构回归用。
 func recoveryProbe(app *App, released *bool, fn func()) {
 	defer func() {
-		deferRecoverCheck(app, released, recover())
+		r := recover()
+		deferRecoverCheck(app, released, r, debug.Stack())
 		if !*released {
 			app.checking.Store(false)
 		}
@@ -350,7 +352,7 @@ func TestR4RecoverInCheckEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(data)
-	if n := strings.Count(src, "deferRecoverCheck(app, &released, recover())"); n < 2 {
+	if n := strings.Count(src, "deferRecoverCheck(app, &released, r, stack)"); n < 2 {
 		t.Fatalf("两入口 defer 应各调一次 deferRecoverCheck，命中 %d", n)
 	}
 	if n := strings.Count(src, "recover()"); n < 1 {

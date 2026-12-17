@@ -20,7 +20,7 @@ import (
 func TestAllTargetsHandleRealData(t *testing.T) {
 	raw, err := os.ReadFile("../parser/testdata/real_free_nodes.yaml")
 	if err != nil {
-		t.Skipf("测试夹具不存在，跳过: %v", err)
+		t.Fatalf("已入仓夹具缺失 ../parser/testdata/real_free_nodes.yaml: %v", err)
 	}
 	ps, err := parser.Parse(string(raw))
 	if err != nil {

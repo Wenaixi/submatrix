@@ -1,16 +1,20 @@
 package app
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/webui"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // middlewareTestApp 构造一个凭据可用的 App，并把密码设成可控值。
@@ -22,10 +26,25 @@ func middlewareTestApp(t *testing.T) (*App, string) {
 	if err := app.ensureAuth(); err != nil {
 		t.Fatalf("ensureAuth 失败: %v", err)
 	}
-	if err := app.currentAuth().SetPassword("mid-12345678"); err != nil {
-		t.Fatalf("SetPassword 失败: %v", err)
+	if err := setTestPasswordLowCost(app.currentAuth(), "mid-12345678"); err != nil {
+		t.Fatalf("设低成本密码失败: %v", err)
 	}
 	return app, dir
+}
+
+func setTestPasswordLowCost(a *AuthConfig, plain string) error {
+	hash, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.MinCost)
+	if err != nil {
+		return err
+	}
+	sec := make([]byte, 32)
+	if _, err := rand.Read(sec); err != nil {
+		return err
+	}
+	a.PasswordHash = string(hash)
+	a.SessionSecret = hex.EncodeToString(sec)
+	a.UpdatedAt = time.Now().UTC()
+	return nil
 }
 
 // TestSessGroupBodyLimit 锁定会话组请求体上限（W-07，真路由）：

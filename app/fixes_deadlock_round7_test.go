@@ -93,52 +93,25 @@ func TestTogglePendingMessageWording(t *testing.T) {
 }
 
 func TestGetGhProxyDoesNotWriteGlobalConfig(t *testing.T) {
-	raw, err := os.ReadFile("../utils/proxy.go")
-	if err != nil {
-		t.Fatalf("读 utils/proxy.go: %v", err)
+	oldCfg := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = oldCfg; utils.SetFindBestGhProxyForTest(nil) })
+	cfg := *config.OriginDefaultConfig
+	const sentinel = "https://sentinel.example.com/"
+	cfg.GithubProxy = sentinel
+	config.GlobalConfig = &cfg
+	const want = "https://gh.example.com/"
+	utils.SetFindBestGhProxyForTest(func(string, bool) utils.FindBestGhProxyResult {
+		return utils.FindBestGhProxyResult{OK: true, ProxyUsed: want}
+	})
+	if !utils.GetGhProxy() {
+		t.Fatal("注入命中结果时 GetGhProxy 应为 true")
 	}
-	src := string(raw)
-	body := extractFuncBody(src, "func GetGhProxy() bool")
-	if body == "" {
-		t.Fatal("未找到 GetGhProxy 定义")
+	if got := utils.GithubProxyUsed(); got != want {
+		t.Errorf("GithubProxyUsed()=%q，期望注入值 %q", got, want)
 	}
-	// 只认真赋值（行首可缩进 +字段=），注释里的字段名不算写点。
-	for _, line := range strings.Split(body, "\n") {
-		tl := strings.TrimSpace(line)
-		if strings.HasPrefix(tl, "config.GlobalConfig.GithubProxy =") {
-			t.Error("GetGhProxy 不得回写 GlobalConfig.GithubProxy（appcore-5-1），应走 GithubProxyUsed 快照")
-		}
+	if config.GlobalConfig.GithubProxy != sentinel {
+		t.Errorf("GetGhProxy 不得回写 GlobalConfig.GithubProxy：%q -> %q", sentinel, config.GlobalConfig.GithubProxy)
 	}
-	if !strings.Contains(body, "ghProxyUsed.Store") {
-		t.Error("GetGhProxy 命中值应存 ghProxyUsed 快照而非回写全局")
-	}
-	if got := utils.GithubProxyUsed(); got != "" && !strings.Contains(got, "/") {
-		_ = got
-	}
-}
-
-func extractFuncBody(src, sig string) string {
-	i := strings.Index(src, sig)
-	if i < 0 {
-		return ""
-	}
-	start := strings.Index(src[i:], "{")
-	if start < 0 {
-		return ""
-	}
-	depth := 0
-	for j := i + start; j < len(src); j++ {
-		switch src[j] {
-		case '{':
-			depth++
-		case '}':
-			depth--
-			if depth == 0 {
-				return src[i : j+1]
-			}
-		}
-	}
-	return ""
 }
 
 func TestUpdateSuccessDoesNotHoldLockDuringShutdown(t *testing.T) {

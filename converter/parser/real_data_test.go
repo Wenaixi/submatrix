@@ -20,7 +20,7 @@ import (
 func TestParseRealFreeNodesYAML(t *testing.T) {
 	raw, err := os.ReadFile("testdata/real_free_nodes.yaml")
 	if err != nil {
-		t.Skipf("测试夹具不存在，跳过: %v", err)
+		t.Fatalf("已入仓夹具缺失 testdata/real_free_nodes.yaml: %v", err)
 	}
 
 	ps, err := parser.Parse(string(raw))
@@ -55,7 +55,7 @@ func TestParseRealFreeNodesYAML(t *testing.T) {
 func TestRealFreeNodesRoundTrip(t *testing.T) {
 	raw, err := os.ReadFile("testdata/real_free_nodes.yaml")
 	if err != nil {
-		t.Skipf("测试夹具不存在，跳过: %v", err)
+		t.Fatalf("已入仓夹具缺失 testdata/real_free_nodes.yaml: %v", err)
 	}
 
 	first, err := parser.Parse(string(raw))

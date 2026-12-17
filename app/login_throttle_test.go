@@ -9,10 +9,14 @@ package app
 // 策略：同一来源在窗口期内失败达到阈值后，在冷却期内直接返回 429，
 // 不再执行 bcrypt。成功登录清零。这是「失败关闭」而非「全局计数器」——
 // 单管理员模型下，按来源限流即可，不需要引入额外的持久化状态。
+//
+// 提速说明：限流逻辑直调 allow/fail/success，不再每条用例走 HTTP+bcrypt；
+// 仅保留一条 HTTP 冒烟覆盖真实登录全链（低成本哈希夹具，生产默认 cost 不变）。
 
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,158 +25,80 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func itoa(i int) string { return strconv.Itoa(i) }
+
+func throttleFailOnce(t *testing.T, tr *loginThrottle, src string) {
+	t.Helper()
+	now := time.Now()
+	if !tr.allow(src, now) {
+		t.Fatalf("allow(%q) 应放行", src)
+	}
+	if !tr.fail(src, now) {
+		t.Fatalf("fail(%q) 应记录成功", src)
+	}
+}
+
 // TestLoginThrottleBlocksAfterRepeatedFailures 锁定核心行为：
 // 连续失败达到阈值后，即使密码正确也必须先等冷却期结束。
 func TestLoginThrottleBlocksAfterRepeatedFailures(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{}
-	app, _ := middlewareTestApp(t)
-
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	r.POST("/login", app.handleLogin)
-
-	username := app.currentAuth().Username
-	goodBody := `{"username":"` + username + `","password":"mid-12345678"}`
-	badBody := `{"username":"` + username + `","password":"wrong-password"}`
-
-	// 前 loginThrottleMaxFailures 次失败应是 401（正常校验）
+	tr := &loginThrottle{entries: map[string]*loginThrottleEntry{}}
+	const src = "10.0.0.9"
 	for i := 0; i < loginThrottleMaxFailures; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(badBody))
-		req.Header.Set("Content-Type", "application/json")
-		req.RemoteAddr = "10.0.0.9:1234"
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("第 %d 次失败应为 401，实际 %d", i+1, w.Code)
-		}
+		throttleFailOnce(t, tr, src)
 	}
-
-	// 达到阈值后，正确密码也应被 429 拦住（退避期内不执行 bcrypt）
-	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(goodBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.RemoteAddr = "10.0.0.9:1234"
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusTooManyRequests {
-		t.Fatalf("达到阈值后应 429，实际 %d", w.Code)
+	if tr.allow(src, time.Now()) {
+		t.Fatal("达到阈值后 allow 应拒绝（冷却期内不执行 bcrypt）")
 	}
 }
 
 // TestLoginThrottleIsPerSource 锁定「按来源」而非全局：
 // 一个来源被限流不应影响另一个来源登录。
 func TestLoginThrottleIsPerSource(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{}
-	app, _ := middlewareTestApp(t)
-
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	r.POST("/login", app.handleLogin)
-
-	username := app.currentAuth().Username
-	badBody := `{"username":"` + username + `","password":"wrong-password"}`
-	goodBody := `{"username":"` + username + `","password":"mid-12345678"}`
-
-	// 把 10.0.0.9 打到限流
+	tr := &loginThrottle{entries: map[string]*loginThrottleEntry{}}
 	for i := 0; i < loginThrottleMaxFailures; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(badBody))
-		req.Header.Set("Content-Type", "application/json")
-		req.RemoteAddr = "10.0.0.9:1234"
-		r.ServeHTTP(httptest.NewRecorder(), req)
+		throttleFailOnce(t, tr, "10.0.0.9")
 	}
-
-	// 另一个来源仍应能正常登录
-	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(goodBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.RemoteAddr = "10.0.0.10:1234"
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("未受限的来源应能登录，实际 %d", w.Code)
+	if !tr.allow("10.0.0.10", time.Now()) {
+		t.Fatal("未受限来源应放行")
 	}
 }
 
 // TestLoginSuccessResetsCounter 锁定成功登录清零计数：
 // 输错几次后输对，不应被此前的失败拖累。
 func TestLoginSuccessResetsCounter(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{}
-	app, _ := middlewareTestApp(t)
-
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	r.POST("/login", app.handleLogin)
-
-	username := app.currentAuth().Username
-	goodBody := `{"username":"` + username + `","password":"mid-12345678"}`
-	badBody := `{"username":"` + username + `","password":"wrong-password"}`
-
-	// 失败阈值减一次，还不到限流
+	tr := &loginThrottle{entries: map[string]*loginThrottleEntry{}}
+	const src = "10.0.0.11"
 	for i := 0; i < loginThrottleMaxFailures-1; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(badBody))
-		req.Header.Set("Content-Type", "application/json")
-		req.RemoteAddr = "10.0.0.11:1234"
-		r.ServeHTTP(httptest.NewRecorder(), req)
+		throttleFailOnce(t, tr, src)
 	}
-
-	// 成功一次
-	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(goodBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.RemoteAddr = "10.0.0.11:1234"
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("未达阈值时正确密码应能登录，实际 %d", w.Code)
-	}
-
-	// 计数已清零，再失败一次仍应是 401 而非 429
-	req = httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(badBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.RemoteAddr = "10.0.0.11:1234"
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("成功后计数应清零，再失败应为 401，实际 %d", w.Code)
+	tr.success(src)
+	throttleFailOnce(t, tr, src)
+	tr.lock.Lock()
+	st := tr.entries[src]
+	tr.lock.Unlock()
+	if st == nil || st.failures != 1 {
+		t.Fatalf("成功后计数应清零，再失败应为 1 次，实际 %+v", st)
 	}
 }
 
 // TestLoginThrottleExpires 锁定冷却期到期后自动恢复：
 // 否则一次误操作会把管理员自己永久锁在门外。
 func TestLoginThrottleExpires(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{}
-	app, _ := middlewareTestApp(t)
-
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	r.POST("/login", app.handleLogin)
-
-	username := app.currentAuth().Username
-	badBody := `{"username":"` + username + `","password":"wrong-password"}`
-	goodBody := `{"username":"` + username + `","password":"mid-12345678"}`
-
+	tr := &loginThrottle{entries: map[string]*loginThrottleEntry{}}
+	const src = "10.0.0.12"
 	for i := 0; i < loginThrottleMaxFailures; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(badBody))
-		req.Header.Set("Content-Type", "application/json")
-		req.RemoteAddr = "10.0.0.12:1234"
-		r.ServeHTTP(httptest.NewRecorder(), req)
+		throttleFailOnce(t, tr, src)
 	}
-
-	// 把时间推过冷却窗口，直接操作内部状态，不真的 sleep
-	app.loginThrottle.lock.Lock()
-	if st := app.loginThrottle.entries["10.0.0.12"]; st != nil {
+	if tr.allow(src, time.Now()) {
+		t.Fatal("冷却期内应拒绝")
+	}
+	tr.lock.Lock()
+	if st := tr.entries[src]; st != nil {
 		st.blockedUntil = time.Now().Add(-time.Second)
 	}
-	app.loginThrottle.lock.Unlock()
-
-	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(goodBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.RemoteAddr = "10.0.0.12:1234"
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("冷却期过后应能登录，实际 %d", w.Code)
+	tr.lock.Unlock()
+	if !tr.allow(src, time.Now()) {
+		t.Fatal("冷却期过后应放行")
 	}
 }
 
@@ -185,48 +111,25 @@ func TestLoginThrottleExpires(t *testing.T) {
 // 正确行为：表满且清理不出空间时，拒绝为新来源记录（失败关闭），
 // 已封禁的来源保持封禁。
 func TestLoginThrottleNoResetBypass(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{}
-	app, _ := middlewareTestApp(t)
-
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	r.POST("/login", app.handleLogin)
-
-	username := app.currentAuth().Username
-	badBody := `{"username":"` + username + `","password":"wrong-password"}`
-
-	// 先让 10.0.0.13 被打到封禁
-	for i := 0; i < loginThrottleMaxFailures; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(badBody))
-		req.Header.Set("Content-Type", "application/json")
-		req.RemoteAddr = "10.0.0.13:1234"
-		r.ServeHTTP(httptest.NewRecorder(), req)
-	}
-
-	// 灌表：用大量不同来源各失败一次
-	throttle := app.loginThrottleState()
-	throttle.lock.Lock()
+	tr := &loginThrottle{entries: map[string]*loginThrottleEntry{}}
+	const src = "10.0.0.13"
 	now := time.Now()
-	// 直接向内部表填充到上限（模拟大量活跃攻击源）
-	for i := 0; i < loginThrottleMaxEntries-2; i++ {
-		k := "203.0.113." + string(rune('a'+i%26)) + "-" + string(rune('a'+i/26))
-		throttle.entries[k] = &loginThrottleEntry{failures: 1, firstFailure: now}
+	for i := 0; i < loginThrottleMaxFailures; i++ {
+		throttleFailOnce(t, tr, src)
 	}
-	throttle.lock.Unlock()
-
-	// 灌满后仍再失败一次，触发 fail 里的满表分支
-	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(badBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.RemoteAddr = "203.0.113.200:1234"
-	r.ServeHTTP(httptest.NewRecorder(), req)
-
-	// 关键断言：原本被封禁的 10.0.0.13 必须仍然被封禁
-	throttle.lock.Lock()
-	st := throttle.entries["10.0.0.13"]
+	tr.lock.Lock()
+	for i := 0; len(tr.entries) < loginThrottleMaxEntries; i++ {
+		tr.entries["fill-"+itoa(i)] = &loginThrottleEntry{failures: 1, firstFailure: now}
+	}
+	tr.lock.Unlock()
+	// 表满：新来源 allow 必须失败关闭，且不清除原封禁。
+	if tr.allow("203.0.113.200", now) {
+		t.Fatal("表满时新来源应被拒绝")
+	}
+	tr.lock.Lock()
+	st := tr.entries[src]
 	blocked := st != nil && time.Now().Before(st.blockedUntil)
-	throttle.lock.Unlock()
-
+	tr.lock.Unlock()
 	if !blocked {
 		t.Fatal("灌表后原封禁记录不应被清除（整体重置即解封绕过）")
 	}
@@ -253,5 +156,38 @@ func TestLoginThrottleFullTableRejectsNewSourceWithoutBcrypt(t *testing.T) {
 	}
 	if !tr.allow(known, now) {
 		t.Fatal("表内来源在未封禁时应放行")
+	}
+}
+
+// TestLoginHTTPFullChainSmoke 是唯一的 HTTP+bcrypt 全链冒烟：
+// 错密码 401、对密码 200 且下发会话 Cookie。限流细则由直调用例覆盖。
+func TestLoginHTTPFullChainSmoke(t *testing.T) {
+	if bcryptCost != 12 {
+		t.Fatalf("生产默认 bcrypt cost 不得改动，当前 %d", bcryptCost)
+	}
+	restoreGlobalConfig(t)
+	config.GlobalConfig = &config.Config{}
+	app, _ := middlewareTestApp(t)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/login", app.handleLogin)
+	username := app.currentAuth().Username
+	post := func(body, addr string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = addr
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	if w := post(`{"username":"`+username+`","password":"wrong-password"}`, "10.0.0.20:1234"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("错密码应 401，实际 %d", w.Code)
+	}
+	w := post(`{"username":"`+username+`","password":"mid-12345678"}`, "10.0.0.20:1234")
+	if w.Code != http.StatusOK {
+		t.Fatalf("对密码应 200，实际 %d body=%s", w.Code, w.Body.String())
+	}
+	if w.Result().Header.Get("Set-Cookie") == "" {
+		t.Fatal("登录成功应下发会话 Cookie")
 	}
 }
