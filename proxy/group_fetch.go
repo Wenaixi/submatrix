@@ -61,18 +61,18 @@ func ProbeGroupSources(grp config.ResolvedGroupConfig) []ProbeResult {
 		}
 		fetchURL, err := expandGroupRelativeURL(u)
 		if err != nil {
-			results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(u), Error: redactErrURL(err).Error(), FailKind: failKindOf(err)})
+			results = append(results, ProbeResult{Kind: "url", Ref: canonicalSubStatKey(u), Error: redactErrURL(err).Error(), FailKind: failKindOf(err)})
 			continue
 		}
 		data, err := FetchSubsDataWithProxy(fetchURL, fetchProxyForGroup(grp))
 		if err != nil {
-			results = append(results, ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), Error: redactErrURL(err).Error(), FailKind: failKindOf(err)})
+			results = append(results, ProbeResult{Kind: "url", Ref: canonicalSubStatKey(fetchURL), Error: redactErrURL(err).Error(), FailKind: failKindOf(err)})
 			continue
 		}
 		nodes, failed, err := fetchGroupSubscriptionWithFail(data, fetchURL)
 		if err != nil {
 			// err!=nil 但已有部分节点：保留节点并汇总提示，不得整条丢弃。
-			pr := ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), Nodes: len(nodes), FailedNodes: failed, FailKind: failKindOf(err), Error: "解析失败: " + redactErrURL(err).Error()}
+			pr := ProbeResult{Kind: "url", Ref: canonicalSubStatKey(fetchURL), Nodes: len(nodes), FailedNodes: failed, FailKind: failKindOf(err), Error: "解析失败: " + redactErrURL(err).Error()}
 			if len(nodes) > 0 {
 				pr.OK = true
 				pr.FailKind = "部分节点失败"
@@ -83,7 +83,7 @@ func ProbeGroupSources(grp config.ResolvedGroupConfig) []ProbeResult {
 		}
 		// 统一口径（与本地一致）：有好节点仍 OK=true（totalNodes 须计入好节点），
 		// 但带 FailedNodes/FailKind/Error 提示，避免页面纯绿误导；仅全无效/空壳/空 body 才 OK=false。
-		pr := ProbeResult{Kind: "url", Ref: stripQuery(fetchURL), Nodes: len(nodes), FailedNodes: failed}
+		pr := ProbeResult{Kind: "url", Ref: canonicalSubStatKey(fetchURL), Nodes: len(nodes), FailedNodes: failed}
 		switch {
 		case len(nodes) == 0 && len(strings.TrimSpace(string(data))) == 0:
 			pr.FailKind = "空响应"
@@ -177,8 +177,9 @@ func subStatErrParts(chunkFailed, invalid int, err error) []string {
 }
 
 // mergeSubStatErrMsg 合并同 URL 多组共用键的 ErrMsg：已有失败不得被后写成功清零掩盖。
-// 新片段为空时保留旧 ErrMsg；否则取「新片段 + 旧片段（若与新片段不同）」拼接，
-// 避免多组同源时先写失败后写成功把失败抹掉（380-388 区旧逻辑直接以 "" 覆盖）。
+// 按片段（；/; 分隔）做集合去重合并，保留双方全部不同片段；不能用子串包含判断，
+// 否则「解析无效节点 1」会被「解析无效节点 12」误判为已覆盖而丢段。
+// 新片段为空时保留旧 ErrMsg（成功不误清已有失败）。
 func mergeSubStatErrMsg(old, next string) string {
 	old = strings.TrimSpace(old)
 	next = strings.TrimSpace(next)
@@ -188,12 +189,40 @@ func mergeSubStatErrMsg(old, next string) string {
 	if old == "" {
 		return next
 	}
-	// old 已包含 next 全部片段（含相等）时保留 old，避免丢掉 old 多余的失败片段；
-	// 仅当 next 含 old 未覆盖的新片段时才拼接。
-	if strings.Contains(old, next) {
+	parts := make([]string, 0, 8)
+	seen := make(map[string]bool, 8)
+	add := func(s string) {
+		for _, p := range strings.FieldsFunc(s, func(r rune) bool {
+			return r == '；' || r == ';' || r == '\n'
+		}) {
+			p = strings.TrimSpace(p)
+			if p == "" || seen[p] {
+				continue
+			}
+			seen[p] = true
+			parts = append(parts, p)
+		}
+	}
+	add(next)
+	add(old)
+	if len(parts) == 0 {
 		return old
 	}
-	return next + "；" + old
+	return strings.Join(parts, "；")
+}
+
+// canonicalSubStatKey 把订阅地址归一成统计键：相对路径按实际拉取基准补全为绝对
+// 地址后再脱敏，使同一来源以相对/绝对两种写法出现时落到 SubStats 同一行。
+func canonicalSubStatKey(raw string) string {
+	u := strings.TrimSpace(raw)
+	if strings.HasPrefix(u, "/") {
+		base := strings.TrimRight(strings.TrimSpace(publicURL()), "/")
+		if base == "" {
+			base = config.LocalBaseURL()
+		}
+		return stripQuery(base + u)
+	}
+	return stripQuery(u)
 }
 
 // subStatErrParts 之后的失败分支复用同一合并口径（失败留痕不被成功覆盖）。
@@ -286,14 +315,17 @@ func fetchGroupSubscriptionWithFail(data []byte, subURL string) ([]map[string]an
 	// 兜底胜出（含流式部分节点被兜底完整重解析的情形）：计数以兜底那份替换，
 	// 只认兜底计数；流式 ChunkFailed 不再残留叠加。
 	out, fallbackFailed, perr := parse.ParseSubscriptionDataWithCounter(data, subURL, fallbackFC)
-	// 计数口径须与 kept 的产出路一致：kept=out（兜底产出）用 fallbackFailed；
-	// kept=nodes（兜底为空、回落流式已 yield 节点）用 streamFailed，不再把流式节点配兜底计数。
-	// 兜底胜出时流式 ChunkFailed 作废，避免同一批坏项双计（仅回落流式节点时才认流式计数）。
+	// 计数口径须与 kept 来源一致：
+	//   - 兜底产出或兜底报错但空节点（保留来源为兜底路）→ fallbackFailed；
+	//   - 兜底成功但 0 节点、回落流式已 yield 节点 → streamFailed。
+	// 兜底胜出时流式 ChunkFailed 作废，避免同一批坏项双计。
 	if perr != nil {
 		if len(out) > 0 {
 			return out, fallbackFailed, perr
 		}
-		return nodes, streamFailed, perr
+		// 兜底也空节点（保留来源为兜底路）：计数同源用兜底那份，
+		// 不再把流式已作废的 ChunkFailed/行级计数混进来。
+		return nodes, fallbackFailed, perr
 	}
 	if len(out) == 0 {
 		// 兜底成功但 0 节点：回落流式已 yield 节点时计数认流式路；流式也无节点时认兜底路计数。
@@ -335,7 +367,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			slog.Warn("组 URL 展开失败，跳过", "组", grp.Name, "url", stripQuery(u), "err", redactErrURL(err))
 			lastErr = redactErrURL(err)
 			// 与拉取/解析失败分支对称留痕：否则展开失败的源在报告里整条消失。
-			statKey := stripQuery(u)
+			statKey := canonicalSubStatKey(u)
 			SubStatsMutex.Lock()
 			st := SubStats[statKey]
 			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error()))
@@ -351,7 +383,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			slog.Warn("组订阅拉取失败，跳过", "组", grp.Name, "url", stripQuery(fetchURL), "err", redactErrURL(err))
 			lastErr = redactErrURL(err)
 			// 拉取失败也要在统计里留痕，否则报告里该订阅源会整条消失
-			statKey := stripQuery(fetchURL)
+			statKey := canonicalSubStatKey(fetchURL)
 			SubStatsMutex.Lock()
 			st := SubStats[statKey]
 			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error()))
@@ -364,7 +396,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 		if err != nil && len(nodes) == 0 {
 			slog.Warn("组订阅解析失败，跳过", "组", grp.Name, "url", stripQuery(fetchURL), "err", redactErrURL(err), "类型", failKindOf(err), "失败节点", chunkFailed)
 			lastErr = redactErrURL(err)
-			statKey := stripQuery(fetchURL)
+			statKey := canonicalSubStatKey(fetchURL)
 			SubStatsMutex.Lock()
 			st := SubStats[statKey]
 			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, fmt.Sprintf("%s（失败节点 %d）: %s", failKindOf(err), chunkFailed, redactErrURL(err).Error()))
@@ -428,7 +460,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 		// 共用 5 个源），累加会让 Total 与 Success 都按组重复计数。取最大值保证
 		// Total 始终代表「该订阅源自身有多少节点」，与 Success 的口径一致。
 		// 分块失败节点只记计数进 ErrMsg，不记正文/凭据。
-		statKey := stripQuery(fetchURL)
+		statKey := canonicalSubStatKey(fetchURL)
 		SubStatsMutex.Lock()
 		st := SubStats[statKey]
 		if valid > st.Total {

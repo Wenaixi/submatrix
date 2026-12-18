@@ -58,7 +58,7 @@ func ParseSubscriptionData(data []byte, subURL string) ([]map[string]any, error)
 // 公开旧签名保持不变，内部统一收敛到这里，避免两份分发逻辑漂移。
 func ParseSubscriptionDataWithCounter(data []byte, subURL string, fc *FailCounter) ([]map[string]any, int, error) {
 	// 优先尝试带注释的 Sing-Box 配置
-	if nodes := ParseSingBoxWithMetadata(data); len(nodes) > 0 {
+	if nodes := ParseSingBoxWithMetadataWithCounter(data, fc); len(nodes) > 0 {
 		slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Sing-Box(Metadata)", "节点", len(nodes))
 		return nodes, fc.Load(), nil
 	}
@@ -88,7 +88,7 @@ func ParseSubscriptionDataWithCounter(data []byte, subURL string, fc *FailCounte
 			}
 			// Sing-Box 纯 JSON 格式
 			if outbounds, ok := val["outbounds"].([]any); ok {
-				nodes := ConvertSingBoxOutbounds(outbounds)
+				nodes := ConvertSingBoxOutboundsWithCounter(outbounds, fc)
 				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Sing-Box(JSON)", "节点", len(nodes))
 				return nodes, fc.Load(), nil
 			}
@@ -113,7 +113,7 @@ func ParseSubscriptionDataWithCounter(data []byte, subURL string, fc *FailCounte
 				return nodes, fc.Load(), nil
 			}
 			if _, ok := val[0].(map[string]any); ok {
-				nodes := ConvertGeneralJSONArray(val)
+				nodes := ConvertGeneralJSONArrayWithCounter(val, fc)
 				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "General JSON List", "节点", len(nodes))
 				return nodes, fc.Load(), nil
 			}
@@ -138,6 +138,7 @@ func parseLineBasedFormats(data []byte, subURL string) ([]map[string]any, error)
 func parseLineBasedFormatsC(data []byte, subURL string, fc *FailCounter) ([]map[string]any, error) {
 	seen := make(map[string]struct{})
 	var merged []map[string]any
+	v2rayFailed := false
 
 	add := func(nodes []map[string]any, format string) {
 		before := len(merged)
@@ -158,8 +159,12 @@ func parseLineBasedFormatsC(data []byte, subURL string, fc *FailCounter) ([]map[
 	//    处理整体 base64 编码的订阅（不能省略，parseRawLines 无法处理 base64 blob）
 	if nodes, err := convert.ConvertsV2Ray(data); err == nil && len(nodes) > 0 {
 		// patchXhttpOpts(nodes, data) // 补丁：修复 xhttp 缺失字段
-		add(ToNormalizeNodes(nodes), "Base64/V2Ray")
+		add(toNormalizeNodesWithCounter(nodes, fc), "Base64/V2Ray")
 		slog.Debug("使用了convert.ConvertsV2Ray ", "长度", len(nodes), "总数", len(merged))
+	} else if err != nil {
+		// 整份调用失败只在没有任何其它失败来源时补 1 次块级计数；
+		// 逐行路径会按坏行数精确计数，避免同一批坏行被计两次。
+		v2rayFailed = true
 	}
 
 	// ② 逐行解析（含 ConvertsV2RayExtra，处理非标准链接）
@@ -181,14 +186,17 @@ func parseLineBasedFormatsC(data []byte, subURL string, fc *FailCounter) ([]map[
 	}
 
 	// ⑥ xray JSON lines
-	add(ParseV2RayJSONLines(data), "V2Ray JSON Lines")
+	add(ParseV2RayJSONLinesWithCounter(data, fc), "V2Ray JSON Lines")
 
 	// ⑦ Bracket KV 格式
-	add(ParseBracketKVProxies(data), "Bracket KV")
+	add(ParseBracketKVProxiesWithCounter(data, fc), "Bracket KV")
 
 	if len(merged) > 0 {
 		slog.Debug("行级解析完成", "订阅", stripURLForLog(subURL), "总数量", len(merged))
 		return merged, nil
+	}
+	if v2rayFailed && len(merged) == 0 && fc.Load() == 0 {
+		addLineFail(fc, 1)
 	}
 
 	return nil, fmt.Errorf("未知格式")

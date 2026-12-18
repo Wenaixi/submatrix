@@ -1,6 +1,7 @@
 package parse
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -245,5 +246,136 @@ func TestMultiLineFlowUnclosedCounts(t *testing.T) {
 	nodes := parseYamlFlowListC(data, fc)
 	if fc.Load() == 0 {
 		t.Fatalf("未闭合多行 flow 应计数，节点=%d", len(nodes))
+	}
+}
+
+// 单个 salvage 条目解出 2 个坏节点：该条目贡献 2 且败集记录同源坏数。
+func TestSalvageSingleItemTwoBadNodes(t *testing.T) {
+	block := []byte("proxies:\n  foo:\n    - type: invalid\n    - type: invalid\n")
+	items := splitSalvageItems(block)
+	if len(items) != 1 {
+		t.Fatalf("样本应切成 1 个 salvage 条目，得到 %d: %v", len(items), items)
+	}
+	var nodes []map[string]any
+	fc := NewFailCounter()
+	fails, _ := salvageBlockItemsWithFails(block, &nodes, fc)
+	if len(nodes) != 0 {
+		t.Fatalf("两条均无效应为 0 节点，得到 %d", len(nodes))
+	}
+	if fails[0] != 2 {
+		t.Fatalf("单条目解出 2 坏节点应记 2，得到 %v（fc=%d）", fails, fc.Load())
+	}
+	if fc.Load() != 2 {
+		t.Fatalf("fc 应与败集同源为 2，得到 %d", fc.Load())
+	}
+	// 经整块入口也须贡献 2 且不丢。
+	fc2 := NewFailCounter()
+	if got := extractAndParseProxiesC(block, fc2); len(got) != 0 || fc2.Load() != 2 {
+		t.Fatalf("入口应保 0 节点并计 2 坏节点，得到节点 %d fc=%d", len(got), fc2.Load())
+	}
+}
+
+// 多行 flow 坏条与 salvage 同条只计 1。
+func TestMultiLineFlowBadSameSalvageCountsOnce(t *testing.T) {
+	data := []byte("proxies:\n  - {name: bad,\n    type: http,\n    server: [unclosed, port: 80}\n")
+	fc := NewFailCounter()
+	nodes := extractAndParseProxiesC(data, fc)
+	if len(nodes) != 0 {
+		t.Fatalf("多行坏 flow 应为 0 节点，得到 %d", len(nodes))
+	}
+	if fc.Load() != 1 {
+		t.Fatalf("多行 flow 与 salvage 同条只计 1，得到 %d", fc.Load())
+	}
+}
+
+// flow 深度与前缀边界扫描须感知引号：引号内花括号不改变深度，引号内 ,} ] 不算边界。
+func TestFlowQuoteAwareDepthAndBoundary(t *testing.T) {
+	if d := flowBraceDepth([]byte(`- {name: "a}b", type: http, server: 1.1.1.1, port: 80}`)); d != 0 {
+		t.Fatalf("引号内 } 不应影响深度，得到深度 %d", d)
+	}
+	if d := flowBraceDepth([]byte(`- {name: 'a{b', type: http, server: 1.1.1.1, port: 80}`)); d != 0 {
+		t.Fatalf("引号内 { 不应影响深度，得到深度 %d", d)
+	}
+	short := `- {name: "a`
+	long := `- {name: "a,b"}`
+	if sameFlowItemByPrefix(short, long) {
+		t.Fatal("引号内逗号不应被当作前缀边界")
+	}
+	if !sameFlowItemByPrefix("- {type: http", "- {type: http, server: x}") {
+		t.Fatal("引号外逗号边界应判同条")
+	}
+}
+
+// 样本 A：缩进 2 的块条目后跟缩进 4 的单行 flow：2 好保留 + 计 1 坏。
+func TestSalvageDeeperSingleLineFlowBecomesItem(t *testing.T) {
+	data := []byte("proxies:\n" +
+		"  - name: good0\n    type: http\n    server: 1.1.1.1\n    port: 80\n" +
+		"    - {name: bad, type: http, server: [unclosed, port: 80}\n" +
+		"  - name: good1\n    type: http\n    server: 2.2.2.2\n    port: 80\n")
+	fc := NewFailCounter()
+	nodes := extractAndParseProxiesC(data, fc)
+	if len(nodes) != 2 {
+		t.Fatalf("样本 A 应保 2 好节点，得到 %d（%v，fc=%d）", len(nodes), nodes, fc.Load())
+	}
+	if fc.Load() != 1 {
+		t.Fatalf("样本 A 应计 1 坏，得到 %d", fc.Load())
+	}
+}
+
+// 样本 B：嵌套 `- Host:` 带更深续行不得被升为顶层拆走 headers。
+func TestSalvageNestedHeadersKept(t *testing.T) {
+	data := []byte("proxies:\n" +
+		"  - name: good\n    type: http\n    server: 1.1.1.1\n    port: 80\n" +
+		"    ws-opts:\n      headers:\n        - Host: example.com\n          X-Extra: 1\n" +
+		"  - name: good2\n    type: http\n    server: 2.2.2.2\n    port: 80\n")
+	fc := NewFailCounter()
+	nodes := extractAndParseProxiesC(data, fc)
+	if len(nodes) != 2 {
+		t.Fatalf("样本 B 应保 2 好节点，得到 %d（%v，fc=%d）", len(nodes), nodes, fc.Load())
+	}
+	found := false
+	for _, n := range nodes {
+		if n["name"] != "good" {
+			continue
+		}
+		found = true
+		ws, _ := n["ws-opts"].(map[string]any)
+		if ws == nil || !strings.Contains(fmt.Sprint(ws["headers"]), "example.com") {
+			t.Fatalf("headers 被拆走，ws-opts=%v", n["ws-opts"])
+		}
+	}
+	if !found {
+		t.Fatalf("未找到 good 节点: %v", nodes)
+	}
+}
+
+// JSON 映射坏串计数：{"vless":["not-a-link"]} 计 1。
+func TestProtocolMapBadStringCountsOne(t *testing.T) {
+	fc := NewFailCounter()
+	nodes, n, err := ParseSubscriptionDataWithCounter([]byte(`{"vless":["not-a-link"]}`), "https://example.com/sub", fc)
+	_ = err
+	if len(nodes) != 0 {
+		t.Fatalf("坏串不应产出节点，得到 %d", len(nodes))
+	}
+	if n != 1 || fc.Load() != 1 {
+		t.Fatalf("坏串应计 1，得到 n=%d fc=%d", n, fc.Load())
+	}
+}
+
+// ConvertsV2Ray 块失败按坏行计数：一块 2 条坏行计 2。
+func TestConvertsV2RayChunkBadLinesCountTwo(t *testing.T) {
+	fc := NewFailCounter()
+	nodes, _ := parseProxyLinksAndConvertC([]string{"foo://bar", "baz://qux"}, "", fc)
+	if len(nodes) != 0 {
+		t.Fatalf("坏行不应产出节点，得到 %d", len(nodes))
+	}
+	if fc.Load() != 2 {
+		t.Fatalf("一块 2 条坏行应计 2，得到 %d", fc.Load())
+	}
+	// 整份入口同样按坏行计 2（不叠加块级额外 1）。
+	fc2 := NewFailCounter()
+	_, _, _ = ParseSubscriptionDataWithCounter([]byte("foo://bar\nbaz://qux\n"), "https://example.com/sub", fc2)
+	if fc2.Load() != 2 {
+		t.Fatalf("整份 2 条坏行应计 2，得到 %d", fc2.Load())
 	}
 }

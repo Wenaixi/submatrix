@@ -61,6 +61,11 @@ const fullParseMaxBytes = 8 << 20
 // ParseSingBoxWithMetadata 解析带注释元数据的 Sing-Box 配置文件
 // 处理形如 #profile-title: ... 开头，主体为 JSON 的文件
 func ParseSingBoxWithMetadata(data []byte) []map[string]any {
+	return ParseSingBoxWithMetadataWithCounter(data, nil)
+}
+
+// ParseSingBoxWithMetadataWithCounter 是 ParseSingBoxWithMetadata 的 per-call 计数版本。
+func ParseSingBoxWithMetadataWithCounter(data []byte, fc *FailCounter) []map[string]any {
 	// 快速特征检测：必须包含 outbounds 关键字。
 	//
 	// 同时收紧体积与结构两道守卫，避免抢在分块/行级解析之前做整份 AST 放大：
@@ -123,7 +128,7 @@ func ParseSingBoxWithMetadata(data []byte) []map[string]any {
 
 	// 3. 提取 outbounds 并转换
 	if outbounds, ok := config["outbounds"].([]any); ok {
-		return ConvertSingBoxOutbounds(outbounds)
+		return ConvertSingBoxOutboundsWithCounter(outbounds, fc)
 	}
 
 	return nil
@@ -147,6 +152,12 @@ func strVal(v any) string {
 
 // ConvertSingBoxOutbounds 将 Sing-Box 的 outbounds 转换为 Clash 代理节点
 func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
+	return ConvertSingBoxOutboundsWithCounter(outbounds, nil)
+}
+
+// ConvertSingBoxOutboundsWithCounter 是 ConvertSingBoxOutbounds 的 per-call 计数版本：
+// NormalizeNode 判无效的节点逐个计入 fc。
+func ConvertSingBoxOutboundsWithCounter(outbounds []any, fc *FailCounter) []map[string]any {
 	res := make([]map[string]any, 0, len(outbounds))
 	ignoredTypes := map[string]struct{}{
 		"selector": {}, "urltest": {}, "direct": {}, "block": {}, "dns": {},
@@ -333,6 +344,8 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 
 		if NormalizeNode(conv) {
 			res = append(res, conv)
+		} else {
+			addLineFail(fc, 1)
 		}
 	}
 	return res
@@ -375,6 +388,8 @@ func convertProtocolMapC(con map[string]any, fc *FailCounter) []map[string]any {
 					host, port := SplitHostPortLoose(item)
 					if host != "" && port != "" {
 						allLinks = append(allLinks, prefix+host+":"+port)
+					} else {
+						addLineFail(fc, 1)
 					}
 				}
 			}
@@ -391,8 +406,13 @@ func convertProtocolMapC(con map[string]any, fc *FailCounter) []map[string]any {
 						host, port := SplitHostPortLoose(str)
 						if host != "" && port != "" {
 							allLinks = append(allLinks, prefix+host+":"+port)
+						} else {
+							addLineFail(fc, 1)
 						}
 					}
+				} else {
+					// 非字符串项无法构成链接，按单条坏项计入本次调用。
+					addLineFail(fc, 1)
 				}
 			}
 		}
@@ -452,6 +472,8 @@ func parseProxyLinksAndConvertC(links []string, subURL string, fc *FailCounter) 
 		if strings.HasPrefix(link, "wireguard://") || strings.HasPrefix(link, "wg://") {
 			if node := ParseWireGuardURI(link); node != nil {
 				finalNodes = append(finalNodes, node)
+			} else {
+				addLineFail(fc, 1)
 			}
 			continue
 		}
@@ -459,6 +481,8 @@ func parseProxyLinksAndConvertC(links []string, subURL string, fc *FailCounter) 
 		if strings.HasPrefix(link, "ssr://") {
 			if node := ParseSSRURI(link); node != nil {
 				finalNodes = append(finalNodes, node)
+			} else {
+				addLineFail(fc, 1)
 			}
 			continue
 		}
@@ -573,16 +597,29 @@ func parseProxyLinksAndConvertC(links []string, subURL string, fc *FailCounter) 
 				// 标准转换
 				if nodes, err := convert.ConvertsV2Ray(data); err == nil && len(nodes) > 0 {
 					slog.Debug("标准转换成功", "数量", len(nodes))
-					chunkNodes = append(chunkNodes, ToNormalizeNodes(nodes)...)
+					chunkNodes = append(chunkNodes, toNormalizeNodesWithCounter(nodes, fc)...)
 				} else if err != nil {
-					addLineFail(fc, 1)
+					// ConvertsV2Ray 对整块只在「一个节点都没解出」时返回错误，且其间
+					// 逐行跳过坏链接。因此这里按块内非空行数计坏行：一块两条坏链
+					// 计 2 而不是计 1 个块；整份数据调用点（stream/parse）则以块级
+					// 1 次为上限，避免把 YAML/HTML 正文的每行都当坏节点。
+					bad := 0
+					for _, line := range c {
+						if strings.TrimSpace(line) != "" {
+							bad++
+						}
+					}
+					if bad == 0 {
+						bad = 1
+					}
+					addLineFail(fc, bad)
 				}
 				// 扩展转换：目前只处理 mieru://，没有 mieru 链接时它只会白白把整块数据
 				// 转成 string、按行切分一遍，然后返回「格式无效」
 				if hasMieru {
 					if nodes, err := ConvertsV2RayExtra(data); err == nil && len(nodes) > 0 {
 						slog.Debug("扩展转换成功", "数量", len(nodes))
-						chunkNodes = append(chunkNodes, ToNormalizeNodes(nodes)...)
+						chunkNodes = append(chunkNodes, toNormalizeNodesWithCounter(nodes, fc)...)
 					}
 				}
 
@@ -700,6 +737,12 @@ func ParseSSRURI(link string) map[string]any {
 // 兼容标准 Clash 节点对象 和 旧式 Shadowsocks (SIP008) 导出格式
 // 输入: [{"server": "...","server_port": 1234, ...}, {"type": "vmess", ...}]
 func ConvertGeneralJSONArray(list []any) []map[string]any {
+	return ConvertGeneralJSONArrayWithCounter(list, nil)
+}
+
+// ConvertGeneralJSONArrayWithCounter 是 ConvertGeneralJSONArray 的 per-call 计数版本：
+// NormalizeNode 判无效的节点逐个计入 fc。
+func ConvertGeneralJSONArrayWithCounter(list []any, fc *FailCounter) []map[string]any {
 	var nodes []map[string]any
 	// convertListToNodes(list) // 删除：返回值未接收，且后续逻辑需要手动映射字段
 
@@ -719,6 +762,8 @@ func ConvertGeneralJSONArray(list []any) []map[string]any {
 			}
 			if NormalizeNode(node) {
 				nodes = append(nodes, node)
+			} else {
+				addLineFail(fc, 1)
 			}
 
 			continue
@@ -754,6 +799,8 @@ func ConvertGeneralJSONArray(list []any) []map[string]any {
 
 				if NormalizeNode(node) {
 					nodes = append(nodes, node)
+				} else {
+					addLineFail(fc, 1)
 				}
 			}
 		}
@@ -839,19 +886,33 @@ func salvageBlockItems(block []byte, nodes *[]map[string]any) int {
 	return salvageBlockItemsC(block, nodes, nil)
 }
 
-// flowItemBadBySalvageIndex 判断 flow 侧坏行是否对应 salvage 已计条目（返工1败集并入用）：
-// flow 未尝试解析纯块式坏条不重复尝试、不加；无法按行对应时 flow 只补 salvage 未尝试形态的失败。
-// 此函数把 flow 的每行条目（单行或多行拼接后的逻辑条目文本）映射回 salvage 切分索引：
-// 仅当该行文本恰等于某 salvage 条目的首行（或 flow 条目文本命中 salvage 条目内容）时才算同一条目。
-// 返回 -1 表示无法对应（flow 独有条目，如纯 flow 形态条目 salvage 未尝试）。
+// flowItemBadBySalvageIndex 判断 flow 侧坏行是否对应 salvage 已计条目（败集并入用）。
+// 多行 flow 的 pending 以空格拼接，salvage 条目则按原行保留；双方都先经
+// normalizeFlowIdentity 规范化（折叠引号外空白）后再比较，确保同一条目不会被两种
+// 解析尝试各计一次。返回 -1 表示无法对应（flow 独有条目）。
 func flowBadSalvageIndex(flowText string, salvageItems [][]string) int {
-	t := strings.TrimSpace(flowText)
+	t := normalizeFlowIdentity(flowText)
 	if t == "" {
 		return -1
 	}
 	for i, item := range salvageItems {
+		// 先按整条（多行拼接）比较：多行 flow 与 salvage 同条靠这一步命中。
+		joined := make([]string, 0, len(item))
 		for _, ln := range item {
-			s := strings.TrimSpace(ln)
+			if s := strings.TrimSpace(ln); s != "" {
+				joined = append(joined, s)
+			}
+		}
+		if j := normalizeFlowIdentity(strings.Join(joined, " ")); j != "" {
+			if j == t || sameFlowItemByPrefix(j, t) {
+				return i
+			}
+		}
+		for _, ln := range item {
+			s := normalizeFlowIdentity(ln)
+			if s == "" {
+				continue
+			}
 			if s == t {
 				return i
 			}
@@ -864,9 +925,108 @@ func flowBadSalvageIndex(flowText string, salvageItems [][]string) int {
 	return -1
 }
 
+// normalizeFlowIdentity 规范化 flow 条目文本用于身份比较：折叠引号外的连续空白为
+// 单个空格，保留引号内原文（引号内的逗号/花括号/空格不参与边界判定）。
+func normalizeFlowIdentity(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	inSingle, inDouble, esc := false, false, false
+	pendingSpace := false
+	writeByte := func(c byte) {
+		if pendingSpace && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		pendingSpace = false
+		b.WriteByte(c)
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if esc {
+			b.WriteByte(c)
+			esc = false
+			continue
+		}
+		if inDouble {
+			b.WriteByte(c)
+			if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			b.WriteByte(c)
+			if c == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					b.WriteByte(s[i+1])
+					i++
+					continue
+				}
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\r', '\n':
+			pendingSpace = true
+		case '"':
+			writeByte(c)
+			inDouble = true
+		case '\'':
+			writeByte(c)
+			inSingle = true
+		default:
+			writeByte(c)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// byteInsideQuote 判断 s 的 pos 位置是否位于单/双引号内部（忽略转义）。
+func byteInsideQuote(s string, pos int) bool {
+	inSingle, inDouble, esc := false, false, false
+	for i := 0; i < pos && i < len(s); i++ {
+		c := s[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if inDouble {
+			if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				if i+1 < pos && i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		}
+	}
+	return inSingle || inDouble
+}
+
 // sameFlowItemByPrefix 判断两行文本是否以「前缀 + 分隔边界」关系构成同一 flow 条目。
 // 边界定义：较短行是较长行的前缀且紧跟字符为 ','、'}'、']' 或文本结束（整行相等由调用方先判）。
-// 仅前缀后紧跟 '/'、':'、字母数字等普通字符时（如两条坏行一条是另一条前缀但后文不同）不算同条。
+// 仅前缀后紧跟 '/'、':'、字母数字等普通字符，或边界字符落在引号内部时不算同条。
 func sameFlowItemByPrefix(a, b string) bool {
 	short, long := a, b
 	if len(short) > len(long) {
@@ -878,6 +1038,9 @@ func sameFlowItemByPrefix(a, b string) bool {
 	if !strings.HasPrefix(long, short) {
 		return false
 	}
+	if byteInsideQuote(long, len(short)) {
+		return false
+	}
 	switch long[len(short)] {
 	case ',', '}', ']':
 		return true
@@ -886,22 +1049,19 @@ func sameFlowItemByPrefix(a, b string) bool {
 }
 
 // splitSalvageItems 是 salvageBlockItemsC 前半段切分（供计数合并取条目身份复用，同一切分、同一身份）。
+// 按顶层形态切分：条目行若位于「以冒号结尾的映射键」之下（如 headers: 下的 - Host:），
+// 或处于已识别的嵌套列表缩进，则并入当前条目；其余条目行（含单行完整 flow）成新条。
 func splitSalvageItems(block []byte) [][]string {
 	text := string(block)
 	lines := strings.Split(text, "\n")
 	var items [][]string
 	var cur []string
 	inItems := false
-	seenItemIndents := map[int]bool{}
-	curIndent := -1
-	var pendingLn string
-	flushPending := func() {
-		if pendingLn != "" && cur != nil {
-			cur = append(cur, pendingLn)
-		}
-		pendingLn = ""
-	}
-	for idx, ln := range lines {
+	baseIndent := -1
+	nestedIndents := map[int]bool{}
+	prevTrim := ""
+	prevIndent := -1
+	for _, ln := range lines {
 		trim := strings.TrimSpace(ln)
 		if strings.HasPrefix(trim, "proxies:") {
 			inItems = true
@@ -910,63 +1070,65 @@ func splitSalvageItems(block []byte) [][]string {
 		if !inItems {
 			continue
 		}
-		indent := len(ln) - len(strings.TrimLeft(ln, " \t"))
-		if pendingLn != "" {
-			deeper := false
-			for j := idx; j < len(lines); j++ {
-				t2 := strings.TrimSpace(lines[j])
-				if t2 == "" || strings.HasPrefix(t2, "#") {
-					continue
-				}
-				ind2 := len(lines[j]) - len(strings.TrimLeft(lines[j], " \t"))
-				pind := len(pendingLn) - len(strings.TrimLeft(pendingLn, " \t"))
-				deeper = ind2 > pind
-				break
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			if cur != nil {
+				cur = append(cur, ln)
 			}
-			if deeper {
-				if cur != nil {
-					items = append(items, cur)
-				}
-				seenItemIndents[len(pendingLn)-len(strings.TrimLeft(pendingLn, " \t"))] = true
-				curIndent = len(pendingLn) - len(strings.TrimLeft(pendingLn, " \t"))
-				cur = []string{pendingLn}
-			} else {
-				flushPending()
-			}
-			pendingLn = ""
+			continue
 		}
+		indent := lineIndent(ln)
 		isItem := isTopLevelItemLine(trim)
-		inSeen := seenItemIndents[indent]
-		// 统一判据：命中已见缩进集合即新切（更新 curIndent 为该缩进，含 4→2→4 来回跳），
-		// 或缩进 <= 当前条目缩进新切；嵌套更深且未见缩进不切（除 pending 递增延迟判定外）。
-		if isItem && (curIndent < 0 || inSeen || indent <= curIndent) {
-			seenItemIndents[indent] = true
-			curIndent = indent
+		// 冒号键之后的更深（或同级 YAML 风格）列表项是嵌套值，不是新的顶层节点。
+		underKey := isMappingKeyLine(prevTrim) && indent >= prevIndent
+		if underKey && isItem {
+			nestedIndents[indent] = true
+		}
+		nested := nestedIndents[indent] || underKey
+		if isItem && !nested {
+			// 单行完整 flow（花括号已闭合）即使缩进异常也单独成条；
+			// 其余顶层形态（带键行/- 等）同样成条，嵌套项已在上面排除。
 			if cur != nil {
 				items = append(items, cur)
 			}
 			cur = []string{ln}
-			continue
-		}
-		if isItem && curIndent >= 0 && indent > curIndent && !inSeen {
-			pendingLn = ln
-			continue
-		}
-		if cur == nil && isItem {
-			seenItemIndents[indent] = true
-			curIndent = indent
-			cur = []string{ln}
-			continue
-		}
-		if cur != nil {
+			if baseIndent < 0 || indent < baseIndent {
+				baseIndent = indent
+			}
+		} else if cur != nil {
 			cur = append(cur, ln)
+		} else if isItem {
+			cur = []string{ln}
+			if baseIndent < 0 || indent < baseIndent {
+				baseIndent = indent
+			}
 		}
+		prevTrim = trim
+		prevIndent = indent
 	}
-	flushPending()
 	if cur != nil {
 		items = append(items, cur)
 	}
 	return items
+}
+
+// lineIndent 返回行首缩进字符（空格/Tab）数。
+func lineIndent(s string) int {
+	n := 0
+	for n < len(s) && (s[n] == ' ' || s[n] == '\t') {
+		n++
+	}
+	return n
+}
+
+// isMappingKeyLine 判断一行是否为以冒号结尾的 YAML 映射键行（如 headers:）。
+func isMappingKeyLine(trim string) bool {
+	if trim == "" || strings.HasPrefix(trim, "#") {
+		return false
+	}
+	if strings.HasPrefix(trim, "- ") || strings.HasPrefix(trim, "-\t") {
+		trim = strings.TrimSpace(trim[1:])
+	}
+	return strings.HasSuffix(trim, ":")
 }
 
 // isTopLevelItemLine 判断一行是否为顶层节点条目行（-salvage 切分用，简易规则边界见 salvageBlockItemsC 注释）。
@@ -1010,11 +1172,11 @@ func salvageBlockItemsC(block []byte, nodes *[]map[string]any, fc *FailCounter) 
 	return saved
 }
 
-// salvageBlockItemsWithFails 在 salvageBlockItemsC 基础上返回失败条目身份集合（索引序）：
-// 切分条目按顺序编号，解析失败或 NormalizeNode 失败的条目标记进败集，供调用方取
-// 「salvage 败集 ∪ flow 败集」并集大小作最终 failed（同一条目两种尝试只计一次）。
-func salvageBlockItemsWithFails(block []byte, nodes *[]map[string]any, fc *FailCounter) (map[int]bool, int) {
-	failedItems := map[int]bool{}
+// salvageBlockItemsWithFails 在 salvageBlockItemsC 基础上返回每条目坏节点数（索引→坏数）：
+// 切分条目按顺序编号，解析失败或 NormalizeNode 失败累计到该条目名下并与 fc 同源累加，
+// 供调用方取「salvage 败集 ∪ flow 败集」并集作最终 failed（同一条目两种尝试只计一次）。
+func salvageBlockItemsWithFails(block []byte, nodes *[]map[string]any, fc *FailCounter) (map[int]int, int) {
+	failedItems := map[int]int{}
 	items := splitSalvageItems(block)
 	if len(items) == 0 {
 		return failedItems, 0
@@ -1026,7 +1188,7 @@ func salvageBlockItemsWithFails(block []byte, nodes *[]map[string]any, fc *FailC
 			Proxies []map[string]any `yaml:"proxies"`
 		}
 		if err := yaml.Unmarshal([]byte(chunk), &c); err != nil {
-			failedItems[idx] = true
+			failedItems[idx]++
 			addLineFail(fc, 1)
 			slog.Warn("proxies 逐项重试条目解析失败，跳过该条目", "errType", fmt.Sprintf("%T", err))
 			continue
@@ -1036,7 +1198,7 @@ func salvageBlockItemsWithFails(block []byte, nodes *[]map[string]any, fc *FailC
 				*nodes = append(*nodes, p)
 				saved++
 			} else {
-				failedItems[idx] = true
+				failedItems[idx]++
 				addLineFail(fc, 1)
 			}
 		}
@@ -1106,11 +1268,10 @@ func extractAndParseProxiesC(data []byte, fc *FailCounter) []map[string]any {
 			// 保不住再复用 ParseYamlFlowList 逐行隔离坏行。
 			// 失败只记类型与计数，绝不回显原文（可能含节点凭据）。
 			slog.Warn("proxies 块整块解析失败，逐项重试保好节点", "errType", fmt.Sprintf("%T", err))
-			// salvage 与 flow 是对同一批条目的两种解析尝试，最终 failed 只按「被丢弃条目数」计一次：
-			// salvage 已逐条计数（败集 salvageFails）后，flow 只补 salvage 未尝试形态（flow 形态条目）
-			// 的失败。flow 未尝试解析纯块式坏条（无「{」行）不重复计数——它们已在 salvage 败集内。
-			// 用条目身份去重：flow 产出的节点按 GenerateProxyKey 去重采纳；flow 失败按逻辑条目文本
-			// 映射回 salvage 索引并入败集并集。无法按行对应时 flow 只补未尝试形态的失败数。
+			// salvage 与 flow 是对同一批条目的两种解析尝试，最终 failed 只按「被丢弃坏节点数」计一次：
+			// salvage 已逐条按坏节点数计入 fc（salvageFails 存每条目坏数）后，flow 只补 salvage
+			// 未覆盖的坏条目。flow 产出的节点按 GenerateProxyKey 去重采纳；flow 失败按规范化后的
+			// 条目文本映射回 salvage 索引，命中即不重复计（同一条目哪怕 salvage 解出多个坏节点也已计入）。
 			beforeSalvage := parseFailSnapshot(fc)
 			savedBefore := len(nodes)
 			salvageFails, salvageSaved := salvageBlockItemsWithFails(block, &nodes, fc)
@@ -1140,15 +1301,17 @@ func extractAndParseProxiesC(data []byte, fc *FailCounter) []map[string]any {
 				// 「被丢弃条目数」——同一条目两种尝试只计一次，不再做启发式减法。
 				salvageItems := splitSalvageItems(block)
 				flowOnlyFails := 0
-				flowSeenBad := map[int]bool{}
+				flowSeenBad := map[string]bool{}
 				for _, badLine := range flowBadLines {
 					idx := flowBadSalvageIndex(badLine, salvageItems)
 					if idx >= 0 {
-						if !flowSeenBad[idx] {
-							flowSeenBad[idx] = true
-						}
-						continue // 已在 salvage 败集（或已尝试）内，不重复计
+						continue // 已被 salvage 尝试/计数（同一条目两种尝试只计一次）
 					}
+					key := normalizeFlowIdentity(badLine)
+					if key == "" || flowSeenBad[key] {
+						continue
+					}
+					flowSeenBad[key] = true
 					flowOnlyFails++
 				}
 				if flowOnlyFails > 0 {
@@ -1232,10 +1395,54 @@ func ParseYamlFlowList(data []byte) []map[string]any {
 }
 
 // flowBraceDepth 数 flow 文本的「{」减「}」：大于 0 表示条目未闭合（多行 flow 的首行）。
-// 只做字节级粗数，不识别引号内的花括号——节点名里含花括号是极小概率，
-// 数错时最多多拼一行或少拼一行，最终由 YAML 解码与计数兜底，不会静默吞节点。
+// 引号内的花括号不计入深度（节点名含 {}/, 等字符时不会被误判为结构边界）。
 func flowBraceDepth(b []byte) int {
-	return bytes.Count(b, []byte("{")) - bytes.Count(b, []byte("}"))
+	depth, _ := flowDepthAndClose(b)
+	return depth
+}
+
+// flowDepthAndClose 引号感知地扫描 flow 文本，返回花括号深度与是否在引号外见过闭合「}」。
+func flowDepthAndClose(b []byte) (int, bool) {
+	depth := 0
+	sawClose := false
+	inSingle, inDouble, esc := false, false, false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if inDouble {
+			if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				if i+1 < len(b) && b[i+1] == '\'' {
+					i++
+					continue
+				}
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			sawClose = true
+		}
+	}
+	return depth, sawClose
 }
 
 // isFlowItemStart 判断一行是否是新的 flow 条目行（"- {" 起头）。
@@ -1373,7 +1580,7 @@ func parseYamlFlowListImpl(data []byte, fc *FailCounter) ([]map[string]any, []st
 			} else {
 				pending = append(pending, ' ')
 				pending = append(pending, lineBytes...)
-				if flowBraceDepth(pending) <= 0 && bytes.Contains(pending, []byte("}")) {
+				if depth, closed := flowDepthAndClose(pending); depth <= 0 && closed {
 					emitFlow(pending)
 					pending = nil
 				}
@@ -1447,6 +1654,11 @@ func parseYamlFlowListImpl(data []byte, fc *FailCounter) ([]map[string]any, []st
 // ParseV2RayJSONLines 解析 xray-json
 // 这是一个简化的实现，提取核心字段
 func ParseV2RayJSONLines(data []byte) []map[string]any {
+	return ParseV2RayJSONLinesWithCounter(data, nil)
+}
+
+// ParseV2RayJSONLinesWithCounter 是 ParseV2RayJSONLines 的 per-call 计数版本。
+func ParseV2RayJSONLinesWithCounter(data []byte, fc *FailCounter) []map[string]any {
 	// 每行都必须含 "protocol" 才会被处理，整份数据里都没有就不用扫描了
 	if !bytes.Contains(data, []byte(`"protocol"`)) {
 		return nil
@@ -1473,7 +1685,7 @@ func ParseV2RayJSONLines(data []byte) []map[string]any {
 		var out map[string]any
 		// 使用 YAML 解析器兼容 JSON
 		if yaml.Unmarshal([]byte(line), &out) != nil {
-			addLineFail(nil, 1)
+			addLineFail(fc, 1)
 			continue
 		}
 
@@ -1621,13 +1833,15 @@ func ParseV2RayJSONLines(data []byte) []map[string]any {
 
 		if NormalizeNode(node) {
 			nodes = append(nodes, node)
+		} else {
+			addLineFail(fc, 1)
 		}
 	}
 	// 检查扫描错误：某行超过 2MB 缓冲时 Scan 提前返回 false（ErrTooLong），
 	// 后续行不再被处理。打警告让「节点数比预期少」可被定位；
 	// 仍返回已解析部分（本函数设计为尽力而为）。
 	if err := scanner.Err(); err != nil {
-		addLineFail(nil, 1)
+		addLineFail(fc, 1)
 		slog.Warn("V2Ray JSON 行解析提前结束", "err", err, "已解析", len(nodes))
 	}
 	return nodes
@@ -1642,6 +1856,11 @@ func ParseSurfboardProxies(data []byte) []map[string]any {
 // ParseBracketKVProxies 解析自定义格式: [Type] Name = key=val, ...
 // 兼容 Surge / Surfboard / Quantumult X 的 [Proxy] 格式
 func ParseBracketKVProxies(data []byte) []map[string]any {
+	return ParseBracketKVProxiesWithCounter(data, nil)
+}
+
+// ParseBracketKVProxiesWithCounter 是 ParseBracketKVProxies 的 per-call 计数版本。
+func ParseBracketKVProxiesWithCounter(data []byte, fc *FailCounter) []map[string]any {
 	var nodes []map[string]any
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	// 必须放大缓冲区：默认上限是 bufio.MaxScanTokenSize（64KB）。
@@ -1758,9 +1977,12 @@ func ParseBracketKVProxies(data []byte) []map[string]any {
 
 		if NormalizeNode(node) {
 			nodes = append(nodes, node)
+		} else {
+			addLineFail(fc, 1)
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		addLineFail(fc, 1)
 		slog.Warn("[Proxy] 格式解析提前结束", "err", err, "已解析", len(nodes))
 	}
 	return nodes
@@ -1768,6 +1990,12 @@ func ParseBracketKVProxies(data []byte) []map[string]any {
 
 // ToNormalizeNodes 将 Mihomo 的转换结果进行标准化输出，并过滤掉无效节点
 func ToNormalizeNodes(list []map[string]any) []map[string]any {
+	return toNormalizeNodesWithCounter(list, nil)
+}
+
+// toNormalizeNodesWithCounter 是 ToNormalizeNodes 的 per-call 计数版本：
+// NormalizeNode 判无效的节点逐个计入 fc。
+func toNormalizeNodesWithCounter(list []map[string]any, fc *FailCounter) []map[string]any {
 	if list == nil {
 		return nil
 	}
@@ -1776,6 +2004,8 @@ func ToNormalizeNodes(list []map[string]any) []map[string]any {
 		// 只有合法节点才会被加入最终结果
 		if NormalizeNode(v) {
 			res = append(res, v)
+		} else {
+			addLineFail(fc, 1)
 		}
 	}
 	return res

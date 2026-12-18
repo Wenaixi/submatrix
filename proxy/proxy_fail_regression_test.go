@@ -151,6 +151,11 @@ func TestMergeSubStatErrMsgKeepsOldExtra(t *testing.T) {
 	if got := mergeSubStatErrMsg("", "无效节点3"); got != "无效节点3" {
 		t.Fatalf("old 空时应取 next，得到 %q", got)
 	}
+	// 前缀误包含：解析无效节点 1 不得被 解析无效节点 12 吞掉。
+	got = mergeSubStatErrMsg("解析无效节点 12", "解析无效节点 1")
+	if !strings.Contains(got, "解析无效节点 1") || !strings.Contains(got, "解析无效节点 12") {
+		t.Fatalf("片段集合合并不应丢子串片段，得到 %q", got)
+	}
 }
 
 // P2 口径一致（返工2）：兜底为空回落流式节点时 failed 用流式计数；兜底产出节点时用兜底计数。
@@ -171,16 +176,8 @@ func TestFetchGroupSubscriptionKeptCounterMatchesSource(t *testing.T) {
 	}
 }
 
-// kept 真回落计数口径（返工强度）：样本使 streamFailed 与 fallbackFailed 必然不等（4 vs 2），
-// 断言 failed==4 精确值，把 296 行改回 fallbackFailed（=2）必红（自证变异见回报）。
-// 样本（实测可计算）：proxies 块内 2 条全坏块式条目（server 未闭合），无好节点时流式 yielded=0：
-//   - 流式 streamClashProxies 分块失败回落行级（ExtractAndParseProxies 对同块 salvage 逐条再计 2，入 streamFC），
-//     且 ChunkFailed 已计 2 → streamFailed = ChunkFailed(2) + streamFC(2) = 4，serr=未知格式（stream.go:302）；
-//   - 兜底 ParseSubscriptionDataWithCounter 只走行级 Extract 一路 → fallbackFailed=2，perr=未知格式（out 空）。
-// 故 fetchGroupSubscriptionWithFail 在 296 行回落 nodes（空）配 streamFailed=4；误配 fallbackFailed=2 与断言冲突必红。
-// 注：本样本 nodes 为空（kept 为空亦须配产出路计数——kept 来自流式 nodes 路，数值口径同上）。
-// 另有 1 好节点保留的回落语义由流式胜出测（TestFetchGroupSubscriptionKeptCounterMatchesSource，failed==1）覆盖数值口径。
-func TestFetchGroupSubscriptionFallbackKeptUsesStreamCount(t *testing.T) {
+// 2 条全坏块式条目：分块失败与行级重试同源只计一次，兜底也空节点时计数用兜底那份 = 2。
+func TestFetchGroupSubscriptionFallbackKeptUsesFallbackCount(t *testing.T) {
 	data := []byte("proxies:\n  - name: bad1\n    type: http\n    server: [unclosed\n    port: 80\n  - name: bad2\n    type: http\n    server: [unclosed\n    port: 80\n")
 	nodes, failed, err := fetchGroupSubscriptionWithFail(data, "https://example.com/sub.yaml")
 	if err == nil {
@@ -189,10 +186,19 @@ func TestFetchGroupSubscriptionFallbackKeptUsesStreamCount(t *testing.T) {
 	if len(nodes) != 0 {
 		t.Fatalf("全坏块应为 0 节点，得到 %d", len(nodes))
 	}
-	// streamFailed==4（ChunkFailed 2 + 流式行级 salvage 2）；fallbackFailed==2（兜底仅行级一次）。
-	// 断言精确 4：把 296 行改成 fallbackFailed 时得 2，必红。
-	if failed != 4 {
-		t.Fatalf("kept 回落计数须为 streamFailed=4（fallbackFailed=2 时改 296 必红），得到 failed=%d", failed)
+	if failed != 2 {
+		t.Fatalf("2 坏块同源只计一次，failed 应为 2，得到 %d", failed)
+	}
+	// 区分两路口径：坏端口节点经 ConvertsV2Ray 解出但 Normalize 失败。
+	// 流式 skipStd 跳过后逐行重复计数（streamFailed=1）；兜底逐行重跑（fallbackFailed=2），
+	// 兜底也失败时须用 fallbackFailed，回退成 streamFailed 会得到 1 而必红。
+	badNode := []byte("vless://uuid@example.com:70000#bad\n")
+	nodes2, failed2, err2 := fetchGroupSubscriptionWithFail(badNode, "https://example.com/sub.yaml")
+	if err2 == nil || len(nodes2) != 0 {
+		t.Fatalf("坏端口节点应全丢并报错，得到节点=%d err=%v", len(nodes2), err2)
+	}
+	if failed2 != 2 {
+		t.Fatalf("兜底空节点须用 fallbackFailed=2，得到 %d", failed2)
 	}
 }
 
@@ -349,17 +355,14 @@ func TestGuardedDialRebindingFlipRejected(t *testing.T) {
 	if h != "93.184.216.34" {
 		t.Fatalf("直拨应为预解析公网 IP，得到 %s", dialed)
 	}
-	// Control 层：翻转 IP 不在预解析集合内直接拒（不走 IP:port 白名单）。
-	d := &net.Dialer{}
-	guardDialerWithPreResolved(d, allowed, map[string]bool{"93.184.216.34": true})
+	// 生产防线仍保留：内层 guardDialer 对 Control 拿到的 IP:port 执行白名单/内网拦截。
+	// 翻转路径的实际拨号目标只可能是预解析 IP（上方断言），不会把域名交给内层二次解析。
+	d := guardDialer(&net.Dialer{}, allowed)
 	if d.Control == nil {
-		t.Fatal("Control 未设置")
+		t.Fatal("guardDialer Control 未设置")
 	}
-	if err := d.Control("tcp", "127.0.0.1:8199", nil); err == nil {
-		t.Fatal("翻转到 127.0.0.1:8199 不在预解析集合内应拒")
-	}
-	if err := d.Control("tcp", "93.184.216.34:8199", nil); err != nil {
-		t.Fatalf("预解析集合内 IP 应放行: %v", err)
+	if err := d.Control("tcp", "10.0.0.1:8199", nil); err == nil {
+		t.Fatal("内网目标不在白名单内应由 guardDialer 拒绝")
 	}
 }
 
@@ -418,5 +421,119 @@ func TestInitMemoryNilConfig(t *testing.T) {
 	}
 	if !strings.Contains("ok", "ok") {
 		t.Fatal("unreachable")
+	}
+}
+
+// 302 凭据剥离：主机大小写与尾点归一化后同主机保留；跨主机剥新增参数（大小写不敏感）。
+func TestRedirectHostNormalizeAndStripCredentialParams(t *testing.T) {
+	ClearCache()
+	t.Cleanup(ClearCache)
+	client := getClient("direct")
+	via := []*http.Request{mustReq(t, "http://Example.COM.:8199/group/a/all.yaml?token=secret")}
+
+	same := mustReq(t, "http://example.com:8199/group/a/other?token=x&auth_token=y")
+	same.Header.Set("X-API-Key", "secret-key")
+	same.Header.Set("Referer", "http://Example.COM.:8199/group/a/all.yaml?token=secret")
+	if err := client.CheckRedirect(same, via); err != nil {
+		t.Fatalf("同主机重定向不应报错: %v", err)
+	}
+	if same.Header.Get("X-API-Key") == "" {
+		t.Fatal("同主机（大写/尾点归一化）不得剥 X-API-Key")
+	}
+	if same.URL.Query().Get("auth_token") != "y" {
+		t.Fatal("同主机 query 不应被剥除")
+	}
+
+	cross := mustReq(t, "https://third.example/sub?AUTH_TOKEN=a&Access_Token=b&Jwt=c&Session=d&keep=1")
+	cross.Header.Set("X-API-Key", "secret-key")
+	if err := client.CheckRedirect(cross, via); err != nil {
+		t.Fatalf("跨主机重定向不应报错: %v", err)
+	}
+	if cross.Header.Get("X-API-Key") != "" {
+		t.Fatal("跨主机应剥 X-API-Key")
+	}
+	q := cross.URL.Query()
+	for _, k := range []string{"AUTH_TOKEN", "Access_Token", "Jwt", "Session"} {
+		if v := q.Get(k); v != "" {
+			t.Fatalf("跨主机应剥 %s，实际 %q", k, v)
+		}
+	}
+	if q.Get("keep") != "1" {
+		t.Fatalf("非凭据参数应保留，实际 %s", cross.URL.String())
+	}
+}
+
+// 本机订阅请求在订阅凭据为空时不得下发空 X-API-Key 头；非空时正常注入。
+func TestLocalRequestEmptyTokenOmitsAPIKeyHeader(t *testing.T) {
+	ClearCache()
+	t.Cleanup(ClearCache)
+	var seenEmpty bool
+	var gotToken string
+	same := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, seenEmpty = r.Header["X-Api-Key"]
+		gotToken = r.Header.Get("X-API-Key")
+		_, _ = w.Write([]byte("ok"))
+	})
+	u, err := url.Parse(same.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withGlobalOpts(t, config.Config{ListenPort: ":" + u.Port()})
+	if _, fail := fetchOnce(same.URL+"/group/x/all.yaml", false, 10, "test-ua", ""); fail != nil {
+		t.Fatalf("本机请求应成功: %+v", fail)
+	}
+	if seenEmpty || gotToken != "" {
+		t.Fatalf("空订阅凭据时不应下发 X-API-Key 头，header 存在=%v 值=%q", seenEmpty, gotToken)
+	}
+
+	withGlobalOpts(t, config.Config{ListenPort: ":" + u.Port(), SubscriptionKey: "sub-token"})
+	if _, fail := fetchOnce(same.URL+"/group/x/all.yaml", false, 10, "test-ua", ""); fail != nil {
+		t.Fatalf("本机请求应成功: %+v", fail)
+	}
+	if gotToken != "sub-token" {
+		t.Fatalf("非空订阅凭据应注入 X-API-Key，实际 %q", gotToken)
+	}
+}
+
+// 相对与绝对写法指向同一来源时统计键统一，SubStats 只落一行。
+func TestCanonicalSubStatKeyMixedURLSingleRow(t *testing.T) {
+	ClearCache()
+	t.Cleanup(ClearCache)
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withGlobalOpts(t, config.Config{ListenPort: ":" + u.Port(), SubscriptionKey: "sub-key"})
+	if got, want := canonicalSubStatKey("/group/a/all.yaml?token=x"), srv.URL+"/group/a/all.yaml"; got != want {
+		t.Fatalf("相对路径规范键=%q，期望 %q", got, want)
+	}
+	SubStatsMutex.Lock()
+	oldStats := SubStats
+	SubStats = make(map[string]SubStat)
+	SubStatsMutex.Unlock()
+	t.Cleanup(func() {
+		SubStatsMutex.Lock()
+		SubStats = oldStats
+		SubStatsMutex.Unlock()
+	})
+	grp := config.ResolvedGroupConfig{
+		Name: "g",
+		URLs: []string{"/group/a/all.yaml", srv.URL + "/group/a/all.yaml"},
+	}
+	_, _, _ = FetchGroupProxies(grp)
+	SubStatsMutex.Lock()
+	defer SubStatsMutex.Unlock()
+	if len(SubStats) != 1 {
+		keys := make([]string, 0, len(SubStats))
+		for k := range SubStats {
+			keys = append(keys, k)
+		}
+		t.Fatalf("相对/绝对混用应只落一行统计，得到 %d 行: %v", len(SubStats), keys)
+	}
+	if _, ok := SubStats[srv.URL+"/group/a/all.yaml"]; !ok {
+		t.Fatalf("规范键应为绝对无凭据地址，实际键: %v", SubStats)
 	}
 }

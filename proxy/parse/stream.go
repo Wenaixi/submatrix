@@ -94,7 +94,7 @@ func parseSubscriptionDataStreamC(
 	}
 
 	// ── 1. Sing-Box with metadata
-	if nodes := ParseSingBoxWithMetadata(data); len(nodes) > 0 {
+	if nodes := ParseSingBoxWithMetadataWithCounter(data, fc); len(nodes) > 0 {
 		slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Sing-Box(Metadata)", "节点", len(nodes))
 		drain(nodes, "SingBox-Metadata")
 		return stats, nil
@@ -116,9 +116,8 @@ func parseSubscriptionDataStreamC(
 		}
 		return stats, nil
 	}
-	if chunkFail > 0 {
-		stats["ChunkFailed"] = chunkFail
-	}
+	// 分块未产出任何节点时（handled=false）不保留 ChunkFailed：
+	// 后续行级解析会重新尝试同一批坏条目并按条目计数，否则同源失败会被计两次。
 
 	// ── 2a'. 整份文档是节点映射列表（- {name: …}）：同样分块解析
 	chunkFail = 0
@@ -134,9 +133,6 @@ func parseSubscriptionDataStreamC(
 			stats["ChunkFailed"] = chunkFail
 		}
 		return stats, nil
-	}
-	if chunkFail > 0 {
-		stats["ChunkFailed"] += chunkFail
 	}
 
 	// ── 2b. YAML / JSON 整体解析
@@ -180,7 +176,7 @@ func parseSubscriptionDataStreamC(
 				return stats, nil
 			}
 			if outbounds, ok := val["outbounds"].([]any); ok {
-				nodes := ConvertSingBoxOutbounds(outbounds)
+				nodes := ConvertSingBoxOutboundsWithCounter(outbounds, fc)
 				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Sing-Box(JSON)", "节点", len(nodes))
 				drain(nodes, "SingBox-JSON")
 				return stats, nil
@@ -208,7 +204,7 @@ func parseSubscriptionDataStreamC(
 				return stats, nil
 			}
 			if _, ok := val[0].(map[string]any); ok {
-				nodes := ConvertGeneralJSONArray(val)
+				nodes := ConvertGeneralJSONArrayWithCounter(val, fc)
 				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "General JSON List", "节点", len(nodes))
 				drain(nodes, "GeneralJSON")
 				return stats, nil
@@ -244,15 +240,20 @@ func parseSubscriptionDataStreamC(
 
 	anyHit := false
 	v2rayOK := false // 整体 ConvertsV2Ray 是否成功：成功时逐行解析可跳过已转换过的标准链接行
+	v2rayFailed := false
 
 	if nodes, err := convert.ConvertsV2Ray(data); err == nil && len(nodes) > 0 {
 		anyHit = true
 		v2rayOK = true
 		slog.Debug("使用了convert.ConvertsV2Ray", "长度", len(nodes))
-		if !drainLine(ToNormalizeNodes(nodes), "V2Ray-Base64") {
+		if !drainLine(toNormalizeNodesWithCounter(nodes, fc), "V2Ray-Base64") {
 			stats["LineDedup"] = lineDeduped
 			return stats, nil
 		}
+	} else if err != nil {
+		// 整份调用失败只在没有其它失败来源、且整份无任何命中时补 1 次块级计数；
+		// 后续逐行解析会按坏行数精确计数，避免同一批坏行双计。
+		v2rayFailed = true
 	}
 	if nodes, d := parseRawLinesOptC(data, subURL, v2rayOK, fc); len(nodes) > 0 {
 		anyHit = true
@@ -278,14 +279,14 @@ func parseSubscriptionDataStreamC(
 	}
 	// 注：ParseSurfboardProxies 直接调用 ParseBracketKVProxies，二者解析结果完全相同，
 	// 这里不再单独调用 Surfboard（它的产出会被上面的跨解析器去重全部丢弃），统一由下面的 BracketKV 处理。
-	if nodes := ParseV2RayJSONLines(data); len(nodes) > 0 {
+	if nodes := ParseV2RayJSONLinesWithCounter(data, fc); len(nodes) > 0 {
 		anyHit = true
 		if !drainLine(nodes, "V2RayJSON") {
 			stats["LineDedup"] = lineDeduped
 			return stats, nil
 		}
 	}
-	if nodes := ParseBracketKVProxies(data); len(nodes) > 0 {
+	if nodes := ParseBracketKVProxiesWithCounter(data, fc); len(nodes) > 0 {
 		anyHit = true
 		if !drainLine(nodes, "BracketKV") {
 			stats["LineDedup"] = lineDeduped
@@ -298,6 +299,9 @@ func parseSubscriptionDataStreamC(
 
 	if anyHit {
 		return stats, nil
+	}
+	if v2rayFailed && fc.Load() == 0 {
+		addLineFail(fc, 1)
 	}
 	return stats, fmt.Errorf("未知格式")
 }
