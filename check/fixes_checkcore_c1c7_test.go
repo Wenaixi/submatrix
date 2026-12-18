@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -34,6 +33,7 @@ func TestNoFixedReportSettleSleep(t *testing.T) {
 	}
 	reportPos := token.Pos(0)
 	var sleeps []token.Pos
+	var waitSettled []token.Pos
 	ast.Inspect(runFn, func(n ast.Node) bool {
 		if ce, ok := n.(*ast.CallExpr); ok {
 			str := exprString(ce)
@@ -42,6 +42,9 @@ func TestNoFixedReportSettleSleep(t *testing.T) {
 			}
 			if strings.Contains(str, "time.Sleep") {
 				sleeps = append(sleeps, ce.Pos())
+			}
+			if str == "WaitSettled" {
+				waitSettled = append(waitSettled, ce.Pos())
 			}
 		}
 		return true
@@ -54,9 +57,15 @@ func TestNoFixedReportSettleSleep(t *testing.T) {
 			t.Fatalf("报告生成前仍有固定 Sleep（pos=%v），C3 未修", pos)
 		}
 	}
-	b, _ := os.ReadFile("check.go")
-	if !strings.Contains(string(b), "WaitSettled") {
-		t.Fatal("报告路径应保留有条件的 NetGuard.WaitSettled")
+	// 注释不算：AST 只认真正的 CallExpr，且必须位于报告生成之前。
+	beforeReport := false
+	for _, pos := range waitSettled {
+		if pos < reportPos {
+			beforeReport = true
+		}
+	}
+	if !beforeReport {
+		t.Fatal("run 函数内 GenerateAnalysisReport 之前必须存在 WaitSettled CallExpr（注释不算）")
 	}
 }
 
@@ -149,57 +158,93 @@ func TestTryIncrementAvailableNeverExceedsLimit(t *testing.T) {
 	}
 }
 
-// FAIL-2 真实接线：AST 断言三阶段单任务 recover 均调用 rollbackCountedAvail、
-// 直通分支包含 decrementAvailable 回滚调用——删任一处接线即红，
-// 不再手工复刻助手直调假绿。实际 panic 测试要求在正常页面注入 panic：
-// distributeJobs 直通之前的 scoreAndRecycle 对正常数据不 panic，强行构造只能靠畸形 map；
-// 因此采用 AST 接线断言+真实分发验证正常直通及达限语义。
+// FAIL-2 真实接线：AST 断言三阶段单任务 recover 的 defer 闭包内均调用
+// rollbackCountedAvail、直通/skipped 两处 recover defer 闭包均调用
+// rollbackCountedJob——删任一处或把回滚移出 recover 闭包即红，
+// 不再手工复刻助手直调假绿。
+// 局限：三阶段处理函数对正常节点不 panic，且生产未提供阶段 panic 注入钩子，
+// 无法在不改生产代码的前提下构造行为级 panic 用例；故以「recover 与回滚同处
+// 一个 defer 闭包」的 AST 结构断言为准，正常直通与达限语义由行为测试覆盖。
 func TestRollbackWiringAST(t *testing.T) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "check.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	counts := map[string]int{}
-	inDirect := false
-	directRollback := false
-	ast.Inspect(f, func(n ast.Node) bool {
-		if fn, ok := n.(*ast.FuncDecl); ok {
-			switch fn.Name.Name {
-			case "runAliveStage", "runSpeedStage", "runMediaStageAndCollect":
-				counts[fn.Name.Name] = 0
-				// 检查该函数代码中的单任务 recover 是否调用 rollbackCountedAvail
-				ast.Inspect(fn, func(nn ast.Node) bool {
-					if ce, ok := nn.(*ast.CallExpr); ok && exprString(ce) == "pc.rollbackCountedAvail" {
-						counts[fn.Name.Name]++
-					}
-					return true
-				})
-			case "distributeJobs":
-				ast.Inspect(fn, func(nn ast.Node) bool {
-					if ce, ok := nn.(*ast.CallExpr); ok {
-						s := exprString(ce)
-						// 直通 panic 回滚现走统一助手 rollbackCountedJob
-						// （内部仍 decrementAvailable + RollbackAliveSuccess），
-						// 认新名；旧名 decrementAvailable 仅作兼容。
-						if s == "pc.rollbackCountedJob" || s == "pc.decrementAvailable" {
-							directRollback = true
-						}
-					}
-					return true
-				})
+	// recoverDeferHas 统计函数内「defer 的闭包同时调用 recover() 与 target」的处数。
+	recoverDeferHas := func(fn *ast.FuncDecl, targets ...string) int {
+		n := 0
+		ast.Inspect(fn, func(node ast.Node) bool {
+			ds, ok := node.(*ast.DeferStmt)
+			if !ok {
+				return true
 			}
-			_ = inDirect
+			lit, ok := ds.Call.Fun.(*ast.FuncLit)
+			if !ok {
+				return true
+			}
+			hasRecover := false
+			hit := map[string]bool{}
+			ast.Inspect(lit.Body, func(nn ast.Node) bool {
+				ce, ok := nn.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				s := exprString(ce)
+				if s == "recover" {
+					hasRecover = true
+				}
+				for _, tgt := range targets {
+					if s == tgt {
+						hit[tgt] = true
+					}
+				}
+				return true
+			})
+			if hasRecover {
+				for _, tgt := range targets {
+					if hit[tgt] {
+						n++
+						break
+					}
+				}
+			}
+			return true
+		})
+		return n
+	}
+
+	counts := map[string]int{}
+	found := map[string]bool{}
+	var distributeFn *ast.FuncDecl
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok {
+			continue
 		}
-		return true
-	})
-	for _, stage := range []string{"runAliveStage", "runSpeedStage", "runMediaStageAndCollect"} {
-		if counts[stage] < 1 {
-			t.Fatalf("%s 单任务 recover 未调用 rollbackCountedAvail（接线丢失）", stage)
+		switch fn.Name.Name {
+		case "runAliveStage", "runSpeedStage", "runMediaStageAndCollect":
+			found[fn.Name.Name] = true
+			counts[fn.Name.Name] = recoverDeferHas(fn, "pc.rollbackCountedAvail")
+		case "distributeJobs":
+			distributeFn = fn
 		}
 	}
-	if !directRollback {
-		t.Fatal("distributeJobs 直通 panic 回滚未调用 rollbackCountedJob（接线丢失）")
+	for _, stage := range []string{"runAliveStage", "runSpeedStage", "runMediaStageAndCollect"} {
+		if !found[stage] {
+			t.Fatalf("找不到 %s", stage)
+		}
+		if counts[stage] < 1 {
+			t.Fatalf("%s 单任务 recover 的 defer 闭包未调用 rollbackCountedAvail（接线丢失）", stage)
+		}
+	}
+	if distributeFn == nil {
+		t.Fatal("找不到 distributeJobs")
+	}
+	// skipped 直通与 CheckAlive=false 直通各有一处 recover defer 回滚。
+	n := recoverDeferHas(distributeFn, "pc.rollbackCountedJob", "pc.rollbackCountedAvail", "pc.decrementAvailable")
+	if n < 2 {
+		t.Fatalf("distributeJobs 直通 recover defer 闭包调用回滚仅 %d 处，期望至少 2 处（skipped + 免检）", n)
 	}
 }
 
@@ -251,8 +296,15 @@ func TestDirectDistributeRealPathLimit(t *testing.T) {
 	pc.historyChan = make(chan map[string]any, 10)
 	pc.aliveChan = make(chan *ProxyJob, 10)
 	collected := make(chan Result, 10)
-	go func() { for r := range pc.resultChan { collected <- r } }()
-	go func() { for range pc.historyChan {} }()
+	go func() {
+		for r := range pc.resultChan {
+			collected <- r
+		}
+	}()
+	go func() {
+		for range pc.historyChan {
+		}
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	proxies := []map[string]any{}

@@ -5,6 +5,9 @@ package app
 // 改回旧逻辑即对应测试变红。
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,47 +75,177 @@ func TestOnConfigChangeClampedIntervalNoRebuild(t *testing.T) {
 }
 
 // TestDetectSuccessNotifyDedupAtomic appcore-11：
-// 去重检查与登记须在同一临界区（先登记再通知）。
-// Release.version 是未导出字段且库未提供构造入口，零值 Release{} 调
-// Version() 直接 panic（r.version 为 nil），无法在单元测试里构造同版本
-// 两实例走真实分支——与第 35.4 节「panic 已证先看终止条件」同理，先证不可构造。
-// 故改以源码结构断言锁定「判重 return 与登记写入同在一个 Lock…Unlock 段内、
-// 且该段排在任何通知副作用之前」：把登记挪回函数尾部的旧三段写法必红。
+// 去重检查与登记须在同一个 Lock…Unlock 临界区，且先登记再发通知。
+//
+// 局限说明：go-selfupdate 的 Release.version 未导出、无构造入口，零值
+// Release{} 调 Version() 会 panic；SendNotifyDetectLatestRelease 也没有
+// 可替换钩子，并发下「只发一次」无法在单元测试里直接观测。因此这里用
+// go/parser AST（注释不计、不依赖字面量文本序）锁定结构：去重判断与
+// version/time 登记都在首个 Unlock 之前的同一临界区，通知调用位于
+// Unlock 之后，且登记赋值全函数恰一处。把登记挪回函数尾部或把通知
+// 塞进锁内的旧写法都会变红。
 func TestDetectSuccessNotifyDedupAtomic(t *testing.T) {
-	raw, err := os.ReadFile("updater.go")
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "updater.go", nil, 0)
 	if err != nil {
-		t.Fatalf("读 updater.go: %v", err)
+		t.Fatalf("解析 updater.go: %v", err)
 	}
-	src := string(raw)
-	start := strings.Index(src, "func detectSuccessNotify")
-	if start < 0 {
+	var fn *ast.FuncDecl
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "detectSuccessNotify" {
+			fn = fd
+		}
+	}
+	if fn == nil {
 		t.Fatal("找不到 detectSuccessNotify")
 	}
-	body := src[start:]
-	end := strings.Index(body, "\n}\n")
-	if end < 0 {
-		t.Fatal("detectSuccessNotify 函数体未闭合")
-	}
-	body = body[:end]
 
-	// 判重的 return 须在登记写入之前且同段：先找到 Lock 后的登记赋值。
-	regIdx := strings.Index(body, "lastNotify.version = latestVersion")
-	if regIdx < 0 {
-		t.Fatal("登记赋值缺失（应先登记再通知）")
+	stmts := fn.Body.List
+	lockIdx := -1
+	for i, st := range stmts {
+		es, ok := st.(*ast.ExprStmt)
+		if !ok {
+			continue
+		}
+		ce, ok := es.X.(*ast.CallExpr)
+		if ok && batch2ExprString(ce.Fun) == "lastNotify.mu.Lock" {
+			lockIdx = i
+			break
+		}
 	}
-	dedupIdx := strings.Index(body, "time.Since(lastNotify.time) < 7*24*time.Hour")
-	if dedupIdx < 0 || dedupIdx > regIdx {
-		t.Error("去重检查必须在登记赋值之前且同临界区")
+	if lockIdx < 0 {
+		t.Fatal("找不到 lastNotify.mu.Lock 调用")
 	}
-	notifyIdx := strings.Index(body, "SendNotifyDetectLatestRelease")
-	if notifyIdx < 0 || notifyIdx < regIdx {
-		t.Error("登记必须排在通知发送之前（先登记再通知）")
+	if lockIdx+1 >= len(stmts) {
+		t.Fatal("Lock 之后没有语句")
 	}
-	// 函数尾部不得再出现第二处登记（旧三段写法的残留）。
-	// 只数赋值行（带空格与变量名），判重读取侧的 == 不在内。
-	if n := strings.Count(body, "lastNotify.version = latestVersion"); n != 1 {
-		t.Errorf("登记赋值应恰一处，实际 %d 处", n)
+	dedupIf, ok := stmts[lockIdx+1].(*ast.IfStmt)
+	if !ok {
+		t.Fatal("Lock 后首句必须是去重判断 if（判重与登记需同临界区）")
 	}
+	var condVersion, condTime, condSince bool
+	ast.Inspect(dedupIf.Cond, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			switch batch2ExprString(x) {
+			case "lastNotify.version":
+				condVersion = true
+			case "lastNotify.time":
+				condTime = true
+			}
+		case *ast.CallExpr:
+			if batch2ExprString(x.Fun) == "time.Since" {
+				condSince = true
+			}
+		}
+		return true
+	})
+	if !condVersion || !condTime || !condSince {
+		t.Fatalf("去重条件不完整：version=%v time=%v time.Since=%v", condVersion, condTime, condSince)
+	}
+	// 去重命中分支必须解锁并 return（不能持锁退出，否则后续登记死锁）。
+	var dedupUnlockPos, dedupReturnPos token.Pos
+	ast.Inspect(dedupIf.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			if batch2ExprString(x.Fun) == "lastNotify.mu.Unlock" && dedupUnlockPos == 0 {
+				dedupUnlockPos = x.Pos()
+			}
+		case *ast.ReturnStmt:
+			if dedupReturnPos == 0 {
+				dedupReturnPos = x.Pos()
+			}
+		}
+		return true
+	})
+	if dedupUnlockPos == 0 || dedupReturnPos == 0 || dedupReturnPos < dedupUnlockPos {
+		t.Fatal("去重命中分支须先 Unlock 再 return")
+	}
+
+	// 去重 if 之后到首个 Unlock 之间必须完成 version 与 time 登记。
+	unlockPos := token.Pos(0)
+	regVersionPos := token.Pos(0)
+	regTimePos := token.Pos(0)
+	for i := lockIdx + 2; i < len(stmts); i++ {
+		st := stmts[i]
+		if as, ok := st.(*ast.AssignStmt); ok && len(as.Lhs) == 1 && len(as.Rhs) == 1 {
+			switch batch2ExprString(as.Lhs[0]) {
+			case "lastNotify.version":
+				if batch2ExprString(as.Rhs[0]) == "latestVersion" {
+					regVersionPos = as.Pos()
+				}
+			case "lastNotify.time":
+				if ce, ok := as.Rhs[0].(*ast.CallExpr); ok && batch2ExprString(ce.Fun) == "time.Now" {
+					regTimePos = as.Pos()
+				}
+			}
+		}
+		if es, ok := st.(*ast.ExprStmt); ok {
+			if ce, ok := es.X.(*ast.CallExpr); ok && batch2ExprString(ce.Fun) == "lastNotify.mu.Unlock" {
+				unlockPos = ce.Pos()
+				break
+			}
+		}
+	}
+	if unlockPos == 0 {
+		t.Fatal("Lock 后的登记段没有配对 Unlock")
+	}
+	if regVersionPos == 0 || regVersionPos > unlockPos {
+		t.Fatal("lastNotify.version 登记必须发生在首个 Unlock 之前")
+	}
+	if regTimePos == 0 || regTimePos > unlockPos {
+		t.Fatal("lastNotify.time 登记必须发生在首个 Unlock 之前")
+	}
+
+	// 登记赋值全函数恰一处（旧三段写法在锁外尾部还会再写一次）。
+	versionAssigns, timeAssigns := 0, 0
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == 1 {
+			switch batch2ExprString(as.Lhs[0]) {
+			case "lastNotify.version":
+				versionAssigns++
+			case "lastNotify.time":
+				timeAssigns++
+			}
+		}
+		return true
+	})
+	if versionAssigns != 1 || timeAssigns != 1 {
+		t.Fatalf("登记赋值应各恰一处：version=%d time=%d", versionAssigns, timeAssigns)
+	}
+
+	// 通知副作用必须在临界区之外、且在登记之后。
+	notifyPositions := 0
+	var earlyNotify bool
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if ce, ok := n.(*ast.CallExpr); ok && batch2ExprString(ce.Fun) == "utils.SendNotifyDetectLatestRelease" {
+			notifyPositions++
+			if ce.Pos() < unlockPos {
+				earlyNotify = true
+			}
+		}
+		return true
+	})
+	if notifyPositions == 0 {
+		t.Fatal("找不到 SendNotifyDetectLatestRelease 调用")
+	}
+	if earlyNotify {
+		t.Fatal("通知发送不得在 Lock…Unlock 临界区内")
+	}
+}
+
+func batch2ExprString(e ast.Expr) string {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return x.Name
+	case *ast.SelectorExpr:
+		return batch2ExprString(x.X) + "." + x.Sel.Name
+	case *ast.ParenExpr:
+		return batch2ExprString(x.X)
+	case *ast.StarExpr:
+		return "*" + batch2ExprString(x.X)
+	}
+	return ""
 }
 
 // TestMigrateConfigBadYAMLErrors appcore-12：

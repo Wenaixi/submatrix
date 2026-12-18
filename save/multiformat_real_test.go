@@ -20,7 +20,7 @@ import (
 func TestMultiFormatRealNodes(t *testing.T) {
 	raw, err := os.ReadFile("../converter/parser/testdata/real_free_nodes.yaml")
 	if err != nil {
-		t.Skipf("真实数据夹具不存在，跳过: %v", err)
+		t.Fatalf("真实数据夹具缺失（应始终在仓）: %v", err)
 	}
 
 	var doc struct {
@@ -30,7 +30,7 @@ func TestMultiFormatRealNodes(t *testing.T) {
 		t.Fatalf("提取 proxies 失败: %v", err)
 	}
 	if len(doc.Proxies) == 0 {
-		t.Skip("夹具里没有 proxies 字段")
+		t.Fatal("夹具里没有 proxies 字段（真实夹具损坏）")
 	}
 	t.Logf("真实节点数: %d", len(doc.Proxies))
 

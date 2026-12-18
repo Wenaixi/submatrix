@@ -180,11 +180,11 @@ func runGhProxyDetection(t *testing.T, proxies []string, listFile, detailFile st
 	}
 
 	// ponytail: 全局配置用完即还原，避免污染同进程其它用例。
+	origCfg := config.GlobalConfig
 	if config.GlobalConfig == nil {
 		config.GlobalConfig = &config.Config{}
 	}
-	orig := config.GlobalConfig.GithubProxy
-	t.Cleanup(func() { config.GlobalConfig.GithubProxy = orig })
+	t.Cleanup(func() { config.GlobalConfig = origCfg })
 	config.GlobalConfig.GithubProxy = best.proxy
 	slog.Info("最佳GitHub代理",
 		"githubproxy", best.proxy,

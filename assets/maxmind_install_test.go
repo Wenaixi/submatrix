@@ -64,16 +64,16 @@ func TestValidateMMDBDatabaseTypeAssertion(t *testing.T) {
 	// 从内嵌库解压出一份真实 mmdb 作为测试样本。
 	tmp := filepath.Join(t.TempDir(), "GeoLite2-Country.mmdb")
 	if err := decompressEmbeddedMMDB(tmp); err != nil {
-		t.Skipf("解压内嵌库失败，跳过类型断言测试: %v", err)
+		t.Fatalf("解压内嵌库失败（内嵌库应始终在仓）: %v", err)
 	}
 	db, err := maxminddb.Open(tmp)
 	if err != nil {
-		t.Skipf("无法打开内嵌库，跳过: %v", err)
+		t.Fatalf("无法打开内嵌库（内嵌库应始终有效）: %v", err)
 	}
 	dt := db.Metadata.DatabaseType
 	_ = db.Close()
 	if dt == "" {
-		t.Skip("内嵌库 DatabaseType 为空，无法验证断言")
+		t.Fatal("内嵌库 DatabaseType 为空，无法验证断言")
 	}
 	t.Logf("内嵌库 DatabaseType=%q", dt)
 

@@ -24,8 +24,10 @@ func TestDirectCountAliveAfterTryIncrementRealPath(t *testing.T) {
 	pc.historyChan = make(chan map[string]any, 10)
 	pc.aliveChan = make(chan *ProxyJob, 10)
 
-	go func() { for range pc.resultChan {} }()
-	go func() { for range pc.historyChan {} }()
+	go func() {
+		for range pc.historyChan {
+		}
+	}()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -35,15 +37,19 @@ func TestDirectCountAliveAfterTryIncrementRealPath(t *testing.T) {
 	}
 	pc.distributeJobs(proxies, ctx)
 
-	// distributeJobs 同步返回（worker 池局部 wg），直通计数已落定。
-	if got := pc.pt.aliveDone.Load(); got > 2 {
-		t.Fatalf("aliveDone=%d 超过 SuccessLimit=2：达限节点不应计入分母（CountAlive 须在 tryIncrement 成功后）", got)
+	// distributeJobs 同步返回（worker 池局部 wg），直通计数与结果投递已落定。
+	// resultChan 缓冲 10 足够容纳全部投递，故不另起排空协程以核对结果数。
+	if got := pc.pt.aliveDone.Load(); got != 2 {
+		t.Fatalf("aliveDone=%d，期望恰 2（SuccessLimit）：达限节点不应计入分母（CountAlive 须在 tryIncrement 成功后）", got)
 	}
-	if got := pc.pt.aliveSuccess.Load(); got > 2 {
-		t.Fatalf("aliveSuccess=%d 超过 SuccessLimit=2", got)
+	if got := pc.pt.aliveSuccess.Load(); got != 2 {
+		t.Fatalf("aliveSuccess=%d，期望恰 2（SuccessLimit）", got)
 	}
 	if got := pc.available.Load(); got != 2 {
 		t.Fatalf("available=%d，期望恰 2", got)
+	}
+	if got := len(pc.resultChan); got != 2 {
+		t.Fatalf("直通结果数=%d，期望恰 2", got)
 	}
 }
 
@@ -60,8 +66,10 @@ func TestSkippedCountAliveAfterTryIncrementRealPath(t *testing.T) {
 	pc.historyChan = make(chan map[string]any, 10)
 	pc.aliveChan = make(chan *ProxyJob, 10)
 
-	go func() { for range pc.resultChan {} }()
-	go func() { for range pc.historyChan {} }()
+	go func() {
+		for range pc.historyChan {
+		}
+	}()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -71,11 +79,17 @@ func TestSkippedCountAliveAfterTryIncrementRealPath(t *testing.T) {
 	}
 	pc.distributeJobs(proxies, ctx)
 
-	if got := pc.pt.aliveDone.Load(); got > 2 {
-		t.Fatalf("skipped 直通 aliveDone=%d 超过 SuccessLimit=2", got)
+	if got := pc.pt.aliveDone.Load(); got != 2 {
+		t.Fatalf("skipped 直通 aliveDone=%d，期望恰 2（SuccessLimit）", got)
 	}
-	if got := pc.pt.aliveSuccess.Load(); got > 2 {
-		t.Fatalf("skipped 直通 aliveSuccess=%d 超过 SuccessLimit=2", got)
+	if got := pc.pt.aliveSuccess.Load(); got != 2 {
+		t.Fatalf("skipped 直通 aliveSuccess=%d，期望恰 2（SuccessLimit）", got)
+	}
+	if got := pc.available.Load(); got != 2 {
+		t.Fatalf("skipped 直通 available=%d，期望恰 2", got)
+	}
+	if got := len(pc.resultChan); got != 2 {
+		t.Fatalf("skipped 直通结果数=%d，期望恰 2", got)
 	}
 }
 

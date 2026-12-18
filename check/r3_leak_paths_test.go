@@ -41,7 +41,7 @@ func TestLeakPathsConsistent(t *testing.T) {
 	// TestSpeedStageCtxCancelRealPath / TestSpeedStageSlowRealPath。
 	// 本表只保留助手最小语义：占名额计活后经统一助手回滚三计数归零、重复回滚不倒扣。
 	// direct/skipped panic 不可达注入（正常节点 scoreAndRecycle/resultChan 不 panic），
-	// 不再手搓 defer 复刻；接线由 TestRollbackWiringAST（认 rollbackCountedJob）+ 
+	// 不再手搓 defer 复刻；接线由 TestRollbackWiringAST（认 rollbackCountedJob）+
 	// TestDirectSkippedPanicASTOnly 说明兜底。
 	t.Run("helper_rollback_once", func(t *testing.T) {
 		pc := newPC()

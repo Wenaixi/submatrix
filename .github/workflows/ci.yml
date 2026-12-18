@@ -103,6 +103,9 @@ jobs:
           npm ci
           npm run build
 
+      - name: Check front fixes
+        run: node frontend/scripts/check-front-fixes.mjs
+
       - name: Check naming preview
         run: node frontend/scripts/check-naming-preview.mjs
 

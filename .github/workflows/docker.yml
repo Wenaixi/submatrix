@@ -62,7 +62,16 @@ jobs:
       # AST 门禁先行：跑 app/sharepage_const_test.go 解析 share_handler.go/share_utils.go，
       # 拼接/变量中转/配置输入应红；旧同行 grep 计数已删（脆弱且误伤合法多行写法）。
       - name: Assert share HTML fields are constants only (AST)
-        run: go test ./app/ -run TestSharePageHTMLFieldsAreConstantOnly -count=1 -v
+        run: |
+          set -euo pipefail
+          # 先确认目标测试确实被列出并被运行，改名/无匹配不得静默通过。
+          listed=$(go test ./app/ -list '^TestSharePageHTMLFieldsAreConstantOnly$' -count=1)
+          printf '%s\n' "$listed"
+          grep -q '^TestSharePageHTMLFieldsAreConstantOnly$' <<<"$listed"
+          out=$(go test ./app/ -run '^TestSharePageHTMLFieldsAreConstantOnly$' -count=1 -v 2>&1)
+          printf '%s\n' "$out"
+          grep -q -- '--- PASS: TestSharePageHTMLFieldsAreConstantOnly' <<<"$out"
+          grep -q '^ok' <<<"$out"
 
   docker:
     needs: verify

@@ -1,10 +1,14 @@
 package app
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 )
 
@@ -25,36 +29,19 @@ var shareHTMLFields = map[string]bool{
 //
 // 其余形态（字符串拼接、fmt.Sprintf、变量、配置读取、函数返回值等）一律判红。
 func TestSharePageHTMLFieldsAreConstantOnly(t *testing.T) {
-	files := []string{"share_handler.go", "share_utils.go"}
+	files := discoverSharePageFiles(t)
 
-	// 先收集已声明的 svg 字符串常量名（const 块中值是字符串字面量的标识符）。
+	// 先收集已声明的字符串常量名（const 块中值是字符串字面量的标识符）。
 	svgConsts := map[string]bool{}
+	typeCtx := newPageTypeContext()
 	for _, name := range files {
 		fset := token.NewFileSet()
 		f, err := parser.ParseFile(fset, filepath.Join(".", name), nil, 0)
 		if err != nil {
 			t.Fatalf("解析 %s 失败: %v", name, err)
 		}
-		for _, decl := range f.Decls {
-			gd, ok := decl.(*ast.GenDecl)
-			if !ok || gd.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range gd.Specs {
-				vs, ok := spec.(*ast.ValueSpec)
-				if !ok {
-					continue
-				}
-				for i, id := range vs.Names {
-					if i >= len(vs.Values) {
-						continue
-					}
-					if _, isStr := vs.Values[i].(*ast.BasicLit); isStr {
-						svgConsts[id.Name] = true
-					}
-				}
-			}
-		}
+		collectStringConsts(f, svgConsts)
+		typeCtx.collectFile(f)
 	}
 
 	// 字段名要真实存在于被检文件中，避免改名后测试静默假绿。
@@ -66,40 +53,552 @@ func TestSharePageHTMLFieldsAreConstantOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("解析 %s 失败: %v", name, err)
 		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			lit, ok := n.(*ast.CompositeLit)
+		for _, diag := range inspectSharePageHTMLFields(fset, f, svgConsts, seenFields, typeCtx) {
+			t.Error(diag)
+		}
+	}
+	for field := range shareHTMLFields {
+		if !seenFields[field] {
+			t.Errorf("字段 %s 未在 SharePageData 相关文件中出现，门禁可能已失效", field)
+		}
+	}
+}
+
+// discoverSharePageFiles 解析 app 包内所有引用 SharePageData 的非测试 Go 文件。
+func discoverSharePageFiles(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("读取 app 目录失败: %v", err)
+	}
+	required := map[string]bool{
+		"share_handler.go": false,
+		"share_utils.go":   false,
+	}
+	var files []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("读取 %s 失败: %v", name, err)
+		}
+		if !strings.Contains(string(src), "SharePageData") {
+			continue
+		}
+		files = append(files, name)
+		if _, ok := required[name]; ok {
+			required[name] = true
+		}
+	}
+	for name, found := range required {
+		if !found {
+			t.Fatalf("必需文件 %s 未引用 SharePageData，门禁可能已失效", name)
+		}
+	}
+	sort.Strings(files)
+	return files
+}
+
+// collectStringConsts 收集文件内所有值为字符串字面量的常量名。
+func collectStringConsts(f *ast.File, out map[string]bool) {
+	ast.Inspect(f, func(n ast.Node) bool {
+		gd, ok := n.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			return true
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
 			if !ok {
+				continue
+			}
+			for i, id := range vs.Names {
+				if i >= len(vs.Values) {
+					continue
+				}
+				if bl, ok := vs.Values[i].(*ast.BasicLit); ok && bl.Kind == token.STRING {
+					out[id.Name] = true
+				}
+			}
+		}
+		return true
+	})
+}
+
+type typeInfo struct {
+	name string
+	ptr  bool
+}
+
+type pageTypeContext struct {
+	structs map[string]map[string]typeInfo
+	funcs   map[string]typeInfo
+	vars    map[string]typeInfo
+}
+
+func newPageTypeContext() *pageTypeContext {
+	return &pageTypeContext{
+		structs: map[string]map[string]typeInfo{},
+		funcs:   map[string]typeInfo{},
+		vars:    map[string]typeInfo{},
+	}
+}
+
+// collectFile 收集同包结构体字段、单返回值函数与包级变量类型，供接收者类型推断使用。
+func (c *pageTypeContext) collectFile(f *ast.File) {
+	ast.Inspect(f, func(n ast.Node) bool {
+		ts, ok := n.(*ast.TypeSpec)
+		if !ok {
+			return true
+		}
+		st, ok := ts.Type.(*ast.StructType)
+		if !ok {
+			return true
+		}
+		fields := map[string]typeInfo{}
+		if st.Fields != nil {
+			for _, field := range st.Fields.List {
+				info := typeInfoFromTypeExpr(field.Type)
+				for _, name := range field.Names {
+					fields[name.Name] = info
+				}
+			}
+		}
+		c.structs[ts.Name.Name] = fields
+		return true
+	})
+	for _, decl := range f.Decls {
+		switch d := decl.(type) {
+		case *ast.GenDecl:
+			if d.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range d.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				info := typeInfo{}
+				if vs.Type != nil {
+					info = typeInfoFromTypeExpr(vs.Type)
+				} else if len(vs.Names) == 1 && len(vs.Values) == 1 {
+					info = inferExprType(vs.Values[0], c, map[*ast.Object]bool{})
+				}
+				for _, name := range vs.Names {
+					c.vars[name.Name] = info
+				}
+			}
+		case *ast.FuncDecl:
+			if d.Recv != nil || d.Type.Results == nil || len(d.Type.Results.List) != 1 {
+				continue
+			}
+			r := d.Type.Results.List[0]
+			if len(r.Names) > 1 {
+				continue
+			}
+			c.funcs[d.Name.Name] = typeInfoFromTypeExpr(r.Type)
+		}
+	}
+}
+
+func unwrapParenExpr(expr ast.Expr) ast.Expr {
+	for {
+		p, ok := expr.(*ast.ParenExpr)
+		if !ok {
+			return expr
+		}
+		expr = p.X
+	}
+}
+
+func typeInfoFromTypeExpr(expr ast.Expr) typeInfo {
+	expr = unwrapParenExpr(expr)
+	switch e := expr.(type) {
+	case *ast.StarExpr:
+		t := typeInfoFromTypeExpr(e.X)
+		if t.name != "" {
+			t.ptr = true
+		}
+		return t
+	case *ast.Ident:
+		return typeInfo{name: e.Name}
+	case *ast.SelectorExpr:
+		return typeInfo{name: e.Sel.Name}
+	default:
+		return typeInfo{}
+	}
+}
+
+func isSharePageType(expr ast.Expr) bool {
+	expr = unwrapParenExpr(expr)
+	switch e := expr.(type) {
+	case *ast.StarExpr:
+		return isSharePageType(e.X)
+	case *ast.Ident:
+		return e.Name == "SharePageData"
+	case *ast.SelectorExpr:
+		return e.Sel.Name == "SharePageData"
+	default:
+		return false
+	}
+}
+
+func inferIdentType(id *ast.Ident, ctx *pageTypeContext, visiting map[*ast.Object]bool) typeInfo {
+	if id == nil {
+		return typeInfo{}
+	}
+	obj := id.Obj
+	if obj == nil {
+		if t, ok := ctx.vars[id.Name]; ok {
+			return t
+		}
+		return typeInfo{}
+	}
+	if visiting[obj] {
+		return typeInfo{}
+	}
+	visiting[obj] = true
+	defer delete(visiting, obj)
+	switch d := obj.Decl.(type) {
+	case *ast.Field:
+		return typeInfoFromTypeExpr(d.Type)
+	case *ast.ValueSpec:
+		if d.Type != nil {
+			return typeInfoFromTypeExpr(d.Type)
+		}
+		for i, n := range d.Names {
+			if n.Name == id.Name && i < len(d.Values) {
+				return inferExprType(d.Values[i], ctx, visiting)
+			}
+		}
+	case *ast.AssignStmt:
+		for i, lhs := range d.Lhs {
+			n, ok := unwrapParenExpr(lhs).(*ast.Ident)
+			if ok && n.Name == id.Name && i < len(d.Rhs) {
+				return inferExprType(d.Rhs[i], ctx, visiting)
+			}
+		}
+	}
+	return typeInfo{}
+}
+
+func inferExprType(expr ast.Expr, ctx *pageTypeContext, visiting map[*ast.Object]bool) typeInfo {
+	if expr == nil {
+		return typeInfo{}
+	}
+	expr = unwrapParenExpr(expr)
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return inferIdentType(e, ctx, visiting)
+	case *ast.StarExpr:
+		t := inferExprType(e.X, ctx, visiting)
+		t.ptr = false
+		return t
+	case *ast.UnaryExpr:
+		if e.Op == token.AND {
+			t := inferExprType(e.X, ctx, visiting)
+			if t.name != "" {
+				t.ptr = true
+			}
+			return t
+		}
+	case *ast.CompositeLit:
+		return typeInfoFromTypeExpr(e.Type)
+	case *ast.CallExpr:
+		if id, ok := unwrapParenExpr(e.Fun).(*ast.Ident); ok {
+			if id.Name == "new" && len(e.Args) == 1 {
+				t := typeInfoFromTypeExpr(e.Args[0])
+				if t.name != "" {
+					t.ptr = true
+				}
+				return t
+			}
+			if t, ok := ctx.funcs[id.Name]; ok {
+				return t
+			}
+		}
+	case *ast.SelectorExpr:
+		base := inferExprType(e.X, ctx, visiting)
+		if base.name != "" {
+			if fields, ok := ctx.structs[base.name]; ok {
+				if ft, ok := fields[e.Sel.Name]; ok {
+					return ft
+				}
+			}
+		}
+	}
+	return typeInfo{}
+}
+
+// assignElidedCompositeTypes 传播容器元素/键值的期望类型，覆盖 []SharePageData{{...}}、
+// map[string]SharePageData{...}、[][]SharePageData{{{...}}} 等省略类型的嵌套复合字面量。
+func assignElidedCompositeTypes(lit *ast.CompositeLit, fallback ast.Expr, out map[*ast.CompositeLit]ast.Expr) {
+	if lit == nil {
+		return
+	}
+	typ := lit.Type
+	if typ == nil {
+		if fallback == nil {
+			return
+		}
+		out[lit] = fallback
+		typ = fallback
+	}
+	typ = unwrapParenExpr(typ)
+	if star, ok := typ.(*ast.StarExpr); ok {
+		typ = unwrapParenExpr(star.X)
+	}
+	switch t := typ.(type) {
+	case *ast.ArrayType:
+		for _, elt := range lit.Elts {
+			expr := elt
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				expr = kv.Value
+			}
+			if child, ok := expr.(*ast.CompositeLit); ok {
+				assignElidedCompositeTypes(child, t.Elt, out)
+			}
+		}
+	case *ast.MapType:
+		for _, elt := range lit.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			if child, ok := kv.Key.(*ast.CompositeLit); ok {
+				assignElidedCompositeTypes(child, t.Key, out)
+			}
+			if child, ok := kv.Value.(*ast.CompositeLit); ok {
+				assignElidedCompositeTypes(child, t.Value, out)
+			}
+		}
+	}
+}
+
+// inspectSharePageHTMLFields 校验 SharePageData 字段的全部写入形态：
+// 带字段名的复合字面量（含省略类型的嵌套字面量）、后赋值 AssignStmt（仅接收者为
+// SharePageData/指针，含 (*p)/(&d)）以及未命名字段字面量。
+func inspectSharePageHTMLFields(fset *token.FileSet, f *ast.File, svgConsts map[string]bool, seen map[string]bool, ctx *pageTypeContext) []string {
+	var diags []string
+	expectedLits := map[*ast.CompositeLit]ast.Expr{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.CompositeLit:
+			var expected ast.Expr
+			if node.Type != nil {
+				assignElidedCompositeTypes(node, nil, expectedLits)
+				expected = node.Type
+			} else {
+				expected = expectedLits[node]
+			}
+			if !isSharePageType(expected) {
 				return true
 			}
-			// 只关心 SharePageData 字面量（类型名匹配）
-			sel, _ := lit.Type.(*ast.Ident)
-			if sel == nil || sel.Name != "SharePageData" {
-				// 也可能是 &SharePageData{...} 外层，内层仍是 CompositeLit
-				return true
-			}
-			for _, elt := range lit.Elts {
+			for _, elt := range node.Elts {
 				kv, ok := elt.(*ast.KeyValueExpr)
 				if !ok {
+					diags = append(diags, fmt.Sprintf("%s SharePageData 必须使用带字段名的字面量",
+						fset.Position(elt.Pos())))
 					continue
 				}
 				key, ok := kv.Key.(*ast.Ident)
 				if !ok || !shareHTMLFields[key.Name] {
 					continue
 				}
-				seenFields[key.Name] = true
+				seen[key.Name] = true
 				if !isAllowedConstantSource(kv.Value, svgConsts) {
-					t.Errorf("%s:%s 字段 %s 来源不允许：%s（只允许 templateHTML/template.HTML 接收字面量或已声明 svg 常量）",
-						name, fset.Position(kv.Pos()), key.Name, describeExpr(kv.Value))
+					diags = append(diags, fmt.Sprintf("%s 字段 %s 来源不允许：%s（只允许 templateHTML/template.HTML 接收字面量或已声明常量）",
+						fset.Position(kv.Pos()), key.Name, describeExpr(kv.Value)))
 				}
 			}
-			return true
-		})
+		case *ast.AssignStmt:
+			for i, lhs := range node.Lhs {
+				sel, ok := lhs.(*ast.SelectorExpr)
+				if !ok || !shareHTMLFields[sel.Sel.Name] {
+					continue
+				}
+				// 接收者必须是 SharePageData（值/指针，含括号与解引用），
+				// 避免误伤其它结构体的同名字段。
+				recv := inferExprType(sel.X, ctx, map[*ast.Object]bool{})
+				if recv.name != "SharePageData" {
+					continue
+				}
+				field := sel.Sel.Name
+				seen[field] = true
+				if node.Tok != token.ASSIGN {
+					diags = append(diags, fmt.Sprintf("%s 字段 %s 不允许使用 %s 赋值",
+						fset.Position(node.Pos()), field, node.Tok))
+					continue
+				}
+				if len(node.Rhs) != len(node.Lhs) {
+					diags = append(diags, fmt.Sprintf("%s 字段 %s 的赋值形式无法校验",
+						fset.Position(node.Pos()), field))
+					continue
+				}
+				if !isAllowedConstantSource(node.Rhs[i], svgConsts) {
+					diags = append(diags, fmt.Sprintf("%s 后赋值字段 %s 来源不允许：%s",
+						fset.Position(node.Pos()), field, describeExpr(node.Rhs[i])))
+				}
+			}
+		}
+		return true
+	})
+	return diags
+}
+
+// TestSharePageReceiverTypeAndNestedLiteralClassifier 夹具覆盖：
+//   - 其它结构体同名字段不误报（负例）；
+//   - 省略类型的嵌套复合字面量必须检查（[]/map/二维切片，负例）；
+//   - (*p)/(&d) 与 selector 接收者按类型识别（负例与正例）。
+func TestSharePageReceiverTypeAndNestedLiteralClassifier(t *testing.T) {
+	const otherOnly = `package app
+type other struct {
+	HeaderIcon  template.HTML
+	Description template.HTML
+	ExtraHint   template.HTML
+}
+func otherFields(o other) {
+	o.HeaderIcon = templateHTML(config.Foo)
+	o.Description = templateHTML(fmt.Sprintf("x%s", y))
+	o.ExtraHint = templateHTML(someVar)
+	var v other
+	v.HeaderIcon = templateHTML("x" + "y")
+}
+`
+	if diags, _ := analyzeFixtureSource(otherOnly); len(diags) != 0 {
+		t.Fatalf("其它结构体同名字段不应报错，实际: %v", diags)
 	}
-	for field := range shareHTMLFields {
-		if !seenFields[field] {
-			t.Errorf("字段 %s 未在 share_handler.go/share_utils.go 中出现，门禁可能已失效", field)
+
+	const safeSrc = `package app
+type holder struct {
+	data SharePageData
+}
+func safeNested(h holder) {
+	_ = []SharePageData{{HeaderIcon: templateHTML("ok")}}
+	_ = map[string]SharePageData{"k": {Description: templateHTML("ok")}}
+	_ = [][]SharePageData{{{ExtraHint: templateHTML("ok")}}}
+	p := &SharePageData{}
+	(*p).HeaderIcon = templateHTML("ok")
+	(&SharePageData{}).Description = templateHTML("ok")
+	p.ExtraHint = templateHTML("ok")
+	h.data.HeaderIcon = templateHTML("ok")
+}
+`
+	if diags, _ := analyzeFixtureSource(safeSrc); len(diags) != 0 {
+		t.Fatalf("安全嵌套/指针/接收者写法不应报错，实际: %v", diags)
+	}
+
+	const unsafeSrc = `package app
+type holder struct {
+	data SharePageData
+}
+func nested() {
+	_ = []SharePageData{{HeaderIcon: templateHTML(config.Foo)}}
+	_ = map[string]SharePageData{"k": {Description: templateHTML(config.Foo)}}
+	_ = [][]SharePageData{{{ExtraHint: templateHTML(config.Foo)}}}
+}
+func pointer() {
+	p := &SharePageData{}
+	(*p).HeaderIcon = templateHTML(config.Foo)
+	(&SharePageData{}).Description = templateHTML(config.Foo)
+	p.ExtraHint = templateHTML(config.Foo)
+}
+func selector(h holder) {
+	h.data.HeaderIcon = templateHTML(config.Foo)
+}
+`
+	diags, _ := analyzeFixtureSource(unsafeSrc)
+	if len(diags) != 7 {
+		t.Fatalf("嵌套/指针/selector 夹具应产生 7 条诊断，实际 %d 条: %v", len(diags), diags)
+	}
+	joined := strings.Join(diags, "\n")
+	for _, want := range []string{
+		"字段 HeaderIcon 来源不允许",
+		"字段 Description 来源不允许",
+		"字段 ExtraHint 来源不允许",
+		"后赋值字段 HeaderIcon 来源不允许：函数调用 templateHTML()",
+		"后赋值字段 Description 来源不允许：函数调用 templateHTML()",
+		"后赋值字段 ExtraHint 来源不允许：函数调用 templateHTML()",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("诊断应包含 %q，实际:\n%s", want, joined)
 		}
 	}
+}
+
+// TestSharePageAssignmentAndIndirectionClassifier 夹具覆盖后赋值/变量中转/未命名字段，
+// 证明非复合字面量构造与后赋值都会经过来源校验。
+func TestSharePageAssignmentAndIndirectionClassifier(t *testing.T) {
+	const safeSrc = `package app
+const svgShieldCheck = "<svg/>"
+func safe() {
+	_ = SharePageData{HeaderIcon: templateHTML(svgShieldCheck), Description: template.HTML("ok"), ExtraHint: templateHTML("x")}
+	var d SharePageData
+	d.HeaderIcon = templateHTML("ok")
+}
+`
+	if diags, _ := analyzeFixtureSource(safeSrc); len(diags) != 0 {
+		t.Fatalf("安全来源不应报错，实际: %v", diags)
+	}
+
+	const unsafeSrc = `package app
+import "fmt"
+const svgShieldCheck = "<svg/>"
+func a() {
+	var d SharePageData
+	d.HeaderIcon = templateHTML(config.Foo)
+	d.Description = templateHTML("literal")
+	d.ExtraHint = template.HTML(svgShieldCheck)
+}
+func b() {
+	v := templateHTML(config.Foo)
+	var d SharePageData
+	d.HeaderIcon = v
+}
+func c() {
+	v := templateHTML("literal")
+	_ = SharePageData{Description: v}
+}
+func d() {
+	_ = SharePageData{HeaderIcon: templateHTML("a" + "b")}
+	_ = SharePageData{templateHTML("x")}
+	_ = SharePageData{ExtraHint: template.HTML(unknownSVG)}
+	_ = SharePageData{HeaderIcon: fmt.Sprintf("x%s", "y")}
+}
+`
+	diags, _ := analyzeFixtureSource(unsafeSrc)
+	if len(diags) != 7 {
+		t.Fatalf("夹具应产生 7 条诊断，实际 %d 条: %v", len(diags), diags)
+	}
+	joined := strings.Join(diags, "\n")
+	for _, want := range []string{
+		"后赋值字段 HeaderIcon 来源不允许",
+		"字段 Description 来源不允许：标识符 v",
+		"字段 HeaderIcon 来源不允许：函数调用 templateHTML()",
+		"SharePageData 必须使用带字段名的字面量",
+		"字段 ExtraHint 来源不允许：调用 HTML()",
+		"字段 HeaderIcon 来源不允许：调用 Sprintf()",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("诊断应包含 %q，实际:\n%s", want, joined)
+		}
+	}
+}
+
+func analyzeFixtureSource(src string) ([]string, map[string]bool) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "fixture.go", src, 0)
+	if err != nil {
+		return []string{"解析夹具失败: " + err.Error()}, map[string]bool{}
+	}
+	svgConsts := map[string]bool{}
+	collectStringConsts(f, svgConsts)
+	seen := map[string]bool{}
+	ctx := newPageTypeContext()
+	ctx.collectFile(f)
+	return inspectSharePageHTMLFields(fset, f, svgConsts, seen, ctx), seen
 }
 
 // TestSharePageConstSourceClassifier 合成表达式夹具：白名单形态必绿，

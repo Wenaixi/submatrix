@@ -5,7 +5,6 @@ package app
 // 断言修复后行为；任一条被改回旧逻辑即对应测试变红。
 
 import (
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -185,15 +184,4 @@ func TestProxyEnvSerializedAndNoGlobalWrite(t *testing.T) {
 	if utils.IsSysProxyAvailable.Load() {
 		t.Error("direct 分支应置 IsSysProxyAvailable=false")
 	}
-}
-
-// TestMemoryReadyGateBlocksExitWhenNotReady appcore-9：
-// 新进程就绪信号超时未到时旧进程不得退（见 app/monitor/memory_test.go
-// 的 waitNewProcessReady 替身用例）；此包仅占位断言契约存在，
-// 真正的等待逻辑在 monitor 包内验证（避免跨包 os.Exit 替身污染）。
-func TestMemoryReadyGateBlocksExitWhenNotReady(t *testing.T) {
-	// 契约：monitor.waitNewProcessReady 必须是可替换变量（见 memory.go）。
-	// 本测试通过编译期引用 monitor 包的导出面间接锁定——无导出则改在
-	// monitor 包内补用例；此处记录契约不失败（详见 monitor/memory_test.go）。
-	_ = net.IPv4len
 }

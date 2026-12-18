@@ -3,6 +3,9 @@ package app
 // 第 9 轮回归：r8appcore-1..7。每条先能红，替身只替外部信号，不替换被测本体。
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,33 +150,183 @@ func TestR9GeoDBTryLockOutsideLock(t *testing.T) {
 }
 
 // r8appcore-6 单策略超时分支限时等待 errCh 排空，须等 goroutine 真退出。
+//
+// 局限说明：tryUpdateOnce 内部自建 GitHub 客户端/Updater 并调用真实
+// UpdateTo，没有可在包内替换的接缝，无法直接构造「下载 goroutine 超时
+// 不退出」的行为用例；「aborted 后不再进下一策略」的行为已由
+// TestR2UpdateStrategiesAbortOnWrappedAborted 用假策略覆盖。本测用
+// go/parser AST 锁定接线：drainErrCh 为返回 bool 的闭包且真等待
+// errCh/done/超时，ctx.Done 分支调用它并以返回值做条件判断，且该分支
+// 内不得存在早于排空调用的 return（旧的超时直接 return ctx.Err() 必红）。
 func TestR9TryUpdateOnceDrainsErrCh(t *testing.T) {
-	raw, err := os.ReadFile("updater.go")
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "updater.go", nil, 0)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("解析 updater.go: %v", err)
 	}
-	src := string(raw)
-	i := strings.Index(src, "func tryUpdateOnce(")
-	if i < 0 {
+	var fn *ast.FuncDecl
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "tryUpdateOnce" {
+			fn = fd
+		}
+	}
+	if fn == nil {
 		t.Fatal("找不到 tryUpdateOnce")
 	}
-	body := src[i:]
-	if j := strings.Index(body, "\n}\n"); j >= 0 {
-		body = body[:j]
+
+	// drainErrCh 定义：返回 bool 的闭包，内部等待 errCh / done / 超时三路。
+	var drainLit *ast.FuncLit
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		as, ok := n.(*ast.AssignStmt)
+		if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+			return true
+		}
+		if id, ok := as.Lhs[0].(*ast.Ident); !ok || id.Name != "drainErrCh" {
+			return true
+		}
+		lit, ok := as.Rhs[0].(*ast.FuncLit)
+		if ok {
+			drainLit = lit
+		}
+		return true
+	})
+	if drainLit == nil {
+		t.Fatal("找不到 drainErrCh 闭包定义（限时排空接线缺失）")
 	}
-	if !strings.Contains(body, "drainErrCh") && !strings.Contains(body, "<-errCh") {
-		t.Error("超时分支必须限时排空 errCh（或等 goroutine 真退出）再返回")
+	if drainLit.Type.Results == nil || len(drainLit.Type.Results.List) != 1 ||
+		r9ExprString(drainLit.Type.Results.List[0].Type) != "bool" {
+		t.Fatal("drainErrCh 必须返回 bool，供调用方判断 goroutine 是否真退出")
 	}
-	// 旧写法超时直接 return ctx.Err() 不排空即红：排空调用（drainErrCh()）
-	// 必须在超时日志之后、return 之前。
-	toIdx := strings.Index(body, "切换下一个策略")
-	drainCallIdx := strings.Index(body, "drainErrCh()")
-	if toIdx >= 0 && drainCallIdx < toIdx {
-		t.Error("排空 errCh 必须在超时日志之后、返回之前")
+	var recvErr, recvDone, timeoutCase bool
+	ast.Inspect(drainLit.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.UnaryExpr:
+			if x.Op == token.ARROW {
+				switch r9ExprString(x.X) {
+				case "errCh":
+					recvErr = true
+				case "done":
+					recvDone = true
+				}
+			}
+		case *ast.CallExpr:
+			if r9ExprString(x.Fun) == "time.After" {
+				timeoutCase = true
+			}
+		}
+		return true
+	})
+	if !recvErr || !recvDone || !timeoutCase {
+		t.Fatalf("drainErrCh 必须限时等待 errCh/done：errCh=%v done=%v timeout=%v", recvErr, recvDone, timeoutCase)
 	}
-	if drainCallIdx < 0 {
-		t.Error("超时分支必须调用 drainErrCh 限时排空")
+
+	// 定位 ctx.Done 超时分支（select 的分支是 CommClause）。
+	var ctxCase *ast.CommClause
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if ctxCase != nil {
+			return false
+		}
+		sel, ok := n.(*ast.SelectStmt)
+		if !ok {
+			return true
+		}
+		for _, st := range sel.Body.List {
+			cc, ok := st.(*ast.CommClause)
+			if !ok || cc.Comm == nil {
+				continue
+			}
+			es, ok := cc.Comm.(*ast.ExprStmt)
+			if !ok {
+				continue
+			}
+			ue, ok := es.X.(*ast.UnaryExpr)
+			if !ok || ue.Op != token.ARROW {
+				continue
+			}
+			if ce, ok := ue.X.(*ast.CallExpr); ok && r9ExprString(ce.Fun) == "ctx.Done" {
+				ctxCase = cc
+				return false
+			}
+		}
+		return true
+	})
+	if ctxCase == nil {
+		t.Fatal("tryUpdateOnce 内找不到 ctx.Done 分支")
 	}
+
+	// ctx.Done 分支必须出现 if !drainErrCh() { return ... }：真调用且检查返回值。
+	var drainCallPos token.Pos
+	drainChecked := false
+	abortedReturns := false
+	for _, st := range ctxCase.Body {
+		ast.Inspect(st, func(n ast.Node) bool {
+			iff, ok := n.(*ast.IfStmt)
+			if !ok {
+				return true
+			}
+			ue, ok := iff.Cond.(*ast.UnaryExpr)
+			if !ok || ue.Op != token.NOT {
+				return true
+			}
+			ce, ok := ue.X.(*ast.CallExpr)
+			if !ok || r9ExprString(ce.Fun) != "drainErrCh" {
+				return true
+			}
+			drainChecked = true
+			drainCallPos = ce.Pos()
+			ast.Inspect(iff.Body, func(nn ast.Node) bool {
+				if _, ok := nn.(*ast.ReturnStmt); ok {
+					abortedReturns = true
+				}
+				return true
+			})
+			return true
+		})
+	}
+	if !drainChecked {
+		t.Fatal("ctx.Done 分支必须调用 drainErrCh() 并以返回值做条件判断")
+	}
+	if !abortedReturns {
+		t.Fatal("drainErrCh() 返回 false 时必须有中止返回分支")
+	}
+
+	// 该分支不得有早于排空调用的 return（旧写法超时直接 return ctx.Err() 必红）。
+	earlyReturn, lateReturn := false, false
+	for _, st := range ctxCase.Body {
+		ast.Inspect(st, func(n ast.Node) bool {
+			if _, ok := n.(*ast.FuncLit); ok {
+				return false
+			}
+			if rs, ok := n.(*ast.ReturnStmt); ok {
+				if rs.Pos() < drainCallPos {
+					earlyReturn = true
+				} else {
+					lateReturn = true
+				}
+			}
+			return true
+		})
+	}
+	if earlyReturn {
+		t.Fatal("ctx.Done 分支存在早于 drainErrCh() 的 return（先排空再返回）")
+	}
+	if !lateReturn {
+		t.Fatal("ctx.Done 分支缺少返回语句")
+	}
+}
+
+func r9ExprString(e ast.Expr) string {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return x.Name
+	case *ast.SelectorExpr:
+		return r9ExprString(x.X) + "." + x.Sel.Name
+	case *ast.ParenExpr:
+		return r9ExprString(x.X)
+	case *ast.StarExpr:
+		return "*" + r9ExprString(x.X)
+	}
+	return ""
 }
 
 // r8appcore-7 CheckEndTime 原子快照 + sub_info 一次取快照三处共用。
