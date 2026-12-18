@@ -35,6 +35,15 @@ var cronParser = cron.NewParser(
 	cron.SecondOptional | cron.Minute | cron.Hour |
 		cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 
+// shutdownTimeout 是 Shutdown 全程的总预算（自 shutdownOnceBody 入口起算）。
+// 声明为变量只为让测试缩短它，与 utils.exitTimeout 同口径；默认 5s 留在
+// 信号层 8s 兜底与容器默认 10s 宽限内。
+var shutdownTimeout = 5 * time.Second
+
+// watcherClose 关闭 fsnotify watcher 的可替换入口（测试可注入阻塞/报错替身），
+// 生产恒走真实 Close。
+var watcherClose = func(w *fsnotify.Watcher) error { return w.Close() }
+
 // App 结构体用于管理应用程序状态
 type App struct {
 	ctx        context.Context
@@ -91,7 +100,10 @@ type App struct {
 	// 关闭动作不幂等（cron 停两次、watcher 关两次、done 二次 close 都会出问题），
 	// 因此整段关闭流程只允许执行一次。
 	shutdownOnce sync.Once
-	cron         *cron.Cron // crontab调度器（代理检测定时任务）
+	// shutdownErr 保存首遍关闭的结果。sync.Once 只执行一遍，后到调用者
+	// 必须拿到与首遍相同的错误，不能把「关闭失败」当成「已完成」。
+	shutdownErr error
+	cron        *cron.Cron // crontab调度器（代理检测定时任务）
 	// updateCron 版本更新定时任务调度器，独立存储以便 SetupUpdateTasks 重调时先停止旧实例，
 	// 避免每次配置变更触发重建时 goroutine 持续累积。
 	//
@@ -248,23 +260,18 @@ func (app *App) Initialize() error {
 	utils.BeforeExitHook = func() {
 	}
 
-	// 注册 ShutdownHook（第二次 Ctrl+C 立即调用）
+	// 注册 ShutdownHook：信号层关闭 stop 后由 Run 走完 Shutdown 与全部 defer 清理。
+	// 这里只做幂等 Shutdown，不在此 os.Exit —— 否则会抢在 Run 的
+	// watcher/cron/ticker 清理之前退出，留下「Shutdown 已做但 run 清理未做」的截断。
 	utils.ShutdownHook = func() {
-		slog.Warn("立即退出程序")
-		err := app.Shutdown()
-		if err != nil {
+		slog.Warn("收到退出信号，开始关闭应用")
+		if err := app.Shutdown(); err != nil {
 			slog.Error("关闭应用失败", "err", err)
-		} else {
-			os.Exit(0)
 		}
 	}
-	// Shutdown 完成（或第二次调用阻塞到首遍结束）后取消信号兜底定时器：
-	// 正常停机最坏约 5.5s（单一 5s 总 deadline 统管 cron 等待、checking
-	// 等待与 HTTP 关闭，外加 500ms 收尾，见下方 shutdownDeadline），
-	// 已落在 8s 兜底之内。取消后不再兜底（R2-4）：兜底仅靠 8s 先行于
-	// Shutdown 完成前这段窗口，窗口自信号到达起算；Shutdown 一旦返回
-	// 即视为正常完成，无需再靠定时器兜底清尾。
-	utils.ShutdownDoneHook = func() { utils.CancelExitTimer() }
+	// 兜底定时器的取消不在 hook 返回时做：hook 的 Shutdown 可能先于 Run 的
+	// defer 清理返回，此时取消会让清理窗口失去 8s 兜底。取消统一由 Run 外层
+	// defer 的最后一步执行（R2-4），成功与失败路径同一口径。
 
 	// 设置信号处理器
 	app.stopCh = utils.SetupSignalHandler(&check.ForceClose, &app.checking)
@@ -333,10 +340,8 @@ func (app *App) Run() {
 	if err != nil {
 		slog.Error("关闭应用失败", "err", err)
 	}
-	// 主路径停机完成同样取消兜底（与 ShutdownHook 路径同一语义）；
-	// 取消动作已移至函数头外层 defer 的最后一步（见上），此处不再调用：
-	// 真挂死时 Shutdown 不返回，定时器照常兜底；正常返回后全部 defer
-	// 清理跑完再取消，清理窗口内仍有兜底。
+	// 主路径停机完成同样取消兜底：取消动作在函数头外层 defer 的最后一步，
+	// 覆盖 Shutdown 成功与失败两条路径；Run 不返回（真挂死）时定时器照常兜底。
 }
 
 // GetRouter 供 Wails GUI 复用同一路由
@@ -617,19 +622,30 @@ func (app *App) triggerCheck() {
 	released = true
 }
 
-// triggerGroupCheck 单组启动：与全量轮共用同一把 checking 互斥
-// （CAS 失败即已有检测在跑，handler 据此回 409），跑完同样走
-// releaseMemory + applyPendingReload + 释放，绝不与全量轮并发。
+// claimGroupCheck 同步抢占单组检测互斥（与全量轮共用同一把 checking）。
 //
-// 返回 (started, err) 三态的最小分工：started=false 表示 CAS 失败
-// （已有检测，未启动）；started=true 表示已启动并跑完本轮；
-// err 非 nil 表示本轮执行失败（panic 已恢复或 checkProxies 报错），
-// 调用方异步回 200 时至少要在日志里留下失败标记。
-func (app *App) triggerGroupCheck(onlyGroup string) (started bool, err error) {
+// 返回 (started, err)：
+//   - started=true, err=nil：已抢占，调用方负责随后执行 runGroupCheck；
+//   - started=false, err=nil：已有检测在跑，handler 据此回 409；
+//   - err!=nil：启动前错误（如应用正在关闭），handler 据此回 500。
+//
+// handler 必须在回 200 之前同步调用本函数，否则「先回 200、goroutine 里
+// CAS 失败只写日志」会向客户端报假成功。
+func (app *App) claimGroupCheck(onlyGroup string) (bool, error) {
+	if app.shuttingDown.Load() {
+		return false, errors.New("应用正在关闭，无法启动检测")
+	}
 	if !app.checking.CompareAndSwap(false, true) {
 		slog.Warn("已有检测正在进行，跳过单组触发", "组", onlyGroup)
 		return false, nil
 	}
+	return true, nil
+}
+
+// runGroupCheck 在调用方已通过 claimGroupCheck 抢占 checking 后执行一轮
+// 单组检测，结束时释放 checking 并返回执行期错误（含 panic 恢复）。
+// 跑完同样走 releaseMemory + applyPendingReload + 释放，绝不与全量轮并发。
+func (app *App) runGroupCheck(onlyGroup string) (err error) {
 	released := false
 	defer func() {
 		// 在 deferred 闭包内直接 recover() 并取全栈（见 deferRecoverCheck）。
@@ -654,7 +670,17 @@ func (app *App) triggerGroupCheck(onlyGroup string) (started bool, err error) {
 	app.applyPendingReload()
 	app.checking.Store(false)
 	released = true
-	return true, err
+	return err
+}
+
+// triggerGroupCheck 是 claim + run 的组合入口，保留旧签名供直接调用。
+// started=false 表示未启动；err 非 nil 表示启动前错误或本轮执行失败。
+func (app *App) triggerGroupCheck(onlyGroup string) (started bool, err error) {
+	started, err = app.claimGroupCheck(onlyGroup)
+	if err != nil || !started {
+		return started, err
+	}
+	return true, app.runGroupCheck(onlyGroup)
 }
 
 // checkAborted 报告本轮检测是否已被要求中止。
@@ -911,20 +937,24 @@ func cleanupMihomo() {
 
 // Shutdown 尝试优雅关闭所有子服务与资源
 func (app *App) Shutdown() error {
-	var err error
 	app.shutdownOnce.Do(func() {
-		err = app.shutdownOnceBody()
+		app.shutdownErr = app.shutdownOnceBody()
 	})
-	// 第二个调用者阻塞到第一遍结束（sync.Once 语义），拿到的 nil 表示
-	// 「关闭已完成」，不是失败；handler hook 超时后再调也不会进第二遍。
-	return err
+	// sync.Once 保证所有调用者阻塞到首遍结束，且一次写入对后到者可见；
+	// 后到者返回与首遍相同的错误，不会把关闭失败当成功。
+	return app.shutdownErr
 }
 
 // shutdownOnceBody 是 Shutdown 的实际关闭流程，由 shutdownOnce 保证只执行一次。
 func (app *App) shutdownOnceBody() error {
+	// 总预算自入口起算：Flush 也计入 5s 预算，避免它抢占后续
+	// cron/checking/watcher/HTTP 等待并整体突破信号层 8s 兜底。
+	shutdownDeadline := time.Now().Add(shutdownTimeout)
 	slog.Debug("开始关闭应用...")
 
 	// 退出前刷分享统计落盘（防丢统计）
+	// 天花板：Flush 自身不可中断；若它阻塞超过总预算，后续等待立即到期，
+	// 进程仍由信号层 8s 兜底强退。
 	if err := GetShareStore().Flush(); err != nil {
 		slog.Error("退出前落盘分享失败", "err", err)
 	}
@@ -960,12 +990,8 @@ func (app *App) shutdownOnceBody() error {
 	// 【修复 2026-12-04】ticker/cron 的读取同样必须在 timerMu 内：
 	// setTimer 在热重载 goroutine 里会把它们置 nil，这里无锁读同一字段
 	// 就是 §36.7 的 C-38 那类数据竞争（race detector 会报 WARNING: DATA RACE）。
-	// U2：总预算上移到 cron 等待之前统一计：两个 cron 各等 5s 在
-	// 此前是串行叠加在总预算之外（最坏额外 10s），与信号层 8s 兜底
-	// 对不齐。统一后整段停机最坏约 5.5s（同一 deadline 管 cron 等待、
-	// checking 等待与 HTTP 关闭，外加 500ms 收尾），留在 docker 10s
-	// 宽限内；兜底定时器仍在 Shutdown 完成时取消，真挂死照常强退。
-	shutdownDeadline := time.Now().Add(5 * time.Second)
+	// U2：同一 deadline 管 cron 等待、checking 等待、watcher.Close 与 HTTP 关闭，
+	// 外加 500ms 收尾，正常路径最坏约 5.5s（Flush 自身阻塞由信号层 8s 兜底强退）。
 	app.stopTimerLocked()
 	if old := app.takeCron(); old != nil {
 		stopCronAndWaitDeadline(old, shutdownDeadline)
@@ -982,8 +1008,11 @@ func (app *App) shutdownOnceBody() error {
 	if !app.waitCheckingIdle(shutdownDeadline) {
 		slog.Warn("关闭等待超时，仍有检测在进行，继续关闭流程", "budget", "5s")
 	}
-	if app.watcher != nil {
-		lastErr = app.watcher.Close()
+	// watcher.Close 放 goroutine + select 受剩余 deadline 约束：fsnotify 的
+	// Close 在个别平台/状态下可能阻塞，无界等待会吃掉整个停机窗口。
+	if werr := app.closeWatcher(shutdownDeadline); werr != nil {
+		lastErr = errors.Join(lastErr, fmt.Errorf("关闭配置监听器失败: %w", werr))
+		slog.Error("关闭配置监听器失败", "err", werr)
 	}
 
 	// 优雅关闭 HTTP 服务
@@ -993,7 +1022,7 @@ func (app *App) shutdownOnceBody() error {
 		ctx, cancel := context.WithDeadline(context.Background(), shutdownDeadline)
 		defer cancel()
 		if err := app.httpServer.Shutdown(ctx); err != nil {
-			lastErr = errors.New("关闭 HTTP 服务器失败: " + err.Error())
+			lastErr = errors.Join(lastErr, errors.New("关闭 HTTP 服务器失败: "+err.Error()))
 			slog.Error("关闭 HTTP 服务器失败", "err", err)
 		} else {
 			listenPort := strings.TrimPrefix(config.GlobalConfig.ListenPort, ":")
@@ -1019,6 +1048,37 @@ func (app *App) shutdownOnceBody() error {
 
 	slog.Info("应用已关闭")
 	return lastErr
+}
+
+// closeWatcher 关闭配置监听器，并把等待约束在 shutdownDeadline 内。
+// 先把字段置 nil，避免 Run 的 defer 对同一个 watcher 再次无界 Close；
+// 若预算已耗尽，Close 仍在后台 goroutine 里尝试，主流程直接带超时返回。
+func (app *App) closeWatcher(deadline time.Time) error {
+	if app.watcher == nil {
+		return nil
+	}
+	w := app.watcher
+	app.watcher = nil
+	return closeWithDeadline("配置监听器", func() error { return watcherClose(w) }, deadline)
+}
+
+// closeWithDeadline 在剩余预算内等待 closeFn 返回，超时即返回错误而不阻塞。
+// closeFn 放在独立 goroutine 中执行，结果用带缓冲的 channel 接收以免泄漏发送方。
+func closeWithDeadline(name string, closeFn func() error, deadline time.Time) error {
+	done := make(chan error, 1)
+	go func() { done <- closeFn() }()
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return fmt.Errorf("%s 关闭超时（总预算已耗尽）", name)
+	}
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("%s 关闭超时（剩余预算 %s）", name, remaining.Round(time.Millisecond))
+	}
 }
 
 // stopCronAndWait 停 cron 并等在跑的 job 退出（有界）。

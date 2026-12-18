@@ -148,10 +148,12 @@ func (app *App) migrateConfigLocked() error {
 		}
 	}
 
-	// 死字段清账：两个键零消费点，直接删行
+	// 死字段清账：两个键零消费点，直接删行。
+	// 只有真正删掉行时才置 needWrite：注释或值里出现 `append-original-name:` 这类
+	// 字面量时 dropKeyLineChanged 返回 changed=false，不得触发写盘与备份轮换。
 	for _, deadKey := range []string{"append-original-name", "tag-ip-type"} {
-		if strings.Contains(content, deadKey+":") {
-			content = dropKeyLine(content, deadKey)
+		if newContent, changed := dropKeyLineChanged(content, deadKey); changed {
+			content = newContent
 			needWrite = true
 			migrated = append(migrated, deadKey)
 		}
@@ -1014,19 +1016,33 @@ func hasKeyAtIndent(lines []string, idx int, key string, indent int) bool {
 	return false
 }
 
-// dropKeyLine 删除每一处指定键，连同紧邻上方属于该字段的注释块。
-// 用于清理零消费点的死字段（append-original-name / tag-ip-type）。
+// dropKeyLine 保留旧签名供既有调用方/单测使用；需要判断是否真的改动时用
+// dropKeyLineChanged。
+func dropKeyLine(content, key string) string {
+	out, _ := dropKeyLineChanged(content, key)
+	return out
+}
+
+// dropKeyLineChanged 删除每一处指定键，连同紧邻上方属于该字段的注释块，
+// 并返回「是否真的删掉了行」。用于清理零消费点的死字段
+// （append-original-name / tag-ip-type）。
+//
 // 只删「key 行 + 它上方的连续注释」，不碰空行，也不碰键行之后的注释
 // —— 那些注释很可能属于下一个字段，误删会连累无关配置的说明。
-func dropKeyLine(content, key string) string {
+//
+// 返回 changed 而不是让调用方用 strings.Contains 判存在：注释或标量值里
+// 出现 `key:` 字面量时并不会被删，若据此置 needWrite 会无改动写盘并轮换 .bak。
+func dropKeyLineChanged(content, key string) (string, bool) {
 	lines := strings.Split(content, "\n")
 	// 先标记所有要删除的行号
 	drop := make([]bool, len(lines))
+	changed := false
 	for i, line := range lines {
 		if !strings.HasPrefix(strings.TrimSpace(line), key+":") {
 			continue
 		}
 		drop[i] = true
+		changed = true
 		// 回溯删除紧邻上方的连续注释（遇到空行或非注释即停）
 		for j := i - 1; j >= 0; j-- {
 			prev := strings.TrimSpace(lines[j])
@@ -1036,6 +1052,9 @@ func dropKeyLine(content, key string) string {
 			drop[j] = true
 		}
 	}
+	if !changed {
+		return content, false
+	}
 	kept := make([]string, 0, len(lines))
 	for i, line := range lines {
 		if drop[i] {
@@ -1043,7 +1062,7 @@ func dropKeyLine(content, key string) string {
 		}
 		kept = append(kept, line)
 	}
-	return strings.Join(kept, "\n")
+	return strings.Join(kept, "\n"), true
 }
 
 // replaceTopLevelSection 用新内容替换 YAML 文本里某个顶层键的整段，其余行原样保留。
