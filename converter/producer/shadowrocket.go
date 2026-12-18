@@ -55,7 +55,7 @@ func produceSurfboard(ps []model.Proxy, opts Options) ([]byte, error) {
 		if !opts.IncludeUnsupportedProxy && !supported[t] {
 			continue
 		}
-		if normalizedServer(p) == "" || !p.ValidPort() {
+		if normalizedServer(p) == "" || !p.ValidPort() || realityShortIDInvalid(p) || invalidPluginOptsTLS(p) {
 			skipped++
 			continue
 		}

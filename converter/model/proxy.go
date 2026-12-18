@@ -46,15 +46,97 @@ func (p Proxy) Type() string { return p.str("type") }
 func (p Proxy) Server() string { return p.str("server") }
 
 // Port 返回节点端口，兼容 int / float64 / string 三种来源写法。
-func (p Proxy) Port() int { return p.int("port") }
+func (p Proxy) Port() int {
+	n, _ := parsePort(p.data["port"])
+	return n
+}
 
 // ValidPort 报告端口是否落在合法范围 1-65535。
 // Port() 对溢出、非数字、负值一律收敛成 0 或越界值，无法从返回值本身
 // 区分「缺失」与「非法」，因此所有落盘路径必须先过这道闸再写出，
 // 避免 0 端口或越界端口生成非法配置。
 func (p Proxy) ValidPort() bool {
-	port := p.Port()
-	return port >= 1 && port <= 65535
+	_, ok := ParsePort(p.data["port"])
+	return ok
+}
+
+// ParsePort 是端口解析与合法性校验的唯一真源（1-65535）：
+//   - 数值类型必须可表示为 int；float 必须是整数值（443.5 这类小数拒绝，不再截断）；
+//   - 字符串只接受纯数字（允许首尾空白），带符号的 "+443" / "-1" 拒绝；
+//   - 溢出与其它类型一律非法。
+func ParsePort(v any) (int, bool) {
+	port, ok := parsePort(v)
+	if !ok || port < 1 || port > 65535 {
+		return 0, false
+	}
+	return port, true
+}
+
+// parsePort 解析端口数值（不含 1-65535 范围判断）。
+func parsePort(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int8:
+		return int(n), true
+	case int16:
+		return int(n), true
+	case int32:
+		return int(n), true
+	case int64:
+		return int(n), true
+	case uint:
+		return int(n), true
+	case uint8:
+		return int(n), true
+	case uint16:
+		return int(n), true
+	case uint32:
+		return int(n), true
+	case uint64:
+		if n > math.MaxInt {
+			return 0, false
+		}
+		return int(n), true
+	case float32:
+		return parseFloatPort(float64(n))
+	case float64:
+		return parseFloatPort(n)
+	case string:
+		return parsePortDigits(n)
+	default:
+		return 0, false
+	}
+}
+
+func parseFloatPort(f float64) (int, bool) {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+		return 0, false
+	}
+	// 端口上限 65535，超出 int32 的值直接判非法，避免浮点转 int 溢出。
+	if f < math.MinInt32 || f > math.MaxInt32 {
+		return 0, false
+	}
+	return int(f), true
+}
+
+func parsePortDigits(s string) (int, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	n := 0
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+		d := int(r - '0')
+		if n > (math.MaxInt-d)/10 {
+			return 0, false
+		}
+		n = n*10 + d
+	}
+	return n, true
 }
 
 // Set 写入一个字段。
@@ -93,72 +175,4 @@ func (p Proxy) str(key string) string {
 	default:
 		return fmt.Sprint(v)
 	}
-}
-
-// int 读取整数，兼容各种解码器产出的数字类型。
-//
-// 为什么必须覆盖这么多种：本包原先只用 yaml.v3，它把 YAML 整数解码为 int；
-// 而 goccy/go-yaml 解码为 uint64。若只认 int，同一份 YAML 换库后会静默
-// 得到 0（节点 port 变成 0，下游生成非法配置），且不报任何错误。
-// JSON 解码器产出 float64，其它场景还可能遇到 int32 / uint32，
-// 统一在此收口，避免每个调用点各自断言。
-func (p Proxy) int(key string) int {
-	switch v := p.data[key].(type) {
-	case int:
-		return v
-	case int8:
-		return int(v)
-	case int16:
-		return int(v)
-	case int32:
-		return int(v)
-	case int64:
-		return int(v)
-	case uint:
-		return int(v)
-	case uint8:
-		return int(v)
-	case uint16:
-		return int(v)
-	case uint32:
-		return int(v)
-	case uint64:
-		// 大值先判上界再转换：int(v) 对超过 MaxInt 的 uint64 会静默回绕成负数。
-		// goccy 把 YAML 裸数字解成 uint64，所以这条路径是真实可触达的。
-		if v > math.MaxInt {
-			return 0
-		}
-		return int(v)
-	case float32:
-		return int(v)
-	case float64:
-		return int(v)
-	case string:
-		return atoiSafe(v)
-	default:
-		return 0
-	}
-}
-
-func atoiSafe(s string) int {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0
-	}
-	// 累加前检查上界。此前没有任何范围判断，Go 的整数溢出是静默回绕：
-	// 端口写成 "9999999999999999999" 会变成一个负数或任意值，
-	// 下游据此生成非法配置，且全程不报错。端口合法范围本就很小，
-	// 这里用 math.MaxInt/10 做保守的前置判断即可。
-	n := 0
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return 0
-		}
-		d := int(r - '0')
-		if n > (math.MaxInt-d)/10 {
-			return 0 // 溢出，按无效输入处理（端口为 0 会在下游被拒）
-		}
-		n = n*10 + d
-	}
-	return n
 }

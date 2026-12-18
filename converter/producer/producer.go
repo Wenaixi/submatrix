@@ -214,18 +214,78 @@ func realityOptString(p model.Proxy, key string) string {
 	switch ro := raw.(type) {
 	case map[string]any:
 		v := ro[key]
+		if key == "short-id" {
+			s, ok := parseShortID(v)
+			if !ok {
+				return ""
+			}
+			return s
+		}
 		if s, ok := v.(string); ok {
 			return s
 		}
-		if key == "short-id" {
-			return numericString(v)
-		}
 		return ""
 	case map[string]string:
+		if key == "short-id" {
+			s, ok := parseShortID(ro[key])
+			if !ok {
+				return ""
+			}
+			return s
+		}
 		return ro[key]
 	default:
 		return ""
 	}
+}
+
+// realityOptRaw 读取 reality-opts 原始值并报告键是否存在。
+func realityOptRaw(p model.Proxy, key string) (any, bool) {
+	switch ro := p.Get("reality-opts").(type) {
+	case map[string]any:
+		v, ok := ro[key]
+		return v, ok
+	case map[string]string:
+		v, ok := ro[key]
+		return v, ok
+	default:
+		return nil, false
+	}
+}
+
+// parseShortID 统一 short-id 口径：字符串与整数数值转十进制串，
+// 负数（-1 等）、map/切片、非整数浮点等异型一律判非法。
+func parseShortID(v any) (string, bool) {
+	switch s := v.(type) {
+	case nil:
+		return "", true
+	case string:
+		s = strings.TrimSpace(s)
+		if strings.HasPrefix(s, "-") {
+			return "", false
+		}
+		return s, true
+	default:
+		out := numericString(v)
+		if out == "" || strings.HasPrefix(out, "-") {
+			return "", false
+		}
+		return out, true
+	}
+}
+
+// realityShortIDInvalid 报告节点携带的 short-id 是否为非法值（map/负数等）。
+// 与 singbox/uri/行式一致：非法值整条跳过，不得静默丢字段后分发坏节点。
+func realityShortIDInvalid(p model.Proxy) bool {
+	if !hasReality(p) {
+		return false
+	}
+	raw, exists := realityOptRaw(p, "short-id")
+	if !exists || raw == nil {
+		return false
+	}
+	_, ok := parseShortID(raw)
+	return !ok
 }
 
 // numericString 把整数/浮整数值转十进制字符串；非数值或浮点非整数返回 ""。
@@ -235,10 +295,18 @@ func numericString(v any) string {
 		return strconv.FormatUint(n, 10)
 	case uint32:
 		return strconv.FormatUint(uint64(n), 10)
+	case uint16:
+		return strconv.FormatUint(uint64(n), 10)
+	case uint8:
+		return strconv.FormatUint(uint64(n), 10)
 	case uint:
 		return strconv.FormatUint(uint64(n), 10)
 	case int:
 		return strconv.Itoa(n)
+	case int8:
+		return strconv.FormatInt(int64(n), 10)
+	case int16:
+		return strconv.FormatInt(int64(n), 10)
 	case int32:
 		return strconv.FormatInt(int64(n), 10)
 	case int64:
@@ -365,10 +433,19 @@ func stripBrackets(host string) string {
 		// S8：多冒号且非合法 IP、且非「域名:数字端口」合法形态 → 归空整跳
 		// （如 example.com:443:extra）。合法域名:数字端口在上方 SplitHostPort 已拆 host，
 		// 走到此处的多冒号只剩裸 IPv6 或坏形态：裸 IPv6 用 ParseIP 认，认不出即坏形态。
-		if strings.Count(host, ":") >= 2 && net.ParseIP(host) == nil {
+		if strings.Count(host, ":") >= 2 && net.ParseIP(stripIPv6Zone(host)) == nil {
 			return ""
 		}
 		break
+	}
+	return host
+}
+
+// stripIPv6Zone 去掉 IPv6 zone 标记（fe80::1%eth0 → fe80::1）供 ParseIP 校验；
+// 返回值仅为校验用，调用方输出仍保留原始带 zone 的值。
+func stripIPv6Zone(host string) string {
+	if i := strings.IndexByte(host, '%'); i > 0 {
+		return host[:i]
 	}
 	return host
 }

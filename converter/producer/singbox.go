@@ -24,7 +24,7 @@ func produceSingBox(ps []model.Proxy, opts Options) ([]byte, error) {
 	outs := make([]map[string]any, 0, len(ps))
 	skipped := 0
 	for _, p := range ps {
-		if normalizedServer(p) == "" || !p.ValidPort() {
+		if normalizedServer(p) == "" || !p.ValidPort() || realityShortIDInvalid(p) || invalidPluginOptsTLS(p) {
 			skipped++
 			continue
 		}
@@ -184,7 +184,7 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 	// REALITY 缺 public-key 整条跳过（r8saveconv-1，对齐 uri.go 的 vlessToURI）：
 	// 不得降级成只有 enabled:true 的 reality 对象——语法合法但连不上且无线索。
 	// 返回 false 由 produceSingBox 统一计数告警。
-	if hasReality(p) && realityPublicKey(p) == "" {
+	if hasReality(p) && (realityPublicKey(p) == "" || realityShortIDInvalid(p)) {
 		return nil, false
 	}
 

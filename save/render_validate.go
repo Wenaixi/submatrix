@@ -71,7 +71,14 @@ func validateRenderedTemplate(content []byte) error {
 			// 但有 url 时仍校验其合法性（inline url={{x}} 由 scanTemplatePlaceholders 拒，
 			// 此处 url 非 http/https 绝对地址亦拒）。无 url 放行保持。
 			if strings.EqualFold(typ, "file") || strings.EqualFold(typ, "inline") {
-				rawURL, _ := pm["url"].(string)
+				rawVal, hasURL := pm["url"]
+				if !hasURL || rawVal == nil {
+					continue
+				}
+				rawURL, isStr := rawVal.(string)
+				if !isStr {
+					return fmt.Errorf("provider %s 条目 %s 的 url 非法（须为字符串）: %v", section, name, rawVal)
+				}
 				rawURL = strings.TrimSpace(rawURL)
 				if rawURL == "" {
 					continue

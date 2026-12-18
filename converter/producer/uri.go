@@ -16,7 +16,7 @@ func produceURI(ps []model.Proxy, _ Options) ([]byte, error) {
 	var b strings.Builder
 	skipped := 0
 	for _, p := range ps {
-		if normalizedServer(p) == "" || !p.ValidPort() {
+		if normalizedServer(p) == "" || !p.ValidPort() || realityShortIDInvalid(p) || invalidPluginOptsTLS(p) {
 			skipped++
 			continue
 		}
@@ -190,6 +190,10 @@ func vlessToURI(p model.Proxy, name string) (string, error) {
 		q.Set("host", host)
 	}
 	if hasReality(p) {
+		if realityShortIDInvalid(p) {
+			slog.Warn("vless reality short-id 非法，跳过节点", "节点", p.Name())
+			return "", fmt.Errorf("vless reality short-id 非法")
+		}
 		pbk := realityPublicKey(p)
 		if pbk == "" {
 			// 【修复 saveconv-3】REALITY 缺 public-key 时整条跳过（由 produceURI 统一计数），

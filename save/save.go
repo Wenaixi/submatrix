@@ -25,6 +25,7 @@ import (
 	"github.com/Wenaixi/submatrix/assets"
 	"github.com/Wenaixi/submatrix/check"
 	"github.com/Wenaixi/submatrix/config"
+	"github.com/Wenaixi/submatrix/converter/model"
 	"github.com/Wenaixi/submatrix/save/method"
 	"github.com/Wenaixi/submatrix/utils"
 )
@@ -119,6 +120,11 @@ func scanTemplatePlaceholders(content []byte) error {
 				}
 			}
 		}
+	}
+	// 全树递归兜底：provider 值非 map（字符串照样扫）、health-check.url、
+	// proxy-groups[].proxies 以及任意嵌套字段里的占位符残留都不得漏网。
+	if s, frag, ok := findPlaceholderString(m); ok {
+		return fmt.Errorf("模板占位符残留未替换（全树 %s）: %q", frag, s)
 	}
 	return nil
 }
@@ -226,7 +232,6 @@ func readLocalMihomoTemplate(source string) ([]byte, error) {
 // 例外与 proxy/fetch.go 的 guardDialer 同口径：仅本程序 listen-port 上的回环/
 // 未指定地址放行（组间自拉），其余端口全拒。
 func guardedDialContext(allowPrivate bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	d := &net.Dialer{Timeout: 10 * time.Second}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if !allowPrivate {
 			host, _, err := net.SplitHostPort(addr)
@@ -240,8 +245,10 @@ func guardedDialContext(allowPrivate bool) func(ctx context.Context, network, ad
 				listenPort = config.ListenPortNumber(config.GlobalConfig.ListenPort)
 			}
 			var ips []net.IP
-			if ip := net.ParseIP(h); ip != nil {
+			var dialTargets []string
+			if ip := net.ParseIP(stripIPv6Zone(h)); ip != nil {
 				ips = []net.IP{ip}
+				dialTargets = []string{net.JoinHostPort(h, port)}
 			} else {
 				addrs, lerr := lookupIPAddr(ctx, h)
 				if lerr != nil {
@@ -249,7 +256,15 @@ func guardedDialContext(allowPrivate bool) func(ctx context.Context, network, ad
 				}
 				for _, a := range addrs {
 					ips = append(ips, a.IP)
+					hostPart := a.IP.String()
+					if a.Zone != "" {
+						hostPart += "%" + a.Zone
+					}
+					dialTargets = append(dialTargets, net.JoinHostPort(hostPart, port))
 				}
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("域名解析无可用地址: %s", host)
 			}
 			for _, ip := range ips {
 				if !utils.IsInternalIP(ip) {
@@ -260,13 +275,37 @@ func guardedDialContext(allowPrivate bool) func(ctx context.Context, network, ad
 				}
 				return nil, fmt.Errorf("拒绝连接本地/内网地址: %s", addr)
 			}
-			// 直拨已解析 IP 集中的首个目标（已通过同一 IP 集校验，不再二次解析）。
-			if len(ips) > 0 {
-				return d.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+			// 按顺序尝试全部已校验 IP（不再二次解析，也不只拨首个）。
+			var lastErr error
+			for _, target := range dialTargets {
+				conn, derr := dialGuardedAddr(ctx, network, target)
+				if derr == nil {
+					return conn, nil
+				}
+				lastErr = derr
+				if ctx.Err() != nil {
+					return nil, derr
+				}
 			}
+			return nil, lastErr
 		}
-		return d.DialContext(ctx, network, addr)
+		return dialGuardedAddr(ctx, network, addr)
 	}
+}
+
+// stripIPv6Zone 剥掉 IPv6 zone 后缀（fe80::1%eth0 → fe80::1）供 ParseIP 判定，
+// 拨号与输出仍保留原始带 zone 值。
+func stripIPv6Zone(host string) string {
+	if i := strings.IndexByte(host, '%'); i > 0 {
+		return host[:i]
+	}
+	return host
+}
+
+// dialGuardedAddr 是实际拨号点（测试可替身断言按序尝试全部 IP）。
+var dialGuardedAddr = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := &net.Dialer{Timeout: 10 * time.Second}
+	return d.DialContext(ctx, network, addr)
 }
 
 // lookupIPAddr 是可替身的解析点（测试注入重绑定场景：先公网后私网）。
@@ -436,9 +475,8 @@ func deduplicateByProxyKey(proxies []map[string]any) []map[string]any {
 // （utils/dedup.go 首次出现记 1，第二次从 1 起搜）。这样即使不走 index 块，
 // 两种编号口径也一致。
 func resolveIndexPlaceholders(nodes []map[string]any, separator string) {
-	if separator == "" {
-		separator = config.DefaultNameSeparator
-	}
+	// 调用方传入 grp.EffectiveSeparator()，默认与显式空串的区分已在那层完成；
+	// 此处不得再把显式空串回落成默认 "|"，否则与 config 口径不一致。
 	// 分组键必须用「去掉占位符后的完整名字」，而不是含占位符的原始串。
 	//
 	// 原实现拿含占位符的串做键，于是 `mtf\x00index\x00|机房` 与
@@ -542,6 +580,15 @@ func sanitizeYAMLValue(v any) any {
 		}
 		return out
 	case map[string]string:
+		if val == nil {
+			return nil
+		}
+		out := make(map[string]any, len(val))
+		for k, inner := range val {
+			out[k] = sanitizeYAMLValue(inner)
+		}
+		return out
+	case map[string][]string:
 		if val == nil {
 			return nil
 		}
@@ -1076,12 +1123,14 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	if _, statErr := os.Stat(filepath.Join(groupDir, "mihomo.yaml")); statErr == nil {
 		mihomoYamlExists = true
 	}
+	// S1 同代补建完成标志：若本轮补建已重写六格式，后续全坏 port 删六文件分支必须让位。
+	s1Rebuilt := false
 	switch {
 	case skipPrimaryArtifacts && allYamlExists && mihomoYamlExists:
 		slog.Warn("已有 all.yaml/mihomo.yaml 且本轮无可用节点，保留其磁盘现状不覆盖", "组", grp.Name)
 	case skipPrimaryArtifacts && allYamlExists && !mihomoYamlExists:
-		// 同代补建（S1）：用旧 all 节点集（而非本轮空 proxiesList）经 writeGroupYAML 构造融合 mihomo，
-		// 同步用同集重写六格式多产物，保证六产物同代；最后原子还原旧 all 字节。
+		// 同代补建（S1）：用旧 all 节点集（而非本轮空 proxiesList）在内存构建 mihomo，
+		// 先还原旧 all 成功后再写 mihomo，最后用同集重写六格式多产物，保证六产物同代。
 		// 旧 all 不可解析时绝不用空集补建空 mihomo（跨代+清掉可用订阅），只 Warn 保留旧 all。
 		allPath := filepath.Join(groupDir, "all.yaml")
 		oldAll, rerr := os.ReadFile(allPath)
@@ -1092,21 +1141,35 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 			var oldProxies []map[string]any
 			uerr := yaml.Unmarshal(oldAll, &oldDoc)
 			if uerr == nil {
-				if arr, ok2 := oldDoc["proxies"].([]any); ok2 {
+				arr, isArr := oldDoc["proxies"].([]any)
+				if !isArr {
+					// 缺键或非 []any：解析成功但旧代理集为空不可信，视同不可解析，只 Warn 不补建。
+					slog.Warn("已有 all.yaml 的 proxies 缺失或非列表，不补建 mihomo.yaml（保留旧 all）", "组", grp.Name)
+				} else {
 					for _, e := range arr {
 						if mm, ok3 := e.(map[string]any); ok3 {
 							oldProxies = append(oldProxies, mm)
 						}
 					}
-				}
-				oldCount = len(oldProxies)
-				ok = writeGroupYAML(grp, oldProxies)
-				if ok {
-					writeGroupMultiFormat(groupDir, grp, oldProxies)
-				}
-				if !writeGroupFile(allPath, oldAll) {
-					slog.Error("还原已有 all.yaml 失败", "组", grp.Name)
-					ok = false
+					if len(oldProxies) == 0 && len(arr) > 0 {
+						slog.Warn("已有 all.yaml 的 proxies 列表无合法节点，不补建 mihomo.yaml（保留旧 all）", "组", grp.Name)
+					} else {
+						oldCount = len(oldProxies)
+						// 先构建 mihomo 于内存，避免构建失败留下半代。
+						_, mihomoData, berr := buildGroupYAMLData(grp, oldProxies)
+						if berr != nil {
+							slog.Error("构建补建 mihomo.yaml 失败", "组", grp.Name, "err", berr)
+						} else if !writeGroupFile(allPath, oldAll) {
+							// 还原旧 all 成功后才允许写 mihomo：还原失败不写 mihomo，防止半代。
+							slog.Error("还原已有 all.yaml 失败", "组", grp.Name)
+						} else if !writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), mihomoData) {
+							slog.Error("补建 mihomo.yaml 写入失败", "组", grp.Name)
+						} else {
+							ok = true
+							s1Rebuilt = true
+							writeGroupMultiFormat(groupDir, grp, oldProxies)
+						}
+					}
 				}
 			}
 			if uerr != nil {
@@ -1204,7 +1267,7 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	// 新组无旧 all 时 writeGroupYAML 已写空主产物，proxiesList 空亦须收口删六旧（防残留分发）。
 	if !skipPrimaryArtifacts && len(proxiesList) > 0 {
 		writeGroupMultiFormat(groupDir, grp, proxiesList)
-	} else if skipPrimaryArtifacts && badPortCount > 0 && len(proxiesList) == 0 {
+	} else if skipPrimaryArtifacts && badPortCount > 0 && len(proxiesList) == 0 && !s1Rebuilt {
 		// S9 A：全坏 port → 删六旧文件（主产物同代保留不动）。
 		for _, t := range multiFormatTargets {
 			_ = os.Remove(filepath.Join(groupDir, t.file))
@@ -1245,47 +1308,10 @@ func countAlive(results []check.Result) int {
 	return n
 }
 
-// validProxyPort 按 converter/model.Port 同口径解析 port 并判 1-65535（S9 主产物闸）。
+// validProxyPort 复用 converter/model.ParsePort 唯一真源，保证主产物与六格式端口闸一致。
 func validProxyPort(p map[string]any) bool {
-	var port int
-	switch v := p["port"].(type) {
-	case int:
-		port = v
-	case int8:
-		port = int(v)
-	case int16:
-		port = int(v)
-	case int32:
-		port = int(v)
-	case int64:
-		port = int(v)
-	case uint:
-		port = int(v)
-	case uint8:
-		port = int(v)
-	case uint16:
-		port = int(v)
-	case uint32:
-		port = int(v)
-	case uint64:
-		if v > 65535 {
-			return false
-		}
-		port = int(v)
-	case float32:
-		port = int(v)
-	case float64:
-		port = int(v)
-	case string:
-		n, err := strconv.Atoi(strings.TrimSpace(v))
-		if err != nil {
-			return false
-		}
-		port = n
-	default:
-		return false
-	}
-	return port >= 1 && port <= 65535
+	_, ok := model.ParsePort(p["port"])
+	return ok
 }
 
 // maxHistoryPoolSize 是 history 落盘 TopN 上限（S7）：与既有「大组数千节点」量级一致的 5000，
@@ -1363,6 +1389,15 @@ func stripValue(v any, opts stripOptions) any {
 			out[k] = stripValue(inner, opts)
 		}
 		return out
+	case map[string][]string:
+		out := make(map[string]any, len(val))
+		for k, inner := range val {
+			if shouldStripKey(k, false, opts) {
+				continue
+			}
+			out[k] = stripValue(inner, opts)
+		}
+		return out
 	case []any:
 		out := make([]any, len(val))
 		for i, e := range val {
@@ -1397,9 +1432,19 @@ func historyScoreOf(p map[string]any) float64 {
 	switch n := v.(type) {
 	case int:
 		return float64(n)
+	case int8:
+		return float64(n)
+	case int16:
+		return float64(n)
 	case int32:
 		return float64(n)
 	case int64:
+		return float64(n)
+	case uint:
+		return float64(n)
+	case uint8:
+		return float64(n)
+	case uint16:
 		return float64(n)
 	case uint32:
 		return float64(n)
@@ -1574,7 +1619,34 @@ func writeGroupFileAtomic(path string, data []byte) bool {
 	return true
 }
 
-// writeGroupYAML 把一组节点写入 groups/<name>/all.yaml 与 mihomo.yaml（按规则预设融合）。
+// buildGroupYAMLData 在内存中构建 all 与 mihomo 两份产物字节（不落盘）。
+// 供 writeGroupYAML 成对写盘与 S1 补建分支「先构建、后还原 all、再写 mihomo」复用。
+func buildGroupYAMLData(grp config.ResolvedGroupConfig, proxiesList []map[string]any) ([]byte, []byte, error) {
+	allYamlData, err := yaml.Marshal(map[string]any{"proxies": proxiesList})
+	if err != nil {
+		return nil, nil, err
+	}
+	// ponytail: 先构建 mihomo 成功再成对写；失败才写新 all + 裸节点 mihomo（同代），禁止跨代旧 mihomo 与新 all 矛盾。
+	mihomoData := allYamlData
+	if grp.RulePreset != config.RulePresetDirectPure {
+		pendingMihomo, pendingErr := buildGroupMihomoYAML(grp, proxiesList)
+		if pendingErr == nil && len(pendingMihomo) > 0 {
+			if cleaned, stripped := stripProviderTokens(string(pendingMihomo)); stripped {
+				pendingMihomo = []byte(cleaned)
+				slog.Warn("落盘前已剥离 mihomo.yaml 中的 token 参数（产物不内嵌凭据）",
+					"group", grp.Name, "preset", grp.RulePreset)
+			}
+			mihomoData = pendingMihomo
+		} else if pendingErr != nil {
+			slog.Warn("合并组规则模板失败，降级保存纯节点列表（与新 all 同代）",
+				"group", grp.Name, "preset", grp.RulePreset, "err", pendingErr)
+		} else {
+			slog.Warn("规则模板为空，降级保存纯节点列表", "group", grp.Name, "preset", grp.RulePreset)
+		}
+	}
+	return allYamlData, mihomoData, nil
+}
+
 // writeGroupYAML 把一组节点写入 groups/<name>/all.yaml 与 mihomo.yaml（按规则预设融合）。
 // 返回是否所有目标文件都写成功：调用方据此决定是否打印「已落盘」，
 // 否则磁盘满/权限不足时日志仍报成功，正是 writeGroupFile 想解决的问题。
@@ -1597,38 +1669,11 @@ func writeGroupYAML(grp config.ResolvedGroupConfig, proxiesList []map[string]any
 
 	// 节点上限已在 SaveGroup 截取（本函数为内部落盘点，不再重复截取）
 
-	allYamlData, err := yaml.Marshal(map[string]any{"proxies": proxiesList})
+	allYamlData, mihomoData, err := buildGroupYAMLData(grp, proxiesList)
 	if err != nil {
 		slog.Error("序列化组节点失败，跳过写入", "组", grp.Name, "err", err)
 		return false
 	}
-	// ponytail: 先构建 mihomo 成功再成对写；失败才写新 all + 裸节点 mihomo（同代），禁止跨代旧 mihomo 与新 all 矛盾。
-	var pendingMihomo []byte
-	var pendingErr error
-	if grp.RulePreset != config.RulePresetDirectPure {
-		pendingMihomo, pendingErr = buildGroupMihomoYAML(grp, proxiesList)
-		if pendingErr == nil && len(pendingMihomo) > 0 {
-			if cleaned, stripped := stripProviderTokens(string(pendingMihomo)); stripped {
-				pendingMihomo = []byte(cleaned)
-				slog.Warn("落盘前已剥离 mihomo.yaml 中的 token 参数（产物不内嵌凭据）",
-					"group", grp.Name, "preset", grp.RulePreset)
-			}
-		}
-	}
 	allOK := writeGroupFile(filepath.Join(groupDir, "all.yaml"), allYamlData)
-	if pendingErr != nil {
-		mihomoPath := filepath.Join(groupDir, "mihomo.yaml")
-		slog.Warn("合并组规则模板失败，降级保存纯节点列表（与新 all 同代）",
-			"group", grp.Name, "preset", grp.RulePreset, "err", pendingErr)
-		return writeGroupFile(mihomoPath, allYamlData) && allOK
-	}
-	if pendingMihomo != nil && len(pendingMihomo) > 0 {
-		return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), pendingMihomo) && allOK
-	}
-	// direct_pure / 模板空：mihomo 与 all 同为裸节点（同代）。
-	if grp.RulePreset == config.RulePresetDirectPure {
-		return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), allYamlData) && allOK
-	}
-	slog.Warn("规则模板为空，降级保存纯节点列表", "group", grp.Name, "preset", grp.RulePreset)
-	return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), allYamlData) && allOK
+	return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), mihomoData) && allOK
 }

@@ -22,7 +22,7 @@ func produceMihomo(ps []model.Proxy, opts Options) ([]byte, error) {
 	cleaned := make([]map[string]any, 0, len(ps))
 	skipped := 0
 	for _, p := range ps {
-		if normalizedServer(p) == "" || !p.ValidPort() {
+		if normalizedServer(p) == "" || !p.ValidPort() || realityShortIDInvalid(p) || invalidPluginOptsTLS(p) {
 			skipped++
 			continue
 		}
@@ -60,6 +60,9 @@ func sanitizeMihomoProxy(m map[string]any, opts Options) map[string]any {
 			delete(m, "tls")
 		}
 	}
+	// plugin-opts.tls 同样只接受布尔值：字符串在输出前删除，
+	// 与 sing-box/URI/行式的「字符串 tls 不可用」口径一致。
+	m = sanitizePluginOptsTLS(m).(map[string]any)
 
 	// 对外输出时删除 _ 前缀与空值
 	if !opts.Internal || opts.DeleteUnderscoreFields {
@@ -72,6 +75,100 @@ func sanitizeMihomoProxy(m map[string]any, opts Options) map[string]any {
 		}
 	}
 	return m
+}
+
+// sanitizePluginOptsTLS 递归复制并清理 plugin-opts 内的非布尔 tls 字段。
+// 返回新结构，避免修改 Proxy 底层 map 影响同批其他格式的产物。
+func sanitizePluginOptsTLS(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, inner := range val {
+			if k == "plugin-opts" {
+				out[k] = cleanPluginOptsTLS(inner)
+				continue
+			}
+			out[k] = sanitizePluginOptsTLS(inner)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]any, len(val))
+		for k, inner := range val {
+			if k == "plugin-opts" {
+				out[k] = cleanPluginOptsTLS(inner)
+				continue
+			}
+			out[k] = sanitizePluginOptsTLS(inner)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = sanitizePluginOptsTLS(e)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = sanitizePluginOptsTLS(e)
+		}
+		return out
+	case []map[string]string:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = sanitizePluginOptsTLS(e)
+		}
+		return out
+	case []string:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = e
+		}
+		return out
+	default:
+		return val
+	}
+}
+
+func cleanPluginOptsTLS(v any) any {
+	switch po := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(po))
+		for k, inner := range po {
+			if k == "tls" {
+				if _, isBool := inner.(bool); !isBool {
+					continue
+				}
+			}
+			out[k] = inner
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]any, len(po))
+		for k, inner := range po {
+			if k == "tls" {
+				continue
+			}
+			out[k] = inner
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// invalidPluginOptsTLS 报告 plugin-opts.tls 是否为非布尔异型值。
+func invalidPluginOptsTLS(p model.Proxy) bool {
+	opts, known := pluginOptsMap(p)
+	if !known || opts == nil {
+		return false
+	}
+	v, present := opts["tls"]
+	if !present {
+		return false
+	}
+	_, isBool := v.(bool)
+	return !isBool
 }
 
 // normalizeValueAndStripUnderscore 归一 map[string]string/[]map 等异型到 map[string]any
@@ -88,6 +185,15 @@ func normalizeValueAndStripUnderscore(v any) any {
 		}
 		return out
 	case map[string]string:
+		out := make(map[string]any, len(val))
+		for k, inner := range val {
+			if strings.HasPrefix(k, "_") {
+				continue
+			}
+			out[k] = normalizeValueAndStripUnderscore(inner)
+		}
+		return out
+	case map[string][]string:
 		out := make(map[string]any, len(val))
 		for k, inner := range val {
 			if strings.HasPrefix(k, "_") {
@@ -130,7 +236,7 @@ func produceJSON(ps []model.Proxy, opts Options) ([]byte, error) {
 	clean := make([]map[string]any, 0, len(ps))
 	skipped := 0
 	for _, p := range ps {
-		if normalizedServer(p) == "" || !p.ValidPort() {
+		if normalizedServer(p) == "" || !p.ValidPort() || realityShortIDInvalid(p) || invalidPluginOptsTLS(p) {
 			skipped++
 			continue
 		}
@@ -139,7 +245,9 @@ func produceJSON(ps []model.Proxy, opts Options) ([]byte, error) {
 			for k, v := range m {
 				if v == nil || strings.HasPrefix(k, "_") {
 					delete(m, k)
+					continue
 				}
+				m[k] = normalizeValueAndStripUnderscore(v)
 			}
 		}
 		clean = append(clean, m)

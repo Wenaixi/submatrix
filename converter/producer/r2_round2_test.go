@@ -27,7 +27,7 @@ func TestR2S6NumericSid(t *testing.T) {
 	if !strings.Contains(string(uriOut), "sid=1234") {
 		t.Fatalf("URI sid 数值应输出 1234，得到:\n%s", uriOut)
 	}
-	// sid 为 map 整跳
+	// sid 为 map：R3-07 统一口径为整条跳过（与 singbox/uri/mihomo 一致）
 	bad := []model.Proxy{model.Normalize(map[string]any{
 		"name": "v2", "type": "vless", "server": "1.2.3.4", "port": 443, "uuid": "u",
 		"tls": true, "security": "reality",
@@ -38,13 +38,13 @@ func TestR2S6NumericSid(t *testing.T) {
 		Outbounds []map[string]any `json:"outbounds"`
 	}
 	_ = json.Unmarshal(out2, &doc)
-	if len(doc.Outbounds) != 1 {
-		t.Fatalf("sing-box sid map：节点应保留但不写 short_id（整跳指跳过该字段），outbounds=%d out=%s", len(doc.Outbounds), out2)
+	if len(doc.Outbounds) != 0 {
+		t.Fatalf("sing-box sid map：非法 short-id 应整条跳过，outbounds=%d out=%s", len(doc.Outbounds), out2)
 	}
-	// URI 侧 sid map 不应写出 sid 参数
+	// URI 侧 sid map 同样整条跳过
 	uri2, _ := producer.Produce(bad, "uri", producer.Options{})
-	if strings.Contains(string(uri2), "sid=") {
-		t.Fatalf("URI sid map 不应写 sid，得到:\n%s", uri2)
+	if strings.Contains(string(uri2), "v2") || strings.Contains(string(uri2), "sid=") {
+		t.Fatalf("URI sid map 应整条跳过，得到:\n%s", uri2)
 	}
 }
 
