@@ -64,3 +64,77 @@ func TestResolveGroupDeepCopy(t *testing.T) {
 		t.Error("default 组出口回写到 global")
 	}
 }
+
+// R3-5/7 回归：RuleOverrides 里的强类型容器（[]string/map[string]string/
+// map[string][]string）也要深拷贝；CloneResolved 的显式空切片保持非 nil len 0。
+func TestCloneRuleOverridesTypedContainersAndEmptySlices(t *testing.T) {
+	g := GroupConfig{
+		Name:            "g1",
+		URLs:            []string{},
+		FilterProtocols: []string{},
+		NameBlocks:      []NameBlock{},
+		RuleOverrides: &RuleOverrides{
+			Providers: map[string]map[string]any{
+				"p1": {
+					"headers": map[string]string{"X-Test": "v1"},
+					"list":    []string{"a", "b"},
+					"nested":  map[string][]string{"k": {"x"}},
+				},
+			},
+		},
+	}
+	global := Config{Platforms: []string{}}
+	res := ResolveGroup(g, global)
+
+	p := res.RuleOverrides.Providers["p1"]
+	p["headers"].(map[string]string)["X-Test"] = "CHANGED"
+	p["list"].([]string)[0] = "CHANGED"
+	p["nested"].(map[string][]string)["k"][0] = "CHANGED"
+
+	if got := g.RuleOverrides.Providers["p1"]["headers"].(map[string]string)["X-Test"]; got == "CHANGED" {
+		t.Error("map[string]string 嵌套回写到源配置")
+	}
+	if got := g.RuleOverrides.Providers["p1"]["list"].([]string)[0]; got == "CHANGED" {
+		t.Error("[]string 嵌套回写到源配置")
+	}
+	if got := g.RuleOverrides.Providers["p1"]["nested"].(map[string][]string)["k"][0]; got == "CHANGED" {
+		t.Error("map[string][]string 嵌套回写到源配置")
+	}
+
+	// 显式空切片经 CloneResolved 后仍为非 nil 且 len=0。
+	if res.URLs == nil || len(res.URLs) != 0 {
+		t.Errorf("URLs 显式空切片应保持非 nil len 0，得到 %#v", res.URLs)
+	}
+	if res.FilterProtocols == nil || len(res.FilterProtocols) != 0 {
+		t.Errorf("FilterProtocols 显式空切片应保持非 nil len 0，得到 %#v", res.FilterProtocols)
+	}
+	if res.Platforms == nil || len(res.Platforms) != 0 {
+		t.Errorf("Platforms 显式空切片应保持非 nil len 0，得到 %#v", res.Platforms)
+	}
+	if res.NameBlocks == nil || len(res.NameBlocks) != 0 {
+		t.Errorf("NameBlocks 显式空切片应保持非 nil len 0，得到 %#v", res.NameBlocks)
+	}
+}
+
+// cloneAnyValue 保留 typed nil 与非 nil 空容器的区别。
+func TestCloneAnyValuePreservesNilVsEmpty(t *testing.T) {
+	src := map[string]any{
+		"empty":    []string{},
+		"nilSlice": []string(nil),
+		"emptyMap": map[string]string{},
+		"nilMap":   map[string]string(nil),
+	}
+	cloned := cloneAnyValue(src).(map[string]any)
+	if cloned["empty"].([]string) == nil {
+		t.Error("非 nil 空切片应保持非 nil")
+	}
+	if cloned["nilSlice"].([]string) != nil {
+		t.Error("nil 切片应保持 nil")
+	}
+	if cloned["emptyMap"].(map[string]string) == nil {
+		t.Error("非 nil 空 map 应保持非 nil")
+	}
+	if cloned["nilMap"].(map[string]string) != nil {
+		t.Error("nil map 应保持 nil")
+	}
+}

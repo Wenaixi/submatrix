@@ -59,6 +59,12 @@ func (app *App) loadConfig() error {
 	}
 	*config.GlobalConfig = newConfig
 
+	// 手写 YAML / WebUI 提交的枚举大小写不统一，而消费端（progress 的
+	// "stage" 分支、minio 的 "dns"/"path" 分支）按 canonical 小写精确匹配。
+	// 解码后统一归一一次，保证大写写法也走对应分支。
+	config.GlobalConfig.ProgressMode = config.NormalizeProgressMode(config.GlobalConfig.ProgressMode)
+	config.GlobalConfig.S3BucketLookup = config.NormalizeS3BucketLookup(config.GlobalConfig.S3BucketLookup)
+
 	// 注入运行时字段：ConfigDir 用于 NewLocalSaver 计算默认输出路径。
 	// yaml:"-" 保证其不被反序列化覆盖，此处每次加载后手动填充。
 	config.GlobalConfig.ConfigDir = filepath.Dir(app.configPath)

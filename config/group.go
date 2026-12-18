@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -487,21 +488,61 @@ func (r ResolvedGroupConfig) MatchesProtocol(protocol string) bool {
 	return false
 }
 
-// cloneAnyValue 递归深拷贝 any 值中的 map/slice（不限层数）。
-// RuleOverrides.Providers 的 value 含 headers 等嵌套结构，两层拷贝改三层会回污染源。
+// cloneAnyValue 递归深拷贝 any 值中的容器（map/slice/array/指针，不限层数）。
+// RuleOverrides.Providers 的 value 含 headers 等嵌套结构，且可能携带
+// []string / map[string]string / map[string][]string 等强类型容器；
+// 用反射统一递归，保留 nil 与非 nil 空容器的区别（避免把显式空拷贝成 nil）。
 func cloneAnyValue(v any) any {
-	switch t := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, val := range t {
-			out[k] = cloneAnyValue(val)
+	if v == nil {
+		return nil
+	}
+	return cloneReflectValue(reflect.ValueOf(v)).Interface()
+}
+
+// cloneReflectValue 是 cloneAnyValue 的反射实现。
+func cloneReflectValue(v reflect.Value) reflect.Value {
+	if !v.IsValid() {
+		return v
+	}
+	switch v.Kind() {
+	case reflect.Interface:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		out := reflect.New(v.Type()).Elem()
+		out.Set(cloneReflectValue(v.Elem()))
+		return out
+	case reflect.Map:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		out := reflect.MakeMapWithSize(v.Type(), v.Len())
+		iter := v.MapRange()
+		for iter.Next() {
+			out.SetMapIndex(iter.Key(), cloneReflectValue(iter.Value()))
 		}
 		return out
-	case []any:
-		out := make([]any, len(t))
-		for i, val := range t {
-			out[i] = cloneAnyValue(val)
+	case reflect.Slice:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
 		}
+		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := 0; i < v.Len(); i++ {
+			out.Index(i).Set(cloneReflectValue(v.Index(i)))
+		}
+		return out
+	case reflect.Array:
+		out := reflect.New(v.Type()).Elem()
+		for i := 0; i < v.Len(); i++ {
+			out.Index(i).Set(cloneReflectValue(v.Index(i)))
+		}
+		return out
+	case reflect.Ptr:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		out := reflect.New(v.Type().Elem())
+		out.Elem().Set(cloneReflectValue(v.Elem()))
 		return out
 	default:
 		return v
@@ -513,7 +554,11 @@ func cloneRuleOverrides(o *RuleOverrides) *RuleOverrides {
 	if o == nil {
 		return nil
 	}
-	out := &RuleOverrides{Rules: append([]string(nil), o.Rules...)}
+	out := &RuleOverrides{}
+	if o.Rules != nil {
+		out.Rules = make([]string, len(o.Rules))
+		copy(out.Rules, o.Rules)
+	}
 	if o.Providers != nil {
 		out.Providers = make(map[string]map[string]any, len(o.Providers))
 		for name, fields := range o.Providers {
@@ -536,7 +581,9 @@ func cloneStrings(in []string) []string {
 	if in == nil {
 		return nil
 	}
-	return append([]string(nil), in...)
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
 }
 
 // CloneResolved 对出口切片/指针做深拷贝后再返回：调用方改 URLs/FilterProtocols/
@@ -548,7 +595,9 @@ func (r ResolvedGroupConfig) CloneResolved() ResolvedGroupConfig {
 	r.Platforms = NormalizePlatforms(r.Platforms)
 	r.ISPMode = NormalizeISPMode(r.ISPMode)
 	if r.NameBlocks != nil {
-		r.NameBlocks = append([]NameBlock(nil), r.NameBlocks...)
+		blocks := make([]NameBlock, len(r.NameBlocks))
+		copy(blocks, r.NameBlocks)
+		r.NameBlocks = blocks
 	}
 	r.RuleOverrides = cloneRuleOverrides(r.RuleOverrides)
 	return r
@@ -641,9 +690,10 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 	if g.ISPCheck != nil {
 		res.ISPCheck = *g.ISPCheck
 	}
-	// 组级 isp-mode：非 nil 即采纳（与同函数其它三态字段口径一致），
-	// 空串仍视作「继承全局」，避免 yaml 里写 `isp-mode: ""` 把模式悄悄清空。
-	if g.ISPMode != nil && strings.TrimSpace(*g.ISPMode) != "" {
+	// 组级 isp-mode：非 nil 即生效（与同函数其它三态字段口径一致）。
+	// 显式空串归一为 ""，在消费端 ISPModeOf 口径下等同 auto（不是 off）；
+	// nil 才表示「未配置、继承全局」。
+	if g.ISPMode != nil {
 		res.ISPMode = NormalizeISPMode(*g.ISPMode)
 	}
 

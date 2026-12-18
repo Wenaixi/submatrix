@@ -67,15 +67,18 @@ func collectProblems(cfg *config.Config) []string {
 			problems = append(problems, fmt.Sprintf("全局 name-blocks 未知类型: %s（合法值: %s）", b.Type, strings.Join(config.KnownNameBlockTypes(), ", ")))
 		}
 	}
-	// 全局订阅地址同组 urls 口径逐条校验（原来只查了来源存在性，坏地址能蒙混过关）。
-	for _, u := range cfg.SubUrls {
-		if err := config.ValidateSubURL(strings.TrimSpace(u)); err != nil {
-			problems = append(problems, fmt.Sprintf("全局 sub-urls 不合法 %s: %s", redactURLForPrint(u), redactErrorText(err.Error())))
+	// 全局订阅地址同组 urls 口径逐条校验，但仅在没有分组时真正被使用；
+	// 有分组时全局 sub-urls / sub-urls-remote 会被忽略，坏值不应阻塞组配置保存。
+	if len(cfg.Groups) == 0 {
+		for _, u := range cfg.SubUrls {
+			if err := config.ValidateSubURL(strings.TrimSpace(u)); err != nil {
+				problems = append(problems, fmt.Sprintf("全局 sub-urls 不合法 %s: %s", redactURLForPrint(u), redactErrorText(err.Error())))
+			}
 		}
-	}
-	for _, u := range cfg.SubUrlsRemote {
-		if err := config.ValidateSubURL(strings.TrimSpace(u)); err != nil {
-			problems = append(problems, fmt.Sprintf("全局 sub-urls-remote 不合法 %s: %s", redactURLForPrint(u), redactErrorText(err.Error())))
+		for _, u := range cfg.SubUrlsRemote {
+			if err := config.ValidateSubURL(strings.TrimSpace(u)); err != nil {
+				problems = append(problems, fmt.Sprintf("全局 sub-urls-remote 不合法 %s: %s", redactURLForPrint(u), redactErrorText(err.Error())))
+			}
 		}
 	}
 	hasLocal := false
@@ -116,7 +119,10 @@ func collectProblems(cfg *config.Config) []string {
 				problems = append(problems, fmt.Sprintf("组 %s 订阅 URL 不合法 %s: %s", g.Name, redactURLForPrint(u), redactErrorText(err.Error())))
 			}
 		}
-		if len(g.URLs) == 0 && strings.TrimSpace(g.LocalContent) == "" {
+		// 禁用组不参与「无订阅源」判定：它本来就不会参与检测，
+		// 用户保留一个空 URL 的禁用组不应阻塞其它组的保存/启停。
+		enabled := g.Enabled == nil || *g.Enabled
+		if enabled && len(g.URLs) == 0 && strings.TrimSpace(g.LocalContent) == "" {
 			problems = append(problems, "组 "+g.Name+" 没有任何订阅 URL")
 		}
 	}
@@ -158,24 +164,11 @@ var validateCmd = &cli.Command{
 }
 
 // isSensitiveKeyPath 判断路径的末段是否为敏感键（api-key/subscription-key/github-token 等）。
-// 沿用 maskKeyForCLI 的脱敏判定，只给 get/set 的敏感键输出套脱敏，
+// 与 isSensitiveYAMLKey 共用同一判据，只给 get/set 的敏感键输出套脱敏，
 // validate 路径已脱敏不动。
 func isSensitiveKeyPath(path string) bool {
 	segs := strings.Split(path, ".")
-	last := segs[len(segs)-1]
-	switch last {
-	case "api-key", "subscription-key", "github-token", "APIKey", "SubscriptionKey", "GithubToken",
-		"share-password", "s3-access-id", "s3-secret-key", "webdav-password":
-		return true
-	}
-	// 兜底：末段含 key/token/password/secret 子串（不区分大小写）也算敏感。
-	lower := strings.ToLower(last)
-	for _, kw := range []string{"api-key", "subscription-key", "github-token", "password", "secret", "token"} {
-		if strings.Contains(lower, kw) {
-			return true
-		}
-	}
-	return false
+	return isSensitiveYAMLKey(segs[len(segs)-1])
 }
 
 // redactURLForPrint 打印前剥掉 URL 查询串：订阅 URL 常把 token 写在
@@ -205,21 +198,32 @@ func maskIfSensitive(path, val string) string {
 	return val
 }
 
+// normalizeSensitiveKeyName 把键名归一为「去 -/_ + 小写」形态，
+// 使 api-key / api_key / apiKey / APIKey 等价，同时按等值判定
+// 避免 max-tokens 这类含 token 子串的普通键被误掩。
+func normalizeSensitiveKeyName(key string) string {
+	k := strings.ToLower(strings.TrimSpace(key))
+	k = strings.ReplaceAll(k, "-", "")
+	k = strings.ReplaceAll(k, "_", "")
+	return k
+}
+
+// sensitiveYAMLKeyNames 是归一后精确匹配的敏感键名集合。
+var sensitiveYAMLKeyNames = map[string]bool{
+	"apikey": true, "subscriptionkey": true, "githubtoken": true, "githubgistid": true,
+	"webdavpassword": true, "webdavusername": true, "sharepassword": true,
+	"s3secretkey": true, "s3accessid": true, "workertoken": true, "mihomoapisecret": true,
+	"ispcheckapikeyipapi": true, "ispcheckapikeyproxycheck": true,
+	"ispcheckapikeyiplocate": true, "ispcheckapikeyipdata": true,
+	"password": true, "secret": true, "token": true, "key": true,
+	"accesstoken": true, "authtoken": true, "refreshtoken": true, "clientsecret": true,
+	"code": true, "session": true,
+}
+
 // isSensitiveYAMLKey 判断单个 yaml 键名是否敏感（与 isSensitiveKeyPath 同口径，
 // 但只看单个键名、不含点号路径拆段）。
 func isSensitiveYAMLKey(key string) bool {
-	switch key {
-	case "api-key", "subscription-key", "github-token", "APIKey", "SubscriptionKey", "GithubToken",
-		"share-password", "s3-access-id", "s3-secret-key", "webdav-password":
-		return true
-	}
-	lower := strings.ToLower(key)
-	for _, kw := range []string{"api-key", "subscription-key", "github-token", "password", "secret", "token"} {
-		if strings.Contains(lower, kw) {
-			return true
-		}
-	}
-	return false
+	return sensitiveYAMLKeyNames[normalizeSensitiveKeyName(key)]
 }
 
 // credentialQueryKeys 是 query 里算凭据的参数键名单（精确键名、大小写不敏感）。
@@ -234,6 +238,7 @@ var credentialQueryKeys = map[string]bool{
 	"secret": true, "password": true, "key": true,
 	"access_token": true, "auth_token": true,
 	"refresh_token": true, "client_secret": true,
+	"code": true, "session": true,
 }
 
 // queryHasCredentialKey 判断 query 串是否含凭据键：按 & 与 = 切键后精确比对
@@ -244,6 +249,9 @@ func queryHasCredentialKey(q string) bool {
 		k, _, hasEq := strings.Cut(part, "=")
 		if !hasEq {
 			continue
+		}
+		if dec, err := url.QueryUnescape(k); err == nil {
+			k = dec
 		}
 		if credentialQueryKeys[strings.ToLower(strings.TrimSpace(k))] {
 			return true
@@ -271,16 +279,17 @@ func stripURLQueryHonorsCredentialKeys(s string, urlField bool) string {
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		// 解析失败：URL 字段截断到 ? 兜底；非 URL 字段仅凭据键命中才截断。
-		if i := strings.IndexByte(s, '?'); i >= 0 {
+		// 解析失败：URL 字段截断到 ?/# 兜底；非 URL 字段仅凭据键命中才截断。
+		if i := strings.IndexAny(s, "?#"); i >= 0 {
 			if urlField || queryHasCredentialKey(s[i+1:]) {
 				return s[:i]
 			}
 		}
 		return s
 	}
+	fragHasCredential := queryHasCredentialKey(u.Fragment)
 	if u.Scheme == "" && u.Host == "" {
-		if urlField || queryHasCredentialKey(u.RawQuery) {
+		if urlField || queryHasCredentialKey(u.RawQuery) || fragHasCredential {
 			u.RawQuery = ""
 			u.ForceQuery = false
 			u.Fragment = ""
@@ -290,7 +299,7 @@ func stripURLQueryHonorsCredentialKeys(s string, urlField bool) string {
 	}
 	// 绝对 URL：URL 字段全剥；非 URL 字段仅在凭据键命中或 userinfo 带密码时剥
 	// （Redacted 只掩 userinfo 密码，query 保持原样以免误伤普通文本里的 ?）。
-	if urlField || queryHasCredentialKey(u.RawQuery) || u.User != nil {
+	if urlField || queryHasCredentialKey(u.RawQuery) || u.User != nil || fragHasCredential {
 		u.RawQuery = ""
 		u.ForceQuery = false
 		u.Fragment = ""
@@ -543,7 +552,7 @@ func maskSensitiveValue(v reflect.Value, path string) any {
 // setCmd 按点号路径写入配置值
 var setCmd = &cli.Command{
 	Name:  "set",
-	Usage: "写入配置值，如: subctl set rename-node false",
+	Usage: "写入配置值，如: subctl set groups.0.enhanced-tag true",
 	Action: func(c *cli.Context) error {
 		if c.Args().Len() != 2 {
 			return fmt.Errorf("用法: subctl set <路径> <值>")
@@ -613,7 +622,13 @@ var setCmd = &cli.Command{
 		if err := validateGroupsForSave(cfg); err != nil {
 			return err
 		}
-		if err := saveConfig(c.String("config"), cfg); err != nil {
+		// set 明确覆盖切片字段（如 platforms/urls）时允许旧切片变短；
+		// 其余保存路径仍 fail-closed（磁盘切片超长会中止保存）。
+		var allow []string
+		if target.Kind() == reflect.Slice || target.Kind() == reflect.Array {
+			allow = []string{path}
+		}
+		if err := saveConfig(c.String("config"), cfg, allow...); err != nil {
 			return err
 		}
 		out, _ := yamlMarshal(maskSensitiveValue(target, path))

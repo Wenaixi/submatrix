@@ -35,13 +35,26 @@ func TestResolveGroupISPModeInheritance(t *testing.T) {
 		}
 	})
 
-	t.Run("组级空串视作继承而非清空", func(t *testing.T) {
-		global := Config{ISPCheck: true, ISPMode: "local"}
+	t.Run("组级显式空串覆盖全局并对齐auto口径", func(t *testing.T) {
+		global := Config{ISPCheck: true, ISPMode: "off"}
 		g := GroupConfig{Name: "g3", ISPMode: strPtr("   ")}
 		res := ResolveGroup(g, global)
 
-		if res.ISPMode != "local" {
-			t.Errorf("空白组级值应回落全局，得到 %q", res.ISPMode)
+		if res.ISPMode != "" {
+			t.Errorf("组级非 nil 空串应归一为 \"\" 并覆盖全局，得到 %q", res.ISPMode)
+		}
+		if res.ISPMode == "off" {
+			t.Errorf("组级空串不得回落全局 off（消费端 ISPModeOf 口径为 auto）")
+		}
+	})
+
+	t.Run("组级空串覆盖全局off", func(t *testing.T) {
+		global := Config{ISPCheck: true, ISPMode: "off"}
+		g := GroupConfig{Name: "g3b", ISPMode: strPtr("")}
+		res := ResolveGroup(g, global)
+
+		if res.ISPMode == "off" || res.ISPMode != "" {
+			t.Errorf("全局 off + 组级 \"\" 应覆盖为非 off，得到 %q", res.ISPMode)
 		}
 	})
 
