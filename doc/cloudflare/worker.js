@@ -12,7 +12,8 @@ const corsHeaders = (request, env) => {
     const origin = corsOrigin(request, env);
     const h = {
         'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Vary': 'Origin'
     };
     if (origin) h['Access-Control-Allow-Origin'] = origin;
     return h;
@@ -22,9 +23,17 @@ const createResponse = (data, status = 200, contentType = 'application/json', en
     const body = contentType === 'application/json' ? JSON.stringify(data) : data;
     const headers = {
         'Content-Type': `${contentType}; charset=utf-8`,
+        'Vary': 'Origin',
         ...(env && request ? corsHeaders(request, env) : {})
     };
     return new Response(body, { status, headers });
+};
+
+// 转发上游前剥除调用方凭据，避免本站 token / Cookie 泄漏给第三方。
+const stripUpstreamCredentials = (headers) => {
+    headers.delete('Authorization');
+    headers.delete('Cookie');
+    return headers;
 };
 
 // handleError 统一出口：所有调用点必须传 env, request，才能带上配置白名单的 CORS 头，
@@ -36,13 +45,14 @@ const handleError = (message, status = 500, env, request) => {
 const routeHandlers = {
 
     async github(request, url, env) {
-        if (!await validateToken(url, env)) {
+        if (!await validateToken(request, url, env)) {
             return handleError('未授权访问', 401, env, request);
         }
         try {
             const githubPath = url.pathname.replace('/github/', '');
             const githubUrl = `https://api.github.com/${githubPath}`;
             const headers = new Headers(request.headers);
+            stripUpstreamCredentials(headers);
             headers.set('User-Agent', 'Cloudflare-Worker');
 
             const githubResponse = await fetch(githubUrl, {
@@ -64,7 +74,7 @@ const routeHandlers = {
     },
 
     async gist(request, url, env) {
-        if (!await validateToken(url, env)) {
+        if (!await validateToken(request, url, env)) {
             return handleError('未授权访问', 401, env, request);
         }
 
@@ -72,7 +82,11 @@ const routeHandlers = {
             const key = url.searchParams.get('key');
             const timestamp = Date.now();
             const gistUrl = `https://gist.githubusercontent.com/${env.GITHUB_USER}/${env.GITHUB_ID}/raw/${key}?timestamp=${timestamp}`;
-            const gistContent = await fetch(gistUrl).then(res => res.text());
+            const gistResponse = await fetch(gistUrl);
+            if (!gistResponse.ok) {
+                return handleError('获取 Gist 内容失败: 上游返回 ' + gistResponse.status, gistResponse.status, env, request);
+            }
+            const gistContent = await gistResponse.text();
             return createResponse(gistContent, 200, 'text/plain', env, request);
         } catch (error) {
             return handleError('获取 Gist 内容失败: ' + error.message, 500, env, request);
@@ -80,7 +94,7 @@ const routeHandlers = {
     },
 
     async storage(request, url, env) {
-        if (!await validateToken(url, env)) {
+        if (!await validateToken(request, url, env)) {
             return handleError('未授权访问', 401, env, request);
         }
 
@@ -116,7 +130,7 @@ const routeHandlers = {
         return handleError('不支持的请求方法', 405, env, request);
     },
     async speedtest(request, url, env) {
-        if (!await validateToken(url, env)) {
+        if (!await validateToken(request, url, env)) {
             return handleError('未授权访问', 401, env, request);
         }
         try {
@@ -124,10 +138,19 @@ const routeHandlers = {
             if (!bytes) {
                 return handleError('请提供测试大小(bytes)', 400, env, request);
             }
+            if (!/^\d+$/.test(bytes)) {
+                return handleError('bytes 必须为纯数字', 400, env, request);
+            }
+            const byteCount = Number(bytes);
+            const maxBytes = 25 * 1024 * 1024;
+            if (!Number.isSafeInteger(byteCount) || byteCount <= 0 || byteCount > maxBytes) {
+                return handleError(`bytes 必须在 1-${maxBytes} 之间`, 400, env, request);
+            }
 
-            const speedTestUrl = `https://speed.cloudflare.com/__down?bytes=${bytes}`;
+            const speedTestUrl = `https://speed.cloudflare.com/__down?bytes=${byteCount}`;
             // speed.cloudflare.com 对 bytes >= 1e8 (约 95.37 MiB) 的请求会做来源校验：
             const headers = new Headers(request.headers);
+            stripUpstreamCredentials(headers);
             headers.set('Referer', 'https://speed.cloudflare.com/');
 
             const response = await fetch(speedTestUrl, {
@@ -140,7 +163,6 @@ const routeHandlers = {
                 headers: {
                     ...corsHeaders(request, env),
                     'Access-Control-Allow-Methods': 'GET, OPTIONS',
-                    'Access-Control-Allow-Headers': 'Content-Type',
                     'Content-Type': 'application/octet-stream'
                 }
             });
@@ -149,7 +171,7 @@ const routeHandlers = {
         }
     },
     async raw(request, url, env) {
-        if (!await validateToken(url, env)) {
+        if (!await validateToken(request, url, env)) {
             return handleError('未授权访问', 401, env, request);
         }
         try {
@@ -187,6 +209,7 @@ const routeHandlers = {
 
             // 设置请求头
             const headers = new Headers(request.headers);
+            stripUpstreamCredentials(headers);
             headers.set('User-Agent', 'Cloudflare-Worker');
 
             // 通过 Cloudflare 代理下载
@@ -205,7 +228,6 @@ const routeHandlers = {
                 headers: {
                     ...corsHeaders(request, env),
                     'Access-Control-Allow-Methods': 'GET, OPTIONS',
-                    'Access-Control-Allow-Headers': 'Content-Type',
                     'Content-Type': contentType
                 }
             });
@@ -215,10 +237,18 @@ const routeHandlers = {
     }
 };
 
-async function validateToken(url, env) {
+async function validateToken(request, url, env) {
     // 私有部署须配 AUTH_TOKEN；空 env 一律拒（fail-closed），避免空 token 误放行。
     if (!env || !env.AUTH_TOKEN) return false;
-    const token = url.searchParams.get('token');
+    let token = '';
+    const authorization = request.headers.get('Authorization') || '';
+    const bearer = authorization.match(/^Bearer\s+(.+)$/i);
+    if (bearer) {
+        token = bearer[1].trim();
+    }
+    if (!token) {
+        token = url.searchParams.get('token') || '';
+    }
     if (!token) return false;
     // 恒定时间比较：优先 SubtleCrypto.digest 后逐字节比对摘要，避免计时侧信道；
     // SubtleCrypto 不可用时至少做长度预检 + 逐字比，并在此注明（ponytail: 摘要不可达时降级逐字比）。
@@ -246,6 +276,11 @@ export default {
         try {
             const url = new URL(request.url);
             const pathname = url.pathname;
+
+            // CORS 预检免鉴权，直接返回 204 + 白名单 CORS 头。
+            if (request.method === 'OPTIONS') {
+                return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+            }
 
             const routes = {
                 '/github/': () => routeHandlers.github(request, url, env),

@@ -105,3 +105,68 @@ func TestCallbackScriptIsKilledOnTimeout(t *testing.T) {
 		t.Fatalf("回调脚本挂起未被掐断，耗时 %v", elapsed)
 	}
 }
+
+func TestCallbackReadShebangHeader(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"标准 shebang", "#!/bin/sh\necho hi\n", true},
+		{"env shebang", "#!/usr/bin/env bash\n", true},
+		{"无 shebang", "echo hi\n", false},
+		{"单字节", "#", false},
+		{"空文件", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, strings.ReplaceAll(tc.name, "/", "_"))
+			if err := os.WriteFile(p, []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := readShebangHeader(p)
+			if err != nil {
+				t.Fatalf("readShebangHeader 出错: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got=%v want=%v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCallbackHasWindowsCmdMeta(t *testing.T) {
+	for _, ch := range []string{"%", "^", "&", "|", "<", ">", "\"", "\n", "\r"} {
+		if !hasWindowsCmdMeta(`C:\output\a` + ch + `b.cmd`) {
+			t.Errorf("元字符 %q 应被识别", ch)
+		}
+	}
+	for _, p := range []string{`C:\output\script.cmd`, `C:\output\my script.sh`, `output/ok.sh`} {
+		if hasWindowsCmdMeta(p) {
+			t.Errorf("正常路径不应被拒绝: %q", p)
+		}
+	}
+}
+
+func TestCallbackWindowsPathWithCmdMetaRejected(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("仅 Windows 的 cmd 元字符路径校验")
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.MkdirAll("output", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join("output", "evil&name.cmd")
+	if err := os.WriteFile(script, []byte("@echo off\r\necho hi\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orig := *config.GlobalConfig
+	t.Cleanup(func() { *config.GlobalConfig = orig })
+	config.GlobalConfig.CallbackScript = script
+	err := ExecuteCallback(1)
+	if err == nil || !strings.Contains(err.Error(), "元字符") {
+		t.Fatalf("含 cmd 元字符的路径应被拒绝，实际 err=%v", err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -77,6 +78,13 @@ func ExecuteCallback(successCount int) error {
 		return fmt.Errorf("回调脚本不在允许目录内: %s", callbackScript)
 	}
 
+	// Windows 的 cmd /C 会解释 % ^ & | < > " 与换行（%VAR% 展开、&| 串联命令），
+	// 路径里出现这些字符即拒绝执行，避免脚本路径本身成为命令注入点。
+	if runtime.GOOS == "windows" && hasWindowsCmdMeta(realScript) {
+		slog.Error(fmt.Sprintf("回调脚本路径包含 Windows cmd 元字符，已拒绝执行: %s", realScript))
+		return fmt.Errorf("回调脚本路径包含 Windows cmd 元字符: %s", realScript)
+	}
+
 	slog.Info("执行回调脚本", "path", realScript)
 
 	// 检查脚本文件是否存在
@@ -103,14 +111,8 @@ func ExecuteCallback(successCount int) error {
 			}
 		}
 
-		// 检查脚本是否有shebang
-		content, err := os.ReadFile(realScript)
-		if err == nil && len(content) > 0 {
-			hasShebang := false
-			if len(content) >= 2 && content[0] == '#' && content[1] == '!' {
-				hasShebang = true
-			}
-
+		// 只读文件头 2 字节判断 shebang，避免把可能很大的脚本整份读入内存。
+		if hasShebang, err := readShebangHeader(realScript); err == nil {
 			if !hasShebang {
 				slog.Warn("脚本缺少shebang行，请在脚本开头添加对应的：#!/bin/bash、#!/bin/sh、#!/usr/bin/env bash 等")
 			}
@@ -149,6 +151,29 @@ func ExecuteCallback(successCount int) error {
 	}
 	slog.Info("回调脚本执行成功")
 	return nil
+}
+
+// hasWindowsCmdMeta 判断路径是否含 Windows cmd 元字符。
+func hasWindowsCmdMeta(path string) bool {
+	return strings.ContainsAny(path, "%^&|<>\"\n\r")
+}
+
+// readShebangHeader 只读取脚本前 2 字节判断是否为 "#!"，不读取整份文件。
+func readShebangHeader(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	var hdr [2]byte
+	n, err := io.ReadFull(f, hdr[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return false, err
+	}
+	if n == 0 {
+		return false, nil
+	}
+	return n == 2 && hdr[0] == '#' && hdr[1] == '!', nil
 }
 
 // limitedBuffer 限容输出缓冲：超过帽后保留尾部并标记截断，防无界输出撑爆内存。

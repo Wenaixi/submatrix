@@ -27,12 +27,31 @@ all: build
 # 单独执行 `make check-dist` 亦可；build / 各平台 / build-all 共用，不改交叉编译逻辑。
 check-dist:
 	cd frontend && npm run build
-	git diff --exit-code -- webui/static/dist || { echo "错误：webui/static/dist 与前端构建产物不一致（dist 已过期），请先提交构建产物" >&2; exit 1; }
+	@if ! git diff --exit-code -- webui/static/dist; then \
+		echo "错误：webui/static/dist 与前端构建产物不一致（dist 已过期），请先提交构建产物" >&2; \
+		git status --short -- webui/static/dist >&2; \
+		exit 1; \
+	fi
+	@if [ -n "$$(git status --porcelain -- webui/static/dist)" ]; then \
+		echo "错误：webui/static/dist 存在未跟踪或未提交产物（可能是新 chunk），请提交后重试：" >&2; \
+		git status --porcelain -- webui/static/dist >&2; \
+		exit 1; \
+	fi
 
 # 默认构建：当前环境（前端先构建并校验 dist 新鲜度，过期直接报错）
 build: check-dist
 	$(GO_BIN) generate ./...
 	$(GO_BIN) build -o $(BINARY) $(FLAGS) -ldflags "$(LDFLAGS)"
+
+# 直接运行 Go 主程序
+run:
+	$(GO_BIN) run .
+
+# 运行 Go 工具链：整理依赖、格式化、静态检查
+gotool:
+	$(GO_BIN) mod tidy
+	$(GO_BIN) fmt ./...
+	$(GO_BIN) vet ./...
 
 # 清理
 clean:

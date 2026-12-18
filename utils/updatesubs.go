@@ -2,12 +2,14 @@ package utils
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -198,6 +200,8 @@ func getNeedUpdateNames(ctx context.Context, client httpClient) ([]string, error
 			names = append(names, name)
 		}
 	}
+	// map 遍历顺序随机：固定排序让更新顺序与错误输出可复现。
+	sort.Strings(names)
 	return names, nil
 }
 
@@ -207,21 +211,23 @@ func updateSubs(ctx context.Context, client httpClient, names []string) error {
 	}
 
 	ok := 0
-	var lastErr error
-	budgetTruncated := false
-	for _, name := range names {
+	failed := 0
+	var errList []error
+	for i, name := range names {
 		if ctx.Err() != nil {
-			budgetTruncated = true
-			slog.Warn("订阅更新超出总预算，停止剩余 provider", "已完成", ok, "总数", len(names))
-			break
+			unprocessed := len(names) - i
+			slog.Warn("订阅更新超出总预算，停止剩余 provider", "已完成", ok, "失败", failed, "未处理", unprocessed, "总数", len(names))
+			allErrs := append(errList, fmt.Errorf("总预算耗尽: %w", ctx.Err()))
+			return fmt.Errorf("订阅更新预算截断：成功 %d/%d，失败 %d，未处理 %d: %w",
+				ok, len(names), failed, unprocessed, errors.Join(allErrs...))
 		}
 
 		putCtx, cancel := context.WithTimeout(ctx, providerPutTimeout)
 		// mihomo 按路径分段解析 provider 名，名含 "/" 时整串 PathEscape 会把
 		// 段分隔符也编成 %2F，服务端解码后匹配不到 provider；逐段转义只编码段内特殊字符。
 		segments := strings.Split(name, "/")
-		for i, seg := range segments {
-			segments[i] = url.PathEscape(seg)
+		for j, seg := range segments {
+			segments[j] = url.PathEscape(seg)
 		}
 		url := config.GlobalConfig.MihomoAPIURL + "/providers/proxies/" + strings.Join(segments, "/")
 		_, err := makeRequest(putCtx, client, http.MethodPut, url)
@@ -229,33 +235,19 @@ func updateSubs(ctx context.Context, client httpClient, names []string) error {
 		if err != nil {
 			// 失败时不要继续打印「成功」：成对的「失败 + 成功」日志会误导排障
 			slog.Error("更新订阅失败", "name", name, "error", err)
-			lastErr = err
+			failed++
+			errList = append(errList, fmt.Errorf("%s: %w", name, err))
 			continue
 		}
 		ok++
 		slog.Info("成功更新订阅:", "name", name)
 	}
 
-	slog.Info("订阅更新结果", "成功", ok, "总数", len(names))
-	// 部分失败 / 预算截断一律返回合并错误：否则上层会把「2/5 成功」误报为整轮完成。
-	// lastErr 为空时（预算在首个 provider 前耗尽）用 ctx.Err() 补一个可读原因。
-	if budgetTruncated {
-		cause := lastErr
-		if cause == nil {
-			cause = ctx.Err()
-		}
-		if cause == nil {
-			cause = fmt.Errorf("context 已结束")
-		}
-		return fmt.Errorf("订阅更新预算截断：成功 %d/%d，失败 %d，未处理 %d: %w",
-			ok, len(names), len(names)-ok, len(names)-ok, cause)
-	}
-	if ok < len(names) {
-		failed := len(names) - ok
-		if lastErr == nil {
-			lastErr = fmt.Errorf("原因未知")
-		}
-		return fmt.Errorf("订阅更新部分失败：成功 %d/%d，失败 %d: %w", ok, len(names), failed, lastErr)
+	slog.Info("订阅更新结果", "成功", ok, "失败", failed, "总数", len(names))
+	// 所有 provider 失败都用 errors.Join 汇总，不只保留最后一条。
+	if failed > 0 {
+		return fmt.Errorf("订阅更新部分失败：成功 %d/%d，失败 %d: %w",
+			ok, len(names), failed, errors.Join(errList...))
 	}
 	return nil
 }

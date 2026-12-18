@@ -15,7 +15,9 @@ ARG ALL_PROXY=
 ARG all_proxy=
 ARG NO_PROXY=
 ARG no_proxy=
-ENV HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY} http_proxy=${http_proxy} https_proxy=${https_proxy} ALL_PROXY=${ALL_PROXY} all_proxy=${all_proxy} NO_PROXY=${NO_PROXY} no_proxy=${no_proxy}
+ENV HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY} http_proxy=${http_proxy} https_proxy=${https_proxy} ALL_PROXY=${ALL_PROXY} all_proxy=${all_proxy}
+# ARG 为空时保留默认回环 NO_PROXY，只有 build-arg 显式非空时才覆盖。
+ENV NO_PROXY=${NO_PROXY:-localhost,127.0.0.1} no_proxy=${no_proxy:-localhost,127.0.0.1}
 COPY frontend/package.json frontend/package-lock.json ./frontend/
 RUN cd frontend && npm ci
 COPY frontend/ ./frontend/
@@ -38,11 +40,14 @@ ARG all_proxy=
 ARG NO_PROXY=
 ARG no_proxy=
 ENV HTTP_PROXY= HTTPS_PROXY= http_proxy= https_proxy= ALL_PROXY= all_proxy=
-ENV NO_PROXY=localhost,127.0.0.1
+# apt 阶段沿用什么 NO_PROXY：ARG 非空则用 build-arg，否则用默认值。
+ENV NO_PROXY=${NO_PROXY:-localhost,127.0.0.1} no_proxy=${no_proxy:-localhost,127.0.0.1}
 # 安装 CGO 编译工具链（换阿里云源，国内网络）——已在清代理之后执行
 RUN apt-get update -o Acquire::Check-Valid-Until=false -o Acquire::http::Timeout=60 -o Acquire::Retries=5 && apt-get install -y gcc g++ && rm -rf /var/lib/apt/lists/*
 # apt 完成后恢复透传代理，供后续 go mod download / go build 使用
-ENV HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY} http_proxy=${http_proxy} https_proxy=${https_proxy} ALL_PROXY=${ALL_PROXY} all_proxy=${all_proxy} NO_PROXY=${NO_PROXY} no_proxy=${no_proxy}
+ENV HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY} http_proxy=${http_proxy} https_proxy=${https_proxy} ALL_PROXY=${ALL_PROXY} all_proxy=${all_proxy}
+# 保留前面解析出的 NO_PROXY（build-arg 非空覆盖，空则回退回环默认），不被空 ARG 清掉。
+ENV NO_PROXY=${NO_PROXY:-localhost,127.0.0.1} no_proxy=${no_proxy:-localhost,127.0.0.1}
 ENV GOTOOLCHAIN=auto
 ENV GOPROXY=https://goproxy.cn,direct
 

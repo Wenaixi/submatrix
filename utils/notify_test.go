@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -146,5 +147,102 @@ func TestRedactNotifyURLStripsPassword(t *testing.T) {
 	c := getClient("http://user:secretpass@host:99999")
 	if c == nil {
 		t.Fatal("回退直连客户端不应为 nil")
+	}
+}
+
+// R2 表驱动断言：空 IconURL 不注入图标参数、不覆盖用户同名参数、保留 # fragment。
+func TestNotifyDecorateURLPreservesUserParamsAndFragment(t *testing.T) {
+	cases := []struct {
+		name         string
+		raw          string
+		kind         NotifyKind
+		wantQuery    map[string]string
+		wantAbsent   []string
+		wantFragment string
+	}{
+		{
+			name: "bark 保留用户 icon/copy/group/category 且不补 image",
+			raw:  "bark://api.day.app/device?icon=https%3A%2F%2Fmine%2Ficon.png&copy=mine&group=mygrp&category=mycat&foo=bar#frag",
+			kind: NotifyNodeStatus,
+			wantQuery: map[string]string{
+				"icon":     "https://mine/icon.png",
+				"copy":     "mine",
+				"group":    "mygrp",
+				"category": "mycat",
+				"foo":      "bar",
+			},
+			wantAbsent:   []string{"image"},
+			wantFragment: "frag",
+		},
+		{
+			name: "bark 无查询参数时仍保留 fragment 并补默认参数",
+			raw:  "bark://api.day.app/device#section",
+			kind: NotifyNodeStatus,
+			wantQuery: map[string]string{
+				"copy":     RepoURL,
+				"group":    "scp-node",
+				"category": "节点状态更新",
+			},
+			wantAbsent:   []string{"icon", "image"},
+			wantFragment: "section",
+		},
+		{
+			name: "ntfy 保留用户 tags/avatar_url 且不注入空图标",
+			raw:  "ntfy://ntfy.sh/topic?tags=mytag&avatar_url=https%3A%2F%2Fmine%2Fav.png#sec",
+			kind: NotifyNewRelease,
+			wantQuery: map[string]string{
+				"tags":       "mytag",
+				"avatar_url": "https://mine/av.png",
+				"click":      RepoURL,
+				"attach":     "https://example.invalid/dl.zip",
+			},
+			wantFragment: "sec",
+		},
+		{
+			name:         "ntfy 空 IconURL 无 avatar_url",
+			raw:          "ntfy://ntfy.sh/topic?x=1#frag",
+			kind:         NotifyNodeStatus,
+			wantQuery:    map[string]string{"tags": "submatrix,node-status", "x": "1", "click": RepoURL},
+			wantAbsent:   []string{"avatar_url"},
+			wantFragment: "frag",
+		},
+		{
+			name:         "discord 空 IconURL 不注 avatar 且保留用户 footer",
+			raw:          "discord://webhookid/token?footer=mine#f",
+			kind:         NotifyNewRelease,
+			wantQuery:    map[string]string{"footer": "mine"},
+			wantAbsent:   []string{"avatar", "avatar_url"},
+			wantFragment: "f",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decorateURL(tc.raw, tc.kind, "https://example.invalid/dl.zip")
+			u, err := url.Parse(got)
+			if err != nil {
+				t.Fatalf("装饰后地址无法解析: %v (%q)", err, got)
+			}
+			q := u.Query()
+			for k, want := range tc.wantQuery {
+				if v := q.Get(k); v != want {
+					t.Errorf("参数 %s = %q，期望 %q（完整地址 %q）", k, v, want, got)
+				}
+			}
+			for _, k := range tc.wantAbsent {
+				if _, ok := q[k]; ok {
+					t.Errorf("不应注入参数 %s，实际值 %q（完整地址 %q）", k, q.Get(k), got)
+				}
+			}
+			if u.Fragment != tc.wantFragment {
+				t.Errorf("fragment = %q，期望 %q（完整地址 %q）", u.Fragment, tc.wantFragment, got)
+			}
+			// fragment 不得被 ParseQuery 吞成查询参数值
+			for k, v := range q {
+				if strings.Contains(strings.Join(v, ","), "#") {
+					t.Errorf("参数 %s 的值混入了 fragment: %q", k, v)
+				}
+			}
+		})
 	}
 }

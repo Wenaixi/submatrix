@@ -27,11 +27,11 @@ var (
 )
 
 // exitTimeout 是「收到退出信号后最多再等多久」。声明为变量只为让测试缩短它。
-// app Shutdown 现行最坏约 5.5s（单一 5s 总 deadline 统管 cron 等待、
-// checking 等待与 HTTP 关闭，外加 500ms 收尾，与 app.go shutdownDeadline
-// 同口径），已落在 8s 兜底之内。兜底定时器仍在 Shutdown 完成时通过
-// CancelExitTimer 取消：正常停机不被砍。取消后不再兜底（R2-4）：
-// 兜底靠 8s 先行于 Shutdown 完成前这段窗口，窗口自信号到达起算。
+// app 的 5s 总预算自 shutdownOnceBody 入口起算，覆盖分享统计 Flush、cron
+// 等待、checking 等待、watcher.Close（goroutine+select 限时）与 HTTP 关闭，
+// 外加 500ms 收尾；正常路径最坏约 5.5s，落在 8s 兜底内。Flush 自身不可中断，
+// 若其阻塞超过预算，兜底定时器会在 8s 时强退。兜底取消在 Run 全部 defer
+// 清理完成之后（R2-4），窗口自信号到达起算，成功/失败路径同一口径。
 // 8 秒仍留在容器默认 10 秒宽限内；最坏总耗时仍由 8 秒兜底界住。
 var exitTimeout = 8 * time.Second
 
@@ -59,8 +59,11 @@ func ResetCtrlCOnce() {
 // BeforeExitHook 在 os.Exit 前调用的清理函数
 var (
 	BeforeExitHook func()
-	ShutdownHook   func()
-	// ShutdownDoneHook 在 Shutdown 返回后调用，用于取消兜底定时器。
+	// ShutdownHook 由信号协程异步调用。hook 内不得 os.Exit：退出会跳过
+	// 主循环（app.Run）的 defer 清理；只应做幂等 Shutdown，把清理交给主循环。
+	ShutdownHook func()
+	// ShutdownDoneHook 在 Shutdown 返回后调用。取消兜底定时器前必须确认
+	// 所有清理都已完成，否则清理窗口会失去兜底。
 	ShutdownDoneHook func()
 )
 
@@ -105,7 +108,7 @@ func handleInterrupts(sigs <-chan os.Signal, stop chan struct{}, forceClose, che
 			// SIGTERM 来自 docker stop / systemd / k8s 驱逐，语义是「现在退出」；
 			// 把它也吞掉会让编排方在宽限期后 SIGKILL，正在跑的那一轮连同未落盘的组结果一起丢。
 			if sig == syscall.SIGINT && ctrlCOccurred.CompareAndSwap(false, true) {
-				slog.Warn("已发送停止检测信号，正在等待结果收集。再次按 Ctrl+C 将立即退出程序")
+				slog.Warn("已发送停止检测信号，正在等待结果收集。再次按 Ctrl+C 将进入关闭流程（放行主循环并武装强退兜底）")
 				continue
 			}
 		}

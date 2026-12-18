@@ -2,8 +2,12 @@ package utils
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,5 +94,115 @@ func TestUpdateSubsGivesUpOnHungAPI(t *testing.T) {
 	}
 	if elapsed > 5*time.Second {
 		t.Fatalf("UpdateSubs 未在总预算内返回，耗时 %v", elapsed)
+	}
+}
+
+type stubHTTPClient func(*http.Request) (*http.Response, error)
+
+func (f stubHTTPClient) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+func newStubResponse(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Header:     make(http.Header),
+	}
+}
+
+func withMihomoAPIURL(t *testing.T, apiURL string) {
+	t.Helper()
+	orig := config.GlobalConfig
+	cfg := &config.Config{}
+	if orig != nil {
+		c := *orig
+		cfg = &c
+	}
+	cfg.MihomoAPIURL = apiURL
+	cfg.MihomoAPISecret = "test-secret"
+	config.GlobalConfig = cfg
+	t.Cleanup(func() { config.GlobalConfig = orig })
+}
+
+func TestUpdateSubsGetNeedUpdateNamesSorted(t *testing.T) {
+	withMihomoAPIURL(t, "http://mihomo.invalid")
+	client := stubHTTPClient(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/providers/proxies" {
+			return nil, fmt.Errorf("unexpected path %s", req.URL.Path)
+		}
+		return newStubResponse(http.StatusOK, `{"providers":{"zeta":{"vehicleType":"HTTP"},"alpha":{"vehicleType":"HTTP"},"beta":{"vehicleType":"File"},"mid":{"vehicleType":"HTTP"}}}`), nil
+	})
+	got, err := getNeedUpdateNames(context.Background(), client)
+	if err != nil {
+		t.Fatalf("getNeedUpdateNames 失败: %v", err)
+	}
+	want := []string{"alpha", "mid", "zeta"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("provider 名未排序: got=%v want=%v", got, want)
+	}
+}
+
+func TestUpdateSubsJoinsAllFailures(t *testing.T) {
+	withMihomoAPIURL(t, "http://mihomo.invalid")
+	var calls []string
+	client := stubHTTPClient(func(req *http.Request) (*http.Response, error) {
+		calls = append(calls, req.URL.Path)
+		if req.URL.Path == "/providers/proxies/b" {
+			return newStubResponse(http.StatusNoContent, ""), nil
+		}
+		return newStubResponse(http.StatusInternalServerError, ""), nil
+	})
+
+	err := updateSubs(context.Background(), client, []string{"a", "b", "c"})
+	if err == nil {
+		t.Fatal("部分失败必须返回错误")
+	}
+	msg := err.Error()
+	for _, want := range []string{"成功 1/3", "失败 2", "a:", "c:"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("错误应包含 %q，实际: %s", want, msg)
+		}
+	}
+	if len(calls) != 3 {
+		t.Errorf("应尝试全部 3 个 provider，实际 %v", calls)
+	}
+}
+
+func TestUpdateSubsBudgetSeparatesFailedAndUnprocessed(t *testing.T) {
+	withMihomoAPIURL(t, "http://mihomo.invalid")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	client := stubHTTPClient(func(req *http.Request) (*http.Response, error) {
+		calls++
+		cancel()
+		return nil, fmt.Errorf("provider timeout")
+	})
+
+	err := updateSubs(ctx, client, []string{"a", "b", "c"})
+	if err == nil {
+		t.Fatal("预算截断必须返回错误")
+	}
+	msg := err.Error()
+	for _, want := range []string{"成功 0/3", "失败 1", "未处理 2", "a:", "总预算耗尽"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("错误应包含 %q，实际: %s", want, msg)
+		}
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("合并错误应可通过 errors.Is 识别 context.Canceled，实际: %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("预算截断后不应继续调用，实际调用 %d 次", calls)
+	}
+
+	// 预算在首个 provider 前耗尽：failed=0，unprocessed=全部
+	alreadyCanceled, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	err = updateSubs(alreadyCanceled, stubHTTPClient(func(req *http.Request) (*http.Response, error) {
+		t.Fatal("预算已耗尽时不应发起请求")
+		return nil, nil
+	}), []string{"a", "b"})
+	if err == nil || !strings.Contains(err.Error(), "失败 0，未处理 2") {
+		t.Fatalf("预算前置耗尽计数不对: %v", err)
 	}
 }

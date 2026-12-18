@@ -51,8 +51,8 @@ const (
 	// 但这里的 RepoURL / IconURL / 镜像名与 ntfy tags 全都没跟着改。
 	// 后果：用户收到升级通知 → 点进去是别人的项目 → 按正文执行
 	// `docker pull wenxiloveyou/submatrix:<版本>` 拉到的是**另一个项目**的镜像。
-	RepoURL = "https://github.com/Wenaixi/submatrix"       // 仓库地址
-	IconURL = ""                                           // 通用图标 URL（留空则由各渠道用默认图标）
+	RepoURL = "https://github.com/Wenaixi/submatrix" // 仓库地址
+	IconURL = ""                                     // 通用图标 URL（留空则由各渠道用默认图标）
 )
 
 // 全局级别的 TLS 会话缓存池，用于跨连接/跨请求复用 TLS 会话，减少握手耗时
@@ -91,10 +91,26 @@ func redactNotifyURL(raw string) string {
 	return scheme + "://" + host
 }
 
+// setQueryDefault 只在用户原始 URL 未提供同名参数时写入默认值，
+// 保留用户自带的 icon/copy/group/category/tags 等定制。
+func setQueryDefault(q url.Values, key, value string) {
+	if value == "" {
+		return
+	}
+	if _, exists := q[key]; exists {
+		return
+	}
+	q.Set(key, value)
+}
+
 // decorateURL 根据服务类型和通知类型装饰 URL
 func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
+	// fragment 不参与 ParseQuery，先按第一个 # 切出主体与片段，重组后原样拼回，
+	// 避免把 #fragment 整体当成最后一个查询参数的值。
+	mainPart, fragment, hasFragment := strings.Cut(raw, "#")
+
 	// 由于通知地址不是标准URL，采用自定义解析逻辑
-	parts := strings.SplitN(raw, "://", 2)
+	parts := strings.SplitN(mainPart, "://", 2)
 	if len(parts) != 2 {
 		slog.Error("通知地址格式无法识别 (缺少 scheme://)", "url", redactNotifyURL(raw))
 		return raw
@@ -128,77 +144,92 @@ func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
 
 	// q.Set("format", "markdown")
 
+	iconQuery := ""
+	if IconURL != "" {
+		iconQuery = WarpURL(IconURL, IsGhProxyAvailable.Load())
+	}
+
 	switch scheme {
 	case "bark", "barks":
-		q.Set("icon", WarpURL(IconURL, IsGhProxyAvailable.Load()))
-		q.Set("image", WarpURL(IconURL, IsGhProxyAvailable.Load()))
-		q.Set("copy", RepoURL)
+		if iconQuery != "" {
+			setQueryDefault(q, "icon", iconQuery)
+			setQueryDefault(q, "image", iconQuery)
+		}
+		setQueryDefault(q, "copy", RepoURL)
 		switch kind {
 		case NotifyNewRelease:
-			q.Set("click", RepoURL)
-			q.Set("group", "scp-release")
-			q.Set("category", "新版本通知")
+			setQueryDefault(q, "click", RepoURL)
+			setQueryDefault(q, "group", "scp-release")
+			setQueryDefault(q, "category", "新版本通知")
 		case NotifyNodeStatus:
-			q.Set("group", "scp-node")
-			q.Set("category", "节点状态更新")
+			setQueryDefault(q, "group", "scp-node")
+			setQueryDefault(q, "category", "节点状态更新")
 		case NotifyGeoDBUpdate:
-			q.Set("group", "scp-geodb")
-			q.Set("category", "数据库更新")
+			setQueryDefault(q, "group", "scp-geodb")
+			setQueryDefault(q, "category", "数据库更新")
 		case NotifySubStoreAssetsUpdate:
-			q.Set("group", "scp-sub-store")
-			q.Set("category", "Sub-Store资源更新")
+			setQueryDefault(q, "group", "scp-sub-store")
+			setQueryDefault(q, "category", "Sub-Store资源更新")
 		case NotifySelfUpdate:
-			q.Set("group", "scp-selfupdate")
-			q.Set("category", "程序更新")
+			setQueryDefault(q, "group", "scp-selfupdate")
+			setQueryDefault(q, "category", "程序更新")
 		}
 	case "ntfy":
-		q.Set("avatar_url", WarpURL(IconURL, IsGhProxyAvailable.Load()))
-		q.Set("click", RepoURL)
-		q.Set("tags", "submatrix")
+		if iconQuery != "" {
+			setQueryDefault(q, "avatar_url", iconQuery)
+		}
+		setQueryDefault(q, "click", RepoURL)
+		tags := "submatrix"
 		switch kind {
 		case NotifyNewRelease:
 			if downloadURL != "" {
-				q.Set("attach", downloadURL)
+				setQueryDefault(q, "attach", downloadURL)
 			}
-			q.Set("tags", "submatrix,new-release")
+			tags = "submatrix,new-release"
 		case NotifyNodeStatus:
-			q.Set("tags", "submatrix,node-status")
+			tags = "submatrix,node-status"
 		case NotifyGeoDBUpdate:
-			q.Set("tags", "submatrix,geodb-update")
+			tags = "submatrix,geodb-update"
 		case NotifySubStoreAssetsUpdate:
-			q.Set("tags", "submatrix,sub-store-update")
+			tags = "submatrix,sub-store-update"
 		case NotifySelfUpdate:
-			q.Set("tags", "submatrix,self-update")
+			tags = "submatrix,self-update"
 		}
+		setQueryDefault(q, "tags", tags)
 	case "discord":
-		if IconURL != "" {
-			q.Set("avatar", "yes")
-			q.Set("avatar_url", WarpURL(IconURL, IsGhProxyAvailable.Load()))
+		if iconQuery != "" {
+			setQueryDefault(q, "avatar", "yes")
+			setQueryDefault(q, "avatar_url", iconQuery)
 		}
 		switch kind {
 		case NotifyNewRelease:
-			q.Set("footer", "新版本通知")
+			setQueryDefault(q, "footer", "新版本通知")
 		case NotifyNodeStatus:
-			q.Set("footer", "节点状态更新")
+			setQueryDefault(q, "footer", "节点状态更新")
 		case NotifyGeoDBUpdate:
-			q.Set("footer", "SubMatrix 资源更新")
+			setQueryDefault(q, "footer", "SubMatrix 资源更新")
 		case NotifySelfUpdate:
-			q.Set("footer", "SubMatrix 主体更新")
+			setQueryDefault(q, "footer", "SubMatrix 主体更新")
 		case NotifySubStoreAssetsUpdate:
-			q.Set("footer", "SubMatrix 资源更新")
+			setQueryDefault(q, "footer", "SubMatrix 资源更新")
 		}
 	case "mailto", "mailtos":
-		q.Set("from", "SubMatrix")
+		setQueryDefault(q, "from", "SubMatrix")
 	}
 
 	// 重新组装 URL
-	// 格式: scheme://body?new_query_string
+	// 格式: scheme://body?new_query_string#fragment
 	newQuery := q.Encode()
+	var rebuilt string
 	if newQuery == "" {
-		return parts[0] + "://" + body
+		rebuilt = parts[0] + "://" + body
+	} else {
+		rebuilt = schemePart + "://" + body + "?" + newQuery
 	}
-
-	return schemePart + "://" + body + "?" + newQuery
+	if hasFragment {
+		rebuilt += "#" + fragment
+	}
+	return rebuilt
 }
 
 // getClient 按 proxyURL 返回已缓存的 HTTP/2 客户端，不存在则创建并缓存
