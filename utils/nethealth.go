@@ -50,6 +50,12 @@ var ngProbeTargets = []string{
 	"1.1.8.8:53",
 }
 
+// ngDialContext 抽成包级变量便于测试模拟黑洞/挂起拨号；生产路径走标准 Dialer。
+var ngDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, network, addr)
+}
+
 type netGuard struct {
 	running      atomic.Bool // 后台探针是否在运行
 	degraded     atomic.Bool // 当前是否判定为拥塞
@@ -74,15 +80,15 @@ type netGuard struct {
 var NetGuard = &netGuard{}
 
 // probe 并发探测所有目标，任意一个连通即返回 true。
-func (g *netGuard) probe(ctx context.Context) bool {
+// 只有 gen 仍为当前代时才记录 everOK，旧代迟到结果直接丢弃。
+func (g *netGuard) probe(ctx context.Context, gen uint64) bool {
 	pctx, cancel := context.WithTimeout(ctx, ngProbeTimeout)
 	defer cancel()
 
 	ch := make(chan bool, len(ngProbeTargets)) // 带缓冲，提前返回时其余 goroutine 不会阻塞泄漏
 	for _, addr := range ngProbeTargets {
 		go func(addr string) {
-			var d net.Dialer
-			conn, err := d.DialContext(pctx, "tcp", addr)
+			conn, err := ngDialContext(pctx, "tcp", addr)
 			if err != nil {
 				ch <- false
 				return
@@ -96,7 +102,7 @@ func (g *netGuard) probe(ctx context.Context) bool {
 		select {
 		case ok := <-ch:
 			if ok {
-				g.everOK.Store(true)
+				g.runForGen(gen, func() { g.everOK.Store(true) })
 				return true
 			}
 		case <-pctx.Done():
@@ -104,6 +110,24 @@ func (g *netGuard) probe(ctx context.Context) bool {
 		}
 	}
 	return false
+}
+
+// runForGen 在 lifeMu 保护下仅对当前代执行状态变更；代际已切换则丢弃。
+func (g *netGuard) runForGen(gen uint64, fn func()) bool {
+	g.lifeMu.Lock()
+	defer g.lifeMu.Unlock()
+	if g.curGen != gen {
+		return false
+	}
+	fn()
+	return true
+}
+
+// isActiveGen 判断 gen 是否仍是正在运行的那一代。
+func (g *netGuard) isActiveGen(gen uint64) bool {
+	g.lifeMu.Lock()
+	defer g.lifeMu.Unlock()
+	return g.curGen == gen && g.running.Load()
 }
 
 // gate 单个阶段的自适应并发闸门（FIFO 等待队列）。
@@ -190,9 +214,10 @@ func (g *gate) release() {
 }
 
 // shrink 拥塞：在途上限缩减 25%，不低于「容量的 1/2 与 minFloor 的较大值」（且不超过容量）。
-func (g *gate) shrink() {
+// gen 不匹配（闸门已被新一轮接管）时丢弃。
+func (g *gate) shrink(gen uint64) {
 	g.mu.Lock()
-	if g.capacity != 0 {
+	if g.gen == gen && g.capacity != 0 {
 		floor := min(g.capacity, max(g.minFloor, g.capacity/2))
 		g.limit = max(floor, g.limit*3/4)
 	}
@@ -200,9 +225,10 @@ func (g *gate) shrink() {
 }
 
 // grow 恢复：在途上限逐步加回，每次约 20% 容量。
-func (g *gate) grow() {
+// gen 不匹配（闸门已被新一轮接管）时丢弃。
+func (g *gate) grow(gen uint64) {
 	g.mu.Lock()
-	if g.capacity != 0 && g.limit < g.capacity {
+	if g.gen == gen && g.capacity != 0 && g.limit < g.capacity {
 		g.limit = min(g.capacity, g.limit+max(1, g.capacity/5))
 		g.grantLocked()
 	}
@@ -235,18 +261,22 @@ func (g *netGuard) Acquire(ctx context.Context, k GateKind) bool {
 // Release 归还指定阶段的一个在途许可，与成功的 Acquire 一一对应。
 func (g *netGuard) Release(k GateKind) { g.gates[k].release() }
 
-// shrinkAll 所有阶段同比例收紧。
-func (g *netGuard) shrinkAll() {
-	for i := range g.gates {
-		g.gates[i].shrink()
-	}
+// shrinkAll 所有阶段同比例收紧；代际不匹配则丢弃。
+func (g *netGuard) shrinkAll(gen uint64) bool {
+	return g.runForGen(gen, func() {
+		for i := range g.gates {
+			g.gates[i].shrink(gen)
+		}
+	})
 }
 
-// growAll 所有阶段同步加回。
-func (g *netGuard) growAll() {
-	for i := range g.gates {
-		g.gates[i].grow()
-	}
+// growAll 所有阶段同步加回；代际不匹配则丢弃。
+func (g *netGuard) growAll(gen uint64) bool {
+	return g.runForGen(gen, func() {
+		for i := range g.gates {
+			g.gates[i].grow(gen)
+		}
+	})
 }
 
 // stopGen 停止 gen 代的保护：只关本代闸门并清本代运行标记。
@@ -258,8 +288,8 @@ func (g *netGuard) stopGen(gen uint64) {
 		return
 	}
 	g.running.Store(false)
+	g.markRecoveredLocked()
 	g.lifeMu.Unlock()
-	g.markRecovered()
 	for i := range g.gates {
 		g.gates[i].close(gen)
 	}
@@ -273,8 +303,8 @@ func (g *netGuard) stop() {
 	g.stopGen(gen)
 }
 
-// markDegraded 进入拥塞状态（幂等）。返回是否为本轮首次进入。
-func (g *netGuard) markDegraded() bool {
+// markDegradedLocked 进入拥塞状态（幂等），调用方须持 lifeMu。返回是否为本轮首次进入。
+func (g *netGuard) markDegradedLocked() bool {
 	if g.degraded.CompareAndSwap(false, true) {
 		g.degradedSince.Store(time.Now().UnixNano())
 		return true
@@ -282,8 +312,17 @@ func (g *netGuard) markDegraded() bool {
 	return false
 }
 
-// markRecovered 退出拥塞状态（幂等），并累计拥塞时长。
-func (g *netGuard) markRecovered() bool {
+// markDegraded 进入拥塞状态（幂等）；代际不匹配则丢弃。返回是否为本轮首次进入。
+func (g *netGuard) markDegraded(gen uint64) bool {
+	first := false
+	if !g.runForGen(gen, func() { first = g.markDegradedLocked() }) {
+		return false
+	}
+	return first
+}
+
+// markRecoveredLocked 退出拥塞状态（幂等），并累计拥塞时长，调用方须持 lifeMu。
+func (g *netGuard) markRecoveredLocked() bool {
 	if g.degraded.CompareAndSwap(true, false) {
 		if since := g.degradedSince.Swap(0); since > 0 {
 			g.degradedNanos.Add(time.Now().UnixNano() - since)
@@ -291,6 +330,47 @@ func (g *netGuard) markRecovered() bool {
 		return true
 	}
 	return false
+}
+
+// markRecovered 退出拥塞状态（幂等）；代际不匹配则丢弃。
+func (g *netGuard) markRecovered(gen uint64) bool {
+	recovered := false
+	if !g.runForGen(gen, func() { recovered = g.markRecoveredLocked() }) {
+		return false
+	}
+	return recovered
+}
+
+// recordDegraded 在当前代记录一次拥塞收紧（标记+计数+闸门收紧+首次进入判定）；
+// 代际不匹配则整组丢弃。返回是否本轮首次进入拥塞。
+func (g *netGuard) recordDegraded(gen uint64) bool {
+	first := false
+	if !g.runForGen(gen, func() {
+		g.everDegraded.Store(true)
+		g.shrinkCount.Add(1)
+		for i := range g.gates {
+			g.gates[i].shrink(gen)
+		}
+		first = g.markDegradedLocked()
+	}) {
+		return false
+	}
+	return first
+}
+
+// recordRecovered 在当前代记录一次恢复（退出拥塞+闸门加回）；代际不匹配则丢弃。
+// 返回是否从拥塞状态首次恢复。
+func (g *netGuard) recordRecovered(gen uint64) bool {
+	recovered := false
+	if !g.runForGen(gen, func() {
+		recovered = g.markRecoveredLocked()
+		for i := range g.gates {
+			g.gates[i].grow(gen)
+		}
+	}) {
+		return false
+	}
+	return recovered
 }
 
 // Start 启动后台探针与闸门，ctx 结束后自动停止。
@@ -307,8 +387,6 @@ func (g *netGuard) Start(ctx context.Context, caps GateCaps, recheckBudget int) 
 	}
 	g.curGen++
 	myGen := g.curGen
-	g.running.Store(true)
-	g.lifeMu.Unlock()
 
 	g.degraded.Store(false)
 	g.degradedSince.Store(0)
@@ -323,6 +401,9 @@ func (g *netGuard) Start(ctx context.Context, caps GateCaps, recheckBudget int) 
 	g.gates[GateAlive].reset(caps.Alive, gateMinFloor[GateAlive], myGen)
 	g.gates[GateSpeed].reset(caps.Speed, gateMinFloor[GateSpeed], myGen)
 	g.gates[GateMedia].reset(caps.Media, gateMinFloor[GateMedia], myGen)
+	// 所有复位完成后再置 running：观察者看到 running=true 即代表本轮状态完整可用
+	g.running.Store(true)
+	g.lifeMu.Unlock()
 
 	go func() {
 		defer g.stopGen(myGen)
@@ -330,13 +411,19 @@ func (g *netGuard) Start(ctx context.Context, caps GateCaps, recheckBudget int) 
 		// 启动校验：能连通至少一次，才说明探针目标在本环境可用，否则关闭保护。
 		okOnce := false
 		for range 3 {
-			if g.probe(ctx) {
+			if !g.isActiveGen(myGen) {
+				return
+			}
+			if g.probe(ctx, myGen) {
 				okOnce = true
 				break
 			}
 			if ctx.Err() != nil {
 				return
 			}
+		}
+		if !g.isActiveGen(myGen) {
+			return
 		}
 		if !okOnce {
 			slog.Debug("本机网络探针不可用，已禁用拥塞保护")
@@ -355,8 +442,14 @@ func (g *netGuard) Start(ctx context.Context, caps GateCaps, recheckBudget int) 
 			case <-ticker.C:
 			}
 
-			ok := g.probe(ctx)
+			if !g.isActiveGen(myGen) {
+				return
+			}
+			ok := g.probe(ctx, myGen)
 			if ctx.Err() != nil {
+				return
+			}
+			if !g.isActiveGen(myGen) {
 				return
 			}
 
@@ -364,10 +457,13 @@ func (g *netGuard) Start(ctx context.Context, caps GateCaps, recheckBudget int) 
 				bad = 0
 				good++
 				if good >= ngRecoverAfter {
-					if g.markRecovered() {
+					recovered := g.recordRecovered(myGen)
+					if !g.isActiveGen(myGen) {
+						return
+					}
+					if recovered {
 						slog.Debug("本机网络已恢复，逐步恢复并发")
 					}
-					g.growAll()
 				}
 				continue
 			}
@@ -377,10 +473,11 @@ func (g *netGuard) Start(ctx context.Context, caps GateCaps, recheckBudget int) 
 			// 所有探测目标连续 ngShrinkAfter 次都连不上，才认为本机网络被打满；之后每连续 ngShrinkAfter 次再收紧一档
 			if bad >= ngShrinkAfter {
 				bad = 0
-				g.everDegraded.Store(true)
-				g.shrinkCount.Add(1)
-				g.shrinkAll()
-				if g.markDegraded() {
+				first := g.recordDegraded(myGen)
+				if !g.isActiveGen(myGen) {
+					return
+				}
+				if first {
 					if !warned {
 						warned = true
 						slog.Warn("检测到网络拥塞，建议调整并发和宽带限制，程序已暂时调整检测参数")
@@ -423,16 +520,47 @@ func (g *netGuard) Summary() (text string, intervened bool) {
 // WaitSettled 主动探测直到本机网络连续 2 次正常，用于检测结束后、发送通知前。
 // 仅当本次检测中出现过拥塞才会等待，否则立即返回；最多等待 maxWait。
 func (g *netGuard) WaitSettled(ctx context.Context, maxWait time.Duration) bool {
-	if !g.everDegraded.Load() {
+	g.lifeMu.Lock()
+	gen := g.curGen
+	if ctx.Err() != nil {
+		// 取消路径：清理本轮标记（按当前代）并立即返回 false
+		g.everDegraded.Store(false)
+		g.lifeMu.Unlock()
+		return false
+	}
+	degraded := g.everDegraded.Load()
+	g.lifeMu.Unlock()
+	if !degraded {
 		return true
 	}
-	// 无论成功、超时还是取消，都清除标记，避免后续无关的通知重复等待
-	defer g.everDegraded.Store(false)
+	// 无论成功、超时还是取消，都清除标记，避免后续无关的通知重复等待；
+	// 仅当代际未变时清理，防止旧轮的清理抹掉新一轮已置位的拥塞标记。
+	defer func() {
+		g.lifeMu.Lock()
+		if g.curGen == gen {
+			g.everDegraded.Store(false)
+		}
+		g.lifeMu.Unlock()
+	}()
 
-	deadline := time.Now().Add(maxWait)
+	if maxWait < 0 {
+		maxWait = 0
+	}
+	// 整体等待上限 ctx：probe 内部再衍生 5s 超时，实际取 min(5s, 剩余时间)，
+	// 保证单轮 probe 与 500ms 轮询都不会越过 maxWait；取消会立即贯通拨号。
+	waitCtx, cancel := context.WithTimeout(ctx, maxWait)
+	defer cancel()
+
 	good, announced := 0, false
 	for {
-		if g.probe(ctx) {
+		if ctx.Err() != nil {
+			return false
+		}
+		if waitCtx.Err() != nil {
+			slog.Warn("等待本机网络恢复超时，强制继续执行")
+			return false
+		}
+		if g.probe(waitCtx, gen) {
 			good++
 			if good >= 2 {
 				if announced {
@@ -450,12 +578,19 @@ func (g *netGuard) WaitSettled(ctx context.Context, maxWait time.Duration) bool 
 				announced = true
 			}
 		}
-		if time.Now().After(deadline) {
+		if waitCtx.Err() != nil {
+			if ctx.Err() != nil {
+				return false
+			}
 			slog.Warn("等待本机网络恢复超时，强制继续执行")
 			return false
 		}
 		select {
-		case <-ctx.Done():
+		case <-waitCtx.Done():
+			if ctx.Err() != nil {
+				return false
+			}
+			slog.Warn("等待本机网络恢复超时，强制继续执行")
 			return false
 		case <-time.After(500 * time.Millisecond):
 		}

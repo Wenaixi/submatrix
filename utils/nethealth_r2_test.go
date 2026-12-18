@@ -116,3 +116,269 @@ func TestNetGuardStopGenIgnoresStaleGeneration(t *testing.T) {
 	}
 	g.stopGen(2)
 }
+
+// 未拥塞路径也不能忽略已取消的 ctx：旧实现直接返回 true。
+func TestNetGuardWaitSettledUncongestedCanceledCtx(t *testing.T) {
+	g := &netGuard{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if g.WaitSettled(ctx, 5*time.Second) {
+		t.Fatal("已取消 ctx 在未拥塞路径也必须返回 false")
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("未拥塞取消路径应快速返回，耗时 %v", elapsed)
+	}
+}
+
+// WaitSettled 的总时长必须受 maxWait 约束：probe 内部 5s 超时不得越过 maxWait，
+// 且挂起中的 probe 在取消时应快速返回。用包级拨号钩子模拟黑洞目标。
+func TestNetGuardWaitSettledBoundedByMaxWaitDuringProbe(t *testing.T) {
+	origTargets, origDial := ngProbeTargets, ngDialContext
+	defer func() {
+		ngProbeTargets, ngDialContext = origTargets, origDial
+	}()
+
+	ngProbeTargets = []string{"192.0.2.1:81"}
+	ngDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	g := &netGuard{}
+	g.everOK.Store(true)
+	g.everDegraded.Store(true)
+
+	start := time.Now()
+	if g.WaitSettled(context.Background(), 150*time.Millisecond) {
+		t.Fatal("探针挂起时 WaitSettled 超时应返回 false")
+	}
+	elapsed := time.Since(start)
+	if elapsed > time.Second {
+		t.Fatalf("WaitSettled 总时长应受 maxWait（150ms）约束，实际 %v（probe 可能吃满 5s）", elapsed)
+	}
+	if elapsed < 100*time.Millisecond {
+		t.Fatalf("WaitSettled 过早返回 %v，未等到 maxWait", elapsed)
+	}
+	if g.everDegraded.Load() {
+		t.Fatal("同代 WaitSettled 返回后应清理 everDegraded")
+	}
+
+	// 等待中被取消：挂起中的 probe 应随 ctx 立即结束，不拖满 maxWait 或 5s probe 超时。
+	g.everDegraded.Store(true)
+	cctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	start = time.Now()
+	if g.WaitSettled(cctx, 5*time.Second) {
+		t.Fatal("等待中被取消应返回 false")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("取消未贯通挂起 probe，耗时 %v", elapsed)
+	}
+}
+
+// 旧代的 probe/收紧/恢复必须被丢弃，不得污染新一代状态。
+func TestNetGuardStaleGenerationDiscarded(t *testing.T) {
+	origTargets, origDial := ngProbeTargets, ngDialContext
+	defer func() {
+		ngProbeTargets, ngDialContext = origTargets, origDial
+	}()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("本机无法监听探针端口: %v", err)
+	}
+	defer ln.Close()
+	ngProbeTargets = []string{ln.Addr().String()}
+
+	g := &netGuard{}
+	const staleGen, curGen = 1, 2
+	g.lifeMu.Lock()
+	g.curGen = curGen
+	g.running.Store(true)
+	g.lifeMu.Unlock()
+	g.gates[GateMedia].reset(12, 4, curGen)
+
+	// 旧代操作全部丢弃
+	if !g.probe(context.Background(), staleGen) {
+		t.Fatal("预置：探针应能连通回环监听")
+	}
+	if g.everOK.Load() {
+		t.Fatal("旧代 probe 不得写入 everOK")
+	}
+	if g.recordDegraded(staleGen) {
+		t.Fatal("旧代 recordDegraded 不应报告首次拥塞")
+	}
+	if g.degraded.Load() || g.everDegraded.Load() || g.shrinkCount.Load() != 0 {
+		t.Fatal("旧代 recordDegraded 不得改拥塞标记/计数")
+	}
+	if g.shrinkAll(staleGen) || g.markDegraded(staleGen) || g.growAll(staleGen) {
+		t.Fatal("旧代闸门/状态操作应被丢弃")
+	}
+	g.gates[GateMedia].mu.Lock()
+	limit := g.gates[GateMedia].limit
+	g.gates[GateMedia].mu.Unlock()
+	if limit != 12 {
+		t.Fatalf("旧代操作不得改闸门上限，limit=%d 期望 12", limit)
+	}
+
+	// 当前代正常生效
+	if !g.probe(context.Background(), curGen) {
+		t.Fatal("当前代 probe 应连通")
+	}
+	if !g.everOK.Load() {
+		t.Fatal("当前代 probe 应写入 everOK")
+	}
+	if !g.recordDegraded(curGen) {
+		t.Fatal("当前代首次拥塞应返回 true")
+	}
+	if !g.degraded.Load() || !g.everDegraded.Load() || g.shrinkCount.Load() != 1 {
+		t.Fatal("当前代 recordDegraded 应写拥塞标记与计数")
+	}
+	g.gates[GateMedia].mu.Lock()
+	limit = g.gates[GateMedia].limit
+	g.gates[GateMedia].mu.Unlock()
+	if limit >= 12 {
+		t.Fatalf("当前代应收紧闸门上限，limit=%d", limit)
+	}
+	if !g.recordRecovered(curGen) {
+		t.Fatal("当前代恢复应返回 true")
+	}
+	if g.degraded.Load() {
+		t.Fatal("当前代恢复后不应仍为拥塞")
+	}
+	g.gates[GateMedia].mu.Lock()
+	grown := g.gates[GateMedia].limit
+	g.gates[GateMedia].mu.Unlock()
+	if grown <= limit {
+		t.Fatalf("当前代恢复应加回闸门上限，%d -> %d", limit, grown)
+	}
+
+	// 当前代再次拥塞后，旧代恢复不得清除它
+	if !g.recordDegraded(curGen) {
+		t.Fatal("当前代再次拥塞应返回 true")
+	}
+	if g.recordRecovered(staleGen) {
+		t.Fatal("旧代 recordRecovered 应被丢弃")
+	}
+	if !g.degraded.Load() {
+		t.Fatal("旧代恢复不得清除当前代拥塞标记")
+	}
+	if !g.markRecovered(curGen) || g.degraded.Load() {
+		t.Fatal("当前代 markRecovered 应生效")
+	}
+}
+
+// Start 必须在 lifeMu 内复位共享状态与闸门，最后再置 running。
+func TestNetGuardStartResetsStateAndGates(t *testing.T) {
+	origTargets, origDial := ngProbeTargets, ngDialContext
+	defer func() {
+		ngProbeTargets, ngDialContext = origTargets, origDial
+	}()
+
+	ngProbeTargets = []string{"192.0.2.1:81"}
+	ngDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	g := &netGuard{}
+	g.degraded.Store(true)
+	g.everOK.Store(true)
+	g.everDegraded.Store(true)
+	g.shrinkCount.Store(7)
+	g.degradedNanos.Store(99)
+	g.gates[GateMedia].reset(1, 1, 99)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	g.Start(ctx, GateCaps{Media: 12}, 5)
+	if !g.running.Load() {
+		t.Fatal("Start 返回时 running 应为 true")
+	}
+	if g.degraded.Load() || g.everOK.Load() || g.everDegraded.Load() ||
+		g.shrinkCount.Load() != 0 || g.degradedNanos.Load() != 0 || g.recheckLeft.Load() != 5 {
+		t.Fatal("Start 未完整复位本轮共享状态")
+	}
+	g.lifeMu.Lock()
+	curGen := g.curGen
+	g.lifeMu.Unlock()
+	g.gates[GateMedia].mu.Lock()
+	gateGen, cap, limit := g.gates[GateMedia].gen, g.gates[GateMedia].capacity, g.gates[GateMedia].limit
+	g.gates[GateMedia].mu.Unlock()
+	if gateGen != curGen || cap != 12 || limit != 12 {
+		t.Fatalf("Start 未按新代重置闸门：gen=%d curGen=%d cap=%d limit=%d", gateGen, curGen, cap, limit)
+	}
+
+	cancel()
+	deadline := time.Now().Add(time.Second)
+	for g.running.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if g.running.Load() {
+		t.Fatal("ctx 取消后后台探针未退出")
+	}
+}
+
+// WaitSettled 的 everDegraded 清理必须限定在调用时所属代际：
+// 旧轮退出时不得抹掉新一轮已置位的拥塞标记。
+func TestNetGuardWaitSettledCleanupRespectsGeneration(t *testing.T) {
+	origTargets, origDial := ngProbeTargets, ngDialContext
+	defer func() {
+		ngProbeTargets, ngDialContext = origTargets, origDial
+	}()
+
+	ngProbeTargets = []string{"192.0.2.1:81"}
+	entered := make(chan struct{}, 1)
+	ngDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	g := &netGuard{}
+	g.lifeMu.Lock()
+	g.curGen = 1
+	g.lifeMu.Unlock()
+	g.everDegraded.Store(true)
+	g.everOK.Store(true)
+
+	oldCtx, oldCancel := context.WithCancel(context.Background())
+	done := make(chan bool, 1)
+	go func() { done <- g.WaitSettled(oldCtx, 15*time.Second) }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("WaitSettled 未进入 probe")
+	}
+
+	// 新一轮 Start 递增代际并复位共享状态
+	newCtx, newCancel := context.WithCancel(context.Background())
+	g.Start(newCtx, GateCaps{Media: 1}, 0)
+	// 模拟新一轮检测已触发拥塞
+	g.everDegraded.Store(true)
+
+	oldCancel()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("旧轮取消应返回 false")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("旧轮 WaitSettled 取消未快返")
+	}
+	if !g.everDegraded.Load() {
+		t.Fatal("旧代 WaitSettled 清理不得清除新一代的 everDegraded")
+	}
+
+	newCancel()
+	deadline := time.Now().Add(time.Second)
+	for g.running.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+}

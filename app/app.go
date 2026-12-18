@@ -699,6 +699,18 @@ func (app *App) checkProxies(onlyGroup string) error {
 
 	loadHistoricalCheckRate() // 注入历史速率后再开始检测
 
+	// 订阅源统计（SubStats）以「一轮检测」为生命周期，在轮次入口无条件重置。
+	//
+	// 原先只在全量轮收尾处清空（见下方 resetSubStats 调用），而单组轮在本函数
+	// 中段提前 return，从不经过那段收尾：上一轮或其它组留下的条目连同 ErrMsg
+	// 一起残留到本轮。proxy/group_fetch.go 的 mergeSubStatErrMsg 会把已存在的
+	// 错误当作「已有失败」保留，本轮同一 URL 即使拉取成功也不清零，旧错误于是
+	// 混进本轮的检测报告。
+	//
+	// 放在拉取之前而不是单组分支 return 之前：无论上一轮以何种方式结束，
+	// 本轮都从空表开始，且本轮刚写入的错误不会被误清。
+	resetSubStats()
+
 	// 每轮完整检测开始时清空全局节点集合，避免上一轮的节点残留在本轮报告里。
 	// 单组轮不清空：全局报告是全量口径，单组重跑不清它（下面收尾也跳过合并重写）。
 	if onlyGroup == "" {
@@ -829,12 +841,17 @@ func (app *App) checkProxies(onlyGroup string) error {
 	proxyutils.ClearCache()
 
 	// 每次运行清理旧缓存，防止多轮执行后失效订阅残留或混淆
-	proxyutils.SubStatsMutex.Lock()
-	proxyutils.SubStats = make(map[string]proxyutils.SubStat)
-	proxyutils.SubStatsMutex.Unlock()
+	resetSubStats()
 
 	slog.Info("全部组检测完成", "组数", activeGroups, "总可用节点", totalResults)
 	return nil
+}
+
+// resetSubStats 清空订阅源统计表：SubStats 以「一轮检测」为生命周期。
+func resetSubStats() {
+	proxyutils.SubStatsMutex.Lock()
+	proxyutils.SubStats = make(map[string]proxyutils.SubStat)
+	proxyutils.SubStatsMutex.Unlock()
 }
 
 // releaseMemory 释放mihomo检测内存

@@ -9,16 +9,17 @@ import (
 )
 
 // TestMediaGateBudgetCoversRetryAfter 锁定最坏占用公式：
-// budget = timeout×MaxRetries + (MaxRetries-1)×60s（MaxRetries=3 → 3t+120s）。
+// budget = timeout×2×MaxRetries + (MaxRetries-1)×60s（MaxRetries=3 → 6t+120s）。
+// 系数 2 覆盖 openai/copilot 单次尝试内串行两次请求的最坏占用。
 func TestMediaGateBudgetCoversRetryAfter(t *testing.T) {
 	for _, tm := range []int{1, 10, 30} {
-		want := time.Duration(tm)*time.Second*time.Duration(MediaCheckMaxRetries) +
+		want := time.Duration(tm)*time.Second*time.Duration(MediaCheckMaxRetries)*2 +
 			time.Duration(MediaCheckMaxRetries-1)*60*time.Second
 		if got := mediaGateBudget(tm); got != want {
-			t.Fatalf("mediaGateBudget(%d)=%v，公式期望 %v（3t+120s）", tm, got, want)
+			t.Fatalf("mediaGateBudget(%d)=%v，公式期望 %v（6t+120s）", tm, got, want)
 		}
-		if mediaGateBudget(tm) < 120*time.Second+3*time.Duration(tm)*time.Second {
-			t.Fatalf("mediaGateBudget(%d) 未覆盖两段 60s 等待", tm)
+		if mediaGateBudget(tm) < 120*time.Second+6*time.Duration(tm)*time.Second {
+			t.Fatalf("mediaGateBudget(%d) 未覆盖两段 60s 等待与双请求最坏耗时", tm)
 		}
 	}
 	if b := mediaGateBudget(0); b != mediaGateBudget(10) {
@@ -83,7 +84,7 @@ func TestMediaGateQueueNotStarvedByRetryAfterHolder(t *testing.T) {
 // mediaCheck 共用同一循环，删生产调用即红）：真实 NetGuard GateMedia 容量 1，
 // 第一波持有 400ms、第二波紧接着持有 400ms（模拟两波 RetryAfter 长占），
 // 第三方排队者以短波长预算经生产循环最终获证且不记 skip；父 ctx 取消才 skip。
-// per-attempt 预算公式（3t+120s）由 TestMediaGateBudgetCoversRetryAfter 精确锁定，
+// per-attempt 预算公式（6t+120s）由 TestMediaGateBudgetCoversRetryAfter 精确锁定，
 // 本测只缩小波长不改公式语义。全局闸门 Start 幂等：若已被其它测试运行，本轮
 // reset 容量 1；用串行占用独占避免并行干扰（本包测试默认串行执行）。
 func TestMediaGateMultiWaveNotStarved(t *testing.T) {
@@ -142,9 +143,9 @@ func TestMediaGateMultiWaveNotStarved(t *testing.T) {
 	if n := pc.mediaGateSkipCount(); n != 1 {
 		t.Fatalf("仅父 ctx 取消应计 skip=1，实际 %d", n)
 	}
-	// 公式兜底：生产入口 per-attempt 预算仍为最坏持有 3t+120s。
-	if mediaGateBudget(10) != 10*3*time.Second+120*time.Second {
-		t.Fatalf("per-attempt 预算应为 3t+120s，实际 %v", mediaGateBudget(10))
+	// 公式兜底：生产入口 per-attempt 预算仍为最坏持有 6t+120s。
+	if mediaGateBudget(10) != 10*6*time.Second+120*time.Second {
+		t.Fatalf("per-attempt 预算应为 6t+120s，实际 %v", mediaGateBudget(10))
 	}
 }
 

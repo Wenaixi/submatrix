@@ -1597,9 +1597,12 @@ func needsCF(platforms []string) bool {
 }
 
 // mediaGateBudget 按最坏占用核算排队预算：
-// timeout×MaxRetries（每次尝试最坏耗时） + (MaxRetries-1)×60s（重试间等待，
-// Retry-After 每段封顶 60s，MaxRetries=3 时两段即 120s）。
-// 许可持有者最坏占满整条重试链，预算须覆盖这一总时长，否则排队者被饿死；
+// timeout×2×MaxRetries（每次尝试最坏耗时 × 串行请求数 2） +
+// (MaxRetries-1)×60s（重试间等待，Retry-After 每段封顶 60s，MaxRetries=3
+// 时两段即 120s）。
+// openai / copilot 分支在单次 withRetry 内串行发两次请求（如 CheckOpenAI
+// 的 CheckCookies + CheckClient），单次尝试最坏 2×timeout，整条重试链最坏
+// 6t+120s。许可持有者可能占满这一总时长，预算须覆盖它，否则排队者被饿死；
 // 子 ctx 与父 ctx 交集，等待受父取消与本预算双重约束。
 func mediaGateBudget(mediaTimeoutSec int) time.Duration {
 	if mediaTimeoutSec <= 0 {
@@ -1609,7 +1612,7 @@ func mediaGateBudget(mediaTimeoutSec int) time.Duration {
 	if waits < 0 {
 		waits = 0
 	}
-	return time.Duration(mediaTimeoutSec)*time.Second*time.Duration(MediaCheckMaxRetries) +
+	return time.Duration(mediaTimeoutSec)*time.Second*time.Duration(MediaCheckMaxRetries)*2 +
 		time.Duration(waits)*60*time.Second
 }
 
@@ -1721,7 +1724,7 @@ func (pc *ProxyChecker) mediaCheck(job *ProxyJob, db *maxminddb.Reader, ctx cont
 					slog.Error("platform worker panic，已恢复", "platform", plat, "panic", fmt.Sprint(r))
 				}
 			}()
-			// 媒体闸门多波排队：见 acquireMediaGate（per-attempt 预算 3t+120s，
+			// 媒体闸门多波排队：见 acquireMediaGate（per-attempt 预算 6t+120s，
 			// 父 ctx 未取消循环重 Acquire，仅取消记 skip）。持许可期 Retry-After 等待不变。
 			if !pc.acquireMediaGate(ctx, plat, mediaTimeout) {
 				return
@@ -2043,7 +2046,7 @@ func GeminiTag(g platform.GeminiStatus, nodeCountry string) string {
 		if g.IsEU {
 			tag = "GM⁻"
 		}
-		if g.Region != nodeCountry {
+		if !strings.EqualFold(g.Region, nodeCountry) {
 			tag = tag + "-" + g.Region
 		}
 		return tag
@@ -2092,13 +2095,17 @@ func platformTagsFor(platforms []string, res *Result, baseName string) []string 
 			// 分离地区和 Premium 标记
 			region := strings.TrimSuffix(yt, "⁻")
 			noPremium := strings.HasSuffix(yt, "⁻")
-
+			// 地区为空或 CN 无结论，不产标签
+			if region == "" || strings.EqualFold(region, "CN") {
+				continue
+			}
 			tag := "YT"
+			if !strings.EqualFold(region, res.Country) {
+				tag = "YT-" + region
+			}
+			// Premium 标记附加在最终地区码上，不能被地区后缀覆盖丢失
 			if noPremium {
 				tag += "⁻"
-			}
-			if region != "" && region != res.Country {
-				tag = "YT-" + region
 			}
 			tags = append(tags, tag)
 		case "gemini":
@@ -2112,7 +2119,7 @@ func platformTagsFor(platforms []string, res *Result, baseName string) []string 
 		case "tiktok":
 			if res.TikTok != "" {
 				// 只有TikTok地区和节点位置不一致时才添加TikTok地区
-				if res.Country != res.TikTok {
+				if !strings.EqualFold(res.Country, res.TikTok) {
 					tags = append(tags, "TK-"+res.TikTok)
 				} else {
 					tags = append(tags, "TK")
@@ -2685,7 +2692,7 @@ func (pc *ProxyChecker) tryIncrementAvailable() bool {
 // ytRegion 为空或 CN（封锁）时返回空，不拿 googleCountry 兜底冒充。
 func resolveYoutubeRegion(ytRegion, googleCountry string) string {
 	_ = googleCountry // 仅用于不一致时的日志对比，不参与结果判定
-	if ytRegion == "" || ytRegion == "CN" {
+	if ytRegion == "" || strings.EqualFold(ytRegion, "CN") {
 		return ""
 	}
 	return ytRegion

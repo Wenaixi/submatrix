@@ -20,10 +20,12 @@ func TestWaitSettledCancelledCtxReturnsFast(t *testing.T) {
 	begin := time.Now()
 	ok := utils.NetGuard.WaitSettled(ctx, 15*time.Second)
 	elapsed := time.Since(begin)
+	if ok {
+		t.Fatal("已取消 ctx 时 WaitSettled 必须返回 false（未拥塞路径也不得忽略 ctx）")
+	}
 	if elapsed > 3*time.Second {
 		t.Fatalf("已取消 ctx 时 WaitSettled 应快速返回，耗时 %v（内部 maxWait=15s）", elapsed)
 	}
-	_ = ok
 }
 
 // TestWaitSettledCancelledWhileWaitingFast 构造「已进入等待分支后取消」：
@@ -33,7 +35,9 @@ func TestWaitSettledCancelledWhileWaitingFast(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	begin := time.Now()
-	_ = utils.NetGuard.WaitSettled(ctx, 15*time.Second)
+	if utils.NetGuard.WaitSettled(ctx, 15*time.Second) {
+		t.Fatal("已取消 ctx 时 WaitSettled 必须返回 false")
+	}
 	if elapsed := time.Since(begin); elapsed > 3*time.Second {
 		t.Fatalf("取消 ctx 未贯通 WaitSettled select，耗时 %v", elapsed)
 	}
