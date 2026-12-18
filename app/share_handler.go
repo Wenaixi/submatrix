@@ -188,16 +188,40 @@ func resolveClientIP(remoteHost, xff string) string {
 	parts := strings.Split(xff, ",")
 	for i := len(parts) - 1; i >= 0; i-- {
 		cand := strings.TrimSpace(parts[i])
-		if cand == "" || isTrustedProxy(cand) {
+		if cand == "" {
 			continue
 		}
-		// 非法值不能当限流键（否则每次请求都是「新来源」），回退 TCP 来源。
-		if net.ParseIP(cand) == nil {
-			return remoteHost
+		// 候选可能带端口/方括号（如 1.2.3.4:5678、[2001:db8::1]:443）：
+		// 先剥成裸 IP 再判，不能因带端口就解析失败而提前塌缩。
+		host := stripIPPort(cand)
+		if host == "" {
+			continue
 		}
-		return cand
+		// 可信 hop 同样可能带端口/方括号，两种形态都认。
+		if isTrustedProxy(host) || isTrustedProxy(cand) {
+			continue
+		}
+		// 非法值不能当限流键（否则每次请求都是「新来源」），继续向左扫描；
+		// 全部候选都非法才回退 TCP 来源。
+		if net.ParseIP(host) == nil {
+			continue
+		}
+		return host
 	}
 	return remoteHost
+}
+
+// stripIPPort 剥去候选地址的端口与 IPv6 方括号，返回裸 IP 字面量。
+// XFF 条目可能是 `1.2.3.4:5678` 或 `[2001:db8::1]:443`，不剥就 ParseIP
+// 失败，会把合法客户端误判非法而塌缩回 remoteHost。
+func stripIPPort(cand string) string {
+	if host, _, err := net.SplitHostPort(cand); err == nil {
+		return host
+	}
+	if strings.HasPrefix(cand, "[") && strings.HasSuffix(cand, "]") {
+		return cand[1 : len(cand)-1]
+	}
+	return cand
 }
 
 // 可信代理 IP 白名单（配置 trusted-proxy-ips 填充）。
@@ -354,7 +378,7 @@ func warnTrustedProxyMissing() {
 	}
 	slog.Warn("已配置公网 public-url 但未配置 trusted-proxy-ips，来源判定不采信 X-Forwarded-For，全体访客将塌缩为回源地址",
 		"后果", "隧道回源 RemoteAddr=127.0.0.1 时所有访客共用同一限流/退避桶，一人输错锁全体",
-		"建议", "把回源地址显式加入 trusted-proxy-ips：Cloudflare Tunnel 填 127.0.0.1（回源是回环不在 CF 边缘段）；直连 CF 边缘回源再填 CF 边缘 IP 段如 173.245.48.0/20")
+		"建议", "把回源地址显式加入 trusted-proxy-ips：Cloudflare Tunnel 填 127.0.0.1（回源是回环不在 CF 边缘段）；直连 CF 边缘回源再填 CF 边缘 IP 段如 173.245.48.0/20；trusted-proxy-ips 非空但未含回环时同样不采信回环回源，回环需显式列入 trusted-proxy-ips")
 }
 
 // isLoopbackHostname 判断主机名是否为回环/本机字面量（不查 DNS，纯文本）。

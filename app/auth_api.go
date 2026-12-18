@@ -94,7 +94,7 @@ func (app *App) handleLogin(c *gin.Context) {
 		return
 	}
 	app.setSessionCookie(c, session, maxAge)
-	slog.Info("登录成功", "ip", source, "username", a.Username)
+	slog.Info("登录成功", "ip", source, "username", sanitizeLogValue(a.Username))
 	c.JSON(http.StatusOK, gin.H{
 		"ok":        true,
 		"needSetup": !a.Initialized,

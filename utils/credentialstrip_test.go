@@ -1,0 +1,70 @@
+package utils
+
+import "testing"
+
+func TestCredentialStripEncodedKey(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{`url: "https://x/a.yaml?%74oken=secret"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml?%41PI_KEY=secret"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml?foo=1&%74oken=s"`, `url: "https://x/a.yaml?foo=1"`},
+		{`url: "https://x/a.yaml?Token=OLD&token=NEW"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml?foo=bar"`, `url: "https://x/a.yaml?foo=bar"`},
+		// 六键扩展：apikey/key/secret/password（仅 query 语境）
+		{`url: "https://x/a.yaml?apikey=s1"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml?key=s2"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml?secret=s3"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml?password=s4"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml?foo=1&SECRET=s5&bar=2"`, `url: "https://x/a.yaml?foo=1&bar=2"`},
+		{`url: "https://x/a.yaml?%73ecret=s6"`, `url: "https://x/a.yaml"`},
+		// fragment 剥离（W1）：# 后同 query 口径扫描，六键凭据一律剥，非凭据片段保留
+		{`url: "https://x/a.yaml#token=x"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml?token=Y#token=X"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml?a=1#token=x"`, `url: "https://x/a.yaml?a=1"`},
+		{`url: "https://x/a.yaml?token=Y#mtf"`, `url: "https://x/a.yaml#mtf"`},
+		{`url: "https://x/a.yaml#mtf"`, `url: "https://x/a.yaml#mtf"`},
+		{`url: "https://x/a.yaml#foo=1&token=x"`, `url: "https://x/a.yaml#foo=1"`},
+		{`url: "https://x/a.yaml?token=Y#foo=1&token=x&bar=2"`, `url: "https://x/a.yaml#foo=1&bar=2"`},
+		{`url: "https://x/a.yaml#secret=s&api_key=k"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml#TOKEN=x"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml#%74oken=x"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml#password=pw"`, `url: "https://x/a.yaml"`},
+		// A1：片段路径形态 #/token= 的键带前导 '/'，剥前导 '/' 后仍须识别
+		{`url: "https://x/a.yaml#/token=SECRET"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml#/a=1&/token=SECRET"`, `url: "https://x/a.yaml#/a=1"`},
+		{`url: "https://x/a.yaml?/token=SECRET"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml#/foo=1"`, `url: "https://x/a.yaml#/foo=1"`},
+		// A2：分号作为 query/fragment 分隔符，其后凭据键同样剥除
+		{`url: "https://x/a.yaml?a=1;token=SECRET"`, `url: "https://x/a.yaml?a=1"`},
+		{`url: "https://x/a.yaml#a=1;token=SECRET"`, `url: "https://x/a.yaml#a=1"`},
+		{`url: "https://x/a.yaml?a=1;token=SECRET&b=2"`, `url: "https://x/a.yaml?a=1&b=2"`},
+		{`url: "https://x/a.yaml?token=SECRET;a=1"`, `url: "https://x/a.yaml?a=1"`},
+		{`url: "https://x/a.yaml#token=SECRET;mtf"`, `url: "https://x/a.yaml#mtf"`},
+		{`url: "https://x/a.yaml?token=SECRET&mtf"`, `url: "https://x/a.yaml?mtf"`},
+		// 非 query/fragment 语境的文本分号不是分隔符，逐字保留
+		{"  - name: n\n    note: a=1;token=keep", "  - name: n\n    note: a=1;token=keep"},
+		// 编码键名不变（解码后非凭据键透传，%XX 原样）
+		{`url: "https://x/a.yaml#%66oo=1"`, `url: "https://x/a.yaml#%66oo=1"`},
+		// 节点字段本身不得误伤（无 ?/& 前缀语境）
+		{"  - name: n\n    password: keepme\n    secret: keepme2", "  - name: n\n    password: keepme\n    secret: keepme2"},
+	}
+	for _, c := range cases {
+		got, changed := StripCredentialQueryParams(c.in)
+		if got != c.want {
+			t.Errorf("Strip(%q)=%q want %q (changed=%v)", c.in, got, c.want, changed)
+		}
+		if (c.in != c.want) != changed {
+			t.Errorf("changed 应为 %v: %q", c.in != c.want, c.in)
+		}
+	}
+	if !IsCredentialQueryKey("%74oken") || !IsCredentialQueryKey("TOKEN") || IsCredentialQueryKey("foo") {
+		t.Fatal("IsCredentialQueryKey 判定错误")
+	}
+	if !IsCredentialQueryKey("/token") || !IsCredentialQueryKey("/%74oken") || IsCredentialQueryKey("a/token") {
+		t.Fatal("IsCredentialQueryKey 前导斜杠处理错误")
+	}
+	for _, k := range []string{"apikey", "APIKEY", "key", "Key", "secret", "SECRET", "password", "Password", "%73ecret"} {
+		if !IsCredentialQueryKey(k) {
+			t.Errorf("IsCredentialQueryKey(%q) 应为 true", k)
+		}
+	}
+}

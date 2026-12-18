@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	neturl "net/url"
@@ -47,6 +48,13 @@ func (app *App) previewGroupHandler(c *gin.Context) {
 		Group config.GroupConfig `json:"group"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{
+				"error": fmt.Sprintf("请求体过大，上限 %d 字节", groupsBodyBytes),
+			})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + redactPreviewErrText(err.Error())})
 		return
 	}

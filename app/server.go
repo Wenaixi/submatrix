@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Wenaixi/submatrix/app/monitor"
 	"github.com/Wenaixi/submatrix/check"
@@ -440,16 +441,28 @@ func (app *App) silentLoggerMiddleware() gin.HandlerFunc {
 var accessLogSensitiveQueries = []string{"token", "api_key", "apikey", "key", "secret", "password", "code"}
 
 // sanitizeLogValue 把任意字符串净化成可安全进日志的一行：
-// <0x20、0x7f、U+2028/U+2029/U+0085 统一替换为 '_'，
-// 防换行伪造日志行、ESC 序列与双向控制符（U+202A-202E/U+2066-2069）
-// 在终端里伪造视觉行。accessLog 与 auth_api 的 username 共用此辅助。
+// 全部控制符（C0/0x7f/C1 含 U+0080-009F）、U+2028/U+2029 与双向控制符
+// （U+061C、U+200E/U+200F、U+202A-202E、U+2066-2069）统一替换为 '_'，
+// 防换行伪造日志行、ESC 序列与双向控制符在终端里伪造视觉行。
+// accessLog 与 auth_api 的 username 共用此辅助。
 func sanitizeLogValue(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || r == '\u2028' || r == '\u2029' || r == '\u0085' || r == '\u202a' || r == '\u202b' || r == '\u202c' || r == '\u202d' || r == '\u202e' || (r >= '\u2066' && r <= '\u2069') {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || isBidiControl(r) {
 			return '_'
 		}
 		return r
 	}, s)
+}
+
+// isBidiControl 判断码点是否为双向文本控制符（可伪造终端/浏览器显示顺序）。
+func isBidiControl(r rune) bool {
+	switch r {
+	case '\u061c', '\u200e', '\u200f',
+		'\u202a', '\u202b', '\u202c', '\u202d', '\u202e',
+		'\u2066', '\u2067', '\u2068', '\u2069':
+		return true
+	}
+	return false
 }
 
 // formatAccessLog 生成一行访问日志（与 gin 默认格式同形），凭据类参数已打码。
@@ -490,25 +503,19 @@ func redactAccessLogPath(path string) string {
 	// 剥控制符防 %0a/%0d 注入伪造日志行；URL.Path 是已解码形态，
 	// 字面 %0a 到这里已是 \n，必须在此剥离。净化口径与 sanitizeLogValue 共用。
 	path = sanitizeLogValue(path)
-	if strings.HasPrefix(path, "/share/") {
-		rest := strings.TrimPrefix(path, "/share/")
-		if i := strings.Index(rest, "/"); i > 0 {
-			return "/share/***/" + rest[i+1:]
+	// 前缀比对用 EqualFold：路由本身大小写不敏感，/SHARE/<码>/ 同样会把
+	// 分享码带进日志，不能用区分大小写的 HasPrefix 放行。
+	for _, prefix := range []string{"/share/", "/sub/"} {
+		if len(path) >= len(prefix) && strings.EqualFold(path[:len(prefix)], prefix) {
+			rest := path[len(prefix):]
+			if i := strings.Index(rest, "/"); i > 0 {
+				return prefix + "***/" + rest[i+1:]
+			}
+			if rest != "" {
+				return prefix + "***"
+			}
+			return path
 		}
-		if rest != "" {
-			return "/share/***"
-		}
-		return path
-	}
-	if strings.HasPrefix(path, "/sub/") {
-		rest := strings.TrimPrefix(path, "/sub/")
-		if i := strings.Index(rest, "/"); i > 0 {
-			return "/sub/***/" + rest[i+1:]
-		}
-		if rest != "" {
-			return "/sub/***"
-		}
-		return path
 	}
 	return path
 }
@@ -760,6 +767,7 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 	groupsSave := router.Group("/api/groups")
 	groupsSave.Use(app.authMiddleware())
 	groupsSave.Use(bodyLimitMiddleware(groupsBodyBytes))
+	groupsSave.Use(noStoreMiddleware())
 	groupsSave.POST("", app.saveGroupsHandler)
 	// r8appweb-3：预览响应含注入凭据后的渲染字节，单独小分组挂 no-store，
 	// 不给整/api 组一刀切。鉴权仍走 api 组的 authMiddleware + bodyLimit
