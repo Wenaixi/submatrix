@@ -86,79 +86,52 @@ func ispDeclaredType(v string) string {
 
 // classifyISPType 是所有探源共用的归并逻辑，对齐 FlClash 的 _pickType：
 //
-//  1. hosting/mobile 同门槛：≥2 源声明（或仅一源有信号且为该类）才定性；
-//     单源 hosting/mobile 均不得一票否决，须集齐后按声明投票归并。
-//  2. 否则按各源声明的类型值映射多数票（isp→住宅，business 等→商业，
-//     hosting→机房，mobile→移动）
-//  3. 最后，若只有 ip-api 那种「hosting=false && mobile=false」的推断值 → 住宅
+// 单轮投票：每个源至多投一票。优先取 DeclaredType 归一化后的类别；声明缺失时
+// 依次回退 Hosting / Mobile / ResidentialHint 布尔与推断，避免同源跨类别双票。
+// 票数严格多者胜出；平局按固定序 商业>移动>住宅>机房 打破，与到达序无关。
+// 若没有任何信号，返回空串由调用方降级处理。
 //
-// 顺序不能颠倒：hosting 与 mobile 都可能为真（移动运营商的机房出口），
-// 此时按「机房」判更符合用户选节点的目的（避开被流移动封禁的 IP）。
+// ResidentialHint（hosting=false && mobile=false 类推断）正式计入住宅票：
+// 旧实现只把它当「所有源都没有任何声明」时的无票兜底，导致
+// 1 hosting + 2 ResidentialHint 时 hosting 独占 1 票被判机房，
+// 与「1 hosting + 2 residential 应为住宅」的承诺相悖。
+// 计入住宅票后：1h+2hint→住宅、1h+1hint→住宅（平局序住宅>机房）、
+// 1 mobile+2hint→住宅、1 business+2hint→住宅、
+// 2 hosting+2 residential/hint→住宅（平局序住宅>机房）、
+// 2 hosting+2 mobile→移动（平局序移动>机房）、
+// 单源 hosting（无 hint）仍判机房、hosting+商业按平局序判商业。
 //
 // hosting 归一化统一收口于此（r8checkplat-10）：各解析器只填 DeclaredType，
-// 不再直转 Hosting/Mobile 布尔（删 parseIPLocate 的布尔直转等）；
-// 本函数把 DeclaredType 的 hosting/mobile 变体一并算入优先序，
-// 与布尔字段同口径——解析器改口径只改 DeclaredType 填写，不碰归并。
+// 不再直转 Hosting/Mobile 布尔；本函数把 DeclaredType 的 hosting/mobile 变体
+// 与布尔字段按同一口径归并。
 func classifyISPType(results []ispSourceResult) string {
-	declared := ""
-	hasResidentialHint := false
-	// 机房门槛：hosting 须 ≥2 源，或集齐后仅一源有信号且为 hosting 才定性机房；
-	// 单源 hosting 不得一票否决压过其余源（1 hosting + 2 residential 走下方投票）。
-	hostingVotes, mobileVotes, signalCount := 0, 0, 0
-	for _, r := range results {
-		if r.Hosting || ispDeclaredType(r.DeclaredType) == ISPHosting {
-			hostingVotes++
-		}
-		if r.Mobile || ispDeclaredType(r.DeclaredType) == ISPMobile {
-			mobileVotes++
-		}
-		if r.ResidentialHint {
-			hasResidentialHint = true
-		}
-		if r.Hosting || r.Mobile || r.ResidentialHint || ispDeclaredType(r.DeclaredType) != "" {
-			signalCount++
-		}
-	}
-	if hostingVotes >= 2 || (signalCount == 1 && hostingVotes == 1) {
-		return ISPHosting
-	}
-	if mobileVotes >= 2 || (signalCount == 1 && mobileVotes == 1) {
-		return ISPMobile
-	}
-	// 多源投票（修复 declared 漂移破口）：统计各源归一化声明的票数取多数，
-	// 而非取第一个非空声明——到达顺序由 sem 与网络决定，先到先得会让同一 IP
-	// 时而住宅时而商业。平局时按固定序 商业&gt;移动&gt;住宅&gt;机房 打破，与到达序无关；
-	// 机房须严格多票（或上方 ≥2 门槛）才胜出，单票平局不判机房；Mobile 同门槛。
-	// Mobile 与 hosting 同门槛：≥2 源 mobile（或仅一源有信号且为 mobile）
-	// 才定性移动；单源 mobile 不得一票否决，落下方投票（1 mobile+2 isp→住宅）。
 	votes := map[string]int{}
 	for _, r := range results {
-		if d := ispDeclaredType(r.DeclaredType); d != "" {
+		d := ispDeclaredType(r.DeclaredType)
+		if d == "" {
+			// 声明缺失时才回退旧布尔/推断位；生产解析器只填其中一种信号。
+			switch {
+			case r.Hosting:
+				d = ISPHosting
+			case r.Mobile:
+				d = ISPMobile
+			case r.ResidentialHint:
+				d = ISPResidential
+			}
+		}
+		if d != "" {
 			votes[d]++
 		}
-		// Mobile 布尔（无 DeclaredType 时）亦计一票，与 DeclaredType=="mobile" 同口径；
-		// 两者同时出现只计一次（DeclaredType 已计入 mobile 时不重复计布尔）。
-		if r.Mobile && ispDeclaredType(r.DeclaredType) != ISPMobile {
-			votes[ISPMobile]++
-		}
 	}
+	declared := ""
 	best := 0
-	// 平局固定序 商业&gt;移动&gt;住宅&gt;机房：机房须严格多票才胜出，单票平局不判机房。
+	// 平局固定序 商业>移动>住宅>机房：仅严格大于当前最高票才替换。
 	for _, cand := range []string{ISPBusiness, ISPMobile, ISPResidential, ISPHosting} {
 		if votes[cand] > best {
 			best, declared = votes[cand], cand
 		}
 	}
-	if declared != "" {
-		return declared
-	}
-	// 没有任何源明确给出类型，但有人给了「非机房非移动」的否定信号：
-	// 这只能推出「不太像机房」，仍然是住宅的合理兜底。
-	if hasResidentialHint {
-		return ISPResidential
-	}
-	// 完全没有任何可用信号：返回空，调用方退回本地 ASN 或干脆不显示标签。
-	return ""
+	return declared
 }
 
 // 探源定义：原 FlClash 六源中 ip-api.com 已移出——其免费端点只有明文 HTTP，
@@ -260,8 +233,9 @@ func queryISPOnline(ctx context.Context, client *http.Client, ip string) string 
 	}()
 
 	// 收集全部可用结果再统一归并：多源交叉比「单个最快源说了算」稳。
-	// 不再单源 hosting 即提前 return——单源声明可能误报，须集齐后由
-	// classifyISPType 按 ≥2 源/多数票定性（见该函数门槛注释）。
+	// 不再单源 hosting 即提前 return——单源声明可能误报，须集齐后交由
+	// classifyISPType 统一单轮投票：每源至多一票，票数严格多者胜出，
+	// 平局按固定序 商业>移动>住宅>机房 打破。
 	var collected []ispSourceResult
 	for a := range answers {
 		if !a.ok {

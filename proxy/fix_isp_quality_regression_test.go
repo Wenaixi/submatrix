@@ -55,3 +55,103 @@ func TestClassifySingleMobileNotVeto(t *testing.T) {
 		t.Fatalf("单源 mobile（仅一源有信号）应判移动: got=%q", got)
 	}
 }
+
+// 6c(第三轮)：ResidentialHint 正式计入住宅票，不再只做无票兜底。
+// 单源 hosting 未集齐多数不得压过住宅信号；平局按 商业>移动>住宅>机房 打破，
+// 仅严格大于当前最高票才替换。
+func TestClassifyISPTypeResidentialHintVotes(t *testing.T) {
+	cases := []struct {
+		desc string
+		in   []ispSourceResult
+		want string
+	}{
+		{
+			desc: "1 hosting + 2 ResidentialHint 判住宅",
+			in: []ispSourceResult{
+				{DeclaredType: "hosting"},
+				{ResidentialHint: true},
+				{ResidentialHint: true},
+			},
+			want: ISPResidential,
+		},
+		{
+			desc: "1 hosting + 1 ResidentialHint 平局按住宅优先判住宅",
+			in: []ispSourceResult{
+				{DeclaredType: "hosting"},
+				{ResidentialHint: true},
+			},
+			want: ISPResidential,
+		},
+		{
+			desc: "单源 hosting 且无 hint 仍判机房",
+			in:   []ispSourceResult{{DeclaredType: "hosting"}},
+			want: ISPHosting,
+		},
+		{
+			desc: "hosting + 商业平局按商业优先判商业",
+			in: []ispSourceResult{
+				{DeclaredType: "hosting"},
+				{DeclaredType: "business"},
+			},
+			want: ISPBusiness,
+		},
+		{
+			desc: "2 hosting + 2 ResidentialHint 平局按住宅优先判住宅",
+			in: []ispSourceResult{
+				{DeclaredType: "hosting"},
+				{DeclaredType: "hosting"},
+				{ResidentialHint: true},
+				{ResidentialHint: true},
+			},
+			want: ISPResidential,
+		},
+		{
+			desc: "2 hosting + 2 residential 平局按住宅优先判住宅",
+			in: []ispSourceResult{
+				{DeclaredType: "hosting"},
+				{DeclaredType: "hosting"},
+				{DeclaredType: "isp"},
+				{DeclaredType: "isp"},
+			},
+			want: ISPResidential,
+		},
+		{
+			desc: "2 hosting + 2 mobile 平局按移动优先判移动",
+			in: []ispSourceResult{
+				{DeclaredType: "hosting"},
+				{DeclaredType: "hosting"},
+				{DeclaredType: "mobile"},
+				{DeclaredType: "mobile"},
+			},
+			want: ISPMobile,
+		},
+		{
+			desc: "1 mobile + 2 ResidentialHint 判住宅",
+			in: []ispSourceResult{
+				{DeclaredType: "mobile"},
+				{ResidentialHint: true},
+				{ResidentialHint: true},
+			},
+			want: ISPResidential,
+		},
+		{
+			desc: "1 business + 2 ResidentialHint 判住宅",
+			in: []ispSourceResult{
+				{DeclaredType: "business"},
+				{ResidentialHint: true},
+				{ResidentialHint: true},
+			},
+			want: ISPResidential,
+		},
+		{
+			desc: "同源 DeclaredType=hosting + Mobile 只计一票判机房",
+			in:   []ispSourceResult{{DeclaredType: "hosting", Mobile: true}},
+			want: ISPHosting,
+		},
+	}
+	for _, c := range cases {
+		if got := classifyISPType(c.in); got != c.want {
+			t.Errorf("%s: classifyISPType() = %q，期望 %q", c.desc, got, c.want)
+		}
+	}
+}
