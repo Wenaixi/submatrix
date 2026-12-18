@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bufio"
 	"context"
 	"encoding/csv"
 	"errors"
@@ -24,6 +25,16 @@ var testURLs []string
 // minPartialSpeedBytes 中途断开已读 ≥128KiB 直接按实测计速；
 // &lt;128KiB 样本速度噪声大，换源重测一次仍失败才按 &gt;0 字节兜底（见 CheckSpeed）。
 const minPartialSpeedBytes = 128 << 10
+
+// minUsablePartialBytes 是可接受的最小样本下限。
+// 低于此值的 partial/小样本（超时前只收到几 KB、连接秒断）按 0.1s 底噪算速会
+// 虚高过 min-speed，直接判失败换源；64KB~128KiB 仍走 partial 兜底，
+// 以兼容上轮「100KB reset 不判死」的既有语义。
+const minUsablePartialBytes = 64 << 10
+
+// speedSniffBytes 正文嗅探读取前缀长度：Content-Type 谎报 text/plain 时
+// 靠正文开头识别 HTML 劫持页。
+const speedSniffBytes = 512
 
 func init() {
 	// fastSpeedTestURLs 由测试聚合脚本生成，可能为空（脚本未产出数据时会写成空数组）。
@@ -149,8 +160,6 @@ func CheckSpeed(ctx context.Context, httpClient *http.Client, getNetBytes func()
 	if ctxTimeout <= 0 {
 		ctxTimeout = 30 * time.Second
 	}
-	// 超时取父子交集：每 attempt 从父 ctx 派生子 ctx 预算（总预算/attempts），
-	// 保持总时长不膨胀 attempts 倍。
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -165,13 +174,11 @@ func CheckSpeed(ctx context.Context, httpClient *http.Client, getNetBytes func()
 			attempts = 1
 		}
 	}
-	perAttempt := ctxTimeout
-	if attempts > 1 {
-		perAttempt = ctxTimeout / time.Duration(attempts)
-		if perAttempt <= 0 {
-			perAttempt = ctxTimeout
-		}
-	}
+	// 预算不均分：首试拿满 ctxTimeout，后续 attempt 只能使用总预算的剩余时间。
+	// 旧实现按 attempts 均分会把首试压到 1/3，慢但可用的源（5s 预算下需要 2s）
+	// 被提前掐断；总预算仍由同一个 budgetCtx 封顶，不膨胀 attempts 倍。
+	budgetCtx, cancelBudget := context.WithTimeout(ctx, ctxTimeout)
+	defer cancelBudget()
 	// 换源重试：random 时失败换不同 URL 重测，自定义单 URL 不换源。
 	// <128KiB 规则：中途断开已读 ≥128KiB 直接按实测计速；<128KiB 样本
 	// 速度噪声大，标记 partial 换源重测；无更多源/最后一试仍有 >0 字节
@@ -182,6 +189,9 @@ func CheckSpeed(ctx context.Context, httpClient *http.Client, getNetBytes func()
 	var bestBytes int64
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
+			if budgetCtx.Err() != nil {
+				break
+			}
 			next := pick(tried)
 			if next == "" {
 				break
@@ -189,9 +199,7 @@ func CheckSpeed(ctx context.Context, httpClient *http.Client, getNetBytes func()
 			url = next
 			tried[url] = true
 		}
-		attemptCtx, cancelAttempt := context.WithTimeout(ctx, perAttempt)
-		kb, nb, err := speedOnce(attemptCtx, speedClient, getNetBytes, url, downloadMB)
-		cancelAttempt()
+		kb, nb, err := speedOnce(budgetCtx, speedClient, getNetBytes, url, downloadMB)
 		lastErr = err
 		if err == nil {
 			return kb, nb, nil
@@ -254,6 +262,16 @@ func speedOnce(ctx context.Context, speedClient http.Client, getNetBytes func() 
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
 		return 0, 0, fmt.Errorf("text/html hijack response")
 	}
+	// 正文嗅探：Content-Type 可能谎报 text/plain，读前缀 512B 识别 HTML 劫持页。
+	// 用 bufio.Reader 保留已窥探字节供后续计速，不会丢失流量。
+	br := bufio.NewReaderSize(resp.Body, 1024)
+	peek, peekErr := br.Peek(speedSniffBytes)
+	if len(peek) > 0 && speedBodyLooksHTML(peek) {
+		return 0, 0, fmt.Errorf("html body hijack response")
+	}
+	if len(peek) == 0 && peekErr != nil && !errors.Is(peekErr, io.EOF) {
+		return 0, 0, peekErr
+	}
 
 	var limit uint64
 	if downloadMB > 0 {
@@ -264,7 +282,7 @@ func speedOnce(ctx context.Context, speedClient http.Client, getNetBytes func() 
 	// 原上限只在 getNetBytes!=nil 时才在 networkLimitedReader 内生效；
 	// getNetBytes 为 nil 时会无限读到超时为止。这里当 downloadMB>0 时无条件再挂一层 LimitReader 兜底。
 	limitedReader := &networkLimitedReader{
-		reader:      resp.Body,
+		reader:      br,
 		getNetBytes: getNetBytes,
 		startBytes:  startNetBytes,
 		limit:       limit,
@@ -284,15 +302,27 @@ func speedOnce(ctx context.Context, speedClient http.Client, getNetBytes func() 
 	// 另外：中途连接重置（ECONNRESET / unexpected EOF）时 io.Copy 也会返回错误，
 	// 但已经读到的字节是真实的。旧实现整体丢弃，让「速率很高但连接被断」的快节点
 	// 被判 speed_fail/slow 丢掉。改为按已读字节计速，只有「一点都没读到」才算失败。
-	readPartial := false
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+	incomplete := false
+	if err != nil && !errors.Is(err, io.EOF) {
 		if copiedBytes <= 0 {
 			return 0, 0, err
 		}
-		// &lt;128KiB 小样本：速度噪声大，标记 partial 交由上层换源重测；
-		// 无第二源/最后一试时上层按 &gt;0 字节实测兜底返回，不再整弃。
-		readPartial = copiedBytes < int64(minPartialSpeedBytes)
-		slog.Debug("测速中途断开，按已读字节计速", "readErr", err, "bytes", copiedBytes, "partial_below_threshold", readPartial)
+		incomplete = true
+		slog.Debug("测速中途断开，按已读字节计速", "readErr", err, "bytes", copiedBytes)
+	}
+	// 只有未完成的 partial 才按样本大小区分处理：
+	// - <64KiB 的断流/超时样本直接失败，避免虚高过 min-speed；
+	// - 64KB~128KiB partial 标记后交上层换源，无其他源时保留兜底（兼容 100KB reset）；
+	// - 完整 EOF 的小文件（<128KiB）照常按实测计速放行，不算 partial。
+	readPartial := false
+	if incomplete {
+		if copiedBytes < int64(minUsablePartialBytes) {
+			return 0, 0, fmt.Errorf("speed partial sample too small: %d bytes", copiedBytes)
+		}
+		if copiedBytes < int64(minPartialSpeedBytes) {
+			readPartial = true
+			slog.Debug("部分测速样本低于 128KiB，标记 partial", "bytes", copiedBytes)
+		}
 	}
 
 	// 计算耗时
@@ -340,6 +370,16 @@ func speedOnce(ctx context.Context, speedClient http.Client, getNetBytes func() 
 		return speed, totalBytes, fmt.Errorf("partial speed below threshold: %d bytes", copiedBytes)
 	}
 	return speed, totalBytes, nil
+}
+
+// speedBodyLooksHTML 判断下载前缀是否像 HTML 劫持页。
+func speedBodyLooksHTML(b []byte) bool {
+	s := strings.ToLower(strings.TrimLeft(string(b), " \t\r\n\x00"))
+	s = strings.TrimPrefix(s, "\xef\xbb\xbf")
+	return strings.Contains(s, "<html") ||
+		strings.Contains(s, "<!doctype html") ||
+		strings.HasPrefix(s, "<head") ||
+		strings.HasPrefix(s, "<body")
 }
 
 // speedAggRow 是单条测速 URL 的聚合结果，生成路径与测试共用同一实现。

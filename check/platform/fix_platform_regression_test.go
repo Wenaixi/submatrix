@@ -304,10 +304,8 @@ func TestCheckSpeedRetriesDifferentSource(t *testing.T) {
 	}
 }
 
-// 5: CF trace 格式加固——fl/ts 至少其一存在才放行（与现行代码注释一致：
-// 真 trace 恒同时有 fl 与 ts，实现只要求「至少一」以容忍截断/变体）；
-// 两者皆缺或 ip 非法返回空，真样本返回 HK。
-// （本测试在驱动FetchCFTraceFakeTrace函数 内部联动修复。）
+// 5: CF trace 格式加固——fl 与 ts 必须同时存在，ts 允许小数；
+// fl 须非空且合理（含 FPS 或键值/标识符形态）；单 fl / 单 ts 伪 trace 拒。
 func TestFetchCFTraceFormatValidation(t *testing.T) {
 	mk := func(body string) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -321,14 +319,18 @@ func TestFetchCFTraceFormatValidation(t *testing.T) {
 		ip   string
 	}{
 		{"缺fl和ts皆无", "loc=HK\nip=203.0.113.9\n", "", ""},
-		{"仅fl无ts放行(至少其一)", "fl=abc\nloc=HK\nip=203.0.113.9\n", "HK", "203.0.113.9"},
-		{"仅ts无fl放行(至少其一)", "ts=1700000000\nloc=HK\nip=203.0.113.9\n", "HK", "203.0.113.9"},
+		{"仅fl无ts拒", "fl=abc\nloc=HK\nip=203.0.113.9\n", "", ""},
+		{"仅ts无fl拒", "ts=1700000000\nloc=HK\nip=203.0.113.9\n", "", ""},
 		{"ip非法", "fl=x\nloc=HK\nip=garbage\n", "", ""},
 		{"loc小写非法", "fl=x\nloc=hk\nip=203.0.113.9\n", "", ""},
 		{"真trace", "fl=abc\nip=203.0.113.9\nts=1700000000\nloc=HK\n", "HK", "203.0.113.9"},
 		{"伪四行拒", "fl=x\nip=203.0.113.9\nts=y\nloc=HK\n", "", ""},
 		{"单ts非数字拒", "ts=abc\nloc=HK\nip=203.0.113.9\n", "", ""},
 		{"真FPS过", "fl=484f1-FPS\nip=203.0.113.9\nts=1700000000\nloc=HK\n", "HK", "203.0.113.9"},
+		{"ts小数过", "fl=abc\nip=203.0.113.9\nts=1700000000.123\nloc=HK\n", "HK", "203.0.113.9"},
+		{"fl键值形态过", "fl=k=v\nip=203.0.113.9\nts=1700000000\nloc=HK\n", "HK", "203.0.113.9"},
+		{"fl单字符拒", "fl=x\nip=203.0.113.9\nts=1700000000\nloc=HK\n", "", ""},
+		{"fl空拒", "fl=\nip=203.0.113.9\nts=1700000000\nloc=HK\n", "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -342,24 +344,43 @@ func TestFetchCFTraceFormatValidation(t *testing.T) {
 	}
 }
 
-// 7: Retry-After 解析（秒与 HTTP-date 两形态）与 typed error 携带。
+// 7: Retry-After 解析（十进制秒与 HTTP-date 两形态）与 typed error 携带。
+// 结果封顶 60s；1e3/inf/NaN 等非十进制写法一律拒。
 func TestParseRetryAfter(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
-	if d := parseRetryAfter("120", now); d != 120*time.Second {
-		t.Fatalf("秒形态: %v, want 120s", d)
+	if d := parseRetryAfter("120", now); d != 60*time.Second {
+		t.Fatalf("超上限秒形态应封顶 60s: %v", d)
 	}
 	if d := parseRetryAfter("1.5", now); d != 1500*time.Millisecond {
 		t.Fatalf("小数秒形态: %v, want 1500ms", d)
 	}
 	future := now.Add(90 * time.Second).Format(http.TimeFormat)
-	if d := parseRetryAfter(future, now); d < 89*time.Second || d > 90*time.Second {
-		t.Fatalf("HTTP-date 形态: %v, want ~90s", d)
+	if d := parseRetryAfter(future, now); d != 60*time.Second {
+		t.Fatalf("HTTP-date 形态应封顶 60s: %v", d)
 	}
 	if d := parseRetryAfter(now.Add(-time.Minute).Format(http.TimeFormat), now); d != 0 {
 		t.Fatalf("过去日期应为 0, got %v", d)
 	}
 	if d := parseRetryAfter("garbage", now); d != 0 {
 		t.Fatalf("非法值应为 0, got %v", d)
+	}
+	for _, bad := range []string{"1e3", "inf", "Inf", "NaN", "-5", "+5", "0x10", " 1.2.3 "} {
+		if d := parseRetryAfter(bad, now); d != 0 {
+			t.Fatalf("非法值 %q 应为 0, got %v", bad, d)
+		}
+	}
+	if d := parseRetryAfter("60", now); d != 60*time.Second {
+		t.Fatalf("60 应等于上限: %v", d)
+	}
+	if d := parseRetryAfter("999999999999999999999999", now); d != 60*time.Second {
+		t.Fatalf("超大值应封顶 60s: %v", d)
+	}
+	overflow := strings.Repeat("9", 400)
+	if d := parseRetryAfter(overflow, now); d != 60*time.Second {
+		t.Fatalf("超 float64 范围的大十进制应封顶 60s: %v", d)
+	}
+	if d := parseRetryAfter(overflow+".5", now); d != 60*time.Second {
+		t.Fatalf("带小数的大十进制应封顶 60s: %v", d)
 	}
 }
 

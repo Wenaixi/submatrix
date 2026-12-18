@@ -52,6 +52,17 @@ func isTestServerHost(host string) bool {
 	return false
 }
 
+// youtubePathHasSegment 判断路径中是否存在精确匹配的段（不含 Query）；
+// 例如 /consent 命中，/premium/consent-guide 不命中。
+func youtubePathHasSegment(path, want string) bool {
+	for _, seg := range strings.Split(strings.Trim(path, "/"), "/") {
+		if seg == want {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckYoutube 检测 YouTube 可访问性及所在地区
 //
 // 返回值：
@@ -81,20 +92,16 @@ func CheckYoutube(ctx context.Context, httpClient *http.Client) (string, error) 
 	}
 	defer resp.Body.Close()
 
-	// 默认跟随重定向时，301/302 状态码在 Do 返回前已被消化，下方旧分支不可达。
-	// 改为校验最终落地 URL（照 copilot.go 验法）：host 须在允许集内、path 不含
-	// /sorry|unsupported_browser；落地到 google.cn / sorry 一律判 CN，
-	// 落到其它非允许 host 返回无结论（""），不再拿正文里的 GL 当地区。
-	// 状态码闸前置于落地/consent 判断：429/5xx 落地 consent 时仍回
-	// 可重试哨兵走 withRetry；403 等仍 ("", nil)。200 落地 consent 才
-	// 按下方无结论（"", nil）。此处不读正文。
-	if resp.StatusCode >= 400 {
-		if retryableStatus(resp.StatusCode) {
-			return "", retryableStatusErrorWithRetryAfter("youtube", resp.StatusCode, resp.Header)
-		}
-		return "", nil
+	// 默认跟随重定向时，301/302 状态码在 Do 返回前已被消化。
+	// 顺序约定：
+	// 1. 429/5xx 先回可重试哨兵（携带 Retry-After），即使落地 consent/CN；
+	// 2. 其余状态先校验落地 URL：google.cn / sorry / unsupported_browser 判 CN，
+	//    403 等错误页落 CN 也不得因状态码提前返回而丢掉 CN；
+	// 3. 非 2xx 再按无结论返回（403 等确定性 4xx）；
+	// 4. 200 落地 consent 段（精确路径段，不含 Query）返回无结论。
+	if retryableStatus(resp.StatusCode) {
+		return "", retryableStatusErrorWithRetryAfter("youtube", resp.StatusCode, resp.Header)
 	}
-
 	if resp.Request != nil && resp.Request.URL != nil {
 		fu := resp.Request.URL
 		host := strings.ToLower(fu.Hostname())
@@ -102,14 +109,20 @@ func CheckYoutube(ctx context.Context, httpClient *http.Client) (string, error) 
 		if isGoogleCNHost(host) || strings.Contains(path, "/sorry") || strings.Contains(path, "unsupported_browser") {
 			return "CN", nil
 		}
+		if resp.StatusCode >= 400 {
+			return "", nil
+		}
 		// /consent（GDPR 同意页，落在允许 host 上）不是地区结论：正文 GL 来自
 		// 同意页而非 YouTube 播放页，取之即假地区。返回无结论（""），不判 CN。
-		if strings.Contains(path, "consent") {
+		// 按路径段精确匹配，避免 /premium/consent-guide 等正常页被误杀。
+		if youtubePathHasSegment(path, "consent") {
 			return "", nil
 		}
 		if !youtubeAllowedHost(host) && !isTestServerHost(host) {
 			return "", nil
 		}
+	} else if resp.StatusCode >= 400 {
+		return "", nil
 	}
 
 	// INNERTUBE_CONTEXT_GL 在页面前 256KB 内，超出无需读取

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -45,27 +47,43 @@ func RetryAfterFromError(err error) time.Duration {
 	return 0
 }
 
-// parseRetryAfter 解析 Retry-After 头：整数秒、小数秒（"1.5"→1500ms），
-// 或 HTTP-date（相对 now 计）。非法、过期、负值一律返回 0（不额外等待）。
+// reRetryAfterNumber 只允许纯十进制的秒数（整数或小数）。
+// 拒绝 1e3 / inf / NaN / 负号等 ParseFloat 会宽松接受的写法。
+var reRetryAfterNumber = regexp.MustCompile(`^\d+(\.\d+)?$`)
+
+// retryAfterMax 等待时长上限：避免上游返回巨大值把重试拖死。
+const retryAfterMax = 60 * time.Second
+
+// parseRetryAfter 解析 Retry-After 头：十进制整数/小数秒，或 HTTP-date（相对 now 计）。
+// 非法、过期、负值一律返回 0；任何合法结果封顶 60s。
 func parseRetryAfter(v string, now time.Time) time.Duration {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return 0
 	}
-	if secs, err := strconv.Atoi(v); err == nil {
-		if secs < 0 {
+	if reRetryAfterNumber.MatchString(v) {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			// 合法十进制但数值超出 float64 范围（ErrRange，f=+Inf）
+			// 按超大值处理封顶 60s，不能因溢出归 0。
+			if math.IsInf(f, 1) {
+				return retryAfterMax
+			}
 			return 0
 		}
-		return time.Duration(secs) * time.Second
-	}
-	if f, err := strconv.ParseFloat(v, 64); err == nil {
-		if f < 0 {
+		if f < 0 || math.IsNaN(f) {
 			return 0
+		}
+		if math.IsInf(f, 1) || f >= retryAfterMax.Seconds() {
+			return retryAfterMax
 		}
 		return time.Duration(f * float64(time.Second))
 	}
 	if t, err := http.ParseTime(v); err == nil {
 		if d := t.Sub(now); d > 0 {
+			if d > retryAfterMax {
+				return retryAfterMax
+			}
 			return d
 		}
 	}

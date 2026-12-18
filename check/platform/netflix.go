@@ -38,26 +38,50 @@ var netflixGeoBlockMarkers = []string{
 	"indisponible dans votre pays",
 	"indisponible dans ce pays",
 	"pas disponible dans votre pays",
+	// 德语封锁句
+	"nicht in deinem land verfügbar",
+	"in deinem land nicht verfügbar",
+	"in deiner region nicht verfügbar",
+	"nicht in deiner region verfügbar",
+	"in diesem land nicht verfügbar",
+	// 西班牙语封锁句
+	"no está disponible en tu país",
+	"no esta disponible en tu pais",
+	"no está disponible en tu región",
+	"no disponible en tu país",
+	"no está disponible en este país",
+	// 日语封锁句
+	"お住まいの地域ではご利用いただけません",
+	"お住まいの国ではご利用いただけません",
+	"お住まいの地域では利用できません",
+	"お住まいの地域ではご利用になれません",
 }
 
 // reNetflixOgTitle 片名页正向证据：og:title meta。
-// content 在双引号属性里取到正常结束引号，含撇（Ocean's）不截断：
-// 用 [^"]+ 而非 [^"']+。
-var reNetflixOgTitle = regexp.MustCompile(`(?i)<meta[^>]*property=["']og:title["'][^>]*content="[^"]+"|<meta[^>]*content="[^"]+"[^>]*property=["']og:title["']`)
+// content 兼容单引号与双引号，且属性顺序两种都认。
+var reNetflixOgTitle = regexp.MustCompile(`(?i)<meta[^>]*property=["']og:title["'][^>]*content=("[^"]+"|'[^']+')|<meta[^>]*content=("[^"]+"|'[^']+')[^>]*property=["']og:title["']`)
 
 var (
 	reNetflixScript = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`)
 	reNetflixStyle  = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`)
 )
 
-// netflixVisibleTextLower 剥 script/style 后小写，仅可见文本参与封锁词匹配——
-// 脚本里的 "is not available" 提示字符串不得误杀合法 og 页；
-// 合法页脚注的 "is not available" 也不在词表（见 markers），只认完整封锁短语。
-func netflixVisibleTextLower(body []byte) string {
+// netflixVisibleText 剥 script/style 后的可见文本（保留大小写），
+// 封锁词与正向证据（og:title/<title>）都只从可见文本取：
+// 脚本里的伪 og:title 或封锁串不得影响判定。
+func netflixVisibleText(body []byte) string {
 	s := reNetflixScript.ReplaceAllString(string(body), " ")
 	s = reNetflixStyle.ReplaceAllString(s, " ")
-	return strings.ToLower(s)
+	return s
 }
+
+func netflixVisibleTextLower(body []byte) string {
+	return strings.ToLower(netflixVisibleText(body))
+}
+
+// reNetflixDoesNotSupportBlock 只在同一句内要求 does not support 与
+// not available 邻近共现，避免页面任意位置各出现一次就被误杀。
+var reNetflixDoesNotSupportBlock = regexp.MustCompile(`(?i)does not support[^.!?\n]{0,60}\bnot available\b|\bnot available\b[^.!?\n]{0,60}does not support`)
 
 // reNetflixTitleTag 片名页 <title>Watch ...</title> 形态亦作正向证据。
 var reNetflixTitleTag = regexp.MustCompile(`(?i)<title[^>]*>\s*Watch\s+[^<]+</title>`)
@@ -143,23 +167,23 @@ func CheckNetflix(ctx context.Context, httpClient *http.Client) (bool, error) {
 	if len(strings.TrimSpace(string(body))) == 0 {
 		return false, nil
 	}
-	lower := netflixVisibleTextLower(body)
+	visible := netflixVisibleText(body)
+	lower := strings.ToLower(visible)
 	for _, marker := range netflixGeoBlockMarkers {
 		if strings.Contains(lower, marker) {
 			return false, nil
 		}
 	}
-	// "does not support" 裸词：须与 not available 类同现才算封锁，
-	// 避免合法页脚注/兼容性说明误杀。
-	if strings.Contains(lower, "does not support") && strings.Contains(lower, "not available") {
+	// "does not support" 裸词：须与 not available 在同一句内邻近共现才算封锁，
+	// 避免合法页脚注/兼容性说明在远距离各出现一次被误杀。
+	if reNetflixDoesNotSupportBlock.MatchString(visible) {
 		return false, nil
 	}
 	// 无正向证据 fail-closed：正文非空不算证据，须命中片名页结构
 	// （og:title 非空 或 <title>Watch ...</title>）才判解锁。
 	// <h1> 不作单独证据——普通首页/提示页同样有 h1，单凭 h1 放行等于后门；
 	// h1 只在同时命中 og:title/Watch 时随正文存在，不单独起作用。
-	bodyStr := string(body)
-	if reNetflixOgTitle.MatchString(bodyStr) || reNetflixTitleTag.MatchString(bodyStr) {
+	if reNetflixOgTitle.MatchString(visible) || reNetflixTitleTag.MatchString(visible) {
 		return true, nil
 	}
 	return false, nil

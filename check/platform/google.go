@@ -24,7 +24,7 @@ func CheckAliveWithFallback(httpClient *http.Client, ctx context.Context) (bool,
 		return true, nil
 	}
 	// 回退 Cloudflare 端点（cp.cloudflare.com 国内可达）
-	ok2, err2 := checkCFEndpoint(ctx, httpClient, "https://cp.cloudflare.com/generate_204", 204)
+	ok2, err2 := checkCFEndpoint(ctx, httpClient, cfGenerate204URL, 204)
 	if err2 == nil && ok2 {
 		return true, nil
 	}

@@ -247,23 +247,17 @@ func FetchCFTrace(httpClient *http.Client, ctx context.Context, baseURL string) 
 			ts = strings.TrimPrefix(line, "ts=")
 		}
 	}
-	// 组合判定：fl 与 ts 同时出现时至少其一须像真值（fl 含 FPS 或 ts 数字），
-	// 否则伪四行 fl=x/ts=y 会蒙混；单字段出现时各自宽松：单 ts 须数字、
-	// 单 fl 至少非纯空白（现行回归样例 fl=abc/ts=数字不得误伤）。
+	// 真 trace 恒同时带 fl 与 ts。两条都要求出现：
+	// - ts 须为数字（允许小数时间戳）；
+	// - fl 须非空且合理（含 FPS 或键值/标识符形态），拒绝单 fl 伪 trace。
 	loc = strings.TrimSpace(loc)
 	ip = strings.TrimSpace(ip)
 	flT := strings.TrimSpace(fl)
 	tsT := strings.TrimSpace(ts)
-	if flT != "" && tsT != "" {
-		if !strings.Contains(flT, "FPS") && !reCFNumeric.MatchString(tsT) {
-			return "", ""
-		}
-	} else if tsT != "" {
-		if !reCFNumeric.MatchString(tsT) {
-			return "", ""
-		}
+	if flT == "" || tsT == "" || !isReasonableCFFl(flT) || !reCFNumeric.MatchString(tsT) {
+		return "", ""
 	}
-	if !reCFLoc.MatchString(loc) || net.ParseIP(ip) == nil || (flT == "" && tsT == "") {
+	if !reCFLoc.MatchString(loc) || net.ParseIP(ip) == nil {
 		return "", ""
 	}
 	return loc, ip
@@ -271,7 +265,35 @@ func FetchCFTrace(httpClient *http.Client, ctx context.Context, baseURL string) 
 
 var reCFLoc = regexp.MustCompile(`^[A-Z]{2}$`)
 
-var reCFNumeric = regexp.MustCompile(`^\d+$`)
+// reCFNumeric 允许整数与小数时间戳（真 trace 的 ts 带小数秒）。
+var reCFNumeric = regexp.MustCompile(`^\d+(\.\d+)?$`)
+
+// isReasonableCFFl 判断 fl 值是否像真实 trace 的字段：
+// 含 FPS 标记，或键值形态（k=v / k:v），或至少两位的标识符 token。
+// 单字符/空白/纯符号一律拒绝，避免 fl=x 之类伪 trace 蒙混。
+func isReasonableCFFl(fl string) bool {
+	if fl == "" {
+		return false
+	}
+	if strings.Contains(strings.ToUpper(fl), "FPS") {
+		return true
+	}
+	if i := strings.IndexAny(fl, "=:"); i > 0 && i < len(fl)-1 {
+		return true
+	}
+	if len(fl) < 2 {
+		return false
+	}
+	for _, r := range fl {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-', r == '_', r == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 // checkCFEndpoint 检查指定的 Cloudflare 端点是否可达，并返回是否成功和错误信息。
 //
@@ -281,7 +303,7 @@ func checkCFEndpoint(ctx context.Context, httpClient *http.Client, url string, e
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, "HEAD", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return false, err
 	}
@@ -296,10 +318,24 @@ func checkCFEndpoint(ctx context.Context, httpClient *http.Client, url string, e
 	}
 	defer resp.Body.Close()
 
-	switch resp.StatusCode {
-	case expectedStatus:
-		slog.Debug("正常访问 CF 204")
+	// 与 gstatic 同口径：2xx 且响应体为空即视为连通。
+	// 代理常把 204 改写成 200 空体；若只认 expectedStatus(204) 会把这些节点误杀。
+	// 用 GET 而非 HEAD：Go 对 HEAD 响应恒置 NoBody，读 1KB 永远为 0，
+	// 无法发现 200 劫持/提示页正文；GET 保留前 1KB 空体判定。
+	_ = expectedStatus
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		if readErr != nil && len(body) == 0 {
+			return false, readErr
+		}
+		if len(body) > 0 {
+			slog.Debug("CF 测活响应带正文，疑似劫持页或提示页", "url", url, "length", len(body))
+			return false, nil
+		}
+		slog.Debug("正常访问 CF 2xx 空体", "code", resp.StatusCode)
 		return true, nil
+	}
+	switch resp.StatusCode {
 	case 403:
 		slog.Debug("CF 代理访问自身返回 403，剔除")
 		return false, nil
