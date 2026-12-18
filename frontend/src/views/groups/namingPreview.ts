@@ -9,6 +9,9 @@ import {
   editorPreview as coreEditorPreview,
   resolveBlocks as coreResolveBlocks,
   legacyName as coreLegacyName,
+  resolveSeparator as coreResolveSeparator,
+  resolveIspMode as coreResolveIspMode,
+  parseGlobalNaming as coreParseGlobalNaming,
   BLOCK_LABELS,
   BLOCK_TYPES,
   DEFAULT_NAME_BLOCKS,
@@ -59,8 +62,10 @@ export interface PreviewInput {
   enhancedTag?: boolean;
   nodePrefix?: string;
   suffix?: string;
-  /** 块之间的分隔符，默认 "|" */
+  /** 块之间的分隔符，默认 "|"；显式空串表示不使用分隔符 */
   separator?: string;
+  /** ISP 判定模式（auto/local/off）；off 时预览不产 ISP 标签 */
+  ispMode?: string;
   /** 预览展示几个节点，默认 3 */
   count?: number;
 
@@ -70,6 +75,18 @@ export interface PreviewInput {
   platforms?: string[];
   ispCheck?: boolean;
   sample?: PreviewSample;
+}
+
+/** 全局命名配置（config.yaml 顶层 name-blocks / separator / isp-mode）。 */
+export interface NamingGlobalConfig {
+  nameBlocks?: EditorBlock[];
+  separator?: string;
+  ispMode?: string;
+}
+
+/** 解析全局 config.yaml 原文里的命名配置（无全局值时 nameBlocks 为 undefined，预览回默认七块）。 */
+export function parseGlobalNaming(yaml: string): NamingGlobalConfig {
+  return coreParseGlobalNaming(yaml);
 }
 
 /** 命名分支标识。与 namingPreviewCore.d.ts 的 PreviewBranch 对齐。 */
@@ -113,12 +130,23 @@ export function legacyName(input: PreviewInput, n = 1, showPlaceholders = false)
   return coreLegacyName(input, n, showPlaceholders);
 }
 
-/** 从抽屉草稿里取出预览需要的全部字段（走双键兜底链）。 */
-export function namingFieldsFromDraft(draft: GroupItem, platforms: string[] = []): Pick<
+/** 解析生效块列表：组级配置优先（含显式 []），未配则继承全局，全局也没有时返回 undefined（核心回默认七块）。 */
+export function resolveEffectiveBlocks(draft: GroupItem, globalBlocks?: EditorBlock[]): EditorBlock[] | undefined {
+  const own = resolveDraftBlocks(draft);
+  return own !== undefined ? own : globalBlocks;
+}
+
+/** 从抽屉草稿里取出预览需要的全部字段（走双键兜底链，并合并全局命名配置）。 */
+export function namingFieldsFromDraft(
+  draft: GroupItem,
+  platforms: string[] = [],
+  global: NamingGlobalConfig = {},
+): Pick<
   PreviewInput,
   | 'groupName'
   | 'blocks'
   | 'separator'
+  | 'ispMode'
   | 'checkSpeed'
   | 'mediaCheck'
   | 'platforms'
@@ -128,11 +156,17 @@ export function namingFieldsFromDraft(draft: GroupItem, platforms: string[] = []
   | 'nodePrefix'
   | 'suffix'
 > {
-  const blocks = resolveDraftBlocks(draft);
+  const blocks = resolveEffectiveBlocks(draft, global.nameBlocks);
+  // 显式空串 "" 必须保留（组级不使用分隔符），只有 null/undefined 才继承全局/默认。
+  const ownSeparator = draft.Separator !== undefined && draft.Separator !== null
+    ? draft.Separator
+    : draft.separator;
+  const ownIspMode = draft.ISPMode ?? draft.isp_mode ?? draft.ispMode;
   return {
     groupName: String(draft.Name ?? draft.name ?? '').trim() || 'group',
     blocks,
-    separator: String(draft.Separator ?? draft.separator ?? ''),
+    separator: coreResolveSeparator(ownSeparator, global.separator),
+    ispMode: coreResolveIspMode(ownIspMode, global.ispMode),
     checkSpeed: (draft.CheckSpeed ?? draft.check_speed ?? draft.checkSpeed) === true,
     mediaCheck: (draft.MediaCheck ?? draft.media_check ?? draft.mediaCheck) === true,
     platforms,

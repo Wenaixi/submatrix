@@ -211,6 +211,9 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       kbIndexRef.current = -1;
       setKbIndex(-1);
       setKbAnnouncement('');
+      setTooltip(null);
+      // reduced-motion 下没有持续绘制循环，需补一帧把高亮圈擦掉。
+      if (reducedMotion) draw(0, false);
     };
 
     canvas.addEventListener('mousemove', handleMouseMove);

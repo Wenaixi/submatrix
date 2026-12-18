@@ -167,8 +167,8 @@ export interface GroupItem {
   UseHistoryResult?: boolean | null;
   // 有序节点名块列表：块放在哪，产物就落在名字的哪个位置
   NameBlocks?: Array<{ type: string; text?: string }>;
-  // 块之间的分隔符，留空取默认 "|"
-  Separator?: string;
+  // 块之间的分隔符：null/undefined 继承全局，"" 显式不使用分隔符
+  Separator?: string | null;
   // 每组规则覆盖：providers 按名浅合并，rules 非空整段替换
   RuleOverrides?: { providers?: Record<string, Record<string, unknown>>; rules?: string[] } | null;
   // 健全容错兼容字段
@@ -223,7 +223,7 @@ export interface GroupItem {
   ispCheck?: boolean;
   name_blocks?: Array<{ type: string; text?: string }>;
   nameBlocks?: Array<{ type: string; text?: string }>;
-  separator?: string;
+  separator?: string | null;
   priority?: number;
   Priority?: number;
 }

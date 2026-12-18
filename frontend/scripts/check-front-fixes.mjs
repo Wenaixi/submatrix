@@ -255,7 +255,7 @@ await check('front-views-12', '跳过链接用 focus 而非 hash 跳转', async 
 // ---------- front-views-15：空列表保存拦截 ----------
 await check('front-views-15', '空分组列表不可保存且加载失败时禁用保存', async () => {
   const gv = read('src/views/groups/GroupsView.tsx');
-  assert(/if \(groups\.length === 0\) \{/.test(gv), '保存前未拦空列表');
+  assert(/if \(latestGroups\.length === 0\) \{/.test(gv), '保存前未拦空列表');
   assert(/至少保留一个分组/.test(gv), '空列表没有明确提示');
   assert(/groupsError/.test(gv), 'GroupsView 未接收加载失败状态');
   const app = read('src/App.tsx');
@@ -291,15 +291,32 @@ await check('fix1b-worldmap-kb', 'canvas 键盘方向键轮显并 aria-live 播�
   assert(/canvas\.dataset\.kbCode/.test(src), '画布未高亮键盘当前点位');
 });
 
-await check('fix2-quickcheck', 'handleQuickCheck 用独立序号守卫不碰 loadSeq 族', async () => {
+await check('fix2-quickcheck', 'handleQuickCheck 仅用同步锁防连点，无死序号', async () => {
   const src = read('src/App.tsx');
+  assert(!/quickCheckSeqRef/.test(src), '仍存在锁内恒等的死序号 quickCheckSeqRef');
+  assert(/const quickCheckStartingRef = useRef\(false\)/.test(src), '缺少同步锁');
   const fn = src.slice(src.indexOf('const handleQuickCheck'), src.indexOf('// 人性化纯中文导航项'));
   const code = fn.replace(/\/\/.*$/gm, '');
-  assert(/const quickCheckSeqRef = useRef\(0\)/.test(src), '缺少独立 quickCheckSeqRef');
-  assert(/const seq = \+\+quickCheckSeqRef\.current/.test(code), '未取独立序号');
-  assert(/if \(seq !== quickCheckSeqRef\.current\) return;/.test(code), '未校验独立序号');
+  assert(/if \(quickCheckStartingRef\.current\) return;/.test(code), '入口未拦在途连点');
+  assert(/quickCheckStartingRef\.current = true/.test(code), '未同步置锁');
+  assert(/quickCheckStartingRef\.current = false/.test(code), 'settle 未释放锁');
   assert(!/loadSeqRef/.test(code), '仍共用 loadSeqRef，会作废在途 loadData 卡住轮询');
   assert(!/loadInflightRef/.test(code), '不应碰 loadInflightRef');
+  // 双击只发一次：与源码同一同步锁判定
+  let starting = false;
+  let posts = 0;
+  const handle = async () => {
+    if (starting) return;
+    starting = true;
+    try {
+      posts++;
+      await new Promise((r) => setTimeout(r, 1));
+    } finally {
+      starting = false;
+    }
+  };
+  await Promise.all([handle(), handle()]);
+  assert(posts === 1, '双击发出了 ' + posts + ' 次请求，应只发一次');
 });
 
 await check('fix3-dialog-shape', '抽屉形态收敛到专用类', async () => {
@@ -411,10 +428,13 @@ await check('r2-F4-groupsview-gen-settle', 'gen 版本号结算：仅 gen 未变
   assert(/const genAtSave = dirtyGenRef\.current/.test(src), '保存开始未记 genAtSave');
   assert(/if \(dirtyGenRef\.current === genAtSave\)/.test(src), '成功时未判 gen 未变才清零');
   assert(!/bumpDirty\(-dirtyAtSave\)/.test(src), '仍有计数减法 bumpDirty(-dirtyAtSave)');
-  // toggle settle 路径：仍配对 bumpDirty(-1) 扣自身那笔，不递增 gen
+  // toggle settle 路径：成功仍配对 bumpDirty(-1) 扣自身那笔；失败回滚才递增 gen 保留 dirty
   const toggle = src.slice(src.indexOf('const handleToggleEnabled'), src.indexOf('const handleTriggerGroupCheck'));
   assert(/const settleDirty = \(\) => bumpDirty\(-1\)/.test(toggle), 'toggle settle 配对扣减丢失');
-  assert(!/dirtyGenRef/.test(toggle), 'toggle settle 不应递增 gen（会误触发保存保留）');
+  const toggleSuccess = toggle.slice(0, toggle.indexOf('} catch'));
+  assert(!/dirtyGenRef/.test(toggleSuccess), 'toggle 成功 settle 不应递增 gen（会误触发保存保留）');
+  const toggleCatch = toggle.slice(toggle.indexOf('} catch'));
+  assert(/dirtyGenRef\.current\+\+/.test(toggleCatch), 'toggle 失败回滚未递增 gen 保留 dirty');
   // 可执行语义抽测：模拟 gen 结算纯逻辑（与源码同一判定式）
   const settle = (genAtSave, genNow, dirtyNow) => (genNow === genAtSave ? 0 : dirtyNow);
   assert(settle(3, 3, 5) === 0, 'gen 未变应清零');
@@ -422,14 +442,14 @@ await check('r2-F4-groupsview-gen-settle', 'gen 版本号结算：仅 gen 未变
   assert(settle(3, 3, 0) === 0, 'gen 未变且已零应为零');
 });
 
-await check('r2-F5-quickcheck-lock', 'quickCheck catch 序号校验 + starting 同步锁', async () => {
+await check('r2-F5-quickcheck-lock', 'quickCheck 同步锁防重入（无死序号比较）', async () => {
   const src = read('src/App.tsx');
   assert(/const quickCheckStartingRef = useRef\(false\)/.test(src), '缺少 starting 同步锁');
   assert(/if \(quickCheckStartingRef\.current\) return;/.test(src), '入口未拦在途连点');
   assert(/quickCheckStartingRef\.current = true/.test(src), '未同步置锁');
   assert(/quickCheckStartingRef\.current = false/.test(src), 'settle 未释放锁');
   const fn = src.slice(src.indexOf('const handleQuickCheck'), src.indexOf('// 人性化纯中文导航项'));
-  assert(/catch \(e: any\) \{\s*\n\s*\/\/ catch 同样先校验序号/.test(fn), 'catch 未先做序号校验');
+  assert(!/quickCheckSeqRef|const seq =|\bseq\b/.test(fn.replace(/\/\/.*$/gm, '')), '锁内仍有死序号比较');
   assert(/finally \{\s*\n\s*quickCheckStartingRef\.current = false;/.test(fn), 'finally 未释放锁');
 });
 
@@ -484,13 +504,14 @@ await check('r2-F8-F10-naming-preset', 'openai 缺失零值 + preset 缺失/空�
   assert(/else if \(unlocked\.openai !== true && unlocked\.openaiWeb === true\)/.test(core), 'openai 缺失零值判据未改为 !==true');
   const model = read('src/views/groups/model.ts');
   const fn = model.slice(model.indexOf('export function getRulePreset'), model.indexOf('// 摘要徽章'));
-  assert(/return raw\.trim\(\) \? raw : 'acl4ssr';/.test(fn), 'getRulePreset 未回退 acl4ssr/空串');
+  assert(/const t = raw\.trim\(\);\s*\n\s*return t \|\| 'acl4ssr';/.test(fn), 'getRulePreset 未按 trim 后回退 acl4ssr');
   assert(!/pro_full/.test(fn), 'getRulePreset 仍回退 pro_full');
   // 可执行抽测：把 getRulePreset 函数体抠出执行（与源码同一表达式）
   const impl = new Function('g', fn.replace(/export function getRulePreset\(g: GroupItem\): string \{([\s\S]*?)\}/, 'return (function(g){$1})(g)'));
   assert(impl({}) === 'acl4ssr', '缺失应回退 acl4ssr');
   assert(impl({ RulePreset: '' }) === 'acl4ssr', '空串应回退 acl4ssr');
   assert(impl({ rule_preset: 'mrs' }) === 'mrs', '已有值应原样');
+  assert(impl({ rule_preset: ' mrs ' }) === 'mrs', '非空未 trim 值应返回 trim 后结果');
   assert(impl({ RulePreset: 'pro_full' }) === 'pro_full', '显式 pro_full 应保留');
 });
 
@@ -507,6 +528,157 @@ await check('r2-F9-probe-latest-gate', 'runProbe 返回最新 bool、作废不�
   const isLatestSeq = (seq, current) => seq === current;
   assert(isLatestSeq(2, 2) === true, 'seq 相等应为最新');
   assert(isLatestSeq(1, 2) === false, 'seq 不等应作废');
+});
+
+// ---------- 第三轮 F1-F10 / E1-E2 ----------
+await check('r3-F1-worldmap-blur', 'blur 清 tooltip 并在 reduced-motion 下补单帧清高亮', async () => {
+  const src = read('src/components/WorldMap.tsx');
+  const fn = src.slice(src.indexOf('const handleBlur'), src.indexOf("canvas.addEventListener('mousemove'"));
+  assert(/setTooltip\(null\)/.test(fn), 'blur 未清 tooltip');
+  assert(/if \(reducedMotion\) draw\(0, false\);/.test(fn), 'reduced-motion blur 未补一帧清高亮圈');
+  assert(/delete canvas\.dataset\.kbCode/.test(fn), 'blur 未删 kbCode');
+});
+
+await check('r3-F2-probe-invalidate', 'reset/关闭/切换/effect cleanup 都作废在途预检', async () => {
+  const src = read('src/views/groups/GroupDetailDrawer.tsx');
+  const invStart = src.indexOf('const invalidateProbe');
+  const inv = src.slice(invStart, src.indexOf('useEffect(() => {', invStart));
+  assert(/probeSeqRef\.current\+\+/.test(inv), 'invalidateProbe 未递增序号');
+  assert(/setProbing\(false\)/.test(inv), 'invalidateProbe 未复位 probing');
+  assert(/setProbe\(null\)/.test(inv) && /setMihomoPreview\(null\)/.test(inv), 'invalidateProbe 未清结果');
+  const reset = src.slice(src.indexOf('const resetDraftToBaseline'), src.indexOf('const probeCount'));
+  assert(/invalidateProbe\(\);/.test(reset), 'resetDraftToBaseline 未作废在途预检');
+  const initStart = src.indexOf('useEffect(() => {', src.indexOf('groupsRef.current = groups'));
+  const init = src.slice(initStart, src.indexOf('// 原生 dialog 打开', initStart));
+  assert(/if \(!open\) \{[\s\S]{0,240}?invalidateProbe\(\);/.test(init), '!open 门控未作废在途预检');
+  assert(/return \(\) => \{\s*\n\s*\/\/[^\n]*\n\s*invalidateProbe\(\);/.test(init), 'effect cleanup 未作废在途预检');
+  const stale = (seq, cur) => seq !== cur;
+  assert(stale(1, 2) === true && stale(2, 2) === false, 'seq 作废判定异常');
+});
+
+await check('r3-F8-probe-reject', '预检 reject 返回 false 且仅最新成功才开预览窗', async () => {
+  const src = read('src/views/groups/GroupDetailDrawer.tsx');
+  const rp = src.slice(src.indexOf('const runProbe'), src.indexOf('const openMihomoPreview'));
+  const catchPart = rp.slice(rp.indexOf('} catch'));
+  assert(/return false;/.test(catchPart), 'catch 未返回 false');
+  assert(!/return true;/.test(catchPart), 'catch 仍返回 true');
+  const om = src.slice(src.indexOf('const openMihomoPreview'), src.indexOf('// 文件导入共用入口'));
+  assert(/const isLatest = await runProbe\(\);/.test(om), 'openMihomoPreview 未接 runProbe 结果');
+  assert(/if \(!isLatest\) return;/.test(om), '非最新/失败仍会继续开窗');
+  assert(om.indexOf('if (!isLatest) return;') < om.indexOf('showModal'), 'showModal 在门控之前');
+});
+
+await check('r3-F10-isp-mode', '抽屉 isp-mode 三档/继承选择 + 预览透传 off', async () => {
+  const model = read('src/views/groups/model.ts');
+  assert(/\['isp_mode', 'ISPMode', 'ispMode'\]/.test(model), 'DUAL_KEYS 未登记 isp_mode');
+  const drawer = read('src/views/groups/GroupDetailDrawer.tsx');
+  assert(/<select[\s\S]{0,120}?value=\{groupIspMode\}/.test(drawer), '缺少 ISP 模式 select');
+  for (const v of ['', 'auto', 'local', 'off']) {
+    assert(new RegExp(`<option value="${v}"`).test(drawer), '缺少 isp-mode 选项 ' + (v || '继承'));
+  }
+  assert(/e\.target\.value === '' \? null : e\.target\.value/.test(drawer), '留空未写 null（继承全局）');
+  assert(/继承全局（\{globalIspModeEffective\}）/.test(drawer), '缺少继承全局提示');
+  const np = read('src/views/groups/namingPreview.ts');
+  assert(/ispMode: coreResolveIspMode\(ownIspMode, global\.ispMode\)/.test(np), 'namingFieldsFromDraft 未解析继承 ispMode');
+  assert(/ispMode: globalIspMode/.test(drawer), '抽屉未透传全局 ispMode');
+  const core = read('src/views/groups/namingPreviewCore.js');
+  assert(/input\.ispMode/.test(core), '预览核心未按 ispMode 抑制 off');
+});
+
+await check('r3-E1-separator-tri-state', '分隔符保留显式空/null 三态、新组模板 null、文案同步', async () => {
+  const np = read('src/views/groups/namingPreview.ts');
+  assert(/coreResolveSeparator\(ownSeparator, global\.separator\)/.test(np), 'namingFieldsFromDraft 未保留三态分隔符');
+  assert(!/String\(draft\.Separator \?\? draft\.separator \?\? ''\)/.test(np), '仍把空串归一丢失显式标记');
+  const core = read('src/views/groups/namingPreviewCore.js');
+  assert(/input\.separator === undefined \|\| input\.separator === null/.test(core), '核心仍把显式空串回落默认');
+  const model = read('src/views/groups/model.ts');
+  const tmpl = model.slice(model.indexOf('export function newGroupTemplate'), model.length);
+  assert(/Separator: null, separator: null/.test(tmpl), '新组模板 Separator 应为 null 继承全局');
+  const drawer = read('src/views/groups/GroupDetailDrawer.tsx');
+  assert(/继承全局（\$\{inheritedSeparator\}）/.test(drawer), '分隔符占位未提示继承全局');
+  assert(!/留空就用默认的「\|」/.test(drawer), '仍保留旧的留空默认| 文案');
+  assert(/onClick=\{\(\) => set\(\{ separator: '' \} as any\)\}/.test(drawer), '缺少显式空分隔符入口');
+  assert(/onClick=\{\(\) => set\(\{ separator: null \} as any\)\}/.test(drawer), '缺少恢复继承全局入口');
+});
+
+await check('r3-E2-global-naming', '全局 name-blocks/separator/isp-mode 经现有 getConfig 透传到抽屉预览', async () => {
+  const gv = read('src/views/groups/GroupsView.tsx');
+  assert(/parseGlobalNaming\(r\.content\)/.test(gv), 'getConfig 回调未解析全局命名配置');
+  assert(/const \[globalNaming, setGlobalNaming\] = useState/.test(gv), '缺少 globalNaming 状态');
+  assert(/globalNameBlocks=\{globalNaming\.nameBlocks\}/.test(gv), '未透传全局 name-blocks');
+  assert(/globalSeparator=\{globalNaming\.separator\}/.test(gv), '未透传全局 separator');
+  assert(/globalIspMode=\{globalNaming\.ispMode\}/.test(gv), '未透传全局 isp-mode');
+  assert((gv.match(/getConfig\(\)/g) || []).length === 1, '不应新增额外 getConfig 调用');
+  const drawer = read('src/views/groups/GroupDetailDrawer.tsx');
+  assert(/globalNameBlocks\?: EditorBlock\[\]/.test(drawer) && /globalSeparator\?: string/.test(drawer) && /globalIspMode\?: string/.test(drawer), '抽屉缺全局命名 props');
+  assert(/resolveEffectiveBlocks\(draft, globalNameBlocks\)/.test(drawer), '抽屉未用全局块兜底');
+  assert(/namingFieldsFromDraft\(draft, platforms, \{[\s\S]{0,200}?nameBlocks: globalNameBlocks,[\s\S]{0,120}?separator: globalSeparator,[\s\S]{0,120}?ispMode: globalIspMode,/.test(drawer), '预览字段未透传全局配置');
+  const np = read('src/views/groups/namingPreview.ts');
+  assert(/export function parseGlobalNaming/.test(np), 'namingPreview 未导出全局解析');
+  const pick = (own, global) => (own !== undefined ? own : global);
+  assert(pick(undefined, undefined) === undefined, '无全局值应保持 undefined（核心回默认七块）');
+  assert(pick(undefined, ['groupName', 'index']).length === 2, '未配组应继承全局块');
+  assert(pick([], ['groupName']).length === 0, '组级显式空应覆盖全局');
+});
+
+await check('r3-F3-toggle-save-ordering', '保存等待在途 toggle、保存中禁 toggle、失败回滚保留 dirty 并 bumpGen', async () => {
+  const src = read('src/views/groups/GroupsView.tsx');
+  assert(/const pendingTogglesRef = useRef<Set<Promise<void>>>\(new Set\(\)\)/.test(src), '缺少在途 toggle 集合');
+  assert(/pendingTogglesRef\.current\.add\(task\)/.test(src), 'toggle 未登记在途');
+  assert(/if \(savingRef\.current\) \{\s*\n\s*showToast\('正在保存配置/.test(src), '保存中未禁止 toggle');
+  const save = src.slice(src.indexOf('const handleSave = async'), src.indexOf('const clampIdx'));
+  const waitIdx = save.indexOf('await Promise.allSettled(pending)');
+  const genIdx = save.indexOf('const genAtSave = dirtyGenRef.current');
+  const sendIdx = save.indexOf('await saveGroups(latestGroups, renames)');
+  assert(waitIdx > 0 && genIdx > waitIdx && sendIdx > genIdx, '保存必须在等待 toggle 之后取 gen 并提交');
+  assert(/savingRef\.current = true;/.test(save.slice(0, waitIdx)), '未在等待 toggle 前置保存锁');
+  const toggle = src.slice(src.indexOf('const handleToggleEnabled'), src.indexOf('const handleTriggerGroupCheck'));
+  const catchPart = toggle.slice(toggle.indexOf('} catch'));
+  assert(/dirtyGenRef\.current\+\+/.test(catchPart), '失败回滚未递增 gen');
+  const catchLatest = catchPart.slice(0, catchPart.indexOf('} finally'));
+  assert(!/settleDirty\(\)/.test(catchLatest.slice(catchLatest.indexOf('dirtyGenRef'))), '失败回滚不应把 dirty 扣掉（保留待保存/刷新不覆盖）');
+  // 序1：toggle 在途 → 保存等待其落定后再提交，提交的是 toggle 最终状态
+  const log = [];
+  let uiEnabled = true;
+  let diskEnabled = true;
+  let dirty = 0;
+  let pending = null;
+  let savedEnabled = null;
+  const toggleTask = (async () => {
+    uiEnabled = false;
+    dirty++;
+    await new Promise((r) => setTimeout(r, 5));
+    diskEnabled = false;
+    dirty--;
+    log.push('toggle-done');
+  })();
+  pending = toggleTask;
+  const saveTask = (async () => {
+    if (pending) await pending;
+    log.push('save-after-toggle');
+    savedEnabled = uiEnabled;
+    dirty = 0;
+  })();
+  await Promise.all([toggleTask, saveTask]);
+  assert(log.join(',') === 'toggle-done,save-after-toggle', '保存未等待在途 toggle');
+  assert(savedEnabled === false && uiEnabled === diskEnabled, '保存提交的不是 toggle 完成后状态');
+  // 序2：toggle 失败回滚后保留 dirty+gen，刷新不得用旧乐观快照覆盖回滚态；下次保存按回滚态收尾
+  let gen2 = 0;
+  let dirty2 = 0;
+  let ui2 = true;
+  ui2 = false;
+  gen2++;
+  dirty2++;
+  gen2++;
+  ui2 = true;
+  const applyRefresh = (dirtyNow, current, staleSnapshot) => (dirtyNow > 0 ? current : staleSnapshot);
+  assert(applyRefresh(dirty2, ui2, false) === true, 'toggle 失败回滚被刷新快照覆盖');
+  let nextSaved = null;
+  if (dirty2 > 0) {
+    nextSaved = ui2;
+    dirty2 = 0;
+  }
+  assert(nextSaved === true && dirty2 === 0 && gen2 === 2, '回滚后 dirty/gen 或下次保存语义不符');
 });
 
 console.log('');

@@ -53,6 +53,138 @@ export const BLOCK_LABELS = {
   custom: '自定义',
 };
 
+// 块分隔符三态解析：组级显式值（含空串 ""）优先，null/undefined 才继承全局；
+// 全局为空/未配时返回 undefined，由预览核心回落默认 "|"。
+export function resolveSeparator(ownSeparator, globalSeparator) {
+  if (ownSeparator !== undefined && ownSeparator !== null) return String(ownSeparator);
+  if (typeof globalSeparator === 'string' && globalSeparator !== '') return globalSeparator;
+  return undefined;
+}
+
+// ISP 判定模式：组级非空覆盖全局（空值继承），两处都空默认 auto；
+// local 与 auto 等价，仅 off 关闭 ISP 标签产出。
+export function resolveIspMode(groupMode, globalMode) {
+  const g = String(groupMode ?? '').trim().toLowerCase();
+  if (g) return g;
+  const gl = String(globalMode ?? '').trim().toLowerCase();
+  return gl || 'auto';
+}
+
+// YAML 标量去引号与行尾注释（只覆盖配置里实际会出现的简单形态）。
+function yamlScalar(raw) {
+  let v = String(raw ?? '').trim();
+  if (!v) return '';
+  const q = v[0];
+  if (q === '"' || q === "'") {
+    let out = '';
+    for (let i = 1; i < v.length; i++) {
+      const ch = v[i];
+      if (q === "'" && ch === "'") {
+        if (v[i + 1] === "'") {
+          out += "'";
+          i++;
+          continue;
+        }
+        return out;
+      }
+      if (q === '"' && ch === '\\' && i + 1 < v.length) {
+        const n = v[++i];
+        out += n === 'n' ? '\n' : n === 't' ? '\t' : n;
+        continue;
+      }
+      if (q === '"' && ch === '"') return out;
+      out += ch;
+    }
+    return v.slice(1);
+  }
+  const hash = v.indexOf(' #');
+  if (hash >= 0) v = v.slice(0, hash);
+  return v.trim();
+}
+
+function pushFlowBlock(out, raw) {
+  const item = String(raw || '');
+  const typeM = item.match(/\btype\s*:\s*([^,}]+)/);
+  if (!typeM) return;
+  const block = { type: yamlScalar(typeM[1]) };
+  const textM = item.match(/\btext\s*:\s*([^}]+)/);
+  if (textM) block.text = yamlScalar(textM[1]);
+  out.push(block);
+}
+
+// 从全局 config.yaml 原文解析命名预览需要的全局配置：
+//   name-blocks：未写该键 → undefined（后端 OriginDefaultConfig 默认七块）；
+//                显式 [] 或空段 → []（回退旧命名规则）；非空 → 有序块列表。
+//   separator/isp-mode：只认顶层键，不碰 groups 里缩进的同名键。
+export function parseGlobalNaming(yaml) {
+  const lines = String(yaml || '').split(/\r?\n/);
+  let nameBlocks;
+  let separator;
+  let ispMode;
+  for (let i = 0; i < lines.length; i++) {
+    const top = lines[i].match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!top) continue;
+    const key = top[1];
+    const rawVal = top[2];
+    if (key === 'separator') {
+      const v = yamlScalar(rawVal);
+      separator = v === '' ? undefined : v;
+      continue;
+    }
+    if (key === 'isp-mode') {
+      ispMode = yamlScalar(rawVal).toLowerCase();
+      continue;
+    }
+    if (key !== 'name-blocks') continue;
+    const inline = rawVal.trim();
+    if (inline === '[]') {
+      nameBlocks = [];
+      continue;
+    }
+    if (inline !== '' && inline !== '~' && inline.toLowerCase() !== 'null') {
+      const blocks = [];
+      const re = /\{[^}]*\}/g;
+      let m;
+      while ((m = re.exec(rawVal)) !== null) pushFlowBlock(blocks, m[0]);
+      nameBlocks = blocks;
+      continue;
+    }
+    const blocks = [];
+    let cur = null;
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const rawLine = lines[j];
+      if (!rawLine.trim() || rawLine.trim().startsWith('#')) continue;
+      if (!/^\s/.test(rawLine)) break;
+      const t = rawLine.trim();
+      const dash = t.match(/^-\s*(.*)$/);
+      if (dash) {
+        if (cur) blocks.push(cur);
+        cur = null;
+        const item = dash[1].trim();
+        if (!item) continue;
+        if (item.startsWith('{')) {
+          pushFlowBlock(blocks, item);
+          continue;
+        }
+        const kv = item.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+        if (kv && kv[1] === 'type') cur = { type: yamlScalar(kv[2]) };
+        else if (kv && kv[1] === 'text' && cur) cur.text = yamlScalar(kv[2]);
+        continue;
+      }
+      const kv = t.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+      if (kv && cur) {
+        if (kv[1] === 'type') cur.type = yamlScalar(kv[2]);
+        else if (kv[1] === 'text') cur.text = yamlScalar(kv[2]);
+      }
+    }
+    if (cur) blocks.push(cur);
+    nameBlocks = blocks;
+    i = j - 1;
+  }
+  return { nameBlocks, separator, ispMode };
+}
+
 // 国家代码 → 国旗 emoji。与后端 proxy/rename.go 的 CountryCodeToFlag 对齐。
 //
 // 【输入必须是两个 ASCII 字母，不是中文国家名】
@@ -120,6 +252,15 @@ export function speedLabel(speed) {
   return (Math.round((speed / 1024) * 10) / 10).toFixed(1) + 'MB/s';
 }
 
+// ISP 标签是否产出：isp-check 关闭或 isp-mode=off 时不产标签；
+// local 与 auto 等价（后端 ISPModeOf 口径）。
+function ispLabelFor(input) {
+  if (!input.ispCheck) return '';
+  if (String(input.ispMode ?? '').trim().toLowerCase() === 'off') return '';
+  const s = input.sample || {};
+  return typeof s.ispTag === 'string' ? s.ispTag.trim() : '';
+}
+
 // 生成示例标签（速度 / 平台 / ISP）。这些是编造的示例值，不是探测结果。
 //
 // 返回值 { tags: string[], fromProbe: boolean[] }，后者标记每个标签是否来自真实探测。
@@ -152,12 +293,10 @@ export function sampleTags(input) {
     }
   }
 
-  if (input.ispCheck) {
-    const isp = typeof s.ispTag === 'string' ? s.ispTag.trim() : '';
-    if (isp) {
-      tags.push(isp);
-      fromProbe.push(false);
-    }
+  const isp = ispLabelFor(input);
+  if (isp) {
+    tags.push(isp);
+    fromProbe.push(false);
   }
 
   return { tags, fromProbe };
@@ -202,9 +341,10 @@ export function platformTagsFor(input, baseName = '') {
         if (yt === '') break;
         const noPremium = yt.endsWith('⁻');
         const region = noPremium ? yt.slice(0, -1) : yt;
-        let tag = 'YT';
-        if (noPremium) tag += '⁻';
-        if (region && region !== input.country) tag = 'YT-' + region;
+        // 无地区或 CN（封锁）不产出标签；异地输出 YT-<region>，noPremium 才追加 ⁻。
+        if (region === '' || region === 'CN') break;
+        const suffix = noPremium ? '⁻' : '';
+        const tag = region !== input.country ? 'YT-' + region + suffix : 'YT' + suffix;
         tags.push(tag);
         break;
       }
@@ -257,9 +397,10 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
     return legacyName(input, n, showPlaceholders);
   }
 
-  const sep = (input.separator === undefined || input.separator === null || input.separator === '')
+  // 未配置（undefined/null）回退默认 "|"，显式空串 "" 表示不使用分隔符。
+  const sep = (input.separator === undefined || input.separator === null)
     ? '|'
-    : input.separator;
+    : String(input.separator);
 
   const sample = input.sample || {};
   const segments = [];
@@ -313,9 +454,7 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
         break;
       }
       case 'isp':
-        if (input.ispCheck) {
-          join(typeof sample.ispTag === 'string' ? sample.ispTag : '');
-        }
+        join(ispLabelFor(input));
         break;
       case 'index':
         // 序号接在上一段后面，用短横线连接（mtf-1）。
@@ -461,10 +600,8 @@ export function legacyName(input, n, showPlaceholders) {
     const s = String(input.suffix).trim();
     if (s) tags.push(s);
   }
-  if (input.ispCheck) {
-    const _isp = typeof sample.ispTag === 'string' ? sample.ispTag.trim() : '';
-    if (_isp) tags.push(_isp);
-  }
+  const _isp = ispLabelFor(input);
+  if (_isp) tags.push(_isp);
   if (tags.length > 0) name += '|' + tags.join('|');
   return name;
 }

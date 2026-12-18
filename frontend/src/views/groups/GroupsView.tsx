@@ -10,6 +10,7 @@ import { ExportDialog } from './ExportDialog';
 import {
   patchGroup, getGroupName, getGroupUrls, hasLocalContent, newGroupTemplate, validateGroupName,
 } from './model';
+import { parseGlobalNaming, type NamingGlobalConfig } from './namingPreview';
 
 interface GroupsViewProps {
   groups: GroupItem[];
@@ -91,6 +92,15 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   // 保留既有保存基数语义：成功仍整份 onRefresh 仅当无在途新编辑时执行（避免覆盖在途编辑）。
   const dirtyGenRef = useRef(0);
   const dirtyRef = useRef(0);
+  // groupsRef 同步镜像当前列表：保存等待在途 toggle / 失败回滚后立即读最新状态，
+  // 不依赖 React 异步提交的闭包。
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
+  const applyGroups = (fn: (prev: GroupItem[]) => GroupItem[]) => {
+    const next = fn(groupsRef.current);
+    groupsRef.current = next;
+    setGroups(next);
+  };
   const bumpDirty = (delta: number) => {
     dirtyRef.current = Math.max(0, dirtyRef.current + delta);
     setDirty(dirtyRef.current);
@@ -108,6 +118,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
    * 这里同样如此：配置里没写该项就用后端默认的四个，保证预览与落盘一致。
    */
   const [platforms, setPlatforms] = useState<string[]>(DEFAULT_PLATFORMS);
+  const [globalNaming, setGlobalNaming] = useState<NamingGlobalConfig>({});
 
   useEffect(() => {
     let live = true;
@@ -116,6 +127,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         if (!live) return;
         const parsed = parsePlatforms(r.content);
         if (parsed.length) setPlatforms(parsed);
+        setGlobalNaming(parseGlobalNaming(r.content));
       })
       .catch(() => {
         // 取不到配置时沿用默认清单，不影响预览的基础功能
@@ -168,6 +180,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   // 行内启用开关的在途序号（按组名）：快速连点时只认最新一次请求的成败，
   // 旧请求的失败回滚若晚于新请求落地会把已翻对的开关改回去。
   const toggleSeqByGroup = useRef<Map<string, number>>(new Map());
+  // 在途 toggle 请求集合：保存前先等它们全部落定，避免保存发出半新半旧状态。
+  const pendingTogglesRef = useRef<Set<Promise<void>>>(new Set());
 
   // 记录一次改名（含链式收敛与「改一圈回原点即整条撤销」）。
   const recordRename = (oldName: string, newName: string) => {
@@ -196,12 +210,18 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   };
 
   const handleToggleEnabled = async (idx: number, checked: boolean) => {
-    const g = groups[idx];
+    // 保存期间禁止 toggle：避免保存与 toggle 响应交错后 UI/磁盘背离。
+    if (savingRef.current) {
+      showToast('正在保存配置，请稍候再切换启用状态', true);
+      return;
+    }
+    const g = groupsRef.current[idx];
+    if (!g) return;
     const name = getGroupName(g);
     const seq = (toggleSeqByGroup.current.get(name) ?? 0) + 1;
     toggleSeqByGroup.current.set(name, seq);
     const isLatest = () => toggleSeqByGroup.current.get(name) === seq;
-    setGroups((prev) => prev.map((gg) => (
+    applyGroups((prev) => prev.map((gg) => (
       getGroupName(gg) === name ? patchGroup([gg], 0, { enabled: checked })[0] : gg
     )));
     markDirty();
@@ -209,20 +229,30 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     // 否则非最新请求 settle 时直接 return 会漏减，dirty 永远多算而拦截整份刷新。
     // 仅回滚/toast 用 isLatest 守卫。
     const settleDirty = () => bumpDirty(-1);
-    try {
-      await toggleGroup(name, checked);
-      settleDirty();
-      if (!isLatest()) return;
-    } catch (err) {
-      settleDirty();
-      if (!isLatest()) return;
-      // 按组名回滚，不用闭包里的下标：等待期间用户可能拖拽重排或删掉靠前的组，
-      // 下标已经移位，按它回滚会把相邻的另一组改回原状，随后「保存配置」写进磁盘。
-      setGroups((prev) => prev.map((g) => (
-        getGroupName(g) === name ? patchGroup([g], 0, { enabled: !checked })[0] : g
-      )));
-      showToast(`切换失败: ${err instanceof Error ? err.message : String(err)}`, true);
-    }
+    let task: Promise<void> | null = null;
+    task = (async () => {
+      try {
+        await toggleGroup(name, checked);
+        settleDirty();
+        if (!isLatest()) return;
+      } catch (err) {
+        if (!isLatest()) {
+          settleDirty();
+          return;
+        }
+        // 失败回滚：不扣掉这笔 dirty 并递增 gen，防止刷新/loadData 把回滚后的 UI 冲掉；
+        // 下次保存再以回滚后的状态与磁盘对齐。按组名回滚，避免下标移位误伤相邻组。
+        dirtyGenRef.current++;
+        applyGroups((prev) => prev.map((g) => (
+          getGroupName(g) === name ? patchGroup([g], 0, { enabled: !checked })[0] : g
+        )));
+        showToast(`切换失败: ${err instanceof Error ? err.message : String(err)}`, true);
+      } finally {
+        if (task) pendingTogglesRef.current.delete(task);
+      }
+    })();
+    pendingTogglesRef.current.add(task);
+    await task;
   };
 
   // 单组启动拉取节点：只跑该组，不等整轮全量。按钮禁用态由表格侧 hidden 承担，
@@ -238,18 +268,18 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   };
 
   const handleToggleCheckAlive = (idx: number, checked: boolean) => {
-    setGroups((prev) => patchGroup(prev, idx, { check_alive: checked }));
+    applyGroups((prev) => patchGroup(prev, idx, { check_alive: checked }));
     markDirty();
   };
 
   const handlePriorityChange = (idx: number, next: number) => {
-    setGroups((prev) => patchGroup(prev, idx, { priority: next }));
+    applyGroups((prev) => patchGroup(prev, idx, { priority: next }));
     markDirty();
   };
 
   const handleDrop = (to: number) => {
     if (dragIdx === null || dragIdx === to) { setDragIdx(null); setOverIdx(null); return; }
-    setGroups((prev) => {
+    applyGroups((prev) => {
       const copy = [...prev];
       const [moved] = copy.splice(dragIdx, 1);
       copy.splice(to, 0, moved);
@@ -269,7 +299,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   // 键盘重排：与拖拽共用同一出口（统一重编号优先级），保证两条路径不会写出两套顺序语义。
   const handleMove = (from: number, to: number) => {
     if (to < 0 || to >= groups.length || from === to) return;
-    setGroups((prev) => {
+    applyGroups((prev) => {
       const copy = [...prev];
       const [moved] = copy.splice(from, 1);
       copy.splice(to, 0, moved);
@@ -282,7 +312,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   const handleAdd = () => {
     let i = groups.length + 1;
     while (groups.some((g) => getGroupName(g) === 'group-' + i)) i++;
-    setGroups((prev) => [...prev, newGroupTemplate('group-' + i)]);
+    applyGroups((prev) => [...prev, newGroupTemplate('group-' + i)]);
     markDirty();
     showToast('已创建新分组，请在详情中补齐订阅源');
   };
@@ -290,7 +320,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   const handleDelete = (idx: number) => {
     const name = getGroupName(groups[idx]);
     if (!confirm(`确定删除分组 [${name}] 吗？`)) return;
-    setGroups((prev) => prev.filter((_, i) => i !== idx));
+    applyGroups((prev) => prev.filter((_, i) => i !== idx));
     setDetailIdx(null);
 
     // 删除会让下标整体前移，所有以「数组下标」定位的面板都必须重新对齐。
@@ -324,7 +354,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       return;
     }
     if (prevName !== nextName) recordRename(prevName, nextName);
-    setGroups((prev) => {
+    applyGroups((prev) => {
       // 用组名二次定位：这里拿到的 prev 可能已不是渲染时那个数组
       const i = prev.findIndex((g) => getGroupName(g) === prevName);
       if (i < 0) return prev;
@@ -344,38 +374,41 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     // 只靠按钮 disabled 不够——saving 是异步 state，第一次点击后到重新渲染之前
     // 按钮仍可点，连点会并发发出两次保存，重复写盘并重复触发刷新。
     if (savingRef.current) return;
-
-    // 空列表保存会把 config.yaml 的 groups 清空，后端随后按空列表剪除默认分享，
-    // 已发出的 /share/<code> 全部失效，而分享码是随机生成、无法恢复。这里挡死。
-    if (groups.length === 0) {
-      showToast('至少保留一个分组：空列表保存会删掉全部组的默认分享链接', true);
-      return;
-    }
-
-    // 提交前本地校验，避免必然的 400。
-    for (let i = 0; i < groups.length; i++) {
-      const nameErr = validateGroupName(getGroupName(groups[i]), groups, i);
-      if (nameErr) { showToast(`第 ${i + 1} 组：${nameErr}`, true); return; }
-      if (getGroupUrls(groups[i]).length === 0 && !hasLocalContent(groups[i])) {
-        showToast(`第 ${i + 1} 组：订阅源不能为空，至少保留一条订阅链接或一段本地节点文本`, true);
-        return;
-      }
-    }
-    // 收集本次改名清单，判据与后端 validRename（app/share_store.go）严格对齐：
-    //   ① 新组必须存在      —— 改完又删的条目丢弃，分享该随组消失，不该迁移到任何地方
-    //   ② 旧组必须已消失    —— 旧组仍在配置里说明这不是改名；放行会让后端把
-    //      A 还在用的默认分享改挂到 B，造成跨组内容泄漏（后端已拒绝，前端少这层属
-    //      纵深防御缺口，这里补齐，两侧口径一致）
-    const liveNames = new Set(groups.map((g) => getGroupName(g).trim()));
-    const renames = Array.from(pendingRenames.current.entries())
-      .filter(([old, to]) => liveNames.has(to) && !liveNames.has(old.trim()))
-      .map(([old, next]) => ({ old, new: next }));
+    // 同步置锁覆盖整个保存流程（含等待在途 toggle 的窗口），期间 toggle 直接拒绝。
     savingRef.current = true;
     setSaving(true);
-    // F4：基数改为 gen 快照而非计数读数；结算只认 gen 是否变化，不做计数减法。
-    const genAtSave = dirtyGenRef.current;
     try {
-      await saveGroups(groups, renames);
+      // 保存前等待在途 toggle 全部落定，避免保存发出中间状态。
+      const pending = Array.from(pendingTogglesRef.current);
+      if (pending.length > 0) await Promise.allSettled(pending);
+      const latestGroups = groupsRef.current;
+      // 空列表保存会把 config.yaml 的 groups 清空，后端随后按空列表剪除默认分享，
+      // 已发出的 /share/<code> 全部失效，而分享码是随机生成、无法恢复。这里挡死。
+      if (latestGroups.length === 0) {
+        showToast('至少保留一个分组：空列表保存会删掉全部组的默认分享链接', true);
+        return;
+      }
+      // 提交前本地校验，避免必然的 400。
+      for (let i = 0; i < latestGroups.length; i++) {
+        const nameErr = validateGroupName(getGroupName(latestGroups[i]), latestGroups, i);
+        if (nameErr) { showToast(`第 ${i + 1} 组：${nameErr}`, true); return; }
+        if (getGroupUrls(latestGroups[i]).length === 0 && !hasLocalContent(latestGroups[i])) {
+          showToast(`第 ${i + 1} 组：订阅源不能为空，至少保留一条订阅链接或一段本地节点文本`, true);
+          return;
+        }
+      }
+      // 收集本次改名清单，判据与后端 validRename（app/share_store.go）严格对齐：
+      //   ① 新组必须存在      —— 改完又删的条目丢弃，分享该随组消失，不该迁移到任何地方
+      //   ② 旧组必须已消失    —— 旧组仍在配置里说明这不是改名；放行会让后端把
+      //      A 还在用的默认分享改挂到 B，造成跨组内容泄漏（后端已拒绝，前端少这层属
+      //      纵深防御缺口，这里补齐，两侧口径一致）
+      const liveNames = new Set(latestGroups.map((g) => getGroupName(g).trim()));
+      const renames = Array.from(pendingRenames.current.entries())
+        .filter(([old, to]) => liveNames.has(to) && !liveNames.has(old.trim()))
+        .map(([old, next]) => ({ old, new: next }));
+      // F4：基数改为 gen 快照而非计数读数；结算只认 gen 是否变化，不做计数减法。
+      const genAtSave = dirtyGenRef.current;
+      await saveGroups(latestGroups, renames);
       pendingRenames.current.clear();
       if (dirtyGenRef.current === genAtSave) {
         // 无在途新编辑：整份清零，并按既有语义整份刷新对齐磁盘状态。
@@ -442,8 +475,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <button className="btn-ghost" onClick={() => { setGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: true })[0])); markDirty(); }}>全部启用</button>
-          <button className="btn-ghost" onClick={() => { setGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: false })[0])); markDirty(); }}>全部停用</button>
+          <button className="btn-ghost" onClick={() => { applyGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: true })[0])); markDirty(); }}>全部启用</button>
+          <button className="btn-ghost" onClick={() => { applyGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: false })[0])); markDirty(); }}>全部停用</button>
           <button onClick={handleAdd}><Plus size={14} aria-hidden="true" /> 新增分组</button>
           <button onClick={handleSave} className="btn-primary" disabled={saving || !!groupsError}>
             <Save size={14} aria-hidden="true" /> {saving ? '正在保存...' : '保存配置'}
@@ -453,6 +486,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
 
       <GroupsTable
         groups={groups}
+        saving={saving}
         draggingIdx={dragIdx}
         overIdx={overIdx}
         onToggleEnabled={handleToggleEnabled}
@@ -498,6 +532,9 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         onDelete={() => { const i = findByName(openName.current.detail); if (i >= 0) handleDelete(i); }}
         platforms={platforms}
         sample={DEMO_SAMPLE}
+        globalNameBlocks={globalNaming.nameBlocks}
+        globalSeparator={globalNaming.separator}
+        globalIspMode={globalNaming.ispMode}
       />
 
       {/* 导出面板同样始终挂载：卸载节点会让 dialog 的 close() 无处调用，

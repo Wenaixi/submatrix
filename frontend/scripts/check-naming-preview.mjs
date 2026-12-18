@@ -10,6 +10,7 @@ import {
   previewNodeNames, previewBranch, sampleTags,
   previewNameFromBlocks, editorPreview, resolveBlocks,
   countryDisplay, countryCodeToFlag, speedLabel,
+  resolveSeparator, resolveIspMode, parseGlobalNaming,
   DEFAULT_NAME_BLOCKS, BLOCK_LABELS,
 } from '../src/views/groups/namingPreviewCore.js';
 
@@ -449,6 +450,145 @@ check('copilot=true 且 copilotAPI 缺失 → CP⁻（与后端 CopilotAPI 零�
     blocks: [{ type: 'rawName' }, { type: 'platform' }],
   }, 1, false),
   'HK-hy2-01|CP⁻');
+
+// 二十一、F7 YouTube 标记：region 空/CN 不产；异地 YT-<region>；noPremium 才带 ⁻
+check('YT 同地区 → YT',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['youtube'],
+    sample: { unlocked: { youtube: 'HK' } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01|YT');
+check('YT 同地区无 Premium → YT⁻',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['youtube'],
+    sample: { unlocked: { youtube: 'HK⁻' } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01|YT⁻');
+check('YT 异地无 Premium 保留 ⁻ → YT-US⁻',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['youtube'],
+    sample: { unlocked: { youtube: 'US⁻' } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01|YT-US⁻');
+check('YT CN → 不产标签',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['youtube'],
+    sample: { unlocked: { youtube: 'CN' } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01');
+check('YT CN⁻ → 不产标签',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['youtube'],
+    sample: { unlocked: { youtube: 'CN⁻' } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01');
+check('YT 孤立 ⁻（region 空）→ 不产标签',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['youtube'],
+    sample: { unlocked: { youtube: '⁻' } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01');
+
+// 二十二、E1 分隔符三态：显式空串不产分隔符，null/undefined 回落默认 "|"
+check('separator 三态解析：null/undefined 继承全局，显式空串覆盖全局',
+  [
+    resolveSeparator(undefined, undefined),
+    resolveSeparator(null, '-'),
+    resolveSeparator('', '-'),
+    resolveSeparator(undefined, '-'),
+    resolveSeparator(undefined, ''),
+  ],
+  [undefined, '-', '', '-', undefined]);
+check('preview 显式空分隔符 → 各段直接相连',
+  previewNameFromBlocks({
+    ...base, separator: '',
+    blocks: [{ type: 'country' }, { type: 'rawName' }],
+  }, 1, false),
+  '🇭🇰 香港HK-hy2-01');
+check('preview 未传 separator → 默认 |',
+  previewNameFromBlocks({
+    ...base,
+    blocks: [{ type: 'country' }, { type: 'rawName' }],
+  }, 1, false),
+  '🇭🇰 香港|HK-hy2-01');
+check('preview separator=null → 默认 |',
+  previewNameFromBlocks({
+    ...base, separator: null,
+    blocks: [{ type: 'country' }, { type: 'rawName' }],
+  }, 1, false),
+  '🇭🇰 香港|HK-hy2-01');
+
+// 二十三、F10 ISP 模式：组级空继承全局，local≡auto，off 不产标签
+check('isp-mode 继承/覆盖解析',
+  [resolveIspMode('', 'off'), resolveIspMode('auto', 'off'), resolveIspMode('', ''), resolveIspMode(' OFF ', undefined)],
+  ['off', 'auto', 'auto', 'off']);
+check('ispMode=off 时 ISP 块不产标签',
+  previewNameFromBlocks({
+    ...base, ispCheck: true, ispMode: 'off', sample: { ispTag: '机房' },
+    blocks: [{ type: 'rawName' }, { type: 'isp' }],
+  }, 1, false),
+  'HK-hy2-01');
+check('ispMode=local 等价 auto，仍产 ISP 标签',
+  previewNameFromBlocks({
+    ...base, ispCheck: true, ispMode: 'local', sample: { ispTag: '机房' },
+    blocks: [{ type: 'rawName' }, { type: 'isp' }],
+  }, 1, false),
+  'HK-hy2-01|机房');
+check('ispMode=off 时 legacy 分支也不产 ISP 标签',
+  previewNameFromBlocks({
+    ...base, blocks: [], ispCheck: true, ispMode: 'off', sample: { ispTag: '机房' },
+  }, 1, false),
+  'HK-hy2-01');
+check('ispMode=off 时 sampleTags 不产 ISP',
+  sampleTags({ ...base, ispCheck: true, ispMode: 'off', sample: { ispTag: '机房' } }).tags,
+  []);
+
+// 二十四、E2 全局 name-blocks / separator / isp-mode 解析（只认顶层键）
+check('未配全局 name-blocks → undefined（预览仍回默认七块）',
+  parseGlobalNaming('').nameBlocks, undefined);
+check('组内缩进的 name-blocks 不误当全局',
+  parseGlobalNaming('groups:\n  - name: a\n    name-blocks:\n      - { type: rawName }\n').nameBlocks,
+  undefined);
+const globalYaml = [
+  'platforms:',
+  '  - openai',
+  'name-blocks:',
+  '  - { type: country }',
+  '  - { type: custom, text: "免费A" }',
+  '  - type: index',
+  '  - type: custom',
+  '    text: "尾块"',
+  'separator: "-"',
+  'isp-mode: "OFF"',
+].join('\n');
+const parsedGlobal = parseGlobalNaming(globalYaml);
+check('全局 name-blocks 两种写法都能解析',
+  parsedGlobal.nameBlocks,
+  [
+    { type: 'country' },
+    { type: 'custom', text: '免费A' },
+    { type: 'index' },
+    { type: 'custom', text: '尾块' },
+  ]);
+check('全局 separator 解析',
+  parsedGlobal.separator, '-');
+check('全局 isp-mode 归一小写',
+  parsedGlobal.ispMode, 'off');
+check('全局 name-blocks + separator 喂给预览',
+  previewNameFromBlocks({
+    ...base, blocks: parsedGlobal.nameBlocks, separator: parsedGlobal.separator,
+  }, 1, false),
+  '🇭🇰 香港-免费A-尾块');
+const emptyGlobal = parseGlobalNaming('name-blocks: []\nseparator: ""\nisp-mode: auto\n');
+check('全局显式空块列表保留 []，空 separator 视作未配',
+  [emptyGlobal.nameBlocks, emptyGlobal.separator, emptyGlobal.ispMode],
+  [[], undefined, 'auto']);
 
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
 if (failed > 0) process.exit(1);

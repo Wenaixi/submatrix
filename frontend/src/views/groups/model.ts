@@ -97,7 +97,8 @@ export function getPriority(g: GroupItem): number {
 /** 规则预设读取：三键兜底，缺失或空串回退 acl4ssr（与后端 DefaultRulePreset 一致，r8frontui-7）。 */
 export function getRulePreset(g: GroupItem): string {
   const raw = g.RulePreset ?? g.rule_preset ?? g.rulePreset ?? '';
-  return raw.trim() ? raw : 'acl4ssr';
+  const t = raw.trim();
+  return t || 'acl4ssr';
 }
 
 // 摘要徽章：由若干布尔与枚举推导，不含副作用。
@@ -147,7 +148,7 @@ export function newGroupTemplate(name: string): GroupItem {
   //   - 全局继承类（ResolveGroup 取 global，OriginDefaultConfig 零值即默认）：
   //     CheckSpeed/MediaCheck/EnhancedTag/UnifyName/ISPCheck=false,
   //     MinSpeed/SuccessLimit=null(继承全局), ISPMode=null,
-  //     NodePrefix/Suffix/Separator='' (全局默认空),
+  //     NodePrefix/Suffix='' (全局默认空), Separator=null (继承全局，避免被当成显式空分隔符),
   //     NameBlocks=undefined(继承全局, null 与 undefined 在保存 JSON 里
   //     同样省略/变 null, 后端 nil 继承——不写默认七块免得把全局块压死)。
   //   其余字符串/列表按后端零值默认显式写满，避免保存后组级字段缺键回落不一致。
@@ -187,6 +188,7 @@ export function newGroupTemplate(name: string): GroupItem {
     Priority: 0, priority: 0,
     // NameBlocks 故意留空：undefined 表示继承全局块列表（后端 nil 语义）。
     NameBlocks: undefined, name_blocks: undefined, nameBlocks: undefined,
-    Separator: '', separator: '',
+    // null 表示继承全局（后端 *string nil 语义）；显式空串 '' 才是组级「不使用分隔符」。
+    Separator: null, separator: null,
   };
 }

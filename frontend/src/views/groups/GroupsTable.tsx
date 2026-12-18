@@ -9,6 +9,8 @@ import {
 
 interface GroupsTableProps {
   groups: GroupItem[];
+  /** 保存进行中：行内启用开关暂时禁用，避免与保存请求交错 */
+  saving?: boolean;
   draggingIdx: number | null;
   overIdx: number | null;
   onToggleEnabled: (idx: number, checked: boolean) => void;
@@ -87,7 +89,7 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                 <th scope="row" style={{ ...TD, fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{name}</th>
                 <td className="stack-label" style={{ ...TD, color: 'var(--text-secondary)', ['--stack-label' as any]: "'备注：'" }}>{remark || '—'}</td>
                 <td className="stack-label" style={{ ...TD, ['--stack-label' as any]: "'启用：'" }}>
-                  <Switch checked={enabled} ariaLabel={`启用分组 ${name}`} onChange={(c) => p.onToggleEnabled(idx, c)} />
+                  <Switch checked={enabled} disabled={p.saving} ariaLabel={`启用分组 ${name}`} onChange={(c) => p.onToggleEnabled(idx, c)} />
                 </td>
                 <td className="stack-label" style={{ ...TD, ['--stack-label' as any]: "'优先级：'" }}>
                   <NumericSpinner value={getPriority(g)} ariaLabel={`分组 ${name} 的优先级`} onChange={(n) => p.onPriorityChange(idx, n)} min={-999} />

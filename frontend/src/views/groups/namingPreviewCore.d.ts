@@ -59,7 +59,7 @@ export interface PreviewInputShape {
   /** 有序块列表。三态：undefined 未配 → 默认七块；[] 显式空 → 旧规则等价预览。 */
   blocks?: Array<NameBlockShape | NameBlockType>;
   /** 块之间的分隔符，默认 "|"。 */
-  separator?: string;
+  separator?: string | null;
   count?: number;
 
   /** 是否测速。开启且有速度时才追加速度标签。 */
@@ -70,6 +70,8 @@ export interface PreviewInputShape {
   platforms?: string[];
   /** 是否开启出口 ISP 检测。 */
   ispCheck?: boolean;
+  /** ISP 判定模式：auto/local/off；off 时不产 ISP 标签（local 与 auto 等价）。 */
+  ispMode?: string;
   /** 示例探测数据，覆盖默认的示意值。 */
   sample?: PreviewSample;
 
@@ -104,6 +106,23 @@ export const BLOCK_TYPES: Record<NameBlockType, NameBlockType>;
 
 /** 块在编辑器里的显示名。 */
 export const BLOCK_LABELS: Record<NameBlockType, string>;
+
+/** 块分隔符三态解析：组级显式值（含空串）优先，null/undefined 继承全局，全空返回 undefined。 */
+export function resolveSeparator(ownSeparator?: string | null, globalSeparator?: string | null): string | undefined;
+
+/** ISP 模式解析：组级非空覆盖全局，两处为空默认 auto。 */
+export function resolveIspMode(groupMode?: string | null, globalMode?: string | null): string;
+
+/** 全局命名配置解析结果。 */
+export interface GlobalNamingShape {
+  /** undefined=未配（默认七块）；[]=显式回退旧规则；非空=块列表。 */
+  nameBlocks?: NameBlockShape[];
+  separator?: string;
+  ispMode?: string;
+}
+
+/** 从 config.yaml 原文解析顶层 name-blocks / separator / isp-mode。 */
+export function parseGlobalNaming(yaml: string): GlobalNamingShape;
 
 /** 默认块顺序。 */
 export const DEFAULT_NAME_BLOCKS: NameBlockType[];

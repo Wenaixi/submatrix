@@ -9,7 +9,7 @@ import {
 } from './model';
 import {
   previewNodeNames, namingFieldsFromDraft, sampleTags,
-  editorPreview, resolveDraftBlocks, BLOCK_LABELS, DEFAULT_NAME_BLOCKS,
+  editorPreview, resolveEffectiveBlocks, BLOCK_LABELS, DEFAULT_NAME_BLOCKS,
   EditorBlock, NameBlockKind, PreviewSample,
 } from './namingPreview';
 
@@ -28,6 +28,12 @@ interface GroupDetailDrawerProps {
   platforms?: string[];
   /** 演示用示例探测数据（sample.unlocked 须显式给出已解锁项）；未传时预览不虚构平台标签 */
   sample?: PreviewSample;
+  /** 全局 name-blocks（config.yaml 顶层）；组未配置块时继承 */
+  globalNameBlocks?: EditorBlock[];
+  /** 全局 separator（config.yaml 顶层）；组未配置分隔符时继承 */
+  globalSeparator?: string;
+  /** 全局 isp-mode（config.yaml 顶层）；组留空时继承 */
+  globalIspMode?: string;
 }
 
 const LABEL: React.CSSProperties = {
@@ -173,7 +179,7 @@ const RULE_PRESETS = [
   { id: 'custom', name: '自定义外部直链' },
 ];
 
-export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, openName: openNameProp, onClose, onApply, onDelete, onDirtyChange, platforms = [], sample }) => {
+export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, openName: openNameProp, onClose, onApply, onDelete, onDirtyChange, platforms = [], sample, globalNameBlocks, globalSeparator, globalIspMode }) => {
   const { showToast } = useToast();
   const [draft, setDraft] = useState<GroupItem>({ Name: '', name: '' });
   /**
@@ -228,10 +234,21 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const groupsRef = useRef(groups);
   groupsRef.current = groups;
 
+  // 预检作废的统一出口：递增序号使在途响应失效，并同步清空结果与 probing。
+  const invalidateProbe = () => {
+    probeSeqRef.current++;
+    setProbing(false);
+    setProbe(null);
+    setMihomoPreview(null);
+    setRenderError(null);
+  };
+
   useEffect(() => {
     if (!open) {
       // 关闭即清除初始化标记，下次打开重新取初始值。
       initKeyRef.current = null;
+      // 关闭抽屉同样作废在途预检，避免响应回来后打开空预览窗。
+      invalidateProbe();
       return;
     }
     // 初始化键用组名：父级 openName 已有现成组名；取不到时回退到当前组数据的组名。
@@ -246,18 +263,17 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     setNumTexts(numTextsFromDraft(init as GroupItem));
     setBaseline(JSON.stringify(init));
     setBaselineNumTexts(numTextsFromDraft(init as GroupItem));
-    setProbe(null);
-    setMihomoPreview(null);
-    setRenderError(null);
-    // r8frontviews-02 / -03：初始化处作废在途预检并复位 probing，
-    // 否则上一组预检的 finally（seq 守卫）不会复位，按钮永远卡「测试中…」。
-    probeSeqRef.current++;
-    setProbing(false);
+    // 初始化/切换组作废在途预检并复位 probing、清结果。
+    invalidateProbe();
     setErr(null);
     setWarn(false);
     setActive('basic');
     // 打开时把滚动位置复位，避免上一组的滚动位置残留。
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    return () => {
+      // 依赖变化（换组）或卸载时同样作废在途预检。
+      invalidateProbe();
+    };
   }, [open, selfIdx, openNameProp]);
 
   // 原生 dialog 打开：showModal() 自带顶层渲染、背景 inert、焦点限制与 Esc 关闭，
@@ -313,17 +329,6 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 原生 dialog 的模态状态由浏览器持有，节点被卸载后 close() 就无处调用，
   // 模态遮罩会残留在页面上。始终挂载、只用 showModal()/close() 控制显隐。
 
-  // r8frontviews-02/-03：预检作废的统一出口。递增序号使在途响应失效，
-  // 并同步 setProbing(false) —— 否则在途 finally 的 seq 守卫不会复位，
-  // 编辑后按钮永远卡在「测试中…」。
-  const invalidateProbe = () => {
-    probeSeqRef.current++;
-    setProbing(false);
-    setProbe(null);
-    setMihomoPreview(null);
-    setRenderError(null);
-  };
-
   const set = (patch: Partial<GroupItem>) => {
     // 抽屉内只改草稿；双键同步复用 patchGroup 的映射逻辑（ESM 顶层 import，不能用 require）。
     invalidateProbe();
@@ -337,6 +342,15 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const checkSpeed = (draft.CheckSpeed ?? draft.check_speed ?? draft.checkSpeed) === true;
   const mediaCheck = (draft.MediaCheck ?? draft.media_check ?? draft.mediaCheck) === true;
   const ispCheck = (draft.ISPCheck ?? draft.isp_check ?? draft.ispCheck) === true;
+  // ISP 模式三态：组级空/未配继承全局；local 与 auto 等价，仅 off 关闭。
+  const rawGroupIspMode = String(draft.ISPMode ?? draft.isp_mode ?? draft.ispMode ?? '').trim().toLowerCase();
+  const groupIspMode = rawGroupIspMode === 'auto' || rawGroupIspMode === 'local' || rawGroupIspMode === 'off'
+    ? rawGroupIspMode
+    : '';
+  const rawGlobalIspMode = String(globalIspMode ?? '').trim().toLowerCase();
+  const globalIspModeEffective = rawGlobalIspMode === 'auto' || rawGlobalIspMode === 'local' || rawGlobalIspMode === 'off'
+    ? rawGlobalIspMode
+    : 'auto';
   const dropOnFail = (draft.DropOnFail ?? draft.drop_on_fail ?? draft.dropOnFail) !== false;
   // 默认开启：未显式关掉就当 true，与后端 ResolveGroup 的默认值一致
   const useHistoryResult = (draft.UseHistoryResult ?? draft.use_history_result ?? draft.useHistoryResult) !== false;
@@ -347,19 +361,30 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 没配块时用默认顺序（与后端 OriginDefaultConfig 全局默认一致），但**不写回草稿**——
   // 只在用户真的动了块之后才把列表落到配置里，避免每个组都被填上默认块。
   // 三态（FU-05）：undefined 未配 → 默认预览；[] 显式空 → 旧规则等价预览，不回填默认七块。
-  const rawBlocks = resolveDraftBlocks(draft);
-  const isLegacyBlocks = rawBlocks !== undefined && rawBlocks.length === 0;
-  const nameBlocks: EditorBlock[] = rawBlocks ?? [];
-  const effectiveBlocks: EditorBlock[] = rawBlocks === undefined
+  const resolvedBlocks = resolveEffectiveBlocks(draft, globalNameBlocks);
+  const effectiveBlocks: EditorBlock[] = resolvedBlocks === undefined
     ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t as NameBlockKind }))
-    : rawBlocks;
+    : resolvedBlocks;
+  // 分隔符展示：组级显式值（含空串）优先，未配时输入框留空并继承全局。
+  const rawSeparator = draft.Separator !== undefined && draft.Separator !== null
+    ? draft.Separator
+    : draft.separator;
+  const hasGroupSeparator = rawSeparator !== undefined && rawSeparator !== null;
+  const groupSeparatorValue = hasGroupSeparator ? String(rawSeparator) : '';
+  const inheritedSeparator = typeof globalSeparator === 'string' && globalSeparator !== ''
+    ? globalSeparator
+    : '|';
 
   // 命名结果预览：纯函数，随每次输入重算。
   // 示例节点固定为香港的一个「原始名」，因为预览的目的只是展示命名规则，
   // 不是预测某个特定订阅源的某个节点。
   // country 传两字母代码 "HK"：后端 res.Country 就是这个形态，见 namingPreviewCore.js。
   // platforms 来自全局配置（config.yaml 的 platforms 项），组级不可配，故由 props 传入。
-  const previewFields = namingFieldsFromDraft(draft, platforms);
+  const previewFields = namingFieldsFromDraft(draft, platforms, {
+    nameBlocks: globalNameBlocks,
+    separator: globalSeparator,
+    ispMode: globalIspMode,
+  });
   // 仅当演示样例显式给出 unlocked 时才透传；缺失即不传 sample，核心按后端零值不产标签。
   const demoSample = sample?.unlocked ? sample : undefined;
   const previewNodes: string[] = previewNodeNames({
@@ -418,6 +443,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 否则关抽屉后 dirty 残留在旧草稿上，重开同组前/关闭态上报会被陈旧脏态干扰。
   // 保存路径的 committed 值已传给父组件 onApply，本地复位不影响已提交内容。
   const resetDraftToBaseline = () => {
+    // 保存/放弃/关闭都作废在途预检，避免旧响应回来打开空预览窗。
+    invalidateProbe();
     if (!baseline) return;
     const init = JSON.parse(baseline) as GroupItem;
     setDraft(init);
@@ -437,16 +464,11 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     set({ name_blocks: next } as any);
   };
   const addBlock = (type: NameBlockKind) => {
-    // 显式空（[]）时从空开始加，不从默认七块开始（FU-05）
-    const base = rawBlocks === undefined
-      ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t as NameBlockKind }))
-      : nameBlocks;
-    setBlocks([...base, { type }]);
+    // 显式空（[]）时从空开始加；未配时从当前生效块（全局或默认七块）开始。
+    setBlocks([...effectiveBlocks, { type }]);
   };
   const removeBlock = (idx: number) => {
-    const list = rawBlocks === undefined
-      ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t as NameBlockKind }))
-      : nameBlocks;
+    const list = effectiveBlocks;
     // ISP 块由开关驱动，不允许在这里删（删了会出现块已移除但开关仍开着的半生效状态）
     if (list[idx]?.type === 'isp') return;
     setBlocks(list.filter((_, i) => i !== idx));
@@ -459,9 +481,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 规则：打开时补上 isp 块（没有才补），关闭时移除它；该块不给删除按钮，
   // 想删就关开关——否则会出现「块还在但开关关了」的半生效状态。
   const toggleISPCheck = (on: boolean) => {
-    const base = rawBlocks === undefined
-      ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t }))
-      : nameBlocks;
+    const base = effectiveBlocks;
     const hasISP = base.some((b) => b.type === 'isp');
     let next = base;
     if (on && !hasISP) {
@@ -477,10 +497,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     set({ isp_check: on });
   };
   const updateBlockText = (idx: number, text: string) => {
-    const base = rawBlocks === undefined
-      ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t as NameBlockKind }))
-      : nameBlocks;
-    setBlocks(base.map((b, i) => (i === idx ? { ...b, text } : b)));
+    setBlocks(effectiveBlocks.map((b, i) => (i === idx ? { ...b, text } : b)));
   };
   // 键盘可达的重排出口（F-07）：与拖拽共用 reorderBlocks，首尾禁用。
   const moveBlock = (idx: number, dir: -1 | 1) => {
@@ -493,10 +510,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const [overBlockIdx, setOverBlockIdx] = useState<number | null>(null);
   const reorderBlocks = (from: number, to: number) => {
     if (from === to || from < 0 || to < 0) return;
-    // 第一次拖动时若还没配置块，先把默认顺序固化成真实列表
-    const base = rawBlocks === undefined
-      ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t }))
-      : nameBlocks;
+    // 第一次拖动时若还没配置块，先把当前生效顺序（全局或默认）固化成真实列表
+    const base = effectiveBlocks;
     if (from >= base.length || to >= base.length) return;
     const next = [...base];
     const [moved] = next.splice(from, 1);
@@ -567,7 +582,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
       setMihomoPreview(null);
       setRenderError(null);
       setErr(e instanceof Error ? e.message : '预检失败');
-      return true;
+      // 失败不开预览窗：仅最新且成功才允许 showModal。
+      return false;
     } finally {
       if (seq === probeSeqRef.current) setProbing(false);
     }
@@ -816,6 +832,24 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     checked={ispCheck}
                     onChange={toggleISPCheck}
                   />
+                  <Field label="ISP 判定模式" tip={
+                    <InfoTooltip
+                      title="ISP 判定模式 (isp-mode)"
+                      text="决定是否查询节点出口 IP 的类型（住宅/移动网络/商业/机房）。"
+                      hint="留空继承全局设置；auto 与 local 等价（local 为历史兼容值）；off 关闭查询，即使打开 ISP 类型打标也不产标签。"
+                    />
+                  }>
+                    <select
+                      value={groupIspMode}
+                      disabled={!ispCheck}
+                      onChange={(e) => set({ isp_mode: e.target.value === '' ? null : e.target.value } as any)}
+                    >
+                      <option value="">继承全局（{globalIspModeEffective}）</option>
+                      <option value="auto">auto（在线判定）</option>
+                      <option value="local">local（与 auto 等价，兼容旧配置）</option>
+                      <option value="off">off（不查 ISP 类型）</option>
+                    </select>
+                  </Field>
                   <Field label="最低下载速度门槛（KB/s，0 表示不过滤）" tip={
                     <InfoTooltip title="最低下载速度门槛 (Min Speed)" text="测速低于这个值的节点直接淘汰。" hint="填 1024 就是要求至少 1MB/s；填 0 或不填则不看速度。" />
                   }>
@@ -993,14 +1027,45 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
               </div>
 
               <Field label="块之间的分隔符" tip={
-                <InfoTooltip title="分隔符 (Separator)" text="块与块之间用什么隔开，默认竖线。" hint="留空就用默认的「|」。序号块例外，它总用短横线紧贴上一段。" />
-              }>
-                <input
-                  type="text"
-                  value={draft.Separator ?? draft.separator ?? ''}
-                  placeholder="|"
-                  onChange={(e) => set({ separator: e.target.value } as any)}
+                <InfoTooltip
+                  title="分隔符 (Separator)"
+                  text="块与块之间用什么隔开。未配置时继承全局设置，默认竖线「|」。"
+                  hint="组级填写内容会覆盖全局；点「不使用」或把输入框清空表示本组不使用分隔符，各段直接相连。序号块例外，它总用短横线紧贴上一段。"
                 />
+              }>
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    value={groupSeparatorValue}
+                    placeholder={hasGroupSeparator
+                      ? (groupSeparatorValue === '' ? '（不使用分隔符）' : inheritedSeparator)
+                      : `继承全局（${inheritedSeparator}）`}
+                    onChange={(e) => set({ separator: e.target.value } as any)}
+                    style={{ flex: 1, minWidth: 0 }}
+                  />
+                  {rawSeparator !== '' && (
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      style={{ padding: '4px 8px', fontSize: 11, whiteSpace: 'nowrap' }}
+                      title="组级显式空分隔符，名字各段直接相连"
+                      onClick={() => set({ separator: '' } as any)}
+                    >
+                      不使用
+                    </button>
+                  )}
+                  {hasGroupSeparator && (
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      style={{ padding: '4px 8px', fontSize: 11, whiteSpace: 'nowrap' }}
+                      title="清除组级覆盖，跟随全局分隔符"
+                      onClick={() => set({ separator: null } as any)}
+                    >
+                      继承全局
+                    </button>
+                  )}
+                </div>
               </Field>
 
               {/* 命名结果预览：把上面的块按后端真实链路算一遍，实时展示最终名字。
