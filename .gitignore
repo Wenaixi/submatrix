@@ -19,7 +19,9 @@ config/*.yaml
 !.env.example
 secrets.*
 *.secret
-credentials*
+# 凭据文件限定在 config/ 目录，不能用 credentials* 前缀通配
+# （前缀通配会把 utils/credentialstrip.go 这类源码当凭据忽略）
+config/credentials*
 # 运行时配置备份（含明文凭据，绝不入库）
 config/*.bak.*
 # 整目录冷备（发版或升级前打的 config.bak.YYYYMMDD），同样含凭据
