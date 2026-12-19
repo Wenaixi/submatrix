@@ -47,26 +47,40 @@ func stripCredentialParamsOnce(content string) string {
 	droppedFirstFragment := false
 	inQuery := false
 	inFragment := false
+	// seenScheme 记录「当前文本段内已出现 ://」。& 与 # 只有在此之后
+	// （或已处于 query/fragment）才是参数分隔符：否则 `password: ab&token=cd`、
+	// `name: foo#token=bar` 这类普通 YAML 字段会在 &/# 处被误截断。
+	// 与 inQuery/inFragment 同寿命：空白或引号结束当前 URL 语境即清零。
+	seenScheme := false
 	for i < len(content) {
 		c := content[i]
 		if c == '?' {
 			inQuery = true
 			inFragment = false
 		}
-		if c == '#' {
-			inFragment = true
-			inQuery = false
-		}
 		// # 是片段剥离的入口：# 之后的片段按 ?/& 同口径扫描凭据键。
 		// 分号只在 query/fragment 语境里当参数分隔符：普通文本（YAML 值、
 		// 节点字段）中的分号不是参数边界，必须逐字保留。
-		isSep := c == '?' || c == '&' || c == '#' || (c == ';' && (inQuery || inFragment))
+		// &/# 同理要上下文守卫：行内还没出现过 ://、也不在 query/fragment 时，
+		// 它们只是普通值字符（YAML 标量、字段值里的 & 与 #），不是参数边界。
+		urlCtx := seenScheme || inQuery || inFragment
+		isSep := c == '?' || ((c == '&' || c == '#') && urlCtx) || (c == ';' && (inQuery || inFragment))
+		// 只有真被当作分隔符的 # 才开启片段态：普通 YAML 值里的 # 是普通字符，
+		// 若在此处也置 inFragment，后续 &token= 会被误当片段参数剥掉。
+		if c == '#' && isSep {
+			inFragment = true
+			inQuery = false
+		}
 		if !isSep {
 			b.WriteByte(c)
+			if c == ':' && i+2 < len(content) && content[i+1] == '/' && content[i+2] == '/' {
+				seenScheme = true
+			}
 			// 空白或引号结束当前 URL 语境，避免分号/分隔符语义跨行、跨字段串到后文。
 			if isSpaceByte(c) || c == '"' || c == '\'' {
 				inQuery = false
 				inFragment = false
+				seenScheme = false
 				droppedFirst = false
 				droppedFirstFragment = false
 			}
@@ -134,7 +148,18 @@ func stripCredentialParamsOnce(content string) string {
 			continue
 		}
 		k := j + 1
-		for k < len(content) && content[k] != '&' && content[k] != ';' && content[k] != '"' && content[k] != '\'' && content[k] != '#' && !isSpaceByte(content[k]) {
+		for k < len(content) {
+			ch := content[k]
+			// 反斜杠转义的引号属于值本身，成对跳过，不能当结束符：
+			// 否则 `?token=\"abc\"` 会在转义引号处截断，留下 abc 与半个引号段
+			// （凭据残留，且输出不再是合法 YAML）。
+			if ch == '\\' && k+1 < len(content) && (content[k+1] == '"' || content[k+1] == '\'') {
+				k += 2
+				continue
+			}
+			if ch == '&' || ch == ';' || ch == '"' || ch == '\'' || ch == '#' || isSpaceByte(ch) {
+				break
+			}
 			k++
 		}
 		// 仅 ? 记 droppedFirst：若剥的是 # 片段凭据又在 query 已剥首参后出现，

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -106,6 +107,23 @@ func bodyLimitMiddleware(limit int64) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// respondMaxBytesError 把请求体超限统一成 413 + 中文提示。
+//
+// 返回 true 表示已写出响应，调用方直接 return。10MB 组（保存、预览）共用同一
+// 上限 groupsBodyBytes，超限文案也必须一致：此前保存入口只回 400 并拼接
+// err.Error() 的英文内部错误（http: request body too large），预览入口回 413
+// 中文，同一原因两种表现。helper 放在 server.go，预览侧同在 app 包内可直接复用。
+func respondMaxBytesError(c *gin.Context, err error, limit int64) bool {
+	var maxErr *http.MaxBytesError
+	if !errors.As(err, &maxErr) {
+		return false
+	}
+	c.JSON(http.StatusRequestEntityTooLarge, gin.H{
+		"error": fmt.Sprintf("请求体过大，上限 %d 字节", limit),
+	})
+	return true
 }
 
 // publicStaticFileList 公共规则文件入口，无需鉴权
@@ -308,7 +326,7 @@ func (app *App) ensureCredentials() {
 //
 // 【修复 2026-12-04】随机生成后必须写回配置文件。
 //
-// config.yaml.example 默认 `api-key: ''`，于是首次部署走的就是随机生成分支。
+// config.yaml.example 默认 `api-key: ”`，于是首次部署走的就是随机生成分支。
 // 原实现只写内存：重启后磁盘上还是空的，再生成一个新 key，
 // 结果是所有依赖该凭据的客户端访问集体失效；日志又用 maskSecret 打码，
 // 用户拿不到新值，只能手动翻配置文件。
@@ -495,29 +513,36 @@ func formatAccessLog(c *gin.Context, start time.Time) string {
 //   - /sub/<密码>/...（加密分享，路径段即密码）
 //
 // 落盘后 /api/logs 以会话或 api-key 可读，等于把这两类凭据明文留在日志里。
-// 只打码确切的形态：/share/ 后、/sub/ 后的第一个非空段替换为 ***，
-// 其余子路径（文件名等）原样保留，排查时仍能看到是哪个文件被访问。
-// 注意 gin 会把 /share/... 请求的 URL.Path 保持为原路径，此处是纯文本替换，
+// 打码规则：先 path.Clean 归一点段，再把 /share/、/sub/ 后的每一段按白名单处理
+// ——首段恒为凭据（分享码/密码）必掩；其余段只保留对外可分享的产物名
+// （shareAllowedFiles，如 all.yaml），其它一律掩成 ***。排查时仍能看出
+// 访问的是哪个组的哪个产物，但拿不到任何可用的凭据或内部子路径。
+// 注意 gin 会把 /share/... 请求的 URL.Path 保持为原路径，此处是纯文本处理，
 // 不走路由解析。
 func redactAccessLogPath(path string) string {
 	// 剥控制符防 %0a/%0d 注入伪造日志行；URL.Path 是已解码形态，
 	// 字面 %0a 到这里已是 \n，必须在此剥离。净化口径与 sanitizeLogValue 共用。
 	path = sanitizeLogValue(path)
+	// 先归一：/sub/./PASS 与 /sub/PASS/../PASS 在 Clean 后都是 /sub/PASS。
+	// 只在原串上找前缀、掩「第一个非空段」的实现会被点段绕开，
+	// 让真实凭据落在后面未被掩的段里。
+	cleaned := pathpkg.Clean(path)
 	// 前缀比对用 EqualFold：路由本身大小写不敏感，/SHARE/<码>/ 同样会把
 	// 分享码带进日志，不能用区分大小写的 HasPrefix 放行。
 	for _, prefix := range []string{"/share/", "/sub/"} {
-		if len(path) >= len(prefix) && strings.EqualFold(path[:len(prefix)], prefix) {
-			rest := path[len(prefix):]
-			if i := strings.Index(rest, "/"); i > 0 {
-				return prefix + "***/" + rest[i+1:]
-			}
-			if rest != "" {
-				return prefix + "***"
-			}
-			return path
+		if len(cleaned) < len(prefix) || !strings.EqualFold(cleaned[:len(prefix)], prefix) {
+			continue
 		}
+		segs := strings.Split(cleaned[len(prefix):], "/")
+		for i, seg := range segs {
+			// 首段是凭据位置：即便恰好等于白名单文件名也掩掉。
+			if i == 0 || !shareAllowedFiles[strings.ToLower(seg)] {
+				segs[i] = "***"
+			}
+		}
+		return prefix + strings.Join(segs, "/")
 	}
-	return path
+	return cleaned
 }
 
 // hasValidInternalCredential 判断请求是否携带了本程序的有效凭据。
@@ -746,7 +771,9 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 		api.GET("/nodes-view", app.getNodesView)
 		api.POST("/proxy/check", app.proxyCheckHandler)
 		api.POST("/proxy/check-github", app.checkGhProxyHandler)
-		api.GET("/groups", app.getGroupsHandler)
+		// 组列表含订阅源与本地内容摘要，响应不得被中间缓存留存。
+		// 只给本路由挂 no-store，不改变 /api 其余路由的缓存语义。
+		api.GET("/groups", noStoreMiddleware(), app.getGroupsHandler)
 		// R5：POST /api/groups 已移出本 4MB 组，见下方独立 10MB 组。
 		// 组内叠加 bodyLimitMiddleware 是双层 Reader 取小者（实际仍 4MB），嵌套假绿。
 		api.POST("/groups/:name/check", app.triggerGroupCheckHandler)
@@ -1684,11 +1711,6 @@ var windowsReservedNames = map[string]bool{
 	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
 }
 
-// groupArtifactRelPattern 匹配系统内引用允许的相对路径形态：只认本程序产物
-// /group/<组名>/<产物文件>（all/all-raw/mihomo），与 proxy 层 groupArtifactPath
-// 同口径的产物集合；保存口径与执行口径必须一致，治「能存却拉不到」。
-var groupArtifactRelPattern = regexp.MustCompile(`^/group/[A-Za-z0-9_-]+/(all|all-raw|mihomo)\.yaml$`)
-
 // maxLocalContentBytes 与 proxy/parse 整体解析上限对齐：本地内容整段喂给
 // 解析编排，超过上限后只能靠分块/行级兜底，保存时先拦给出明确原因。
 const maxLocalContentBytes = 8 << 20
@@ -1701,24 +1723,18 @@ func validateLocalContent(content string) string {
 	return ""
 }
 
-// isValidSubURL 判断订阅源地址的协议是否安全。
+// isValidSubURL 判断订阅源地址是否合法，直接复用 config.ValidateSubURL。
 //
-// 两类放行：
-//   - 绝对地址：必须以 http:// 或 https:// 开头（大小写不敏感）
-//   - 系统内引用：仅 /group/<组名>/<产物>.yaml，由 expandGroupRelativeURL 拼地址
+// 全仓只能有一套判据：保存、预检、迁移、运行期拉取、CLI 若各自实现，
+// 会出现「保存拒绝 #tag / 运行期接受」「保存放行回环地址 / 运行期拒绝」
+// 这类两端口径分裂。config.ValidateSubURL 是唯一出口，这里只保留
+// 函数名与调用点（server.go 两处 + 预检）。
 //
-// 其余一律拒绝。重点是 file:// ——它会让「订阅源」变成「读本地任意文件」，
-// 虽然在执行层已被拦，但在配置层就拒绝能给出更直接的反馈。
+// 它放行：http/https 绝对地址（回环字面量除外）、
+// /group/<组名>/<产物>.yaml 站内引用（可带 ?query/#fragment）。
+// 其余一律拒绝，重点是 file:// 与回环地址。
 func isValidSubURL(raw string) bool {
-	u := strings.TrimSpace(raw)
-	if u == "" {
-		return false
-	}
-	if strings.HasPrefix(u, "/") {
-		return groupArtifactRelPattern.MatchString(u)
-	}
-	lower := strings.ToLower(u)
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+	return config.ValidateSubURL(raw) == nil
 }
 
 // validateGroupName 校验组名：字符集 + Windows 保留名。
@@ -1746,6 +1762,9 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 		Renames []GroupRename `json:"renames"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
+		if respondMaxBytesError(c, err, groupsBodyBytes) {
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
 		return
 	}
@@ -1970,7 +1989,7 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 			}
 		}
 		if !found {
-			togStage, togMsg = "notfound", "未找到指定分组: " + req.Name
+			togStage, togMsg = "notfound", "未找到指定分组: "+req.Name
 			return fmt.Errorf("group not found: %s", req.Name)
 		}
 		block, merr := marshalGroupsBlock(diskCfg.Groups)

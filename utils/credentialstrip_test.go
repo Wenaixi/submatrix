@@ -1,6 +1,11 @@
 package utils
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/goccy/go-yaml"
+)
 
 func TestCredentialStripEncodedKey(t *testing.T) {
 	cases := []struct{ in, want string }{
@@ -46,6 +51,18 @@ func TestCredentialStripEncodedKey(t *testing.T) {
 		{`url: "https://x/a.yaml#%66oo=1"`, `url: "https://x/a.yaml#%66oo=1"`},
 		// 节点字段本身不得误伤（无 ?/& 前缀语境）
 		{"  - name: n\n    password: keepme\n    secret: keepme2", "  - name: n\n    password: keepme\n    secret: keepme2"},
+		// R4-1：引号段内的反斜杠转义引号属于值本身，不得在 \" 处截断。
+		// 截断会同时留下凭据值与半个引号段（输出不再是合法 YAML）。
+		{`u: "https://x/a?token=\"abc\""`, `u: "https://x/a"`},
+		{`u: "https://x/a?foo=1&token=\"a\"&bar=2"`, `u: "https://x/a?foo=1&bar=2"`},
+		// R4-2：&/# 上下文守卫。行内既无 :// 也不在 query/fragment 时，
+		// 它们只是普通 YAML 值字符，不得把后面的内容当参数剥掉。
+		{`password: ab&token=cd`, `password: ab&token=cd`},
+		{`name: foo#token=bar`, `name: foo#token=bar`},
+		// 真 URL 语境仍照常剥。
+		{`u: https://x/a?b=1&token=cd`, `u: https://x/a?b=1`},
+		{`u: https://x/a#token=cd`, `u: https://x/a`},
+		{`u: https://x/a?token=cd#frag`, `u: https://x/a#frag`},
 	}
 	for _, c := range cases {
 		got, changed := StripCredentialQueryParams(c.in)
@@ -55,6 +72,15 @@ func TestCredentialStripEncodedKey(t *testing.T) {
 		if (c.in != c.want) != changed {
 			t.Errorf("changed 应为 %v: %q", c.in != c.want, c.in)
 		}
+	}
+	// 引号截断的修复结果必须同时满足两条：无凭据残留、仍是合法 YAML。
+	stripped, _ := StripCredentialQueryParams(`u: "https://x/a?token=\"abc\""`)
+	if strings.Contains(stripped, "abc") {
+		t.Fatalf("凭据值残留: %q", stripped)
+	}
+	var parsed map[string]string
+	if err := yaml.Unmarshal([]byte(stripped), &parsed); err != nil {
+		t.Fatalf("剥离结果不是合法 YAML: %v (%q)", err, stripped)
 	}
 	if !IsCredentialQueryKey("%74oken") || !IsCredentialQueryKey("TOKEN") || IsCredentialQueryKey("foo") {
 		t.Fatal("IsCredentialQueryKey 判定错误")

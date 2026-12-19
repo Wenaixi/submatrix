@@ -102,12 +102,16 @@ func TestUpdateConfigRejectsDangerousSubURLScheme(t *testing.T) {
 	}
 }
 
-// 正常的 http/https 与站内相对引用必须放行（且真的写盘）。
+// 正常的 http/https 与站内相对引用必须放行（且真的写盘）；
+// 回环绝对地址必须拒绝。
+//
+// 回环不可作订阅源：保存、预检与运行期（proxy/group_fetch.go）现在同一判据
+// config.ValidateSubURL。旧实现保存放行、运行期拒绝，本用例曾把
+// http://localhost:8199/sub 当合法地址；统一后它是 400。
 func TestUpdateConfigAcceptsValidSubURLs(t *testing.T) {
 	app, path := updateConfigTestApp(t)
 	content := groupConfigContent([]string{
 		"https://example.com/sub.yaml",
-		"http://localhost:8199/sub",
 		"/group/free-a/all.yaml",
 	}, nil)
 
@@ -118,6 +122,17 @@ func TestUpdateConfigAcceptsValidSubURLs(t *testing.T) {
 	onDisk, _ := os.ReadFile(path)
 	if !strings.Contains(string(onDisk), "example.com/sub.yaml") {
 		t.Fatal("合法配置未写入磁盘")
+	}
+
+	// 回环绝对地址：与运行期同判拒绝，且不得写盘。
+	before, _ := os.ReadFile(path)
+	w = postConfig(t, app, groupConfigContent([]string{"http://localhost:8199/sub"}, nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("回环绝对地址应 400（保存/预检/运行期同判），实际 %d body=%s", w.Code, w.Body.String())
+	}
+	after, _ := os.ReadFile(path)
+	if string(after) != string(before) {
+		t.Fatal("被拒绝的回环地址仍写入了磁盘")
 	}
 }
 

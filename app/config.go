@@ -541,24 +541,36 @@ func (app *App) ApplyConfigAfterSave() (bool, error) {
 		slog.Info("另一轮配置重载正在进行，本次变更已落盘并标记为待应用")
 		return true, nil
 	}
+	// consumeMod 只在「真正应用成功」或「已明确记 pending」时为真。
+	// 失败时不得推进 lastConfigMod：推进等于把这次变更标成已消费，
+	// 3s 轮询见 mtime 无前进便不再重试，坏配置修好后也不会自动生效。
+	// 这与 reloadByModTimeInner 失败分支回滚 mtime 是同一口径。
+	consumeMod := false
 	defer func() {
-		// r8appcore-4：成功出口在释放 reloading 前按当前文件 mtime 推进
-		// lastConfigMod，使轮询不再把同一变更重复当作新变化重载一遍。
+		// r8appcore-4：成功/pending 出口在释放 reloading 前按当前文件 mtime
+		// 推进 lastConfigMod，使轮询不再把同一变更重复当作新变化重载一遍。
 		// 推进必须在 reloading 仍持有时完成，与 reloadByModTime 的
 		// 「先抢 CAS 再消费 mtime」顺序一致，避免中间窗口被轮询抢走。
-		app.advanceLastConfigModLocked()
+		if consumeMod {
+			app.advanceLastConfigModLocked()
+		}
 		app.reloading.Store(false)
 	}()
 
 	if app.checking.Load() {
 		app.pendingReload.Store(true)
+		consumeMod = true
 		slog.Info("检测进行中，配置已落盘并标记为待应用，将在本轮检测结束后生效")
 		return true, nil
 	}
 
 	if err := app.onConfigChange(); err != nil {
+		// 内存态没跟上磁盘：保留 pending 兜底，mtime 不推进，
+		// 下个轮询 tick 会拿同一变更重试（applyPendingReload 在检测结束时也会补救）。
+		app.pendingReload.Store(true)
 		return false, err
 	}
+	consumeMod = true
 	return false, nil
 }
 

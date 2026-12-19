@@ -269,32 +269,30 @@ func TestPersistGeneratedSecretCreatesBackup(t *testing.T) {
 
 // R4 B 口径（app 层）：全坏/空壳 ok=false 且不计 total；部分坏有好节点 ok=true 带提示。
 // 渲染错误保留 200+renderError（契约不变）。
-func TestPreviewEmptyShellNotOK(t *testing.T) {
+// 回环绝对地址：保存、预检、运行期现在同一判据（config.ValidateSubURL），
+// 预检在入参校验即 400，不再发起探测。
+// 本用例原先用 127.0.0.1 的 httptest 服务模拟远端空壳并断言 200 ok:false，
+// 依赖的正是「保存/预检放行、运行期拒绝」这条已修复的口径分裂。
+// 空壳来源（0 节点 0 失败 → ok:false）的语义仍由 TestPreviewLocalEmptyShellNotOK 覆盖。
+func TestPreviewLoopbackURLRejected(t *testing.T) {
 	restoreGlobalConfig(t)
 	config.GlobalConfig = &config.Config{SubscriptionKey: "probe-key", APIKey: "admin-key"}
-	emptySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("proxies: []\n"))
 	}))
-	defer emptySrv.Close()
+	defer srv.Close()
 	app := &App{}
 	r := previewTestRouter(app)
-	body := fmt.Sprintf(`{"group":{"name":"probe-g","urls":[%q]}}`, emptySrv.URL+"/sub.yaml")
+	body := fmt.Sprintf(`{"group":{"name":"probe-g","urls":[%q]}}`, srv.URL+"/sub.yaml")
 	req := httptest.NewRequest(http.MethodPost, "/api/groups/preview", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("预检应 200（含 renderError 契约），实际 %d body=%s", w.Code, w.Body.String())
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("回环绝对地址应与保存/运行期同判拒绝（400），实际 %d body=%s", w.Code, w.Body.String())
 	}
-	resp := w.Body.String()
-	if strings.Contains(resp, `"ok":true`) {
-		t.Fatalf("空壳来源不得 ok:true，实际: %s", resp)
-	}
-	if !strings.Contains(resp, `"ok":false`) {
-		t.Fatalf("空壳（全坏）来源应 ok:false，实际: %s", resp)
-	}
-	if !strings.Contains(resp, `"totalNodes":0`) {
-		t.Fatalf("全坏时 totalNodes 应为 0，实际: %s", resp)
+	if !strings.Contains(w.Body.String(), "订阅 URL") {
+		t.Fatalf("拒绝应给出订阅 URL 校验文案，实际: %s", w.Body.String())
 	}
 }
 
