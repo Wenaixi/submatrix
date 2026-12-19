@@ -1,6 +1,7 @@
 package producer
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
@@ -107,8 +108,17 @@ func TestR3IPv6ZonePreserved(t *testing.T) {
 			if err != nil {
 				t.Fatalf("[%s %s] Produce 失败: %v", srv, target, err)
 			}
-			if !strings.Contains(string(out), "fe80::1%eth0") {
-				t.Errorf("[%s %s] 应保留 zone 原值输出: %s", srv, target, out)
+			// URI 是 URL：RFC 6874 要求 zone 的 % 写成 %25，否则 url.Parse 拒绝整条链接。
+			// YAML/JSON 产物不是 URL，zone 保持原值。
+			want := "fe80::1%eth0"
+			if target == "URI" {
+				want = "fe80::1%25eth0"
+				if _, perr := url.Parse(strings.TrimSpace(string(out))); perr != nil {
+					t.Errorf("[%s URI] 应为合法 URL: %v（%s）", srv, perr, out)
+				}
+			}
+			if !strings.Contains(string(out), want) {
+				t.Errorf("[%s %s] 应输出 %q: %s", srv, target, want, out)
 			}
 		}
 	}
@@ -118,9 +128,9 @@ func TestR3MihomoJSONDeepUnderscoreAndTypes(t *testing.T) {
 	p := model.Normalize(map[string]any{
 		"name": "DEEP", "type": "ss", "server": "1.2.3.4", "port": 443,
 		"cipher": "aes-128-gcm", "password": "pw",
-		"extra":    map[string][]string{"_drop": {"x"}, "keep": {"a", "b"}},
-		"deep":     []any{map[string]any{"_deep": "gone", "keep": "v"}},
-		"ws-opts":  map[string]any{"path": "/ws", "headers": map[string]string{"Host": "h.example.com", "_x": "gone"}},
+		"extra":   map[string][]string{"_drop": {"x"}, "keep": {"a", "b"}},
+		"deep":    []any{map[string]any{"_deep": "gone", "keep": "v"}},
+		"ws-opts": map[string]any{"path": "/ws", "headers": map[string]string{"Host": "h.example.com", "_x": "gone"}},
 	})
 	for _, target := range []string{"mihomo", "JSON"} {
 		out, err := Produce([]model.Proxy{p}, target, Options{DeleteUnderscoreFields: true})

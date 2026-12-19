@@ -274,6 +274,42 @@ func parseShortID(v any) (string, bool) {
 	}
 }
 
+// normalizeRealityShortID 把节点 reality-opts.short-id 统一成字符串。
+//
+// mihomo / stash / shadowrocket 这类 YAML 产物走 ToMap 原样透传，不经过
+// realityOptString：Clash YAML 把裸数字 short-id 解成 uint64 时，产物里就是
+// 数值而不是 mihomo 期望的 string（WeaklyTypedInput 通常能容忍，严格客户端会
+// 拒绝整个节点）。这里复用 parseShortID 的同一口径转成十进制串；
+// 非法值已在入口由 realityShortIDInvalid 整条跳过。
+//
+// 返回新 map，不修改 Proxy 底层共享的 reality-opts：同一批节点随后还要
+// 交给 URI / 行式等其它 producer。
+func normalizeRealityShortID(m map[string]any) map[string]any {
+	ro, ok := m["reality-opts"].(map[string]any)
+	if !ok {
+		return m
+	}
+	v, exists := ro["short-id"]
+	if !exists {
+		return m
+	}
+	s, ok := parseShortID(v)
+	if !ok {
+		return m
+	}
+	cp := make(map[string]any, len(ro))
+	for k, vv := range ro {
+		cp[k] = vv
+	}
+	if s == "" {
+		delete(cp, "short-id")
+	} else {
+		cp["short-id"] = s
+	}
+	m["reality-opts"] = cp
+	return m
+}
+
 // realityShortIDInvalid 报告节点携带的 short-id 是否为非法值（map/负数等）。
 // 与 singbox/uri/行式一致：非法值整条跳过，不得静默丢字段后分发坏节点。
 func realityShortIDInvalid(p model.Proxy) bool {
@@ -477,6 +513,20 @@ func joinHostPort(host string, port int) (string, bool) {
 		return "", false
 	}
 	return net.JoinHostPort(h, strconv.Itoa(port)), true
+}
+
+// joinURIHostPort 拼接 URI 主机段：在 joinHostPort 基础上把 IPv6 zone 的
+// '%' 转义成 '%25'（RFC 6874）。
+//
+// `[fe80::1%eth0]:443` 直接进 URI 时，Go 的 url.Parse 会报
+// invalid URL escape "%et"，整条订阅链接不可解析；百分号编码后才合法。
+// 行式格式（qx.conf 等）不是 URL，仍用 joinHostPort 原样输出。
+func joinURIHostPort(host string, port int) (string, bool) {
+	hp, ok := joinHostPort(host, port)
+	if !ok {
+		return "", false
+	}
+	return strings.ReplaceAll(hp, "%", "%25"), true
 }
 
 // validPluginField 校验会被 sing-box/URI 直拼进 ;key=value 串的 host/path 等字段。

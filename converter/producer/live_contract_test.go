@@ -25,9 +25,10 @@ func realityNode() model.Proxy {
 }
 
 // TestRealitySkippedInLineFormats：行式格式没有 REALITY 表示法时，
-// 该节点必须整条跳过，而不是写成一条普通 vless+tls 行。
+// 该节点必须整条跳过，而不是写成一条普通 vless+tls 行；Egern 有 reality
+// 字段，必须保留。
 func TestRealitySkippedInLineFormats(t *testing.T) {
-	for _, target := range []string{"surge", "loon", "qx", "egern"} {
+	for _, target := range []string{"surge", "loon", "qx"} {
 		out, err := Produce([]model.Proxy{realityNode()}, target, Options{})
 		if err != nil {
 			t.Fatalf("[%s] Produce 失败: %v", target, err)
@@ -35,6 +36,15 @@ func TestRealitySkippedInLineFormats(t *testing.T) {
 		if strings.Contains(string(out), "REALITY-01") {
 			t.Errorf("[%s] REALITY 节点被写成普通 TLS 行（客户端按普通握手必被服务端拒绝）：%s", target, out)
 		}
+	}
+
+	// 对照：Egern 有 reality 字段，必须保留节点并带上 public_key。
+	egernOut, egernErr := Produce([]model.Proxy{realityNode()}, "egern", Options{})
+	if egernErr != nil {
+		t.Fatalf("egern Produce 失败: %v", egernErr)
+	}
+	if !strings.Contains(string(egernOut), "REALITY-01") || !strings.Contains(string(egernOut), "public_key: PBK") {
+		t.Errorf("egern 应保留 REALITY 节点并输出 reality.public_key：%s", egernOut)
 	}
 
 	// 对照：sing-box 能如实表达 reality，必须保留节点并带上 public_key。
@@ -118,7 +128,9 @@ func TestSSSimpleObfsKeepsParams(t *testing.T) {
 		"plugin":      "obfs",
 		"plugin-opts": map[string]any{"mode": "tls", "host": "cdn.example.com"},
 	})
-	for _, target := range []string{"surge", "loon", "qx", "egern"} {
+	// Egern 是 YAML 对象格式，obfs 字段由 egern_test.go 的
+	// TestEgernSSObfsFields 覆盖，这里只验行式格式。
+	for _, target := range []string{"surge", "loon", "qx"} {
 		out, err := Produce([]model.Proxy{p}, target, Options{})
 		if err != nil {
 			t.Fatalf("[%s] Produce 失败: %v", target, err)
@@ -156,15 +168,16 @@ func TestSSV2RayPluginSkipped(t *testing.T) {
 	}
 }
 
-// TestHysteria2ObfsSkippedInLineFormats：四种行式格式都没有 hysteria2 的
-// salamander 混淆字段，硬塞 obfs= 会造非法行，因此整条跳过；
+// TestHysteria2ObfsSkippedInLineFormats：行式格式没有 hysteria2 的
+// salamander 混淆字段，硬塞 obfs= 会造非法行，因此整条跳过；Egern 有
+// obfs/obfs_password，必须保留；
 // 无混淆的 hysteria2 必须照常输出（防误伤）。
 func TestHysteria2ObfsSkippedInLineFormats(t *testing.T) {
 	obfsNode := model.Normalize(map[string]any{
 		"name": "HY2-OBFS", "type": "hysteria2", "server": "1.2.3.4", "port": 443,
 		"password": "pw", "obfs": "salamander", "obfs-password": "pw2",
 	})
-	for _, target := range []string{"surge", "loon", "qx", "egern"} {
+	for _, target := range []string{"surge", "loon", "qx"} {
 		out, err := Produce([]model.Proxy{obfsNode}, target, Options{})
 		if err != nil {
 			t.Fatalf("[%s] Produce 失败: %v", target, err)
@@ -172,6 +185,14 @@ func TestHysteria2ObfsSkippedInLineFormats(t *testing.T) {
 		if strings.Contains(string(out), "HY2-OBFS") {
 			t.Errorf("[%s] 带混淆的 hysteria2 被写成无混淆行（必然握手失败）：%s", target, out)
 		}
+	}
+
+	egernOut, egernErr := Produce([]model.Proxy{obfsNode}, "egern", Options{})
+	if egernErr != nil {
+		t.Fatalf("egern Produce 失败: %v", egernErr)
+	}
+	if !strings.Contains(string(egernOut), "HY2-OBFS") || !strings.Contains(string(egernOut), "obfs_password") {
+		t.Errorf("egern 支持 salamander，应保留节点并输出 obfs_password：%s", egernOut)
 	}
 
 	// 无混淆的 hysteria2 不能被误伤

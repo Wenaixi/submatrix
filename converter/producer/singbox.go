@@ -148,7 +148,11 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 	case "vmess":
 		ob["uuid"] = p.GetString("uuid")
 		ob["security"] = "auto"
-		ob["alter_id"] = p.Get("alterId")
+		// alterId 已由 NormalizeNode 归一成 int 或省略；nil 时不写 null，
+		// sing-box 的 alter_id 是整数，缺省即 0。
+		if aid := p.Get("alterId"); aid != nil {
+			ob["alter_id"] = aid
+		}
 	case "vless":
 		ob["uuid"] = p.GetString("uuid")
 		if flow := p.GetString("flow"); flow != "" {
@@ -169,7 +173,13 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 		// 带 salamander 混淆的节点转成 sing-box 后连不上（服务端期望混淆握手）。
 		// sing-box 的字段形态是 obfs: {type, password}，与我们的平铺
 		// obfs / obfs-password 不同，需要重排。
-		if obfsType := p.GetString("obfs"); obfsType != "" {
+		// sing-box 只认 salamander / gecko（option/hysteria2.go 的 enum）。
+		// 其它混淆类型透传会让 sing-box 启动即 FATAL，整条跳过并由
+		// produceSingBox 统一计数告警。
+		if obfsType := strings.ToLower(strings.TrimSpace(p.GetString("obfs"))); obfsType != "" {
+			if obfsType != "salamander" && obfsType != "gecko" {
+				return nil, false
+			}
 			obfs := map[string]any{"type": obfsType}
 			if pw := p.GetString("obfs-password"); pw != "" {
 				obfs["password"] = pw
@@ -177,7 +187,14 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 			ob["obfs"] = obfs
 		}
 	case "tuic":
-		ob["uuid"] = p.GetString("uuid")
+		// TUIC v4 只有 token、没有 uuid；sing-box 的 tuic outbound 只认
+		// uuid/password（option/tuic.go 无 token 字段），写空 uuid 会被判
+		// invalid uuid。整条跳过并由 produceSingBox 统一计数告警。
+		uuid := strings.TrimSpace(p.GetString("uuid"))
+		if uuid == "" {
+			return nil, false
+		}
+		ob["uuid"] = uuid
 		ob["password"] = p.GetString("password")
 	}
 
@@ -197,6 +214,27 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 		ob["transport"] = tr
 	}
 	return ob, true
+}
+
+// singBoxUTLSFingerprints 是 sing-box 1.14.10 实际接受的 uTLS 指纹名。
+//
+// 来源：sing-box 源码 common/tls/utls_client.go 的 uTLSClientHelloID switch
+// （option/tls.go 的 Fingerprint enum 是同一份名单）。名单之外的值会让
+// sing-box 启动即 FATAL（unknown uTLS fingerprint），绝不能原样透传。
+var singBoxUTLSFingerprints = map[string]struct{}{
+	"chrome": {}, "firefox": {}, "edge": {}, "safari": {}, "360": {},
+	"qq": {}, "ios": {}, "android": {}, "random": {}, "randomized": {},
+	"chrome_psk": {}, "chrome_psk_shuffle": {}, "chrome_padding_psk_shuffle": {},
+	"chrome_pq": {}, "chrome_pq_psk": {},
+}
+
+// singBoxUTLSFingerprint 归一化 uTLS 指纹，不在支持集内返回空串。
+func singBoxUTLSFingerprint(raw string) string {
+	fp := strings.ToLower(strings.TrimSpace(raw))
+	if _, ok := singBoxUTLSFingerprints[fp]; !ok {
+		return ""
+	}
+	return fp
 }
 
 func buildSingBoxTLS(p model.Proxy) map[string]any {
@@ -220,27 +258,38 @@ func buildSingBoxTLS(p model.Proxy) map[string]any {
 	if alpn := p.Get("alpn"); alpn != nil {
 		tls["alpn"] = alpn
 	}
-	if fp := p.GetString("client-fingerprint"); fp != "" {
+	reality := p.Get("reality-opts") != nil
+	rawFP := strings.TrimSpace(p.GetString("client-fingerprint"))
+	knownFP := singBoxUTLSFingerprint(rawFP)
+	fp := knownFP
+	if fp == "" && reality {
+		// REALITY 客户端强制 uTLS（common/tls/reality_client.go 在 utls 未启用时
+		// 直接报错），因此无论用户是否配置指纹都必须写出 utls；缺省/未知一律
+		// 回退到 sing-box 的安全默认 chrome。
+		fp = "chrome"
+	}
+	if rawFP != "" && knownFP == "" {
+		slog.Warn("uTLS 指纹不在 sing-box 支持集内", "节点", p.Name(), "指纹", rawFP, "实际输出", fp)
+	}
+	if fp != "" {
 		tls["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
 	}
 	// reality：sing-box 用 tls.reality 子对象承载。
 	// 解析层产出 `reality-opts: {public-key, short-id}`，这里按字段存在性输出，
 	// 不额外判断 security 是否为 reality——字段在就说明节点确实是 reality。
-	// reality：sing-box 用 tls.reality 子对象承载。复用 realityOptString 双形态取值，
-	// map[string]string 合法 pbk 同样写出 public_key，不得丢 key 降级普通 TLS。
-	if p.Get("reality-opts") != nil {
-		reality := map[string]any{"enabled": true}
+	// 复用 realityOptString 双形态取值，map[string]string 合法 pbk 同样写出
+	// public_key，不得丢 key 降级普通 TLS。
+	// 注意：sing-box 的 reality 选项没有 spider_x 字段（option/tls.go 严格解码），
+	// 写出即 unknown field FATAL，故不再输出；URI 侧的 spx 另行保留。
+	if reality {
+		realityObj := map[string]any{"enabled": true}
 		if pbk := realityOptString(p, "public-key"); pbk != "" {
-			reality["public_key"] = pbk
+			realityObj["public_key"] = pbk
 		}
 		if sid := realityOptString(p, "short-id"); sid != "" {
-			reality["short_id"] = sid
+			realityObj["short_id"] = sid
 		}
-		// spider_x（r8saveconv-10）：非空时写入，对齐 URI 侧的 spx 参数。
-		if spx := realityOptString(p, "spider-x"); spx != "" {
-			reality["spider_x"] = spx
-		}
-		tls["reality"] = reality
+		tls["reality"] = realityObj
 	}
 	return tls
 }

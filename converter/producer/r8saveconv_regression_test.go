@@ -33,7 +33,8 @@ func TestSingBoxSkipsRealityWithoutPublicKey(t *testing.T) {
 	if strings.Contains(body, "no-pbk") || strings.Contains(body, "1.2.3.4") {
 		t.Errorf("缺 pbk 的 REALITY 节点应整条跳过: %s", body)
 	}
-	// 带 pbk 的节点应正常输出，且含 spider_x（r8saveconv-10）
+	// 带 pbk 的节点应正常输出；spider_x 不得写入（sing-box option/tls.go
+	// 没有该字段，严格解码会报 unknown field FATAL）。
 	var cfg struct {
 		Outbounds []map[string]any `json:"outbounds"`
 	}
@@ -51,7 +52,7 @@ func TestSingBoxSkipsRealityWithoutPublicKey(t *testing.T) {
 	if reality["public_key"] != "PUBKEY123" {
 		t.Errorf("public_key 应为 PUBKEY123，得到 %v", reality["public_key"])
 	}
-	if reality["spider_x"] != "/spider-path" {
-		t.Errorf("spider_x 应非空时写入 /spider-path，得到 %v", reality["spider_x"])
+	if v, ok := reality["spider_x"]; ok {
+		t.Errorf("sing-box reality 不得输出 spider_x（未知字段会 FATAL），得到 %v", v)
 	}
 }

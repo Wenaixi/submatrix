@@ -64,6 +64,10 @@ func sanitizeMihomoProxy(m map[string]any, opts Options) map[string]any {
 	// 与 sing-box/URI/行式的「字符串 tls 不可用」口径一致。
 	m = sanitizePluginOptsTLS(m).(map[string]any)
 
+	// reality-opts.short-id 必须是字符串：本路径走 ToMap 透传，
+	// 不经过 realityOptString，裸数字会以 uint64 落进产物。
+	m = normalizeRealityShortID(m)
+
 	// 对外输出时删除 _ 前缀与空值
 	if !opts.Internal || opts.DeleteUnderscoreFields {
 		for k, v := range m {

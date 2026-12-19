@@ -76,7 +76,7 @@ func ssToURI(p model.Proxy, name string) (string, error) {
 	}
 	userinfo := base64.StdEncoding.EncodeToString([]byte(cipher + ":" + p.GetString("password")))
 	userinfo = strings.TrimRight(userinfo, "=")
-	hostPort, ok := joinHostPort(p.Server(), p.Port())
+	hostPort, ok := joinURIHostPort(p.Server(), p.Port())
 	if !ok {
 		return "", fmt.Errorf("server 为空")
 	}
@@ -222,7 +222,7 @@ func vlessToURI(p model.Proxy, name string) (string, error) {
 	if fp := p.GetString("client-fingerprint"); fp != "" {
 		q.Set("fp", fp)
 	}
-	hostPort, _ := joinHostPort(p.Server(), p.Port())
+	hostPort, _ := joinURIHostPort(p.Server(), p.Port())
 	return fmt.Sprintf("vless://%s@%s?%s#%s", p.GetString("uuid"), hostPort, q.Encode(), name), nil
 }
 
@@ -242,7 +242,7 @@ func trojanToURI(p model.Proxy, name string) string {
 	if host := hostOf(p); host != "" {
 		q.Set("host", host)
 	}
-	hostPort, _ := joinHostPort(p.Server(), p.Port())
+	hostPort, _ := joinURIHostPort(p.Server(), p.Port())
 	return fmt.Sprintf("trojan://%s@%s?%s#%s", url.PathEscape(p.GetString("password")), hostPort, q.Encode(), name)
 }
 
@@ -259,7 +259,7 @@ func hysteria2ToURI(p model.Proxy, name string) string {
 	if op := p.GetString("obfs-password"); op != "" {
 		q.Set("obfs-password", op)
 	}
-	hostPort, _ := joinHostPort(p.Server(), p.Port())
+	hostPort, _ := joinURIHostPort(p.Server(), p.Port())
 	return fmt.Sprintf("hysteria2://%s@%s?%s#%s", url.PathEscape(p.GetString("password")), hostPort, q.Encode(), name)
 }
 
@@ -273,7 +273,7 @@ func tuicToURI(p model.Proxy, name string) string {
 			q.Set("alpn", strings.Join(list, ","))
 		}
 	}
-	hostPort, _ := joinHostPort(p.Server(), p.Port())
+	hostPort, _ := joinURIHostPort(p.Server(), p.Port())
 	return fmt.Sprintf("tuic://%s:%s@%s?%s#%s",
 		url.PathEscape(p.GetString("uuid")), url.PathEscape(p.GetString("password")),
 		hostPort, q.Encode(), name)

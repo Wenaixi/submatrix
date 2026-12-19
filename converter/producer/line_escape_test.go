@@ -19,8 +19,9 @@ func TestLineFormatsSanitizeUntrustedFields(t *testing.T) {
 	const evilName = "good\nss://pwned@evil:1#x"
 	const evilPass = "pw, sni=attacker.com"
 
-	// 行式格式：逗号/换行都是结构字符，必须防护
-	lineFormats := []string{"surge", "loon", "qx", "egern"}
+	// 行式格式：逗号/换行都是结构字符，必须防护。
+	// Egern 是 YAML 对象格式，不在此列（其结构安全由 egern_test.go 覆盖）。
+	lineFormats := []string{"surge", "loon", "qx"}
 
 	p := model.Normalize(map[string]any{
 		"type": "trojan", "server": "1.2.3.4", "port": 443,

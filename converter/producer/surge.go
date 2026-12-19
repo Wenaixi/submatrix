@@ -15,6 +15,10 @@ import (
 //	名称 = 类型, host, port, key=value, key=value
 //
 // 与 Clash 体系的差别主要在字段名映射（cipher -> encrypt-method 等）。
+//
+// 产物只是 [Proxy] 段可用的「策略行片段」，不是完整 profile：
+// 可放进外部文件并通过 policy-path 引用，或手工粘贴进 [Proxy] 段；
+// 它不含 [General] / [Rule] / [Proxy Group] 等其余段落，不能直接当整份配置使用。
 func produceSurge(ps []model.Proxy, opts Options) ([]byte, error) {
 	// supported 必须严格等于 surgeLine 里真正实现的分支集合。
 	//

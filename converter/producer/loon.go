@@ -1,7 +1,9 @@
 package producer
 
 import (
+	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/converter/model"
@@ -79,8 +81,20 @@ func loonLine(p model.Proxy) (string, bool) {
 
 	case "trojan":
 		parts := []string{"Trojan", sanitizeLineValue(normalizedServer(p)), itoa(p.Port()), sanitizeLineValue(p.GetString("password"))}
+		// 官方 loon.js 的 trojan ws 分支：transport=ws + path + host。
+		// trojan 的 TLS 是隐含的，官方不输出 over-tls，这里也不加。
+		if networkOf(p) == "ws" {
+			parts = append(parts, "transport=ws")
+			if path := pathOf(p); path != "" {
+				parts = append(parts, "path="+sanitizeLineValue(path))
+			}
+			if host := hostOf(p); host != "" {
+				parts = append(parts, "host="+sanitizeLineValue(host))
+			}
+		}
+		// 官方 loon.js:423：trojan 的 SNI 键是 tls-name（socks5 才是 sni）。
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "sni="+sanitizeLineValue(sni))
+			parts = append(parts, "tls-name="+sanitizeLineValue(sni))
 		}
 		if p.Get("skip-cert-verify") == true {
 			parts = append(parts, "skip-cert-verify=true")
@@ -141,6 +155,11 @@ func loonLine(p model.Proxy) (string, bool) {
 		if p.Type() == "socks5" {
 			typ = "Socks5"
 		}
+		// 官方 loon.js：HTTP 启用 TLS 时类型直接写 HTTPS；Socks5 类型不变，
+		// 另行追加 over-tls 与 tls-name。此前两者都忽略 tls，只产出明文行。
+		if p.Get("tls") == true && typ == "HTTP" {
+			typ = "HTTPS"
+		}
 		parts := []string{typ, sanitizeLineValue(normalizedServer(p)), itoa(p.Port())}
 		// Loon 的 http/socks5 是位置参数：类型, 主机, 端口, 用户名, 密码。
 		// 用户名与密码必须成对占位——只有密码没有用户名时，若把它们按
@@ -150,6 +169,40 @@ func loonLine(p model.Proxy) (string, bool) {
 		if user != "" || pass != "" {
 			// 用户名可为空，但位置不能省，否则密码错位
 			parts = append(parts, user, pass)
+		}
+		// 官方 loon.js:770-778：Socks5 不改类型名，over-tls 取 tls 的布尔值，
+		// SNI 键是 sni=（不是 tls-name），skip-cert-verify 原样跟随。
+		if typ == "Socks5" {
+			if tls, ok := p.Get("tls").(bool); ok {
+				parts = append(parts, "over-tls="+strconv.FormatBool(tls))
+			}
+			if sni := sniOf(p); sni != "" {
+				parts = append(parts, "sni="+sanitizeLineValue(sni))
+			}
+			if p.Get("skip-cert-verify") == true {
+				parts = append(parts, "skip-cert-verify=true")
+			}
+			// 官方 loon.js:780-783：仅在 tls 时补 tls-profile 与带引号的 alpn。
+			if p.Get("tls") == true {
+				if profile := loonTLSProfile(p); profile != "" {
+					parts = append(parts, "tls-profile="+profile)
+				}
+				if alpn := loonALPN(p); alpn != "" {
+					alpn = strings.NewReplacer("\"", "", "\r", "", "\n", "").Replace(alpn)
+					parts = append(parts, `alpn="`+alpn+`"`)
+				}
+			}
+			// 官方 loon.js:786：socks5 的 tfo 键是 tfo=（不是 fast-open）。
+			if v := p.Get("tfo"); v != nil {
+				parts = append(parts, "tfo="+fmt.Sprint(v))
+			}
+		} else if p.Get("tls") == true {
+			if sni := sniOf(p); sni != "" {
+				parts = append(parts, "sni="+sanitizeLineValue(sni))
+			}
+			if p.Get("skip-cert-verify") == true {
+				parts = append(parts, "skip-cert-verify=true")
+			}
 		}
 		return name + " = " + strings.Join(parts, ","), true
 
@@ -171,4 +224,50 @@ func appendLoonCommon(parts []string, p model.Proxy) []string {
 		}
 	}
 	return parts
+}
+
+// loonTLSProfile 对应官方 getLoonTlsProfile：显式 _loon_tls_profile 命中白名单
+// 优先，否则按 client-fingerprint 映射；x25519mlkem768 的 reality 强制最新指纹。
+func loonTLSProfile(p model.Proxy) string {
+	switch v := strings.TrimSpace(p.GetString("_loon_tls_profile")); v {
+	case "global", "default", "safari-ios18", "safari-ios-26", "chrome", "chrome147":
+		return v
+	}
+	fp := strings.TrimSpace(p.GetString("client-fingerprint"))
+	if ro, ok := p.Get("reality-opts").(map[string]any); ok && ro["support-x25519mlkem768"] != nil {
+		if fp == "safari" || fp == "ios" {
+			return "safari-ios-26"
+		}
+		return "chrome147"
+	}
+	switch fp {
+	case "chrome":
+		return "chrome"
+	case "safari", "ios":
+		return "safari-ios18"
+	}
+	return ""
+}
+
+// loonALPN 对应官方 getLoonAlpn：数组逐项 trim，字符串按逗号拆，
+// 丢弃空项后用逗号连接。
+func loonALPN(p model.Proxy) string {
+	var values []string
+	switch v := p.Get("alpn").(type) {
+	case []string:
+		values = v
+	case []any:
+		for _, e := range v {
+			values = append(values, fmt.Sprint(e))
+		}
+	case string:
+		values = strings.Split(v, ",")
+	}
+	out := make([]string, 0, len(values))
+	for _, s := range values {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, ",")
 }
