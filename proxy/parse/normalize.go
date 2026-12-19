@@ -4,11 +4,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
-	"math"
 	"strconv"
 	"strings"
-
-	"github.com/goccy/go-json"
 
 	"github.com/Wenaixi/submatrix/utils"
 )
@@ -34,6 +31,29 @@ func NormalizeNode(m map[string]any) bool {
 		if n, valid := utils.ParsePort(p); valid {
 			m["port"] = n
 		}
+	}
+
+	// 1b. mtu / alterId：严格整数归一，与端口同一口径（utils.ParseStrictInt）。
+	// 异型值（"64.5"、64.5、非数字字符串）绝不能原样进产物：严格客户端会因为
+	// alter_id: "64" 或 64.5 拒绝整份订阅。解析失败即省略该字段并计数，
+	// 宁可丢一个可选参数，也不分发会被整份拒绝的配置。
+	droppedNumeric := 0
+	for _, field := range []string{"mtu", "alterId", "alter_id"} {
+		val, exists := m[field]
+		if !exists {
+			continue
+		}
+		n, valid := utils.ParseStrictInt(val)
+		// 负数对 mtu/alterId 都没有意义；mtu 另有下限 1（0 不是合法 MTU）。
+		if !valid || n < 0 || (field == "mtu" && n == 0) {
+			delete(m, field)
+			droppedNumeric++
+			continue
+		}
+		m[field] = n
+	}
+	if droppedNumeric > 0 {
+		slog.Debug("已省略非法的 mtu/alterId", "name", m["name"], "数量", droppedNumeric)
 	}
 
 	// 2. Mihomo decoder 在处理非 bool 类型的布尔字段时可能 panic
@@ -244,77 +264,20 @@ func FixupProxyLink(link string) string {
 	return link
 }
 
-// ToIntPort 覆盖所有 Go 数值类型，兜底记录未知类型便于扩展排查。
-// 宽类型先做平台 int 范围检查：32 位平台上 int64/uint64 直接转 int 会回绕。
-// 注意：端口字段已不再用它（NormalizeNode 走 utils.ParsePort），
-// 它只服务 mtu / alterId 等普通数值字段。
+// ToIntPort 严格解析普通数值字段（mtu / alterId），与端口共用 utils 的同一套
+// 数值口径：整数/无符号整数按平台 int 收窄，浮点只接受有限整值，
+// 字符串必须是纯十进制数字。解析失败返回 0：
+//   - mtu 的 0 不是合法值，由 NormalizeNode 判为无效并省略；
+//   - alterId 的 0 是合法默认值。
+//
+// 这里刻意不做 443.5→443 这类有损截断：调用方拿到 0 后字段会被省略，
+// 而不是带着一个看似正常的错误值进产物。
 func ToIntPort(v any) int {
-	if v == nil {
+	n, ok := utils.ParseStrictInt(v)
+	if !ok {
 		return 0
 	}
-	switch val := v.(type) {
-	// 有符号整数
-	case int:
-		return val
-	case int8:
-		return int(val)
-	case int16:
-		return int(val)
-	case int32:
-		return int(val)
-	case int64:
-		if val < math.MinInt || val > math.MaxInt {
-			return 0
-		}
-		return int(val)
-	// 无符号整数（go-yaml 常用 uint64）
-	case uint:
-		if uint64(val) > uint64(math.MaxInt) {
-			return 0
-		}
-		return int(val)
-	case uint8:
-		return int(val)
-	case uint16:
-		return int(val)
-	case uint32:
-		if uint64(val) > uint64(math.MaxInt) {
-			return 0
-		}
-		return int(val)
-	case uint64:
-		if val > math.MaxInt {
-			return 0
-		}
-		return int(val)
-	// 浮点（JSON 默认 float64）
-	case float32:
-		return int(val)
-	case float64:
-		return int(val)
-		// 很多 JSON 解析器开启 UseNumber 选项时会产生该类型
-	case json.Number:
-		if p, err := val.Int64(); err == nil {
-			// 与上面的 int64 分支同一判据：32 位平台上裸 int(p) 会回绕。
-			if p < math.MinInt || p > math.MaxInt {
-				return 0
-			}
-			return int(p)
-		}
-		return 0
-	// 字符串（如 "443" 或 "443.0"）
-	case string:
-		s := strings.TrimSpace(val)
-		if i := strings.IndexByte(s, '.'); i > 0 {
-			s = s[:i]
-		}
-		if p, err := strconv.Atoi(s); err == nil {
-			return p
-		}
-		return 0
-	default:
-		return 0
-	}
+	return n
 }
 
 // ToBool 极其宽容的布尔值转换函数

@@ -611,6 +611,25 @@ func lookupViaServers(ctx context.Context, host string, servers []string) []stri
 	return nil
 }
 
+// fallbackLookup 是备用 DNS 解析的可替换入口（测试注入，避免真实 UDP DNS 查询）：
+// 生产实现并发查询 fallbackDNS 列表，返回最先得到的结果。
+var fallbackLookup = func(ctx context.Context, host string) []string {
+	return lookupViaServers(ctx, host, fallbackDNS)
+}
+
+// resolveViaFallbackDNS 用备用 DNS 解析域名，把结果转成 IPAddr 列表。
+// 只丢弃无法解析的字符串；回环/未指定地址不在这里过滤，统一交给拨号前的
+// denyNonLiteralLoopbackDial 按同一口径拒绝，避免两处判定分叉。
+func resolveViaFallbackDNS(ctx context.Context, host string) []net.IPAddr {
+	var out []net.IPAddr
+	for _, s := range fallbackLookup(ctx, host) {
+		if ip := net.ParseIP(s); ip != nil {
+			out = append(out, net.IPAddr{IP: ip})
+		}
+	}
+	return out
+}
+
 // guardDialer 给 Dialer 装上「连接前目标 IP 校验」，堵住 SSRF 在拨号层的两个绕过路径：
 //
 //  1. 重定向：上游若 302 到 http://169.254.169.254/ 或 http://10.0.0.1:8080/，
@@ -701,15 +720,20 @@ var redirectLookupIPAddr ipLookupFunc = func(ctx context.Context, host string) (
 	return net.DefaultResolver.LookupIPAddr(ctx, host)
 }
 
-// checkRedirectTarget 对重定向的每一跳目标做内网判定，与 guardDialer 同口径：
-// 字面 IP 用 utils.IsInternalIP；localhost/.local/.lan/裸主机名按纯文本直接拒；
-// 其余域名解析一次后逐 IP 判定，解析失败保守拒绝
+// checkRedirectTarget 对代理模式下的请求目标（初始 URL 与重定向的每一跳）做内网判定，
+// 与 guardDialer 同口径：字面 IP 用 utils.IsInternalIP；localhost/.local/.lan/裸主机名按
+// 纯文本直接拒；其余域名解析一次后逐 IP 判定，解析失败保守拒绝
 // （guardedDialContext 同样「预解析失败直接报错」，绝不回落放行）。
 //
 // 为什么必须在这里做：配了 fetch-proxy 时 DialContext 只拨代理，
 // guardDialer 的 Control 看到的永远是代理端点（通常还在白名单内），
 // 真实目标它根本看不到；订阅源 302 到 http://127.0.0.1:... 就能打到内网。
-// 仅代理模式调用：直连模式 guardDialer 已经按真实 IP:port 校验（含白名单口径）。
+// 直连模式不依赖这里：guardDialer 已经按真实 IP:port 校验（含白名单口径）。
+//
+// 信任边界：代理模式下目标域名最终由代理端重新解析，本端解析到公网、
+// 代理端解析到内网的「域名翻转」无法在客户端彻底杜绝（代理侧解析不可控）。
+// 本函数保证的是：本端解析结果里只要有任一内网 IP 就拒绝，且跨主机跳转同样逐跳校验；
+// 要完全可控需代理端配合校验，或改走直连模式。
 func checkRedirectTarget(ctx context.Context, u *url.URL) error {
 	if u == nil {
 		return nil
@@ -717,63 +741,67 @@ func checkRedirectTarget(ctx context.Context, u *url.URL) error {
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	shown := stripQuery(u.String())
 	if host == "" {
-		return fmt.Errorf("拒绝重定向：目标缺少主机名 %s", shown)
+		return fmt.Errorf("拒绝访问：目标缺少主机名 %s", shown)
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if utils.IsInternalIP(ip) {
-			return fmt.Errorf("拒绝重定向到本地/内网地址: %s", shown)
+			return fmt.Errorf("拒绝访问本地/内网地址: %s", shown)
 		}
 		return nil
 	}
 	// 纯文本层：与 utils.IsLocalURL 的文本分支同口径，但不继承它
 	// 「DNS 失败即返回 true」的保守语义（失败单独给明确理由）。
 	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".lan") || !strings.Contains(host, ".") {
-		return fmt.Errorf("拒绝重定向到本地/内网地址: %s", shown)
+		return fmt.Errorf("拒绝访问本地/内网地址: %s", shown)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	addrs, err := redirectLookupIPAddr(ctx, host)
 	if err != nil || len(addrs) == 0 {
-		return fmt.Errorf("拒绝重定向：目标域名无法解析 %s", shown)
+		return fmt.Errorf("拒绝访问：目标域名无法解析 %s", shown)
 	}
 	for _, a := range addrs {
 		if utils.IsInternalIP(a.IP) {
-			return fmt.Errorf("拒绝重定向到本地/内网地址: %s（解析到 %s）", shown, a.IP.String())
+			return fmt.Errorf("拒绝访问本地/内网地址: %s（解析到 %s）", shown, a.IP.String())
 		}
 	}
 	return nil
 }
 
 // newGuardedDialerContext 是生产拨号助手（getClient 与替身测共用同一构造）：
-// 域名预解析一次后校验并直拨预解析 IP 集，预解析失败直接报错、绝不回落域名二次解析
-// （禁止二次解析翻转窗口）；字面 IP/字面回环原始 host 例外走 guardDialer 白名单口径。
+// 域名先经系统 DNS 解析（失败再由备用 DNS 解析一次），校验后直拨解析出的 IP 集，
+// 绝不把域名交给拨号层二次解析（禁止二次解析翻转窗口）；
+// 字面 IP/字面回环原始 host 例外走 guardDialer 白名单口径。
 func newGuardedDialerContext(proxyAddr string) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return newGuardedDialerContextWithInner(proxyAddr, nil)
 }
 
 // newGuardedDialerContextWithInner 是生产助手的可测构造：innerDialFunc 非 nil 时用作内层拨号
-// （测试替身记录实际被拨地址）；nil 时用生产内层（dialWithDNSFallback(guardDialer(...))）。
-// 替身测与生产共用同一构造路径，避免测手拼组合与生产脱节。
+// （测试替身记录实际被拨地址）；nil 时用生产内层 guardDialer。
 func newGuardedDialerContextWithInner(proxyAddr string, innerDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	allowed := dialGuardAllowlist(proxyAddr)
 	inner := innerDialFunc
 	if inner == nil {
-		inner = dialWithDNSFallback(guardDialer(&net.Dialer{
+		// guardedDialContext 已把域名预解析（含备用 DNS）并只会直拨 IP 字面量，
+		// 内层只需 guardDialer 的白名单/内网兜底，不再做域名解析。
+		inner = guardDialer(&net.Dialer{
 			Timeout:   dialTimeout,
 			KeepAlive: 30 * time.Second,
-		}, allowed))
+		}, allowed).DialContext
 	}
 	return guardedDialContext(inner, allowed)
 }
 
-// guardedDialContext 在拨号前以原始 hostname 判定并绑定同一次解析结果（防 rebinding）：
-// 域名只解析一次，校验与直拨都用这一次的 IP 集，直拨已校验 IP（Host 语义由 TLS SNI 与
+// guardedDialContext 在拨号前以原始 hostname 判定并绑定解析结果（防 rebinding）：
+// 域名先经系统 DNS 解析，失败或空结果时改用备用 DNS 再解析一次；
+// 校验与直拨都只用这份最终 IP 集，直拨已校验 IP（Host 语义由 TLS SNI 与
 // HTTP Host 头保留，与 save 侧「解析后直连 IP、原域名不变」的同法一致）。
-// 预解析结果先经 denyNonLiteralLoopbackDial 拒绝回环/内网误指向，再直拨 IP；
+// 解析结果先经 denyNonLiteralLoopbackDial 拒绝回环/内网误指向，再直拨 IP；
 // 生产内层 guardDialer 仍对 Control 拿到的每个 IP:port 执行白名单与内网拦截，
 // 二者叠加构成防线（不再维护未接入生产的预解析集合 Control）。
 // 字面 IP/字面回环原始 host 不做预解析，交 guardDialer 的 Control 判定。
-// 预解析失败（DNS 错误/空结果）直接报错，不回落域名二次解析——回落即翻转窗口。
+// 系统与备用 DNS 都失败时返回系统解析的原始错误，绝不回落域名二次解析
+// （回落即翻转窗口）。
 func guardedDialContext(inner func(ctx context.Context, network, addr string) (net.Conn, error), allowedHosts map[string]bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		rawHost, rawPort, err := net.SplitHostPort(addr)
@@ -784,13 +812,21 @@ func guardedDialContext(inner func(ctx context.Context, network, addr string) (n
 		if net.ParseIP(rawHost) != nil || isLoopbackIPLiteral(strings.ToLower(strings.TrimSuffix(rawHost, "."))) {
 			return inner(ctx, network, addr)
 		}
-		// 域名：只解析这一次；解析失败直接报错，绝不回落域名二次解析（回落即 rebinding 窗口）。
-		ips, lerr := dialLookupIPAddr(ctx, strings.TrimSuffix(rawHost, "."))
+		// 域名：先系统解析；失败或空结果时改用备用 DNS 再解析一次。
+		// 两次都失败才报错，且此后只直拨解析出的 IP 字面量，绝不把域名交给
+		// 拨号层二次解析（回落域名才是 rebinding 窗口）。
+		// 备用 DNS 的结果与系统结果走下方同一套校验（denyNonLiteralLoopbackDial），
+		// 不因来源不同而放宽。
+		host := strings.TrimSuffix(rawHost, ".")
+		ips, lerr := dialLookupIPAddr(ctx, host)
 		if lerr != nil || len(ips) == 0 {
-			if lerr != nil {
-				return nil, lerr
+			ips = resolveViaFallbackDNS(ctx, host)
+			if len(ips) == 0 {
+				if lerr != nil {
+					return nil, lerr
+				}
+				return nil, fmt.Errorf("域名解析无结果: %s", rawHost)
 			}
-			return nil, fmt.Errorf("域名解析无结果: %s", rawHost)
 		}
 		allowed := allowedHosts
 		preResolved := make(map[string]bool, len(ips))
@@ -965,38 +1001,6 @@ func normalizeProxyAddr(s string) string {
 	return "http://" + trimmed
 }
 
-// dialWithDNSFallback 先用系统 DNS 拨号；仅当失败原因是 DNS 解析失败时，
-// 才改用备用 DNS 解析后直连 IP 重试（TLS 的 SNI 仍使用原域名，不受影响）。
-// 备用 DNS 也解析不到时返回原始错误，因此「域名确实不存在」的判定与熔断逻辑保持不变。
-func dialWithDNSFallback(base *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := base.DialContext(ctx, network, addr)
-		if err == nil {
-			return conn, nil
-		}
-
-		if _, ok := errors.AsType[*net.DNSError](err); !ok {
-			return nil, err
-		}
-		host, port, splitErr := net.SplitHostPort(addr)
-		if splitErr != nil || net.ParseIP(host) != nil {
-			return nil, err
-		}
-
-		for _, s := range lookupViaServers(ctx, host, fallbackDNS) {
-			ip := net.ParseIP(s)
-			if ip == nil || ip.IsLoopback() || ip.IsUnspecified() { // 过滤被污染的回环 / 0.0.0.0 结果
-				continue
-			}
-			if c, e := base.DialContext(ctx, network, net.JoinHostPort(s, port)); e == nil {
-				slog.Debug("系统 DNS 解析失败，已通过备用 DNS 连接", "host", host, "ip", s)
-				return c, nil
-			}
-		}
-		return nil, err
-	}
-}
-
 // githubToken 是 GlobalConfig.GithubToken 的 nil 安全 getter（与同文件既有守卫同口径）。
 func githubToken() string {
 	if config.GlobalConfig == nil {
@@ -1088,7 +1092,7 @@ func getClient(proxyAddr string) *http.Client {
 		DisableKeepAlives:   false,            // 开启长连接复用
 
 		// 连接阶段快速失败：死链/黑洞地址不再傻等整个请求超时；
-		// 系统 DNS 解析失败时自动改用备用 DNS 再试。
+		// 系统 DNS 解析失败时由 guardedDialContext 改用备用 DNS 再解析一次。
 		// guardDialer 在每次实际连接前校验目标 IP（含每次重定向），
 		// 堵住「302 到内网」与「DNS rebinding」两条 SSRF 绕过路径；
 		// 白名单内的宿主代理与本机 API 地址不受影响。
@@ -1258,6 +1262,17 @@ func fetchOnce(target string, useProxy bool, timeoutSec int, ua string, proxyOve
 		q := req.URL.Query()
 		q.Set("from_subs_check", "true")
 		req.URL.RawQuery = q.Encode()
+	}
+
+	// 4.3 代理模式下初始 URL 也要过内网判定。
+	// 此时 DialContext 只拨代理，guardDialer 看不到真实目标；若只校验重定向，
+	// 首个请求 http://10.x/... 就会直接经代理打到内网。
+	// 字面回环豁免：策略层对回环字面量固定走直连（见 fetchSubsDataWithProxy），
+	// 显式传代理的调用不应因此误伤本机订阅。
+	if proxyKey != "direct" && !isLoopbackLiteral(target) {
+		if err := checkRedirectTarget(ctx, req.URL); err != nil {
+			return nil, &fetchFailure{err: err, class: failPermanent}
+		}
 	}
 
 	// 5. 执行请求

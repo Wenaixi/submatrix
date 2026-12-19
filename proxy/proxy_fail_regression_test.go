@@ -76,7 +76,7 @@ func TestProbeLocalAllInvalidNotOK(t *testing.T) {
 		Name:         "probe-invalid",
 		LocalContent: "proxies:\n  - name: bad\n    type: http\n    server: \"\"\n    port: 0\n",
 	}
-	results := ProbeGroupSources(grp)
+	results, _ := ProbeGroupSources(grp)
 	if len(results) != 1 {
 		t.Fatalf("应有 1 条结果，得到 %+v", results)
 	}
@@ -109,7 +109,7 @@ func TestProbeLocalPartialBadStillOK(t *testing.T) {
 		Name:         "probe-partial",
 		LocalContent: "proxies:\n  - name: good\n    type: http\n    server: 1.1.1.1\n    port: 80\n  - name: bad\n    type: http\n    server: [unclosed\n    port: 80\n",
 	}
-	results := ProbeGroupSources(grp)
+	results, _ := ProbeGroupSources(grp)
 	if len(results) != 1 {
 		t.Fatalf("应有 1 条结果，得到 %+v", results)
 	}
@@ -207,7 +207,7 @@ func TestProbeLocalWholePartialHasFailKind(t *testing.T) {
 		Name:         "probe-whole-partial",
 		LocalContent: "proxies:\n  - name: good\n    type: http\n    server: 1.1.1.1\n    port: 80\n  - name: bad\n    type: http\n    server: [unclosed\n    port: 80\n",
 	}
-	results := ProbeGroupSources(grp)
+	results, _ := ProbeGroupSources(grp)
 	if len(results) != 1 {
 		t.Fatalf("应有 1 条，得到 %+v", results)
 	}
@@ -366,7 +366,8 @@ func TestGuardedDialRebindingFlipRejected(t *testing.T) {
 	}
 }
 
-// 解析失败不回落（返工弱测1补）：预解析报错时直接报错且 inner 替身零调用（不回落域名二次解析）。
+// 解析失败不回落（返工弱测1补）：系统与备用 DNS 都失败时直接报错且 inner 替身零调用
+// （不回落域名二次解析）。
 func TestGuardedDialResolveFailureNoFallback(t *testing.T) {
 	withGlobalOpts(t, config.Config{ListenPort: ":8199"})
 	old := dialLookupIPAddr
@@ -374,6 +375,9 @@ func TestGuardedDialResolveFailureNoFallback(t *testing.T) {
 		return nil, fmt.Errorf("dns boom")
 	}
 	t.Cleanup(func() { dialLookupIPAddr = old })
+	oldFB := fallbackLookup
+	fallbackLookup = func(ctx context.Context, host string) []string { return nil }
+	t.Cleanup(func() { fallbackLookup = oldFB })
 	calls := 0
 	inner := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		calls++

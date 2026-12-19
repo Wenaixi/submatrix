@@ -614,31 +614,38 @@ func parseProxyLinksAndConvertC(links []string, subURL string, fc *FailCounter) 
 
 				var chunkNodes []map[string]any
 				// 标准转换
+				stdFailed := false
 				if nodes, err := convert.ConvertsV2Ray(data); err == nil && len(nodes) > 0 {
 					slog.Debug("标准转换成功", "数量", len(nodes))
 					chunkNodes = append(chunkNodes, toNormalizeNodesWithCounter(nodes, fc)...)
 				} else if err != nil {
-					// ConvertsV2Ray 对整块只在「一个节点都没解出」时返回错误，且其间
-					// 逐行跳过坏链接。因此这里按块内非空行数计坏行：一块两条坏链
-					// 计 2 而不是计 1 个块；整份数据调用点（stream/parse）则以块级
-					// 1 次为上限，避免把 YAML/HTML 正文的每行都当坏节点。
-					bad := 0
-					for _, line := range c {
-						if strings.TrimSpace(line) != "" {
-							bad++
-						}
-					}
-					if bad == 0 {
-						bad = 1
-					}
-					addLineFail(fc, bad)
+					stdFailed = true
 				}
 				// 扩展转换：目前只处理 mieru://，没有 mieru 链接时它只会白白把整块数据
 				// 转成 string、按行切分一遍，然后返回「格式无效」
+				extraSaved := 0
 				if hasMieru {
 					if nodes, err := ConvertsV2RayExtra(data); err == nil && len(nodes) > 0 {
 						slog.Debug("扩展转换成功", "数量", len(nodes))
+						extraSaved = len(nodes)
 						chunkNodes = append(chunkNodes, toNormalizeNodesWithCounter(nodes, fc)...)
+					}
+				}
+				// 坏行计数：整块 err 的口径是「标准转换一个节点都没解出」
+				// （ConvertsV2Ray 逐行跳过坏链接，只有全失败才返回错误），
+				// 因此标准产出恒为 0。此时按「非空行数 − Extra 产出数」计坏（下限 0）：
+				// 被 Extra 救回的 mieru 行不是坏行，不能再按非空行数全算成坏；
+				// 一块两条坏链仍计 2。整份数据调用点（stream/parse）以块级 1 次为上限，
+				// 避免把 YAML/HTML 正文的每行都当坏节点。
+				if stdFailed {
+					nonEmpty := 0
+					for _, line := range c {
+						if strings.TrimSpace(line) != "" {
+							nonEmpty++
+						}
+					}
+					if bad := nonEmpty - extraSaved; bad > 0 {
+						addLineFail(fc, bad)
 					}
 				}
 
@@ -1455,10 +1462,36 @@ type flowScanState struct {
 	sawClose bool
 }
 
+// quoteBoundary 判断位置 i 是否处于词元边界：引号只能在这里开启。
+// 判据与 yamlchunk.go 的 hasYamlAlias 边界一致（行首或前一字节为空白/结构分隔符），
+// 使 `John's`、`it's` 这类撇号被当作普通字符而不是引号起点。
+func quoteBoundary(b []byte, i int) bool {
+	if i <= 0 {
+		return true
+	}
+	switch b[i-1] {
+	case ' ', '\t', '\n', '\r', '[', '{', ',', ':', '-':
+		return true
+	}
+	return false
+}
+
 // scan 扫描一段文本并推进状态（引号内的花括号不计入深度）。
+//
+// 引号只在词元边界开启：`John's` 的撇号前是字母，若当成单引号起点，
+// 整行会永远停在「引号内」，后续条目的花括号全被忽略、条目被并吞。
+// 引号外、空白之后的 `#` 起注释，注释到行尾（或本段缓冲末尾），其中的
+// 花括号/引号不参与结构扫描。
 func (s *flowScanState) scan(b []byte) {
+	inComment := false
 	for i := 0; i < len(b); i++ {
 		c := b[i]
+		if inComment {
+			if c == '\n' {
+				inComment = false
+			}
+			continue
+		}
 		if s.esc {
 			s.esc = false
 			continue
@@ -1482,10 +1515,20 @@ func (s *flowScanState) scan(b []byte) {
 			continue
 		}
 		switch c {
+		case '#':
+			// 与 YAML 注释口径一致：行首或前一字节为空白才算注释起始，
+			// 标量内部的 #（如 URL 片段）仍是普通字符。
+			if i == 0 || b[i-1] == ' ' || b[i-1] == '\t' || b[i-1] == '\n' || b[i-1] == '\r' {
+				inComment = true
+			}
 		case '"':
-			s.inDouble = true
+			if quoteBoundary(b, i) {
+				s.inDouble = true
+			}
 		case '\'':
-			s.inSingle = true
+			if quoteBoundary(b, i) {
+				s.inSingle = true
+			}
 		case '{':
 			s.depth++
 		case '}':

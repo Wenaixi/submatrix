@@ -41,7 +41,10 @@ func TestProbeGroupSources(t *testing.T) {
 		LocalContent: "ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388#local-probe",
 	}
 
-	results := ProbeGroupSources(grp)
+	results, total := ProbeGroupSources(grp)
+	if total != 1 {
+		t.Fatalf("跨源去重后的总数应为本地 1 个节点，得到 %d", total)
+	}
 	if len(results) != 4 {
 		t.Fatalf("应有 4 条来源结果，得到 %d: %+v", len(results), results)
 	}

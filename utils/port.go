@@ -21,6 +21,14 @@ func ParsePort(v any) (int, bool) {
 	return port, true
 }
 
+// ParseStrictInt 严格解析整数值，语义与 ParsePort 的数值部分一致（不含端口范围）：
+// 整数与无符号整数按平台 int 收窄，浮点只接受有限整值（64.0 可以，64.5/NaN/Inf 不行），
+// 字符串必须是纯十进制数字（" 64 " 可以去空白，"64.5"/"+64" 不行）。
+// 供 mtu / alterId 等非端口数值字段复用同一口径，避免各写一套有损转换。
+func ParseStrictInt(v any) (int, bool) {
+	return parsePortValue(v)
+}
+
 // parsePortValue 解析端口数值（不含 1-65535 范围判断，但保证 int 可表示且无回绕）。
 func parsePortValue(v any) (int, bool) {
 	switch n := v.(type) {

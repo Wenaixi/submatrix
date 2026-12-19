@@ -1,6 +1,7 @@
 package parse
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"sync"
@@ -460,5 +461,63 @@ func TestSplitSalvageItemsCarriesQuoteAcrossFlowLines(t *testing.T) {
 	}
 	if saved != 2 || len(nodes) != 2 {
 		t.Fatalf("两条节点均应保留，得到 saved=%d nodes=%d", saved, len(nodes))
+	}
+}
+
+// 撇号不是引号起点：John's 的撇号不得让 flow 深度卡在 1，
+// 否则该条被当成未闭合、节点丢失且失败数虚增。
+func TestFlowApostropheNotQuote(t *testing.T) {
+	data := []byte("- {name: John's, type: http, server: 1.1.1.1, port: 80}\n")
+	fc := NewFailCounter()
+	nodes := parseYamlFlowListC(data, fc)
+	if len(nodes) != 1 || nodes[0]["name"] != "John's" {
+		t.Fatalf("John's 条目应保留 1 节点，得到 %d（%v，fc=%d）", len(nodes), nodes, fc.Load())
+	}
+	if fc.Load() != 0 {
+		t.Fatalf("合法条目不应计失败，得到 %d", fc.Load())
+	}
+}
+
+// 行尾注释里的 { 不得让下一条被并吞或计失败。
+func TestFlowLineCommentBraceIgnored(t *testing.T) {
+	data := []byte("- {name: a, type: http, server: 1.1.1.1, port: 80} # note {\n" +
+		"- {name: b, type: http, server: 2.2.2.2, port: 80}\n")
+	fc := NewFailCounter()
+	nodes := parseYamlFlowListC(data, fc)
+	if len(nodes) != 2 {
+		t.Fatalf("注释含 { 不应影响后续条目，得到 %d（%v，fc=%d）", len(nodes), nodes, fc.Load())
+	}
+	if fc.Load() != 0 {
+		t.Fatalf("两条合法条目不应计失败，得到 %d", fc.Load())
+	}
+}
+
+// 撇号不得让 salvage 切分把下一条并进上一条（败集索引会随之错位）。
+func TestSplitSalvageItemsApostrophe(t *testing.T) {
+	block := []byte("proxies:\n" +
+		"  - {name: John's, type: http, server: 1.1.1.1, port: 80}\n" +
+		"  - name: second\n" +
+		"    type: http\n")
+	items := splitSalvageItems(block)
+	if len(items) != 2 {
+		t.Fatalf("撇号不应把第二条并进来，应为 2 条，得到 %d: %v", len(items), items)
+	}
+}
+
+// 混合块（1 条可救回的 mieru + 1 条坏行）：坏行只计未被救回的那 1 条。
+func TestConvertMixedBlockCountsOnlyUnrescuedBadLines(t *testing.T) {
+	validMieru := "mieru://" + base64.StdEncoding.EncodeToString([]byte("user:pass@example.com:9999?port=9999&profile=p1"))
+	links := []string{validMieru, "foo://x"}
+	// 先确认样本本身能被 Extra 救回 1 条，不依赖实现的巧合。
+	if nodes, err := ConvertsV2RayExtra([]byte(strings.Join(links, "\n"))); err != nil || len(nodes) != 1 {
+		t.Fatalf("样本应被 Extra 救回 1 节点，得到 %d（err=%v）", len(nodes), err)
+	}
+	fc := NewFailCounter()
+	nodes, _ := parseProxyLinksAndConvertC(links, "", fc)
+	if len(nodes) != 1 {
+		t.Fatalf("应保留 1 个 mieru 节点，得到 %d", len(nodes))
+	}
+	if fc.Load() != 1 {
+		t.Fatalf("非空 2 行 − Extra 救回 1 条 = 应计 1 坏，得到 %d", fc.Load())
 	}
 }
