@@ -15,12 +15,12 @@ func TestMediaGateBudgetCoversRetryAfter(t *testing.T) {
 	for _, tm := range []int{1, 10, 30} {
 		want := time.Duration(tm)*time.Second*time.Duration(serialRequestsPerAttempt)*time.Duration(MediaCheckMaxRetries) +
 			time.Duration(MediaCheckMaxRetries-1)*60*time.Second
-		if got := mediaGateBudget(tm); got != want {
-			t.Fatalf("mediaGateBudget(%d)=%v，公式期望 %v", tm, got, want)
+		if got := mediaGateBudget(tm, 3); got != want {
+			t.Fatalf("mediaGateBudget(%d,3)=%v，公式期望 %v", tm, got, want)
 		}
 	}
-	if b := mediaGateBudget(0); b != mediaGateBudget(10) {
-		t.Fatalf("0 应回退 10s 兜底：%v vs %v", b, mediaGateBudget(10))
+	if b := mediaGateBudget(0, 3); b != mediaGateBudget(10, 3) {
+		t.Fatalf("0 应回退 10s 兜底：%v vs %v", b, mediaGateBudget(10, 3))
 	}
 }
 
@@ -63,12 +63,12 @@ func TestMediaGateQueueNotStarvedByRetryAfterHolder(t *testing.T) {
 		utils.NetGuard.Release(utils.GateMedia)
 	}()
 
-	gateCtx, gateCancel := context.WithTimeout(context.Background(), mediaGateBudget(1))
+	gateCtx, gateCancel := context.WithTimeout(context.Background(), mediaGateBudget(1, 3))
 	defer gateCancel()
 	begin := time.Now()
 	if !utils.NetGuard.Acquire(gateCtx, utils.GateMedia) {
 		utils.NetGuard.Release(utils.GateMedia)
-		t.Fatalf("排队者在持有者释放后应拿到许可（预算 %v），实际超时被饿死", mediaGateBudget(1))
+		t.Fatalf("排队者在持有者释放后应拿到许可（预算 %v），实际超时被饿死", mediaGateBudget(1, 3))
 	}
 	utils.NetGuard.Release(utils.GateMedia)
 	<-released
@@ -142,8 +142,8 @@ func TestMediaGateMultiWaveNotStarved(t *testing.T) {
 	}
 	// 公式兜底：生产入口 per-attempt 预算覆盖全平台最大串行数。
 	wantBudget := 10*time.Duration(MediaCheckMaxRetries)*time.Duration(serialRequestsPerAttempt)*time.Second + 120*time.Second
-	if mediaGateBudget(10) != wantBudget {
-		t.Fatalf("per-attempt 预算应为 %v，实际 %v", wantBudget, mediaGateBudget(10))
+	if mediaGateBudget(10, 3) != wantBudget {
+		t.Fatalf("per-attempt 预算应为 %v，实际 %v", wantBudget, mediaGateBudget(10, 3))
 	}
 }
 

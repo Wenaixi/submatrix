@@ -10,27 +10,34 @@ import (
 
 // TestR3MediaGateBudgetCoversSerialRequests 锁定全平台最坏串行口径：
 // serialRequestsPerAttempt 取各平台最大值（来源核算见 check.go 常量注释），
-// 最坏持有 = t×MaxRetries×serial + (MaxRetries-1)×60s。
-// 旧公式写死 2，低于 iprisk 整条许可的 7 段，本测的下限断言会红。
+// 最坏持有 = t×串行总数 + (MaxRetries-1)×60s，串行总数随 sub-urls-retry 增长。
+// 旧公式写死 9 段，N=6 时 iprisk 需 10 段，本测会红。
 func TestR3MediaGateBudgetCoversSerialRequests(t *testing.T) {
 	// disney 单次尝试串行三段（devices→token→graphql）是常量下限。
 	if serialRequestsPerAttempt < 3 {
 		t.Fatalf("serialRequestsPerAttempt=%d 低于 disney 单次尝试的 3 段串行", serialRequestsPerAttempt)
 	}
+	// 默认重试 3 时与旧公式精确一致：9t+120s。
 	for _, tm := range []int{1, 10, 30} {
 		want := time.Duration(tm)*time.Second*time.Duration(serialRequestsPerAttempt)*time.Duration(MediaCheckMaxRetries) +
 			time.Duration(MediaCheckMaxRetries-1)*60*time.Second
-		got := mediaGateBudget(tm)
-		if got != want {
-			t.Fatalf("mediaGateBudget(%d)=%v，最坏占用应为 %v", tm, got, want)
+		if got := mediaGateBudget(tm, 3); got != want {
+			t.Fatalf("mediaGateBudget(%d,3)=%v，默认最坏占用应为 %v", tm, got, want)
 		}
 	}
-	// iprisk 整条许可最坏 4（GetProxyCountry）+3（CheckIPRisk 重试）=7 段。
-	const ipriskSerialWorst = 7
-	if got := mediaGateBudget(10); got < 120*time.Second+ipriskSerialWorst*10*time.Second {
-		t.Fatalf("mediaGateBudget(10)=%v 未覆盖 iprisk 最坏 %d 段", got, ipriskSerialWorst)
+	// N 必须真入参：iprisk 整条许可最坏 max(1,N)+1+MaxRetries 段，逐 N 断言覆盖。
+	for _, n := range []int{0, 1, 3, 5, 6, 9} {
+		iprisk := max(1, n) + 1 + MediaCheckMaxRetries
+		want := time.Duration(iprisk)*10*time.Second + time.Duration(MediaCheckMaxRetries-1)*60*time.Second
+		if got := mediaGateBudget(10, n); got < want {
+			t.Fatalf("mediaGateBudget(10,%d)=%v 未覆盖 iprisk 最坏 %d 段（需 ≥%v）", n, got, iprisk, want)
+		}
 	}
-	if b0, b10 := mediaGateBudget(0), mediaGateBudget(10); b0 != b10 {
+	// 关键下限：N=6 时旧公式 9t+120s 不再够，必须 ≥10t+120s。
+	if got := mediaGateBudget(10, 6); got < 10*time.Second+120*time.Second {
+		t.Fatalf("N=6 时预算 %v 应 ≥10t+120s", got)
+	}
+	if b0, b10 := mediaGateBudget(0, 3), mediaGateBudget(10, 3); b0 != b10 {
 		t.Fatalf("0 应回退 10s 兜底：%v vs %v", b0, b10)
 	}
 }

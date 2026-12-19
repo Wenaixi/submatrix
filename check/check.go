@@ -99,22 +99,21 @@ var (
 
 const MediaCheckMaxRetries = 3
 
-// serialRequestsPerAttempt 是单次 withRetry 尝试内最坏的串行请求数，取全平台最大值。
-// 每个请求最坏耗时即 mediaTimeout，因此许可持有者最坏占用为
-// mediaTimeout×MediaCheckMaxRetries×serialRequestsPerAttempt +
-// (MediaCheckMaxRetries-1)×60s（重试间的 Retry-After 等待）。
+// serialRequestsPerAttempt 是单次 withRetry 尝试内最坏的串行请求数（固定部分），
+// 取全平台最大值。每个请求最坏耗时即 mediaTimeout，因此许可持有者最坏占用为
+// mediaTimeout×(整条重试链上的串行请求总数) + (MediaCheckMaxRetries-1)×60s
+// （重试间的 Retry-After 等待）；串行总数由 mediaGateSerialSegments 汇总。
 //
-// 来源核算（任一平台串行数变大都必须同步上调本常量）：
+// 来源核算（任一平台串行数变大都必须同步上调）：
 //   - disney（check/platform/disney.go:40、:86、:152）：CheckDisney 串行
 //     devices→token→graphql 三段，单次尝试 3 请求，整条重试链 3×3=9 段。
-//   - iprisk（check/check.go:1917 与 :1929）：许可内先调 GetProxyCountry，
-//     proxy/info.go:141 按 max(1,sub-urls-retry) 默认重试 3 轮、再加主客户端
-//     1 轮，共 4 段；随后 withRetry 包裹 CheckIPRisk（check/platform/iprisk.go:26
-//     每次 1 请求）最多 3 轮，共 3 段。整条许可最坏 4+3=7 段，按
-//     MediaCheckMaxRetries=3 摊平为 ceil(7/3)=3。
+//   - iprisk（check/check.go 的 iprisk 分支）：许可内先调 GetProxyCountry，
+//     proxy/info.go:141 按 max(1,sub-urls-retry) 轮、再加主客户端 1 轮；
+//     随后 withRetry 包裹 CheckIPRisk（check/platform/iprisk.go:26 每次 1 请求）
+//     最多 MediaCheckMaxRetries 轮。整条许可最坏 max(1,N)+1+3 段，随配置 N
+//     增长，不能写死，由 ipriskBudgetSegments 单独核算。
 //
-// 两者取最大为 3。旧公式写死 2（只覆盖 openai/copilot 的双请求），
-// 低于 iprisk 的 7 段，排队者会被饿死。
+// 固定部分为 3。旧公式写死 2（只覆盖 openai/copilot 的双请求）。
 const serialRequestsPerAttempt = 3
 
 // Result 存储节点检测结果
@@ -1614,15 +1613,30 @@ func needsCF(platforms []string) bool {
 	return false
 }
 
+// ipriskBudgetSegments 返回 iprisk 单许可的最坏串行请求数：
+// GetProxyCountry 的 MeAPI 重试 max(1, sub-urls-retry) 轮 + 主客户端 1 轮，
+// 加上 withRetry 包裹的 CheckIPRisk 最多 MediaCheckMaxRetries 轮（每轮 1 请求）。
+// 默认配置 3 时为 3+1+3=7 段；配置 6 时为 10 段（旧的固定公式只够覆盖到 N≤5）。
+func ipriskBudgetSegments(subURLsRetry int) int {
+	return max(1, subURLsRetry) + 1 + MediaCheckMaxRetries
+}
+
+// mediaGateSerialSegments 是单许可最坏串行请求总数，取全平台最大值：
+// disney 固定 MediaCheckMaxRetries×serialRequestsPerAttempt 段，
+// iprisk 为 ipriskBudgetSegments(N) 段（N 来自配置，默认 3）。
+func mediaGateSerialSegments(subURLsRetry int) int {
+	return max(MediaCheckMaxRetries*serialRequestsPerAttempt, ipriskBudgetSegments(subURLsRetry))
+}
+
 // mediaGateBudget 按最坏占用核算排队预算：
-// timeout×MaxRetries×serialRequestsPerAttempt（每次尝试最坏耗时 × 串行请求数） +
+// timeout×mediaGateSerialSegments(N)（每次请求最坏耗时 × 串行请求总数） +
 // (MaxRetries-1)×60s（重试间等待，Retry-After 每段封顶 60s，MaxRetries=3
 // 时两段即 120s）。
-// 串行数取全平台最大值而不是固定 2：disney 单次尝试串行 3 段，iprisk 整条
-// 许可最坏 7 段（核算见 serialRequestsPerAttempt 的注释）。许可持有者可能
-// 占满这一总时长，预算须覆盖它，否则排队者被饿死；子 ctx 与父 ctx 交集，
-// 等待受父取消与本预算双重约束。
-func mediaGateBudget(mediaTimeoutSec int) time.Duration {
+// 串行数取全平台最大值而不是固定值：disney 单次尝试串行 3 段，iprisk 整条
+// 许可最坏 max(1,N)+4 段且随 sub-urls-retry 增长（N=6 时需 10t+120s）。
+// 许可持有者可能占满这一总时长，预算须覆盖它，否则排队者被饿死；
+// 子 ctx 与父 ctx 交集，等待受父取消与本预算双重约束。
+func mediaGateBudget(mediaTimeoutSec, subURLsRetry int) time.Duration {
 	if mediaTimeoutSec <= 0 {
 		mediaTimeoutSec = 10
 	}
@@ -1630,7 +1644,7 @@ func mediaGateBudget(mediaTimeoutSec int) time.Duration {
 	if waits < 0 {
 		waits = 0
 	}
-	return time.Duration(mediaTimeoutSec)*time.Second*time.Duration(MediaCheckMaxRetries)*time.Duration(serialRequestsPerAttempt) +
+	return time.Duration(mediaTimeoutSec)*time.Second*time.Duration(mediaGateSerialSegments(subURLsRetry)) +
 		time.Duration(waits)*60*time.Second
 }
 
@@ -1681,9 +1695,19 @@ func (pc *ProxyChecker) acquireMediaGateWithBudget(ctx context.Context, plat str
 	}
 }
 
-// acquireMediaGate 生产入口：预算按最坏持有核算（mediaGateBudget）。
+// mediaGateBudgetFromConfig 按当前配置的 sub-urls-retry 核算预算；
+// 配置未加载时按 0 处理（iprisk 下限 max(1,0)=1，预算仍为默认 9t+120s）。
+func mediaGateBudgetFromConfig(mediaTimeoutSec int) time.Duration {
+	retry := 0
+	if config.GlobalConfig != nil {
+		retry = config.GlobalConfig.SubUrlsReTry
+	}
+	return mediaGateBudget(mediaTimeoutSec, retry)
+}
+
+// acquireMediaGate 生产入口：预算按最坏持有核算（mediaGateBudgetFromConfig）。
 func (pc *ProxyChecker) acquireMediaGate(ctx context.Context, plat string, mediaTimeoutSec int) bool {
-	return pc.acquireMediaGateWithBudget(ctx, plat, mediaGateBudget(mediaTimeoutSec))
+	return pc.acquireMediaGateWithBudget(ctx, plat, mediaGateBudgetFromConfig(mediaTimeoutSec))
 }
 
 // noteMediaGateSkip 记录媒体闸门排队预算耗尽跳过（打日志 + 计数），不静默吞。

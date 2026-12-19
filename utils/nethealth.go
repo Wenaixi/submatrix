@@ -67,6 +67,9 @@ type netGuard struct {
 	// running 与代际同步置位，避免旧 goroutine 的迟到 stop 关掉新一轮状态。
 	lifeMu sync.Mutex
 	curGen uint64
+	// stopHook 仅供测试注入（生产恒为 nil）：stopGen 在动状态前调用它，
+	// 用于复现「旧代 stopGen 迟到」的时序。
+	stopHook func(gen uint64)
 
 	// 统计：用于检测结束后输出一行摘要，便于判断保护机制是否介入、介入了多久
 	shrinkCount   atomic.Int64
@@ -277,6 +280,9 @@ func (g *gate) close(gen uint64) {
 		g.mu.Unlock()
 		return
 	}
+	// 旧代已获证的持有者仍可能晚些归还：转入 stale 由 release 冲销。
+	// 否则下一轮 reset 后，迟到的 release 会扣掉新代 inflight 并放行新代等待者。
+	g.stale += g.inflight
 	g.capacity, g.limit, g.inflight = 0, 0, 0
 	for _, ch := range g.waiters {
 		close(ch)
@@ -312,17 +318,29 @@ func (g *netGuard) growAll(gen uint64) bool {
 	})
 }
 
-// stopGen 停止 gen 代的保护：只关本代闸门并清本代运行标记。
-// 若代际已被新一轮 Start 取代（curGen 已递增），直接返回，不动新一轮状态。
-func (g *netGuard) stopGen(gen uint64) {
-	g.lifeMu.Lock()
+// endGenLocked 在持有 lifeMu 时结束 gen 代：清运行标记并累计拥塞时长。
+// 返回 false 表示该代已被新一轮取代，不得再动其闸门。
+func (g *netGuard) endGenLocked(gen uint64) bool {
 	if g.curGen != gen {
-		g.lifeMu.Unlock()
-		return
+		return false
 	}
 	g.running.Store(false)
 	g.markRecoveredLocked()
+	return true
+}
+
+// stopGen 停止 gen 代的保护：只关本代闸门并清本代运行标记。
+// 若代际已被新一轮 Start 取代（curGen 已递增），直接返回，不动新一轮状态。
+func (g *netGuard) stopGen(gen uint64) {
+	if g.stopHook != nil {
+		g.stopHook(gen)
+	}
+	g.lifeMu.Lock()
+	ended := g.endGenLocked(gen)
 	g.lifeMu.Unlock()
+	if !ended {
+		return
+	}
 	for i := range g.gates {
 		g.gates[i].close(gen)
 	}
@@ -415,8 +433,18 @@ func (g *netGuard) recordRecovered(gen uint64) bool {
 func (g *netGuard) Start(ctx context.Context, caps GateCaps, recheckBudget int) {
 	g.lifeMu.Lock()
 	if g.running.Load() {
+		// 上一组只做了 probeCancel：后台探针的 deferred stopGen 是异步的，
+		// 此刻 running 仍可能为真。旧实现直接返回，curGen 不变，迟到的
+		// stopGen 会按同一代关闭闸门（capacity=0），下一组 Acquire 全部直通、
+		// shrink/grow 也因容量 0 失效。这里同步结束旧代再开新代，
+		// 旧 stopGen 之后会因代际不匹配而空转。
+		old := g.curGen
+		g.endGenLocked(old)
 		g.lifeMu.Unlock()
-		return
+		for i := range g.gates {
+			g.gates[i].close(old)
+		}
+		g.lifeMu.Lock()
 	}
 	g.curGen++
 	myGen := g.curGen
