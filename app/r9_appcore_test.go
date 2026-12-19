@@ -60,39 +60,47 @@ func TestR9ApplyConfigAfterSaveAdvancesLastMod(t *testing.T) {
 	}
 }
 
-// r8appcore-5 applyPendingReload 成功出口清 pendingReload 以本次 mtime 仍为最新为条件。
+// r8appcore-5 行为级：pending 已置位时，若重载期间配置文件又被写新（mtime 前进），
+// 本次消费的 mtime 已非最新，pending 必须保持；下一轮无新写入才清。
+// 用「缺 subscription-key → ensureCredentials 在重载中写回」制造第二次写盘，
+// 不再用字符串断言函数体（注释里出现关键字同样能骗过那种断言）。
 func TestR9ApplyPendingReloadKeepsNewerPending(t *testing.T) {
+	restoreGlobalConfig(t)
+	config.GlobalConfig = &config.Config{}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(path, []byte("api-key: k\nlisten-port: \"8199\"\nsubscription-key: sub-1234567890abcd\n"), 0o644); err != nil {
+	content := []byte("api-key: k\nlisten-port: \"8199\"\ncheck-interval: 2880\n")
+	if err := os.WriteFile(path, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	app := New("", "", path)
 	if err := app.InitConfigLoad(); err != nil {
 		t.Fatal(err)
 	}
-	// 模拟 reloadByModTime 成功前被更新的 pending 不能被误清：
-	// 此用例以结构断言锁定 applyPendingReload 含最新 mtime 核对，
-	// 同时行为断言：成功应用一次后 pending 被清。
-	app.applyPendingReload()
-	if app.pendingReload.Load() {
-		t.Error("无 pending 时 applyPendingReload 不得置 pending")
-	}
-	raw, err := os.ReadFile("config.go")
-	if err != nil {
+	app.timerMu.Lock()
+	app.interval = 2880
+	app.timerMu.Unlock()
+
+	// InitConfigLoad 的迁移可能已补写文件：重写成「缺订阅凭据」的原样，
+	// 并把 mtime 压到过去，确保重载中的写回必然产生更新的 mtime。
+	if err := os.WriteFile(path, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	body := string(raw)
-	i := strings.Index(body, "func (app *App) applyPendingReload()")
-	if i < 0 {
-		t.Fatal("找不到 applyPendingReload")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
 	}
-	body = body[i:]
-	if j := strings.Index(body, "\n}\n"); j >= 0 {
-		body = body[:j]
+
+	app.pendingReload.Store(true)
+	app.applyPendingReload()
+	if !app.pendingReload.Load() {
+		t.Fatal("重载期间 mtime 已前进，pending 不得被清（更新的变更会永久丢失）")
 	}
-	if !strings.Contains(body, "StillLatest") && !strings.Contains(body, "modTime.Equal") && !strings.Contains(body, "latestModTime") {
-		t.Error("applyPendingReload 清 pending 前必须核对本次 modTime 仍为最新（防误清更新 pending）")
+
+	// 第二轮：ensureCredentials 已无写入，成功消费最新 mtime 后才允许清。
+	app.applyPendingReload()
+	if app.pendingReload.Load() {
+		t.Fatal("mtime 已稳定时 applyPendingReload 应清掉 pending")
 	}
 }
 
@@ -161,33 +169,95 @@ func TestR9UpdateSubsCtxCreatedAfterLoop(t *testing.T) {
 }
 
 // r8appcore-3 GeoDB 回调须 TryLock 且下载在锁外。
+// 用 AST 而不是字符串：注释里写 TryLock 不算数，必须是 if 条件里的真实调用。
 func TestR9GeoDBTryLockOutsideLock(t *testing.T) {
-	raw, err := os.ReadFile("cron.go")
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "cron.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := string(raw)
-	i := strings.Index(src, "func (app *App) UpdateGeoDBCron()")
-	if i < 0 {
+	var fn *ast.FuncDecl
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "UpdateGeoDBCron" {
+			fn = fd
+		}
+	}
+	if fn == nil {
 		t.Fatal("找不到 UpdateGeoDBCron")
 	}
-	body := src[i:]
-	if j := strings.Index(body, "\n}\n"); j >= 0 {
-		body = body[:j]
+
+	// 只审 uc.AddFunc 的回调闭包，避免命中函数里 id 读写的 Lock/Unlock。
+	var cb *ast.FuncLit
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		ce, ok := n.(*ast.CallExpr)
+		if !ok || r9ExprString(ce.Fun) != "uc.AddFunc" {
+			return true
+		}
+		for _, a := range ce.Args {
+			if lit, ok := a.(*ast.FuncLit); ok {
+				cb = lit
+			}
+		}
+		return true
+	})
+	if cb == nil {
+		t.Fatal("找不到 uc.AddFunc 回调闭包")
 	}
-	if !strings.Contains(body, "TryLock") {
-		t.Error("GeoDB 回调必须 TryLock 失败跳过，不得阻塞持 Lock")
+
+	// TryLock 必须是 if 条件里的真实 CallExpr（形如 if !app.updateMu.TryLock()）。
+	var tryIf *ast.IfStmt
+	ast.Inspect(cb.Body, func(n ast.Node) bool {
+		if tryIf != nil {
+			return false
+		}
+		iff, ok := n.(*ast.IfStmt)
+		if !ok || iff.Cond == nil {
+			return true
+		}
+		ue, ok := iff.Cond.(*ast.UnaryExpr)
+		if !ok || ue.Op != token.NOT {
+			return true
+		}
+		ce, ok := ue.X.(*ast.CallExpr)
+		if !ok || r9ExprString(ce.Fun) != "app.updateMu.TryLock" {
+			return true
+		}
+		tryIf = iff
+		return false
+	})
+	if tryIf == nil {
+		t.Fatal("GeoDB 回调必须以 if !app.updateMu.TryLock() 作真实守卫（不得阻塞持 Lock）")
 	}
-	// 下载必须在 Unlock 之后：找到 TryLock 段内的 Unlock，下载调用须在其后。
-	// 函数体里另有 id 读写的 Lock/Unlock（非回调），只看回调 AddFunc 段。
-	cbIdx := strings.Index(body, "uc.AddFunc")
-	cb := body
-	if cbIdx >= 0 {
-		cb = body[cbIdx:]
+	// 抢不到锁必须跳过本轮。
+	hasReturn := false
+	ast.Inspect(tryIf.Body, func(n ast.Node) bool {
+		if _, ok := n.(*ast.ReturnStmt); ok {
+			hasReturn = true
+		}
+		return true
+	})
+	if !hasReturn {
+		t.Fatal("TryLock 失败分支必须 return 跳过本轮")
 	}
-	unlockIdx := strings.Index(cb, "updateMu.Unlock()")
-	dlIdx := strings.Index(cb, "UpdateGeoLite2DB()")
-	if unlockIdx < 0 || dlIdx < 0 || dlIdx < unlockIdx {
+
+	// 下载必须在 Unlock 之后：比较 AST 位置，锁只护状态切换。
+	var unlockPos, dlPos token.Pos
+	ast.Inspect(cb.Body, func(n ast.Node) bool {
+		ce, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch r9ExprString(ce.Fun) {
+		case "app.updateMu.Unlock":
+			if unlockPos == token.NoPos {
+				unlockPos = ce.Pos()
+			}
+		case "assets.UpdateGeoLite2DB":
+			dlPos = ce.Pos()
+		}
+		return true
+	})
+	if unlockPos == token.NoPos || dlPos == token.NoPos || dlPos < unlockPos {
 		t.Error("下载不得在锁内执行（锁只护状态切换，须 Unlock 后再下载）")
 	}
 }

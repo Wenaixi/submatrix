@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -43,12 +42,12 @@ func speedStagePC(t *testing.T, srvURL string) (*ProxyChecker, *ProxyJob) {
 		SpeedTestURL: srvURL, DownloadTimeout: 2, DownloadMB: 0,
 	}
 	pc := &ProxyChecker{
-		grp:           grp,
-		pt:            NewProgressTracker(10),
-		speedChan:     make(chan *ProxyJob, 10),
-		mediaChan:     make(chan *ProxyJob, 10),
-		resultChan:    make(chan Result, 10),
-		historyChan:   make(chan map[string]any, 10),
+		grp:             grp,
+		pt:              NewProgressTracker(10),
+		speedChan:       make(chan *ProxyJob, 10),
+		mediaChan:       make(chan *ProxyJob, 10),
+		resultChan:      make(chan Result, 10),
+		historyChan:     make(chan map[string]any, 10),
 		speedConcurrent: 1,
 	}
 	client := &ProxyClient{Client: &http.Client{Transport: &http.Transport{}}}
@@ -78,7 +77,10 @@ func TestSpeedStageCtxCancelRealPath(t *testing.T) {
 	pc.speedChan <- job
 	close(pc.speedChan)
 	// resultChan 无人消费需求：早退不投递，只需 historyChan 有消费防 scoreAndRecycle 阻塞。
-	go func() { for range pc.historyChan {} }()
+	go func() {
+		for range pc.historyChan {
+		}
+	}()
 	pc.runSpeedStage(ctx, func() {})
 	assertCountsZero(t, pc, "speed ctx取消真驱动")
 }
@@ -98,7 +100,10 @@ func TestSpeedStageSlowRealPath(t *testing.T) {
 			collected <- r
 		}
 	}()
-	go func() { for range pc.historyChan {} }()
+	go func() {
+		for range pc.historyChan {
+		}
+	}()
 
 	pc.speedChan <- job
 	close(pc.speedChan)
@@ -122,32 +127,122 @@ func TestSpeedStageSlowRealPath(t *testing.T) {
 
 // TestDirectSkippedPanicASTOnly direct/skipped panic 注入限制说明：直通分支的
 // panic 只能由 scoreAndRecycle / resultChan 畸形数据触发，正常节点不可达注入；
-// 故删手搓 defer 复刻，改 AST 接线断言：distributeJobs 函数体内两处直通闭包
-// 的 defer 均须调 rollbackCountedJob（计数 ≥2）。删生产接线即红。
+// 故删手搓 defer 复刻，改 AST 接线断言：distributeJobs 内每处 rollbackCountedJob
+// 都必须位于 defer 内，且 skipped/direct 两个直通闭包各恰好一处。删生产接线即红。
 func TestDirectSkippedPanicASTOnly(t *testing.T) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "check.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := 0
+	var fn *ast.FuncDecl
 	for _, d := range f.Decls {
-		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "distributeJobs" {
-			continue
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "distributeJobs" {
+			fn = fd
 		}
-		ast.Inspect(fn, func(n ast.Node) bool {
-			if ce, ok := n.(*ast.CallExpr); ok && exprString(ce) == "pc.rollbackCountedJob" {
-				found++
-			}
+	}
+	if fn == nil {
+		t.Fatal("找不到 distributeJobs")
+	}
+
+	type site struct {
+		inDefer bool
+		lit     *ast.FuncLit
+	}
+	var sites []site
+	var stack []ast.Node
+	ast.Inspect(fn, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
 			return true
-		})
+		}
+		stack = append(stack, n)
+		ce, ok := n.(*ast.CallExpr)
+		if !ok || exprString(ce) != "pc.rollbackCountedJob" {
+			return true
+		}
+		s := site{}
+		for i := len(stack) - 1; i >= 0; i-- {
+			switch x := stack[i].(type) {
+			case *ast.DeferStmt:
+				s.inDefer = true
+			case *ast.FuncLit:
+				if s.lit == nil {
+					s.lit = x
+				}
+			}
+		}
+		sites = append(sites, s)
+		return true
+	})
+	if len(sites) != 2 {
+		t.Fatalf("distributeJobs 直通两路（skipped/direct）应各有一处 rollbackCountedJob，实际 %d", len(sites))
 	}
-	if found < 2 {
-		t.Fatalf("distributeJobs 直通两路（skipped/direct）应各有一处 rollbackCountedJob，实际 %d", found)
+	for _, s := range sites {
+		if !s.inDefer {
+			t.Fatal("rollbackCountedJob 必须位于 defer 内（否则正常路径会重复回滚）")
+		}
+		if s.lit == nil {
+			t.Fatal("rollbackCountedJob 必须位于闭包内")
+		}
 	}
-	// 文件可读性兜底（parser 已证明语法合法）。
-	if _, err := os.Stat("check.go"); err != nil {
-		t.Fatal(err)
+	if sites[0].lit == sites[1].lit {
+		t.Fatal("两处 rollbackCountedJob 必须分属 skipped/direct 两个闭包")
 	}
+
+	var skippedIf, directIf *ast.IfStmt
+	ast.Inspect(fn, func(n ast.Node) bool {
+		iff, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		if skippedIf == nil {
+			hit := false
+			ast.Inspect(iff, func(nn ast.Node) bool {
+				ie, ok := nn.(*ast.IndexExpr)
+				if !ok || r3ExprString(ie.X) != "mapping" {
+					return true
+				}
+				if bl, ok := ie.Index.(*ast.BasicLit); ok && bl.Kind == token.STRING &&
+					strings.Trim(bl.Value, `"`) == "skipped" {
+					hit = true
+				}
+				return true
+			})
+			if hit {
+				skippedIf = iff
+				return true
+			}
+		}
+		if directIf == nil && iff.Cond != nil {
+			if ue, ok := iff.Cond.(*ast.UnaryExpr); ok && ue.Op == token.NOT &&
+				r3ExprString(ue.X) == "pc.grp.CheckAlive" {
+				directIf = iff
+			}
+		}
+		return true
+	})
+	if skippedIf == nil || directIf == nil {
+		t.Fatalf("找不到直通分支 skipped=%v direct=%v", skippedIf != nil, directIf != nil)
+	}
+	inBranch := func(s site, iff *ast.IfStmt) bool {
+		return s.lit.Pos() >= iff.Body.Pos() && s.lit.End() <= iff.Body.End()
+	}
+	// 按源码顺序：skipped 分支在 direct 之前。
+	if !inBranch(sites[0], skippedIf) || !inBranch(sites[1], directIf) {
+		t.Fatal("rollbackCountedJob 必须分别落在 skipped/direct 两个分支的闭包内")
+	}
+}
+
+// r3ExprString 是通用表达式转字符串（包内 exprString 只接受 CallExpr）。
+func r3ExprString(e ast.Expr) string {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return x.Name
+	case *ast.SelectorExpr:
+		return r3ExprString(x.X) + "." + x.Sel.Name
+	case *ast.ParenExpr:
+		return r3ExprString(x.X)
+	}
+	return ""
 }

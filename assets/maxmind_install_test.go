@@ -222,7 +222,7 @@ func TestPublishAndRebuildInterleaveKeepsDB(t *testing.T) {
 	target := filepath.Join(outputDir, "MaxMindData", "GeoLite2-Country.mmdb")
 	// 先解压一份真实内嵌库作好库（走带锁 decompress），保证可打开判据真实。
 	if err := decompressEmbeddedMMDB(target); err != nil {
-		t.Skipf("解压内嵌库失败，跳过交错测试: %v", err)
+		t.Fatalf("解压内嵌库失败（内嵌库应始终在仓，失败即资产或代码损坏）: %v", err)
 	}
 	// 发布源必须在替身装上之前备好（解压本身也走 publish 的 rename 替身）。
 	src := filepath.Join(dir, "src.mmdb")
@@ -297,5 +297,53 @@ func TestPublishAndRebuildInterleaveKeepsDB(t *testing.T) {
 			t.Fatalf("交错后最终库应完整可打开: %v", err)
 		}
 		_ = db.Close()
+	})
+}
+
+// 损坏库必须隔离为 .bad 后重建，而不是直接删除：
+// 重建失败时还能把上一版完整库恢复回来。
+func TestOpenMaxMindDBCorruptFileIsolatedAndRebuilt(t *testing.T) {
+	writeCorrupt := func(t *testing.T) string {
+		t.Helper()
+		dbPath := filepath.Join(t.TempDir(), "GeoLite2-Country.mmdb")
+		if err := os.WriteFile(dbPath, []byte("CORRUPT"), 0o644); err != nil {
+			t.Fatalf("准备损坏库失败: %v", err)
+		}
+		return dbPath
+	}
+
+	t.Run("重建成功清理隔离文件", func(t *testing.T) {
+		dbPath := writeCorrupt(t)
+		mmdbPublishMu.Lock()
+		db, err := openMaxMindDBLocked(dbPath)
+		mmdbPublishMu.Unlock()
+		if err != nil {
+			t.Fatalf("损坏库应由内嵌库重建成功: %v", err)
+		}
+		_ = db.Close()
+		if _, err := os.Stat(dbPath + ".bad"); !os.IsNotExist(err) {
+			t.Fatalf("重建成功后应清理隔离文件，实际 err=%v", err)
+		}
+	})
+
+	t.Run("重建失败恢复原库", func(t *testing.T) {
+		dbPath := writeCorrupt(t)
+		origMin := mmdbMinBytes
+		mmdbMinBytes = 1 << 62 // 让内嵌库校验必然失败
+		t.Cleanup(func() { mmdbMinBytes = origMin })
+
+		mmdbPublishMu.Lock()
+		_, err := openMaxMindDBLocked(dbPath)
+		mmdbPublishMu.Unlock()
+		if err == nil {
+			t.Fatal("内嵌库校验失败时必须返回错误")
+		}
+		if _, err := os.Stat(dbPath + ".bad"); !os.IsNotExist(err) {
+			t.Fatalf("恢复后不应残留 .bad，实际 err=%v", err)
+		}
+		got, readErr := os.ReadFile(dbPath)
+		if readErr != nil || string(got) != "CORRUPT" {
+			t.Fatalf("重建失败必须恢复原库，实际内容 %q err=%v", got, readErr)
+		}
 	})
 }

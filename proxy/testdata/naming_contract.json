@@ -1,0 +1,10 @@
+[
+  {"desc": "带角标", "country": "HK", "tag": "HK¹", "enhanced": true, "want": "🇭🇰HK¹_1"},
+  {"desc": "无角标回退代码+ˣ", "country": "HK", "tag": "", "enhanced": true, "want": "🇭🇰HKˣ_1"},
+  {"desc": "国家与角标皆空", "country": "", "tag": "", "enhanced": true, "want": "🏴‍☠_1"},
+  {"desc": "复合角标", "country": "US", "tag": "US¹-US⁰", "enhanced": true, "want": "🇺🇸US¹-US⁰_1"},
+  {"desc": "非 CF 节点", "country": "IT", "tag": "IT²", "enhanced": true, "want": "🇮🇹IT²_1"},
+  {"desc": "中文名不是合法代码", "country": "香港", "tag": "HK¹", "enhanced": true, "want": "🏴‍☠HK¹_1"},
+  {"desc": "三字母不是合法代码", "country": "USA", "tag": "US¹", "enhanced": true, "want": "🏴‍☠US¹_1"},
+  {"desc": "关闭角标时只留代码", "country": "HK", "tag": "HK", "enhanced": false, "want": "🇭🇰HK_1"}
+]

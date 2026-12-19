@@ -334,11 +334,12 @@ func TestPreviewPartialBadStillOK(t *testing.T) {
 
 // R3 的可达路径补充：正常 .yaml 命中剥离时发净化版（经 serveShareFile 全链）。
 // 读失败 fail-closed 依赖 OS 故障注入难构造，此处锁定正常剥离不回归。
-// 隔离手法：serveShareFile 用 outputDir()（经 env/outputDirOverride？无）——
-// 现实现固定相对 output，故本测写真实 output/groups/r14grp 后清理，组名独特防撞。
+// 隔离手法：outputDir() 读全局配置，故把 OutputDir 指到 t.TempDir()，
+// 绝不写仓库真实 output；cleanup 在任何写盘之前注册，写失败也能清干净。
 func TestServeShareFileStripsToken(t *testing.T) {
 	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{}
+	outDir := t.TempDir()
+	config.GlobalConfig = &config.Config{OutputDir: outDir}
 	s := newMemStore(t)
 	useTestStore(t, s)
 	sh, err := s.Create("r14grp", "", time.Time{}, nil) // 与下方 dir 一致
@@ -346,21 +347,24 @@ func TestServeShareFileStripsToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(outputDir(), "groups", "r14grp")
+	if !strings.HasPrefix(dir, outDir) {
+		t.Fatalf("产物目录必须隔离在临时目录内，实际 %s", dir)
+	}
+	p := filepath.Join(dir, "all.yaml")
+	pConf := filepath.Join(dir, "surge.conf")
+	t.Cleanup(func() { _ = os.Remove(p); _ = os.Remove(pConf); _ = os.Remove(dir) })
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(dir, "all.yaml")
 	content := "proxies:\n  - name: x\n    server: e.com\n    url: https://e.com/?token=SECRET123\n"
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// .conf 文本格式同样须先读字节剥离（此前非 yaml/json 走 c.File 漏剥）。
-	pConf := filepath.Join(dir, "surge.conf")
 	confContent := "# proxy\nx = ss, https://e.com/?secret=CONFSECRET9\n"
 	if err := os.WriteFile(pConf, []byte(confContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Remove(p); _ = os.Remove(pConf); _ = os.Remove(dir) })
 
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
