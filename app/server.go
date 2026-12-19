@@ -776,6 +776,8 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 		// 组列表含订阅源与本地内容摘要，响应不得被中间缓存留存。
 		// 只给本路由挂 no-store，不改变 /api 其余路由的缓存语义。
 		api.GET("/groups", noStoreMiddleware(), app.getGroupsHandler)
+		// 每组节点统计与每条订阅链接对照：只读各组 nodes-view.json 的轻量汇总。
+		api.GET("/groups/stats", noStoreMiddleware(), app.getGroupStats)
 		// R5：POST /api/groups 已移出本 4MB 组，见下方独立 10MB 组。
 		// 组内叠加 bodyLimitMiddleware 是双层 Reader 取小者（实际仍 4MB），嵌套假绿。
 		api.POST("/groups/:name/check", app.triggerGroupCheckHandler)

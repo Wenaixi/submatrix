@@ -257,3 +257,41 @@ func TestStripInternalStateRemovesRawName(t *testing.T) {
 		t.Errorf("节点明细应保留原始名，实际 %q", payload.Nodes[0].RawName)
 	}
 }
+
+// TestNodesViewCarriesCleanSource 锁定 nodes-view.json 新增的 source 字段：
+// 它必须来自已脱敏的 sub_url（净地址，不带查询串/userinfo），且不能顺手把
+// 其它凭据字段带进白名单。
+func TestNodesViewCarriesCleanSource(t *testing.T) {
+	nodes := []map[string]any{{
+		"name":     "node-1",
+		"type":     "vless",
+		"server":   "example.com",
+		"port":     443,
+		"_state":   "alive",
+		"sub_url":  "https://sub.example.com/link",
+		"password": "top-secret-password",
+	}}
+	payload := buildNodeViewPayload("g", nodes, []int{0})
+	if payload.Nodes[0].Source != "https://sub.example.com/link" {
+		t.Fatalf("source = %q, want https://sub.example.com/link", payload.Nodes[0].Source)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("序列化失败: %v", err)
+	}
+	txt := string(raw)
+	if !strings.Contains(txt, `"source":"https://sub.example.com/link"`) {
+		t.Errorf("JSON 应含 source 字段，实际 %s", txt)
+	}
+	if strings.Contains(txt, "sub_url") {
+		t.Errorf("内部键名 sub_url 不应出现在 nodes-view 输出，实际 %s", txt)
+	}
+	if strings.Contains(txt, "top-secret-password") {
+		t.Errorf("nodes-view 不得泄露凭据，实际 %s", txt)
+	}
+	// 旧文件或缺少 sub_url 的节点：source 为空且不报错。
+	legacy := buildNodeViewPayload("g", []map[string]any{{"name": "old", "_state": "alive"}}, []int{0})
+	if legacy.Nodes[0].Source != "" {
+		t.Errorf("无 sub_url 时 source 应为空，实际 %q", legacy.Nodes[0].Source)
+	}
+}

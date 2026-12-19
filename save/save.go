@@ -1529,6 +1529,9 @@ type nodeViewItem struct {
 	Port    any    `json:"port,omitempty"`
 	Speed   int    `json:"speed,omitempty"` // KB/s，仅测过速的有值
 	Network string `json:"network,omitempty"`
+	// Source 是节点来源订阅的净地址（sub_url：无查询串、无 userinfo），
+	// 供前端按订阅链接汇总对照；不能放原始订阅 URL，避免把 token 带到界面。
+	Source string `json:"source,omitempty"`
 }
 
 type nodeViewPayload struct {
@@ -1576,6 +1579,7 @@ func buildNodeViewPayload(groupName string, nodes []map[string]any, speeds []int
 			Type:    toStringField(n["type"]),
 			SERVER:  toStringField(n["server"]),
 			Network: toStringField(n["network"]),
+			Source:  toStringField(n["sub_url"]),
 		}
 		item.Port = n["port"]
 		// 速度来自 check 层的 Result.Speed，经独立切片传入。

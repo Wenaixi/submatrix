@@ -239,6 +239,13 @@ func canonicalSubStatKey(raw string) string {
 	return stripQuery(u)
 }
 
+// CanonicalSourceKey 导出订阅源的归一净键（与节点落盘的 sub_url 同口径：
+// 相对站内引用按全局入口展开，去掉查询串与 userinfo，绝不带凭据）。
+// 供 app 层统计接口把配置里的 URL 与 nodes-view 节点来源对齐。
+func CanonicalSourceKey(raw string) string {
+	return canonicalSubStatKey(raw)
+}
+
 // subStatErrParts 之后的失败分支复用同一合并口径（失败留痕不被成功覆盖）。
 func joinFailKinds(errs []error) string {
 	parts := make([]string, 0, len(errs))

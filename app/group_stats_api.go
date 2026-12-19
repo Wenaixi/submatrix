@@ -1,0 +1,174 @@
+package app
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Wenaixi/submatrix/config"
+	proxies "github.com/Wenaixi/submatrix/proxy"
+	"github.com/Wenaixi/submatrix/save/method"
+	"github.com/gin-gonic/gin"
+)
+
+// sourceStat 是单条订阅链接在当前组最近一轮检测里的节点对照。
+type sourceStat struct {
+	Source    string         `json:"source"`
+	Total     int            `json:"total"`
+	Alive     int            `json:"alive"`
+	Skipped   int            `json:"skipped"`
+	Slow      int            `json:"slow"`
+	Protocols map[string]int `json:"protocols,omitempty"`
+}
+
+// groupStat 是一组节点统计与按订阅来源拆分的明细。
+type groupStat struct {
+	Total   int  `json:"total"`
+	Alive   int  `json:"alive"`
+	Skipped int  `json:"skipped"`
+	Slow    int  `json:"slow"`
+	HasData bool `json:"hasData"`
+	// SourcesKnown 标记 nodes-view 里的节点是否带 source 字段：
+	// 旧版产物整组都有总量但没有任何来源归属，前端据此提示「重新检测后可见」。
+	SourcesKnown bool         `json:"sourcesKnown"`
+	UpdatedAt    string       `json:"updatedAt,omitempty"`
+	Sources      []sourceStat `json:"sources"`
+}
+
+// nodesViewFile 只解出统计接口需要的字段；nodeViewPayload 在 save 包未导出。
+type nodesViewFile struct {
+	Total   int `json:"total"`
+	Alive   int `json:"alive"`
+	Skipped int `json:"skipped"`
+	Slow    int `json:"slow"`
+	Nodes   []struct {
+		State  string `json:"state"`
+		Source string `json:"source"`
+		Type   string `json:"type"`
+	} `json:"nodes"`
+}
+
+// groupSourceKeys 把组配置里的来源按实际拉取口径归一成有序、去重的净键：
+// 远程 URL 用 proxy.CanonicalSourceKey（相对引用先展开为站内入口再脱敏），
+// 本地内容固定为 local://<组名>，与 FetchGroupProxies 写入节点的 sub_url 一致。
+func groupSourceKeys(grp config.GroupConfig) []string {
+	keys := make([]string, 0, len(grp.URLs)+1)
+	seen := make(map[string]bool, len(grp.URLs)+1)
+	add := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" || seen[k] {
+			return
+		}
+		seen[k] = true
+		keys = append(keys, k)
+	}
+	for _, raw := range grp.URLs {
+		u := strings.TrimSpace(raw)
+		if u == "" || strings.HasPrefix(u, "#") {
+			continue
+		}
+		add(proxies.CanonicalSourceKey(u))
+	}
+	if strings.TrimSpace(grp.LocalContent) != "" {
+		add("local://" + grp.Name)
+	}
+	return keys
+}
+
+// aggregateGroupStat 读取一个组的 nodes-view.json 并汇总来源对照。
+// 文件缺失或损坏只降级成 HasData=false，不让整个统计接口 500。
+func aggregateGroupStat(outputPath string, grp config.GroupConfig) groupStat {
+	keys := groupSourceKeys(grp)
+	stat := groupStat{Sources: make([]sourceStat, 0, len(keys))}
+
+	path := filepath.Join(outputPath, "groups", grp.Name, "nodes-view.json")
+	if data, err := os.ReadFile(path); err == nil {
+		var view nodesViewFile
+		if err := json.Unmarshal(data, &view); err == nil {
+			stat.HasData = true
+			stat.Total = view.Total
+			stat.Alive = view.Alive
+			stat.Skipped = view.Skipped
+			stat.Slow = view.Slow
+			if info, serr := os.Stat(path); serr == nil {
+				stat.UpdatedAt = info.ModTime().Format(LogTimeFormat)
+			}
+			agg := make(map[string]*sourceStat)
+			seen := make(map[string]bool, len(keys))
+			for _, k := range keys {
+				seen[k] = true
+			}
+			for _, n := range view.Nodes {
+				src := strings.TrimSpace(n.Source)
+				if src == "" {
+					continue
+				}
+				stat.SourcesKnown = true
+				st := agg[src]
+				if st == nil {
+					st = &sourceStat{Source: src, Protocols: make(map[string]int)}
+					agg[src] = st
+				}
+				if !seen[src] {
+					seen[src] = true
+					keys = append(keys, src)
+				}
+				st.Total++
+				switch n.State {
+				case "alive":
+					st.Alive++
+				case "slow":
+					st.Slow++
+				default:
+					// 未知状态与 save.buildNodeViewPayload 同口径归入 skipped，保住 total 不变式。
+					st.Skipped++
+				}
+				if t := strings.TrimSpace(n.Type); t != "" {
+					st.Protocols[t]++
+				}
+			}
+			for _, k := range keys {
+				if a := agg[k]; a != nil {
+					stat.Sources = append(stat.Sources, *a)
+				} else {
+					stat.Sources = append(stat.Sources, sourceStat{Source: k})
+				}
+			}
+			return stat
+		}
+	}
+
+	// 没有可用产物（未检测 / 文件缺失 / 损坏）：配置过的来源仍逐条列零统计，
+	// 前端每条订阅链接都能显示独立的「尚未检测 / 0 节点」块。
+	for _, k := range keys {
+		stat.Sources = append(stat.Sources, sourceStat{Source: k})
+	}
+	return stat
+}
+
+// getGroupStats 返回各组「总节点 / 可用 / 跳过 / 慢速」与每条订阅链接的对照统计。
+//
+// 数据源只有输出目录下的 groups/<name>/nodes-view.json（白名单结构体，无凭据），
+// 不读历史池、不返回节点明细，供分组表格与抽屉/节点面板轻量轮询。
+func (app *App) getGroupStats(c *gin.Context) {
+	out := make(map[string]groupStat)
+	if config.GlobalConfig == nil || len(config.GlobalConfig.Groups) == 0 {
+		c.JSON(http.StatusOK, gin.H{"groups": out})
+		return
+	}
+	saver, err := method.NewLocalSaver()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取输出目录失败"})
+		return
+	}
+	for _, grp := range config.GlobalConfig.Groups {
+		// 组名来自配置，仍校验字符集：拼路径前挡住手工改配置写出的 ../ 之类路径。
+		if !groupNamePattern.MatchString(grp.Name) {
+			continue
+		}
+		out[grp.Name] = aggregateGroupStat(saver.OutputPath, grp)
+	}
+	c.JSON(http.StatusOK, gin.H{"groups": out})
+}
