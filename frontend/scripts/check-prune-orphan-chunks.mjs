@@ -22,6 +22,17 @@ try {
   assert.equal(res.skipped, false)
   assert.deepEqual(res.removed, ['B.js'])
   assert.deepEqual(readdirSync(join(dist, 'chunks')), ['A.js'])
+
+  // 3. 共享 chunk 闭包：入口只引 A，A→B→C 链上的 chunk 都必须保留，只有 D 删除。
+  //    只扫入口的实现会把 B、C 当孤儿误删，客户端运行时模块缺失。
+  writeFileSync(join(dist, 'index.js'), 'import("./chunks/A.js")')
+  writeFileSync(join(dist, 'chunks', 'A.js'), 'import("./B.js")')
+  writeFileSync(join(dist, 'chunks', 'B.js'), 'import("./C.js")')
+  writeFileSync(join(dist, 'chunks', 'C.js'), 'export const c = 3')
+  writeFileSync(join(dist, 'chunks', 'D.js'), 'export const d = 4')
+  const res2 = pruneOrphanChunks(dist)
+  assert.deepEqual(res2.removed, ['D.js'])
+  assert.deepEqual(readdirSync(join(dist, 'chunks')).sort(), ['A.js', 'B.js', 'C.js'])
 } finally {
   rmSync(dist, { recursive: true, force: true })
 }

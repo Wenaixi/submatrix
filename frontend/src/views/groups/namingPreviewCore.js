@@ -113,8 +113,9 @@ function pushFlowBlock(out, raw) {
 }
 
 // 从全局 config.yaml 原文解析命名预览需要的全局配置：
-//   name-blocks：未写该键 → undefined（后端 OriginDefaultConfig 默认七块）；
-//                显式 [] 或空段 → []（回退旧命名规则）；非空 → 有序块列表。
+//   name-blocks：未写该键或只有空段（注释/空行/~）→ undefined（等同未配，
+//                后端 OriginDefaultConfig 默认七块）；
+//                显式 [] → []（回退旧命名规则）；非空 → 有序块列表。
 //   separator/isp-mode：只认顶层键，不碰 groups 里缩进的同名键。
 export function parseGlobalNaming(yaml) {
   const lines = String(yaml || '').split(/\r?\n/);
@@ -184,7 +185,9 @@ export function parseGlobalNaming(yaml) {
       }
     }
     if (cur) blocks.push(cur);
-    nameBlocks = blocks;
+    // 空段不是显式的空列表：`name-blocks:` 后只有注释/空行等价于没配，
+    // 返回 undefined 让上层继承全局/默认；只有显式 `[]` 才表示「旧规则」。
+    nameBlocks = blocks.length > 0 ? blocks : undefined;
     i = j - 1;
   }
   return { nameBlocks, separator, ispMode };

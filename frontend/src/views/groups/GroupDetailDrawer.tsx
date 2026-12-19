@@ -9,7 +9,7 @@ import {
 } from './model';
 import {
   previewNodeNames, namingFieldsFromDraft, sampleTags,
-  editorPreview, resolveEffectiveBlocks, BLOCK_LABELS, DEFAULT_NAME_BLOCKS,
+  editorPreview, resolveEffectiveBlocks, resolveDraftBlocks, BLOCK_LABELS, DEFAULT_NAME_BLOCKS,
   EditorBlock, NameBlockKind, PreviewSample,
 } from './namingPreview';
 
@@ -456,8 +456,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const probeCount = checkAlive
     ? [checkSpeed, mediaCheck, ispCheck, dropOnFail, useHistoryResult].filter(Boolean).length
     : 0;
-  // 徽标按生效块计：未配走全局默认七块，与编辑器一致；显式 [] 才为 0。
-  const namingCount = effectiveBlocks.length > 0 ? 1 : 0;
+  // 徽标只数用户显式配置的 name-blocks：未配 = 0，显式 [] 也为 0。
+  // 不能用 effectiveBlocks：它带全局/默认回退，未配时恒为非空，徽标永远亮着。
+  const namingCount = (resolveDraftBlocks(draft)?.length ?? 0) > 0 ? 1 : 0;
 
   // 写块列表：只有用户真的操作过才落配置
   const setBlocks = (next: EditorBlock[]) => {
@@ -573,6 +574,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
       const res = await previewGroup(buildCommittedDraft(draft));
       // 草稿变更已递增 seq 作废：旧结果直接丢，不写状态
       if (seq !== probeSeqRef.current) return false;
+      // 成功即清掉上一次失败留下的错误提示，否则旧错误会一直挂在界面上。
+      setErr(null);
       setProbe(res.sources);
       setRenderError(res.renderError ?? null);
       setMihomoPreview(res.mihomoYaml ?? null);

@@ -165,7 +165,7 @@ await check('front-ui-06', '运行日志轮询有在途标记且并行取数', a
 // ---------- front-ui-08：行内开关失败回滚 ----------
 await check('front-ui-08', '行内开关失败按组名回滚', async () => {
   const src = read('src/views/groups/GroupsView.tsx');
-  assert(/getGroupName\(g\) === name \? patchGroup\(\[g\], 0, \{ enabled: !checked \}\)\[0\] : g/.test(src), '回滚未按组名匹配');
+  assert(/getGroupName\(g\) === liveName \? patchGroup\(\[g\], 0, \{ enabled: !checked \}\)\[0\] : g/.test(src), '回滚未按当前组名匹配');
   assert(!/setGroups\(\(prev\) => patchGroup\(prev, idx, \{ enabled: !checked \}\)\)/.test(src), '仍按下标回滚');
 });
 
@@ -697,16 +697,25 @@ await check('r4-F1-rename-clear', '保存成功只清理已提交的改名，保
     else if (save[end] === '}' && --depth === 0) { end++; break; }
   }
   const loop = save.slice(loopStart, end);
-  const run = new Function('pendingRenames', 'renames', loop + '; return pendingRenames;');
-  // 时序：提交 A→B 后、保存 await 期间又记录 D→E
+  const run = new Function('pendingRenames', 'renames', 'liveNow', loop + '; return pendingRenames;');
+  // 时序：提交 A→B 后、保存 await 期间又记录 D→E（live 此时是 B、E）
   let m = new Map([['A', 'B'], ['D', 'E']]);
-  run({ current: m }, [{ old: 'A', new: 'B' }]);
+  run({ current: m }, [{ old: 'A', new: 'B' }], new Set(['B', 'E']));
   assert(m.get('D') === 'E', '保存在途新记的改名被抹掉');
   assert(!m.has('A'), '已提交的条目未清理');
   // 链延伸：提交 A→B，期间把 B 改名成 C（recordRename 收敛成 A→C）→ 应重锚成 B→C
   m = new Map([['A', 'C']]);
-  run({ current: m }, [{ old: 'A', new: 'B' }]);
+  run({ current: m }, [{ old: 'A', new: 'B' }], new Set(['C']));
   assert(!m.has('A') && m.get('B') === 'C', '延伸链未重锚到刚落盘的新组名');
+  // 反向：提交 A→B 期间 B 又改回 A（recordRename 把链删了，live 只剩 A）：
+  // 不能整条 continue，必须反向重锚 B→A，下次保存才能把默认分享迁回来。
+  m = new Map();
+  run({ current: m }, [{ old: 'A', new: 'B' }], new Set(['A']));
+  assert(m.get('B') === 'A', '改回原点后未反向重锚，默认分享链接会丢');
+  // 组已删除（live 里两个名字都不在）：不重锚，分享交给 prune。
+  m = new Map();
+  run({ current: m }, [{ old: 'A', new: 'B' }], new Set());
+  assert(m.size === 0, '组已删除时不应重锚');
 });
 
 await check('r4-F3-tooltip-touch', '触屏 focus→click 首点净打开（focus 只在 :focus-visible 展开）', async () => {
@@ -741,6 +750,99 @@ await check('r4-F3-tooltip-touch', '触屏 focus→click 首点净打开（focus
   assert(touch.afterClick === true, '触屏首点应净打开');
   const kb = run(true);
   assert(kb.afterFocus === true, '键盘聚焦应展开');
+});
+
+// ---------- 第五轮：改名链时序 / 触屏 tooltip / 数字草稿 / 徽标 / 预检 / 地图夹取 ----------
+await check('r5-1-rename-live', '保存在途清理按 live 反向重锚（行为已并入 r4-F1 执行用例）', async () => {
+  const src = read('src/views/groups/GroupsView.tsx');
+  const save = src.slice(src.indexOf('const handleSave = async'), src.indexOf('const clampIdx'));
+  assert(/const liveNow = new Set\(groupsRef\.current\.map/.test(save), '清理未按最新列表判 live');
+  assert(/pendingRenames\.current\.set\(to, old\)/.test(save), '缺少反向重锚 set(to, old)');
+});
+
+await check('r5-2-delete-clears-rename-chain', '删组时清除终点为该组名的改名链', async () => {
+  const src = read('src/views/groups/GroupsView.tsx');
+  const del = src.slice(src.indexOf('const handleDelete'), src.indexOf('const handleApplyDetail'));
+  assert(/for \(const \[from, to\] of Array\.from\(pendingRenames\.current\)\)/.test(del), '删组未遍历改名链');
+  assert(/if \(to === name\) pendingRenames\.current\.delete\(from\)/.test(del), '未清终点为该组名的链');
+});
+
+await check('r5-3-tooltip-touch', '浮层按下不抢焦点：容器 onPointerDown/onMouseDown preventDefault', async () => {
+  const src = read('src/components/InfoTooltip.tsx');
+  const tip = src.slice(src.indexOf('ref={tipRef}'), src.indexOf('onMouseEnter', src.indexOf('ref={tipRef}')));
+  assert(/onPointerDown=\{\(e\) => e\.preventDefault\(\)\}/.test(tip), '浮层容器缺 onPointerDown preventDefault');
+  assert(/onMouseDown=\{\(e\) => e\.preventDefault\(\)\}/.test(tip), '浮层容器缺 onMouseDown preventDefault');
+});
+
+await check('r5-4-number-draft', '数字输入空值不写空标量：草稿 + 失焦提交旧值/默认', async () => {
+  const src = read('src/views/ConfigView.tsx');
+  assert(/const \[numberDrafts, setNumberDrafts\] = useState<Record<string, string>>\(\{\}\)/.test(src), '缺少数字草稿状态');
+  const change = src.slice(src.indexOf('const changeQuick'), src.indexOf('// 数字项失焦提交'));
+  assert(/if \(item\.type === 'number'\)/.test(change), 'changeQuick 未分流数字项');
+  assert(/setNumberDrafts/.test(change), '数字项未落本地草稿');
+  const bStart = change.indexOf("if (item.type === 'number')");
+  const branch = change.slice(bStart, change.indexOf('return;', bStart) + 7);
+  assert(!/updateQuick/.test(branch), '数字项逐键仍在写 YAML');
+  assert(/onBlur=\{item\.type === 'number' \? \(\) => commitQuickNumber\(item\) : undefined\}/.test(src), '数字输入未接失焦提交');
+  assert(/flushNumberDrafts\(yamlContent\)/.test(src), '保存前未并入数字草稿');
+  // 可执行：失焦提交判定（空草稿先保留旧值，旧值也空才默认）
+  const fn = src.slice(src.indexOf('export function resolveNumberCommit'), src.indexOf('\n}', src.indexOf('export function resolveNumberCommit')) + 2);
+  const body = fn.slice(fn.indexOf('{') + 1, fn.lastIndexOf('}'));
+  const impl = new Function('draft', 'current', 'fallback', body);
+  assert(impl('', '10', '5') === null, '空草稿应保留旧值');
+  assert(impl('  ', '', '5') === '5', '无旧值时应写默认');
+  assert(impl('12', '10', '5') === '12', '正常值应原样提交');
+});
+
+await check('r5-7-naming-count', 'namingCount 按显式 name-blocks 计（未配=0）', async () => {
+  const src = read('src/views/groups/GroupDetailDrawer.tsx');
+  const at = src.indexOf('const namingCount');
+  const line = src.slice(at, src.indexOf('\n', at));
+  assert(/resolveDraftBlocks\(draft\)/.test(line), '未按用户显式块计数');
+  assert(!/effectiveBlocks/.test(line), '仍用 effectiveBlocks（恒有默认回退，徽标永远为 1）');
+});
+
+await check('r5-8-probe-success-clears-err', '预检成功分支清除上次错误', async () => {
+  const src = read('src/views/groups/GroupDetailDrawer.tsx');
+  const rp = src.slice(src.indexOf('const runProbe'), src.indexOf('const openMihomoPreview'));
+  const okPart = rp.slice(rp.indexOf('if (seq !== probeSeqRef.current) return false;'), rp.indexOf('} catch'));
+  assert(/setErr\(null\)/.test(okPart), '成功分支未清错误');
+});
+
+await check('r5-9-toggle-rollback-chain', 'toggle 失败回滚沿 pendingRenames 链解析当前组名', async () => {
+  const src = read('src/views/groups/GroupsView.tsx');
+  const toggle = src.slice(src.indexOf('const handleToggleEnabled'), src.indexOf('const handleTriggerGroupCheck'));
+  const catchPart = toggle.slice(toggle.indexOf('} catch'));
+  assert(/const liveName = resolveLiveName\(name\)/.test(catchPart), '回滚未解析当前组名');
+  assert(/getGroupName\(g\) === liveName/.test(catchPart), '回滚仍按旧名匹配');
+  // 真实执行解析函数：链收敛、中途起点、无链、成环
+  const start = src.indexOf('const resolveLiveName');
+  const arrow = src.slice(start + 'const resolveLiveName = '.length, src.indexOf('\n  };', start) + 4);
+  const impl = new Function('name', 'pendingRenames', 'return (' + arrow.replace('(name: string)', '(name)') + ')(name);');
+  const chain = new Map([['A', 'B'], ['B', 'C']]);
+  assert(impl('A', { current: chain }) === 'C', '链未收敛到终点');
+  assert(impl('B', { current: chain }) === 'C', '中途起点未收敛');
+  assert(impl('X', { current: chain }) === 'X', '无链应原样返回');
+  assert(impl('A', { current: new Map([['A', 'B'], ['B', 'A']]) }) === 'A', '成环未安全收敛');
+});
+
+await check('r5-10-worldmap-tooltip-clamp', 'tooltip 坐标按容器宽高夹取（纯函数）', async () => {
+  const src = read('src/components/WorldMap.tsx');
+  assert(/export function clampTooltipPosition/.test(src), '缺少夹取纯函数');
+  assert(/const tipFor = \(arc/.test(src), '缺少统一提示框出口');
+  assert(/setTooltip\(tipFor\(arc\)\)/.test(src), '键盘提示未走夹取出口');
+  assert(/return tipFor\(arc\)/.test(src), '命中提示未走夹取出口');
+  assert(!/tooltip\.x \+ 12|tooltip\.y - 12/.test(src), '渲染仍在额外偏移');
+  const start = src.indexOf('export function clampTooltipPosition');
+  const fn = src.slice(start, src.indexOf('\n}', start) + 2);
+  const body = fn.slice(fn.indexOf('return'), fn.lastIndexOf('}'));
+  const impl = new Function('x', 'y', 'w', 'h', 'tw', 'th', body);
+  const normal = impl(100, 100, 960, 380, 160, 24);
+  assert(normal.left === 112 && normal.top === 88, '常规点位被意外挪动');
+  const corner = impl(950, 370, 960, 380, 160, 24);
+  assert(corner.left === 800 && corner.top === 356, '右下越界未夹到容器内');
+  const tiny = impl(10, 10, 100, 20, 160, 24);
+  assert(tiny.left === 0 && tiny.top === 0, '容器小于提示框时应以 0 兜底');
 });
 
 console.log('');

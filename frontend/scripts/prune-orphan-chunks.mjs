@@ -3,15 +3,34 @@
 // 带 hash，每次 vite build 只增不减，未引用的旧哈希文件会永久堆积并被
 // webui/embed.go 的 //go:embed static/* 打进二进制。
 // 用法：npm run build 之后、或定期手动运行：node scripts/prune-orphan-chunks.mjs
-// 行为：扫描 <dist>/{*.js,*.html,auth/*.html} 的引用集合，
-//   删除 <dist>/chunks/ 下未被任何入口引用的文件；被引用的文件一律不动。
+// 行为：从 <dist>/{*.js,*.html,auth/*.html} 入口出发做可达性闭包，解析每个文件
+//   引用的 .js 路径（含 chunk 之间互相 import 的相对路径），删除
+//   <dist>/chunks/ 下不在闭包内的文件；可达文件一律不动。
 // 清理内核 pruneOrphanChunks(dist) 只依赖传入目录并返回结果，便于自测
 // （见 check-prune-orphan-chunks.mjs）；不要在构建中途运行。
 import { readdirSync, readFileSync, rmSync, existsSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { join, dirname, basename } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-// pruneOrphanChunks 清理 dist/chunks 下无人引用的 chunk。
+// 从文件文本里取出所有形似 JS 路径的字符串字面量（"..."、'...'、`...`）。
+// 构建产物里的引用都带引号：import("./A.js")、src="/chunks/A.js" 等。
+function extractJsRefs(text) {
+  const refs = new Set()
+  for (const m of text.matchAll(/["'`]([^"'`\s]+\.js)["'`]/g)) refs.add(m[1])
+  return [...refs]
+}
+
+// 把一条引用解析成磁盘路径；不认识的形态（裸包名、外部 URL 等）返回 null。
+function resolveRef(dist, fromFile, spec) {
+  if (/^[a-z]+:\/\//i.test(spec)) return null
+  if (spec.startsWith('/')) return join(dist, spec.slice(1))
+  const chunkAt = spec.indexOf('chunks/')
+  if (chunkAt >= 0) return join(dist, spec.slice(chunkAt))
+  if (spec.startsWith('./') || spec.startsWith('../')) return join(dirname(fromFile), spec)
+  return null
+}
+
+// pruneOrphanChunks 清理 dist/chunks 下不可达的 chunk。
 // 返回 { skipped: true, removed: [] } 表示没有 chunks 目录（安全跳过）；
 // 否则返回 { skipped: false, removed: [被删文件名], kept: 剩余个数 }。
 export function pruneOrphanChunks(dist) {
@@ -32,10 +51,23 @@ export function pruneOrphanChunks(dist) {
     }
   }
 
+  // 可达性闭包：入口 -> chunk A -> chunk B -> ...。
+  // 只扫入口是不够的：共享 chunk 往往只被另一个 chunk import，
+  // 按入口引用直接删会把它们当孤儿误删，运行时报模块缺失。
   const referenced = new Set()
-  for (const f of entryFiles) {
-    const text = readFileSync(f, 'utf8')
-    for (const m of text.matchAll(/chunks\/([A-Za-z0-9._-]+\.js)/g)) referenced.add(m[1])
+  const seen = new Set()
+  const queue = [...entryFiles]
+  while (queue.length > 0) {
+    const file = queue.pop()
+    if (seen.has(file)) continue
+    seen.add(file)
+    const text = readFileSync(file, 'utf8')
+    for (const spec of extractJsRefs(text)) {
+      const target = resolveRef(dist, file, spec)
+      if (!target || !existsSync(target)) continue
+      if (dirname(target) === chunksDir) referenced.add(basename(target))
+      queue.push(target)
+    }
   }
 
   const removed = []

@@ -609,6 +609,16 @@ const commentYaml = `name-blocks: # 注释
 check('name-blocks: # 注释 后的缩进序列不被当成内联值',
   parseGlobalNaming(commentYaml).nameBlocks,
   [{ type: 'country' }, { type: 'custom', text: '尾' }]);
+// 空段不是显式空列表：只有注释/空行/~ 时等同未配（undefined，上层继承全局/默认），
+// 只有显式 [] 才表示「走旧规则」。此前空段被解析成 []，预览会退回旧命名。
+check('name-blocks: 只有注释的空段 → undefined',
+  parseGlobalNaming('name-blocks:\n  # 只有注释\nseparator: "|"').nameBlocks, undefined);
+check('name-blocks: 空段后的顶层键仍被解析',
+  parseGlobalNaming('name-blocks:\n  # 只有注释\nseparator: "|"').separator, '|');
+check('name-blocks: ~ → undefined（等同未配）',
+  parseGlobalNaming('name-blocks: ~\n').nameBlocks, undefined);
+check('name-blocks: 显式 [] 仍为 []（旧规则）',
+  parseGlobalNaming('name-blocks: []\n').nameBlocks, []);
 
 // 二十六、第四轮：F4 地区比较与后端 EqualFold 等价
 check('F4 country 小写 hk 与 region HK 等价 → YT',

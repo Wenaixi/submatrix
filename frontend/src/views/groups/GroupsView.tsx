@@ -209,6 +209,17 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     pendingRenames.current.set(oldN, newN);
   };
 
+  // 把旧组名沿改名链解析成当前名。toggle 在途期间组可能被改名，
+  // 失败回滚若按旧名匹配会找不到那一组，开关就停在错误状态。
+  // 深度上限防链成环（异常数据下也不会死循环）。
+  const resolveLiveName = (name: string) => {
+    let cur = name;
+    for (let i = 0; i < 32 && pendingRenames.current.has(cur); i++) {
+      cur = pendingRenames.current.get(cur) ?? cur;
+    }
+    return cur;
+  };
+
   const handleToggleEnabled = async (idx: number, checked: boolean) => {
     // 保存期间禁止 toggle：避免保存与 toggle 响应交错后 UI/磁盘背离。
     if (savingRef.current) {
@@ -243,8 +254,10 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         // 失败回滚：不扣掉这笔 dirty 并递增 gen，防止刷新/loadData 把回滚后的 UI 冲掉；
         // 下次保存再以回滚后的状态与磁盘对齐。按组名回滚，避免下标移位误伤相邻组。
         dirtyGenRef.current++;
+        // 按「当前名」回滚：在途请求期间组可能已被改名，旧名已不在列表里。
+        const liveName = resolveLiveName(name);
         applyGroups((prev) => prev.map((g) => (
-          getGroupName(g) === name ? patchGroup([g], 0, { enabled: !checked })[0] : g
+          getGroupName(g) === liveName ? patchGroup([g], 0, { enabled: !checked })[0] : g
         )));
         showToast(`切换失败: ${err instanceof Error ? err.message : String(err)}`, true);
       } finally {
@@ -339,6 +352,12 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     setNodesIdx(realign);
     setSharesIdx(realign);
 
+    // 终点是被删组的改名链一并作废：组已不存在，下次保存会把默认分享
+    // 迁移到空处再被 prune，已发出去的链接白白失效。
+    for (const [from, to] of Array.from(pendingRenames.current)) {
+      if (to === name) pendingRenames.current.delete(from);
+    }
+
     markDirty();
     showToast('分组已移除，点击「保存配置」写入配置');
   };
@@ -415,9 +434,18 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       // 判据是「当前链头是否仍是提交值」：若期间又被续成更长的链
       // （提交 A→B，随后把 B 改名成 C，链已变 A→C），把链头重锚到刚落盘的
       // 新名（B→C），否则下次会拿已不存在的 A 去迁移。
+      // 以最新列表判断名字现在是否还存在：await 期间组可能又被改名或删除。
+      const liveNow = new Set(groupsRef.current.map((g) => getGroupName(g).trim()));
       for (const { old, new: to } of renames) {
         const cur = pendingRenames.current.get(old);
-        if (cur === undefined) continue;
+        if (cur === undefined) {
+          // 保存在途把这条链改回了原点（旧名重新存在、目标名消失）：反向重锚，
+          // 下次保存才能把默认分享从已落盘的目标名迁回旧名，而不是整条丢失。
+          if (liveNow.has(old.trim()) && !liveNow.has(to) && !pendingRenames.current.has(to)) {
+            pendingRenames.current.set(to, old);
+          }
+          continue;
+        }
         pendingRenames.current.delete(old);
         if (cur !== to && !pendingRenames.current.has(to)) {
           pendingRenames.current.set(to, cur);

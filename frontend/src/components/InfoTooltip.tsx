@@ -207,6 +207,10 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
           ref={tipRef}
           id={tooltipId}
           role="tooltip"
+          // 触屏点浮层正文时，浏览器会先把焦点从触发钮移走并触发 blurHide，
+          // 表现为「点一下说明就消失」。按下阶段拦住默认行为，焦点留在原处。
+          onPointerDown={(e) => e.preventDefault()}
+          onMouseDown={(e) => e.preventDefault()}
           onMouseEnter={() => clearTimeout(timerRef.current)}
           onMouseLeave={hideTooltip}
           style={{

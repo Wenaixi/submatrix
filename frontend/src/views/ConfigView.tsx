@@ -14,6 +14,8 @@ interface QuickSetting {
   hint?: string;
   type: 'text' | 'number' | 'boolean';
   unit?: string;
+  /** 数字项失焦且 YAML 里旧值也为空时的兜底值 */
+  fallback?: string;
 }
 
 // 分组展示常用项，避免一次性铺满
@@ -45,12 +47,12 @@ const QUICK_GROUPS: { title: string; items: QuickSetting[] }[] = [
     title: '检测参数',
     items: [
       {
-        key: 'concurrent', label: '全局并发数', type: 'number', unit: '个',
+        key: 'concurrent', label: '全局并发数', type: 'number', unit: '个', fallback: '10',
         text: '同一时刻最多测几个节点，也用作拉取订阅和自动算测活并发的基准。',
         hint: '默认 10，最大 100；调太大会拖垮本机网络。',
       },
       {
-        key: 'download-timeout', label: '测速超时', type: 'number', unit: '秒',
+        key: 'download-timeout', label: '测速超时', type: 'number', unit: '秒', fallback: '10',
         text: '单个节点下载测速最多跑多久。',
         hint: '默认 10 秒。',
       },
@@ -306,6 +308,14 @@ function writeYamlValue(content: string, key: string, raw: string, type: string)
   return lines.join('\n');
 }
 
+// 数字输入的失焦提交值：空草稿绝不写 `key: ` 空标量（YAML 里是 null，后端当零值）。
+// 返回 null 表示不写、保留 YAML 里的旧值；旧值本身也为空时才返回默认值。
+export function resolveNumberCommit(draft: string, current: string, fallback: string): string | null {
+  const v = draft.trim();
+  if (v !== '') return v;
+  return current.trim() !== '' ? null : fallback;
+}
+
 export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> = ({ onDirtyChange }) => {
   const { showToast } = useToast();
   const [yamlContent, setYamlContent] = useState('');
@@ -328,6 +338,9 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
   const [hourText, setHourText] = useState<string | null>(null);
   const [minuteText, setMinuteText] = useState<string | null>(null);
   const [monthdayText, setMonthdayText] = useState<string | null>(null);
+  // 数字项的本地草稿：受控输入直接写 YAML 时，清空会写出 `key: ` 空标量，
+  // 且「120」这类中间值会被逐键回写打断。草稿期间不写 YAML，失焦才提交。
+  const [numberDrafts, setNumberDrafts] = useState<Record<string, string>>({});
 
   // F2：同步镜像最新 yamlContent + 保存重入锁。state 在 await 后是闭包旧值，
   // 拿它比对快照会把在途编辑误判为未变；ref 每次渲染同步，await 后读到的才是最新值。
@@ -339,11 +352,12 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
   // minute/monthday 未 flush 的输入同样算未保存），即 dirty。改回去会自动变干净。
   useEffect(() => {
     const derived = yamlContent !== baselineYaml
+      || Object.keys(numberDrafts).length > 0
       || exprDraft !== null || intervalText !== null
       || hourText !== null || minuteText !== null || monthdayText !== null;
     setDirty(derived);
     onDirtyChange?.(derived);
-  }, [yamlContent, baselineYaml, exprDraft, intervalText, hourText, minuteText, monthdayText]);
+  }, [yamlContent, baselineYaml, numberDrafts, exprDraft, intervalText, hourText, minuteText, monthdayText]);
 
   // r8frontviews-09 顺手防御：并发 loadConfig 只认最新 seq，慢的旧响应不覆盖新结果。
   const loadSeqRef = useRef(0);
@@ -372,6 +386,7 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
       setHourText(null);
       setMinuteText(null);
       setMonthdayText(null);
+      setNumberDrafts({});
     } catch (e: any) {
       if (seq !== loadSeqRef.current) return;
       showToast(`加载配置失败: ${e.message}`, true);
@@ -400,10 +415,29 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
     loadConfig();
   };
 
+  // 保存前把在途数字草稿并进待提交内容：点保存时 blur 与 click 同批，
+  // 闭包里的 yamlContent 还没有刚输入的数字，不 flush 会静默丢掉。
+  const flushNumberDrafts = (content: string): string => {
+    let out = content;
+    for (const g of QUICK_GROUPS) {
+      for (const it of g.items) {
+        const draft = numberDrafts[it.key];
+        if (it.type !== 'number' || draft === undefined) continue;
+        const committed = resolveNumberCommit(draft, readYamlValue(out, it.key), it.fallback ?? '0');
+        if (committed !== null) out = writeYamlValue(out, it.key, committed, 'number');
+      }
+    }
+    return out;
+  };
+
   const handleSave = async () => {
     // 保存前先把三处本地草稿 flush 进 yamlContent：草稿不提交的话会直接存旧值。
     // 任一草稿不合法就拦住不发请求，避免静默丢改动。
-    let content = yamlContent;
+    let content = flushNumberDrafts(yamlContent);
+    if (Object.keys(numberDrafts).length > 0) {
+      if (content !== yamlContent) setYamlContent(content);
+      setNumberDrafts({});
+    }
     const needFlush = exprDraft !== null || intervalText !== null || hourText !== null || minuteText !== null || monthdayText !== null;
     if (needFlush) {
       if (schedule.mode === 'custom' && exprDraft !== null) {
@@ -500,6 +534,28 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
   const updateQuick = (s: QuickSetting, value: string) => {
     setYamlContent(prev => writeYamlValue(prev, s.key, value, s.type));
     markDirty(true);
+  };
+
+  // 输入即分流：数字项只落本地草稿（清空不能写 `key: ` 空标量），其余照旧直写 YAML。
+  const changeQuick = (item: QuickSetting, value: string) => {
+    if (item.type === 'number') {
+      setNumberDrafts((d) => ({ ...d, [item.key]: value }));
+      return;
+    }
+    updateQuick(item, value);
+  };
+
+  // 数字项失焦提交：空草稿保留旧值；旧值本身也为空时才写该项默认值。
+  const commitQuickNumber = (item: QuickSetting) => {
+    const draft = numberDrafts[item.key];
+    if (draft === undefined) return;
+    setNumberDrafts((d) => {
+      const next = { ...d };
+      delete next[item.key];
+      return next;
+    });
+    const committed = resolveNumberCommit(draft, readYamlValue(yamlContent, item.key), item.fallback ?? '0');
+    if (committed !== null) updateQuick(item, committed);
   };
 
   // 把配置键转成稳定的 DOM id，让 label 与控件通过 htmlFor 关联
@@ -673,8 +729,9 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
                         id={fieldId(item.key)}
                         type={item.type === 'number' ? 'number' : 'text'}
                         aria-label={item.label ?? item.key}
-                        value={raw}
-                        onChange={(e) => updateQuick(item, e.target.value)}
+                        value={item.type === 'number' ? (numberDrafts[item.key] ?? raw) : raw}
+                        onChange={(e) => changeQuick(item, e.target.value)}
+                        onBlur={item.type === 'number' ? () => commitQuickNumber(item) : undefined}
                         placeholder={item.key === 'speed-test-url' ? '留空表示关闭测速' : undefined}
                         style={{
                           padding: '7px 10px',

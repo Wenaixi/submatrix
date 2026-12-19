@@ -3,11 +3,25 @@ import { X, Plus, Link2, ExternalLink, ChevronDown, ChevronRight, Power, Trash2 
 import { ShareItem, ShareIPHit, getShares, createShare, toggleShare, deleteShare, getShareStats } from '../../api/client';
 import { useToast } from '../../components/Toast';
 
-// 后端分享白名单只有两个文件（app/share_handler.go 的 shareAllowedFiles）。
-// mihomo.yaml / history.yaml 因内嵌 api-key 与上游 token 被排除，这里不得放开。
+// 可选分享文件必须与后端白名单 app/share_handler.go 的 shareAllowedFiles 完全一致
+//（9 项，顺序同 shares_api.go 的 shareFileOrder）。app 包的
+// TestSharePanelFileCatalogMatchesBackend 会解析本数组并与后端集合双向比对，
+// 任何一侧增删都会让测试变红。
+//
+// mihomo.yaml 自 2026-12-13 恢复可分享：落盘已剥离 provider token，且新规则预设
+// 骨架不含 proxy-providers，产物不再内嵌 api-key。
+// history.yaml 仍然拒绝：它保留节点的 sub_url，即上游机场的完整订阅地址（含 token），
+// 比本地订阅凭据更值钱，这里不得放开。
 const SHARE_FILES = [
+  { key: 'mihomo.yaml', label: '规则 + 节点（Clash / Mihomo）' },
+  { key: 'stash.yaml', label: 'Stash' },
   { key: 'all.yaml', label: '纯节点池（all.yaml）' },
-  { key: 'all-raw.yaml', label: '全量原始（all-raw.yaml）' },
+  { key: 'all-raw.yaml', label: '全量原始（含被过滤协议）' },
+  { key: 'surge.conf', label: 'Surge' },
+  { key: 'loon.conf', label: 'Loon' },
+  { key: 'qx.conf', label: 'Quantumult X' },
+  { key: 'singbox.json', label: 'sing-box' },
+  { key: 'egern.yaml', label: 'Egern' },
 ];
 
 interface GroupSharesPanelProps {

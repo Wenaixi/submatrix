@@ -26,6 +26,23 @@ const ACTIVE_LAND_RINGS = (worldLandRings as number[][][]).filter((ring: number[
   return avgLat > -58;
 });
 
+// 提示框尺寸上限：11px 等宽字体、nowrap 的单行「CC: N 个可用节点」。
+// 只是夹取用的估值，宁可偏大（多留的边距不会被裁）。
+const TOOLTIP_WIDTH = 160;
+const TOOLTIP_HEIGHT = 24;
+
+// 提示框位置夹取：x/y 为画布锚点，w/h 为容器宽高，tw/th 为提示框尺寸。
+// 容器 overflow: hidden 会把越界部分整段裁掉（右下角点位尤其明显），
+// 因此把左上角夹进 [0, 容器 - 提示框]；容器比提示框还小时以 0 兜底。
+export function clampTooltipPosition(
+  x: number, y: number, w: number, h: number, tw: number, th: number,
+): { left: number; top: number } {
+  return {
+    left: Math.min(Math.max(x + 12, 0), Math.max(0, w - tw)),
+    top: Math.min(Math.max(y - 12, 0), Math.max(0, h - th)),
+  };
+}
+
 interface WorldMapProps {
   distribution: Record<string, number>;
 }
@@ -145,6 +162,12 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
     };
     computeArcs();
 
+    // 提示框统一出口：锚点坐标先按容器宽高夹取，避免 overflow: hidden 裁掉越界部分。
+    const tipFor = (arc: { code: string; count: number; dx: number; dy: number }) => {
+      const pos = clampTooltipPosition(arc.dx, arc.dy, W, H, TOOLTIP_WIDTH, TOOLTIP_HEIGHT);
+      return { x: pos.left, y: pos.top, text: `${arc.code}: ${arc.count} 个可用节点` };
+    };
+
     // 悬停/点按命中同一套判定：触摸没有 hover，只能靠 pointerdown 取明细；
     // canvas 本身可聚焦（tabIndex）后，键盘用户至少能停在地图上读 aria-label 摘要。
     const pickTooltip = (clientX: number, clientY: number) => {
@@ -153,11 +176,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       const my = clientY - rect.top;
       for (const arc of arcs) {
         if (Math.hypot(mx - arc.dx, my - arc.dy) < 14) {
-          return {
-            x: arc.dx,
-            y: arc.dy,
-            text: `${arc.code}: ${arc.count} 个可用节点`
-          };
+          return tipFor(arc);
         }
       }
       return null;
@@ -185,7 +204,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       if (arcs.length === 0) return;
       const arc = arcs[idx];
       canvas.dataset.kbCode = arc.code;
-      setTooltip({ x: arc.dx, y: arc.dy, text: `${arc.code}: ${arc.count} 个可用节点` });
+      setTooltip(tipFor(arc));
       setKbAnnouncement(`${arc.code}，${arc.count} 个可用节点（第 ${idx + 1} / ${arcs.length} 个）`);
     };
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -504,8 +523,8 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       {tooltip && (
         <div style={{
           position: 'absolute',
-          left: `${tooltip.x + 12}px`,
-          top: `${tooltip.y - 12}px`,
+          left: `${tooltip.x}px`,
+          top: `${tooltip.y}px`,
           background: 'var(--surface-0)',
           color: 'var(--text-primary)',
           border: '1px solid var(--border-black)',
