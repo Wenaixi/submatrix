@@ -221,11 +221,14 @@ cd frontend && npm install && npm run build
 
 # Docker，国内网络要清掉代理 build-arg
 docker build \
-  --build-arg HTTP_PROXY= --build-arg HTTPS_PROXY= \
-  --build-arg http_proxy= --build-arg https_proxy= \
-  --build-arg ALL_PROXY= --build-arg all_proxy= \
+  --build-arg NPM_PROXY= --build-arg NPM_NO_PROXY= \
+  --build-arg GO_HTTP_PROXY= --build-arg GO_NO_PROXY= \
   -t wenxiloveyou/submatrix:latest .
 ```
+
+构建期代理只认 `NPM_PROXY` / `NPM_NO_PROXY`（前端）与 `GO_HTTP_PROXY` / `GO_NO_PROXY`（Go）；
+`HTTP_PROXY` 等预定义变量会被 BuildKit 自动注入，不能当作透传入口。
+容器**运行时**清代理仍是 `-e HTTP_PROXY=` 等，两者语义不同。
 
 前端产物靠 `//go:embed` 打进二进制，所以改了前端必须先 `npm run build` 再构建镜像，顺序反了镜像里就是旧页面。
 

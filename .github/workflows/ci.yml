@@ -56,7 +56,7 @@ jobs:
         run: go test ./... -count=1
 
   # -race 需要 cgo 的 race runtime（gcc），本机 Windows 无 gcc 无法本地验证，
-  # 由 ubuntu runner 覆盖。只跑并发密集的四个包控制耗时，独立 job 避免拖慢常规 test。
+  # 由 ubuntu runner 覆盖。独立 job 避免拖慢常规 test。
   race:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -69,8 +69,14 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # app 全量套件含大量 bcrypt cost12 慢测试（单包可超 600s，见 CLAUDE §33.8），
+      # race 又比普通 test 慢数倍，全量跑会超时/白耗；而这些慢测试并非并发热点。
+      # 故 app 只用 -run 精确筛选并发/竞态敏感用例（Timer/Shutdown/Signal/Concurrent/
+      # Race/Lock/Reload/Atomic/Pending），check/proxy/utils 三包相对轻，保持全量。
       - name: Test with race detector
-        run: go test -race ./app/ ./check/ ./proxy/ ./utils/ -count=1
+        run: |
+          go test -race ./check/ ./proxy/ ./utils/ -count=1
+          go test -race ./app/ -run 'Timer|Shutdown|Signal|Concurrent|Race|Lock|Reload|Atomic|Pending' -count=1
 
   # GLUE-1：windows/darwin 活路径（utils/*_windows.go、*_darwin.go）此前从不编译，
   # 类型错误可全绿合并、Windows 发布直接构建失败。交叉编译即可覆盖 tagged 文件
@@ -128,6 +134,11 @@ jobs:
 
       - name: Check prune-orphan-chunks
         run: node frontend/scripts/check-prune-orphan-chunks.mjs
+
+      # Cloudflare worker 的转发/重定向/头白名单是真断言，docker.yml 只做 node --check，
+      # 语法通过不代表行为正确，这里补跑 node --test。
+      - name: Test Cloudflare worker
+        run: node --test doc/cloudflare/worker_test.mjs
 
       - name: Verify committed dist is up to date
         run: |

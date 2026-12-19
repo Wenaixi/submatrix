@@ -21,6 +21,9 @@ RUN cd frontend && npm run build
 
 # 适配 Glibc 动态链接与 CGO
 # 待 pin digest（无网络查证真实 digest，不编造）：有网络时按 imagetools inspect 结果钉住。
+# go.mod 声明 go 1.27.0，此处仍是 1.24 + 下方 GOTOOLCHAIN=auto 自动补工具链：
+# 无网络无法证实 golang:1.27-bookworm 标签存在，盲改会让构建直接失败；
+# 有网络时先 `docker manifest inspect golang:1.27-bookworm` 确认再升级。
 FROM golang:1.24-bookworm AS builder
 
 WORKDIR /src

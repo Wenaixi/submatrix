@@ -44,7 +44,13 @@ const pickUpstreamHeaders = (source) => {
 // GitHub 代理只允许这两个上游主机，且必须精确相等：
 // 路径片段里的 @ 会改写 authority（https://github.com@evil.com/x 的真实 host 是
 // evil.com），子域名（github.com.evil.com）同理，字符串前缀判断挡不住。
+// 端口也必须为空或 443：https://github.com:8443/x 的 hostname 仍是 github.com，
+// 只查 hostname 会放行任意端口。
 const allowedGithubHosts = new Set(['github.com', 'raw.githubusercontent.com']);
+// 下载重定向的官方落点：release/archive 会跳到 codeload，
+// Release 资产会跳到 objects.githubusercontent.com。只在这里追加下载域，
+// 入口仍只认上面两个主机。
+const allowedDownloadHosts = new Set([...allowedGithubHosts, 'codeload.github.com', 'objects.githubusercontent.com']);
 const parseGithubTarget = (targetUrl) => {
     let parsed;
     try {
@@ -55,7 +61,46 @@ const parseGithubTarget = (targetUrl) => {
     if (parsed.protocol !== 'https:' || !allowedGithubHosts.has(parsed.hostname)) {
         return null;
     }
+    // URL 会把默认端口 443 归一成空串；显式非默认端口一律拒绝。
+    if (parsed.port !== '') {
+        return null;
+    }
     return parsed;
+};
+
+const isAllowedDownloadTarget = (targetUrl) => {
+    let parsed;
+    try {
+        parsed = new URL(targetUrl);
+    } catch {
+        return false;
+    }
+    return parsed.protocol === 'https:' && parsed.port === '' && allowedDownloadHosts.has(parsed.hostname);
+};
+
+// 逐跳校验的重定向跟随：默认 fetch 自动跟随，只验首跳等于把白名单交给上游决定。
+// redirect:'manual' 后每一跳都重新过 hostname 白名单，最多 5 跳。
+const fetchGithubDownload = async (targetUrl, init = {}, fetchImpl = fetch) => {
+    let current = targetUrl;
+    for (let hop = 0; hop < 5; hop++) {
+        if (!isAllowedDownloadTarget(current)) {
+            throw new Error('重定向目标不在 GitHub 下载白名单: ' + current);
+        }
+        const response = await fetchImpl(current, { ...init, redirect: 'manual' });
+        if (response.status >= 300 && response.status < 400) {
+            const location = response.headers.get('Location');
+            if (!location) {
+                return response;
+            }
+            if (response.body) {
+                await response.body.cancel();
+            }
+            current = new URL(location, current).toString();
+            continue;
+        }
+        return response;
+    }
+    throw new Error('GitHub 下载重定向次数过多');
 };
 
 // handleError 统一出口：所有调用点必须传 env, request，才能带上配置白名单的 CORS 头，
@@ -239,7 +284,7 @@ const routeHandlers = {
             headers.set('User-Agent', 'Cloudflare-Worker');
 
             // 通过 Cloudflare 代理下载
-            const response = await fetch(target.toString(), {
+            const response = await fetchGithubDownload(target.toString(), {
                 method: 'GET',
                 headers
             });
@@ -330,4 +375,4 @@ export default {
 };
 
 // 供 Node 自测（doc/cloudflare/worker_test.mjs）导入；Workers 只消费 default export。
-export { parseGithubTarget, pickUpstreamHeaders };
+export { parseGithubTarget, pickUpstreamHeaders, isAllowedDownloadTarget, fetchGithubDownload };

@@ -52,35 +52,49 @@ func stripCredentialParamsOnce(content string) string {
 	// `name: foo#token=bar` 这类普通 YAML 字段会在 &/# 处被误截断。
 	// 与 inQuery/inFragment 同寿命：空白或引号结束当前 URL 语境即清零。
 	seenScheme := false
+	// segmentHasSlash 记录「当前片段」内是否已出现 '/'。'?' 只有在 URL 语境
+	// （已见 ://、已在 query/fragment）或片段含 '/' 时才是参数入口：
+	// 相对 URL /group/a/all.yaml?token=x 没有 scheme，靠 '/' 识别；
+	// 而 password: ab?token=cd 的片段是 'ab'，'?' 属于 password 值本身，
+	// 不能据此把后面当 query 剥掉。已知降级（P3）：没有 scheme 也没有 '/'
+	// 的形态（如 example.com?token=x、裸 ?token=x）不再剥，当前订阅来源
+	// 只有 http(s) 绝对地址与 /group/... 相对地址，不产生这种输入；
+	// '#' 同理不开启片段态，#token 在相对地址里保持原样。
+	segmentHasSlash := false
 	for i < len(content) {
 		c := content[i]
-		if c == '?' {
-			inQuery = true
-			inFragment = false
-		}
-		// # 是片段剥离的入口：# 之后的片段按 ?/& 同口径扫描凭据键。
-		// 分号只在 query/fragment 语境里当参数分隔符：普通文本（YAML 值、
-		// 节点字段）中的分号不是参数边界，必须逐字保留。
-		// &/# 同理要上下文守卫：行内还没出现过 ://、也不在 query/fragment 时，
-		// 它们只是普通值字符（YAML 标量、字段值里的 & 与 #），不是参数边界。
 		urlCtx := seenScheme || inQuery || inFragment
-		isSep := c == '?' || ((c == '&' || c == '#') && urlCtx) || (c == ';' && (inQuery || inFragment))
-		// 只有真被当作分隔符的 # 才开启片段态：普通 YAML 值里的 # 是普通字符，
-		// 若在此处也置 inFragment，后续 &token= 会被误当片段参数剥掉。
-		if c == '#' && isSep {
-			inFragment = true
-			inQuery = false
+		isSep := false
+		switch c {
+		case '?':
+			if urlCtx || segmentHasSlash {
+				isSep = true
+				inQuery = true
+				inFragment = false
+			}
+		case '&', '#':
+			isSep = urlCtx
+			if c == '#' && isSep {
+				inFragment = true
+				inQuery = false
+			}
+		case ';':
+			isSep = inQuery || inFragment
 		}
 		if !isSep {
 			b.WriteByte(c)
 			if c == ':' && i+2 < len(content) && content[i+1] == '/' && content[i+2] == '/' {
 				seenScheme = true
 			}
+			if c == '/' {
+				segmentHasSlash = true
+			}
 			// 空白或引号结束当前 URL 语境，避免分号/分隔符语义跨行、跨字段串到后文。
 			if isSpaceByte(c) || c == '"' || c == '\'' {
 				inQuery = false
 				inFragment = false
 				seenScheme = false
+				segmentHasSlash = false
 				droppedFirst = false
 				droppedFirstFragment = false
 			}

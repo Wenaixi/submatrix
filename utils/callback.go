@@ -33,6 +33,11 @@ var CallbackTimeout = 5 * time.Minute
 // 孙进程持有的 stdout/stderr 管道不关，CombinedOutput 会继续等管道 —— 表现为「改了还是卡」。
 var callbackWaitDelay = 5 * time.Second
 
+// callbackGOOS 是按哪个平台解释回调脚本路径的口径。
+// 抽成变量只为让非 Windows 平台也能覆盖 Windows 专属的 cmd 元字符拒绝分支；
+// 生产恒为 runtime.GOOS，不得被配置或外部输入改写。
+var callbackGOOS = runtime.GOOS
+
 // ExecuteCallback 执行回调脚本。
 //
 // 返回 error 而不是静默失败：脚本超时/失败是「本轮结果没有投递出去」，
@@ -80,7 +85,7 @@ func ExecuteCallback(successCount int) error {
 
 	// Windows 的 cmd /C 会解释 % ^ & | < > " 与换行（%VAR% 展开、&| 串联命令），
 	// 路径里出现这些字符即拒绝执行，避免脚本路径本身成为命令注入点。
-	if runtime.GOOS == "windows" && hasWindowsCmdMeta(realScript) {
+	if callbackGOOS == "windows" && hasWindowsCmdMeta(realScript) {
 		slog.Error(fmt.Sprintf("回调脚本路径包含 Windows cmd 元字符，已拒绝执行: %s", realScript))
 		return fmt.Errorf("回调脚本路径包含 Windows cmd 元字符: %s", realScript)
 	}

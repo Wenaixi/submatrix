@@ -59,6 +59,14 @@ func TestCredentialStripEncodedKey(t *testing.T) {
 		// 它们只是普通 YAML 值字符，不得把后面的内容当参数剥掉。
 		{`password: ab&token=cd`, `password: ab&token=cd`},
 		{`name: foo#token=bar`, `name: foo#token=bar`},
+		// R5：'?' 同样要上下文守卫。password 值里的 ? 不是 query 入口，
+		// 否则 password: ab?token=cd 会被截成 ab，与「节点字段本身不受影响」矛盾。
+		{`password: ab?token=cd`, `password: ab?token=cd`},
+		{`password: ab?x&token=cd`, `password: ab?x&token=cd`},
+		// 相对 URL 无 scheme，靠片段里的 '/' 识别 ? 为 query 入口，仍须剥凭据。
+		{`url: /group/a/all.yaml?token=x`, `url: /group/a/all.yaml`},
+		{`url: "/group/a/all.yaml?token=x"`, `url: "/group/a/all.yaml"`},
+		{`url: /group/a/all.yaml?foo=1&token=x`, `url: /group/a/all.yaml?foo=1`},
 		// 真 URL 语境仍照常剥。
 		{`u: https://x/a?b=1&token=cd`, `u: https://x/a?b=1`},
 		{`u: https://x/a#token=cd`, `u: https://x/a`},

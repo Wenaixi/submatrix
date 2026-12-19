@@ -173,9 +173,12 @@ type typeInfo struct {
 }
 
 type pageTypeContext struct {
-	structs map[string]map[string]typeInfo
-	funcs   map[string]typeInfo
-	vars    map[string]typeInfo
+	structs  map[string]map[string]typeInfo
+	embedded map[string][]typeInfo
+	named    map[string]typeInfo
+	funcs    map[string][]typeInfo
+	methods  map[string]map[string][]typeInfo
+	vars     map[string]typeInfo
 	// ranges 记录 range 变量对象对应的元素类型；pendingRanges 延迟到全部文件
 	// 收集完成后再解析（range 表达式可能是另一个文件里的函数返回值）。
 	ranges        map[*ast.Object]typeInfo
@@ -184,10 +187,13 @@ type pageTypeContext struct {
 
 func newPageTypeContext() *pageTypeContext {
 	return &pageTypeContext{
-		structs: map[string]map[string]typeInfo{},
-		funcs:   map[string]typeInfo{},
-		vars:    map[string]typeInfo{},
-		ranges:  map[*ast.Object]typeInfo{},
+		structs:  map[string]map[string]typeInfo{},
+		embedded: map[string][]typeInfo{},
+		named:    map[string]typeInfo{},
+		funcs:    map[string][]typeInfo{},
+		methods:  map[string]map[string][]typeInfo{},
+		vars:     map[string]typeInfo{},
+		ranges:   map[*ast.Object]typeInfo{},
 	}
 }
 
@@ -198,20 +204,27 @@ func (c *pageTypeContext) collectFile(f *ast.File) {
 		if !ok {
 			return true
 		}
-		st, ok := ts.Type.(*ast.StructType)
-		if !ok {
-			return true
-		}
-		fields := map[string]typeInfo{}
-		if st.Fields != nil {
-			for _, field := range st.Fields.List {
-				info := typeInfoFromTypeExpr(field.Type)
-				for _, name := range field.Names {
-					fields[name.Name] = info
+		if st, ok := ts.Type.(*ast.StructType); ok {
+			fields := map[string]typeInfo{}
+			if st.Fields != nil {
+				for _, field := range st.Fields.List {
+					info := typeInfoFromTypeExpr(field.Type)
+					if len(field.Names) == 0 {
+						// 嵌入字段：字段名即类型名，选择器可提升访问其成员。
+						c.embedded[ts.Name.Name] = append(c.embedded[ts.Name.Name], info)
+						continue
+					}
+					for _, name := range field.Names {
+						fields[name.Name] = info
+					}
 				}
 			}
+			c.structs[ts.Name.Name] = fields
+			return true
 		}
-		c.structs[ts.Name.Name] = fields
+		// 命名类型 / 类型别名（含 `type Alias = SharePageData`）记录底层类型，
+		// 判定时统一展开，否则别名写法会静默绕过门禁。
+		c.named[ts.Name.Name] = typeInfoFromTypeExpr(ts.Type)
 		return true
 	})
 	for _, decl := range f.Decls {
@@ -236,14 +249,21 @@ func (c *pageTypeContext) collectFile(f *ast.File) {
 				}
 			}
 		case *ast.FuncDecl:
-			if d.Recv != nil || d.Type.Results == nil || len(d.Type.Results.List) != 1 {
+			results := funcResultTypes(d.Type.Results)
+			if d.Recv == nil {
+				if len(results) > 0 {
+					c.funcs[d.Name.Name] = results
+				}
 				continue
 			}
-			r := d.Type.Results.List[0]
-			if len(r.Names) > 1 {
+			recv := receiverTypeName(d.Recv)
+			if recv == "" {
 				continue
 			}
-			c.funcs[d.Name.Name] = typeInfoFromTypeExpr(r.Type)
+			if c.methods[recv] == nil {
+				c.methods[recv] = map[string][]typeInfo{}
+			}
+			c.methods[recv][d.Name.Name] = results
 		}
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -318,18 +338,83 @@ func typeInfoFromTypeExpr(expr ast.Expr) typeInfo {
 	}
 }
 
-func isSharePageType(expr ast.Expr) bool {
+func (c *pageTypeContext) isSharePageType(expr ast.Expr) bool {
 	expr = unwrapParenExpr(expr)
 	switch e := expr.(type) {
 	case *ast.StarExpr:
-		return isSharePageType(e.X)
+		return c.isSharePageType(e.X)
 	case *ast.Ident:
-		return e.Name == "SharePageData"
+		return c.resolve(typeInfo{name: e.Name}).name == "SharePageData"
 	case *ast.SelectorExpr:
 		return e.Sel.Name == "SharePageData"
 	default:
 		return false
 	}
+}
+
+// resolve 沿 TypeSpec 链展开命名类型与别名：
+// type Page SharePageData 与 type Alias = SharePageData 都归一到 SharePageData。
+func (c *pageTypeContext) resolve(info typeInfo) typeInfo {
+	seen := map[string]bool{}
+	for info.name != "" && !seen[info.name] {
+		next, ok := c.named[info.name]
+		if !ok {
+			break
+		}
+		seen[info.name] = true
+		ptr := info.ptr || next.ptr
+		info = next
+		info.ptr = ptr
+	}
+	return info
+}
+
+// lookupField 按 Go 的字段提升语义查找：先看自身字段，再递归嵌入字段。
+func (c *pageTypeContext) lookupField(typeName, field string, seen map[string]bool) (typeInfo, bool) {
+	typeName = c.resolve(typeInfo{name: typeName}).name
+	if typeName == "" || seen[typeName] {
+		return typeInfo{}, false
+	}
+	seen[typeName] = true
+	if fields, ok := c.structs[typeName]; ok {
+		if ft, ok := fields[field]; ok {
+			return ft, true
+		}
+	}
+	for _, emb := range c.embedded[typeName] {
+		if ft, ok := c.lookupField(emb.name, field, seen); ok {
+			return ft, true
+		}
+	}
+	return typeInfo{}, false
+}
+
+// fieldBelongsToSharePage 判定 selector 命中的字段最终是否来自 SharePageData：
+// 接收者本身、命名类型/别名展开、嵌入字段提升三种路径都算命中。
+func (c *pageTypeContext) fieldBelongsToSharePage(recv typeInfo, field string) bool {
+	return c.ownerIsSharePage(c.resolve(recv).name, field, map[string]bool{})
+}
+
+func (c *pageTypeContext) ownerIsSharePage(typeName, field string, seen map[string]bool) bool {
+	typeName = c.resolve(typeInfo{name: typeName}).name
+	if typeName == "" || seen[typeName] {
+		return false
+	}
+	if typeName == "SharePageData" {
+		return true
+	}
+	seen[typeName] = true
+	if fields, ok := c.structs[typeName]; ok {
+		if _, ok := fields[field]; ok {
+			return false // 直接字段属于其它结构体，不误报
+		}
+	}
+	for _, emb := range c.embedded[typeName] {
+		if c.ownerIsSharePage(emb.name, field, seen) {
+			return true
+		}
+	}
+	return false
 }
 
 func inferIdentType(id *ast.Ident, ctx *pageTypeContext, visiting map[*ast.Object]bool) typeInfo {
@@ -359,15 +444,27 @@ func inferIdentType(id *ast.Ident, ctx *pageTypeContext, visiting map[*ast.Objec
 			return typeInfoFromTypeExpr(d.Type)
 		}
 		for i, n := range d.Names {
-			if n.Name == id.Name && i < len(d.Values) {
+			if n.Name != id.Name {
+				continue
+			}
+			if len(d.Values) == len(d.Names) && i < len(d.Values) {
 				return inferExprType(d.Values[i], ctx, visiting)
+			}
+			if len(d.Values) == 1 {
+				return inferTupleElement(d.Values[0], i, ctx, visiting)
 			}
 		}
 	case *ast.AssignStmt:
 		for i, lhs := range d.Lhs {
 			n, ok := unwrapParenExpr(lhs).(*ast.Ident)
-			if ok && n.Name == id.Name && i < len(d.Rhs) {
+			if !ok || n.Name != id.Name {
+				continue
+			}
+			if len(d.Rhs) == len(d.Lhs) && i < len(d.Rhs) {
 				return inferExprType(d.Rhs[i], ctx, visiting)
+			}
+			if len(d.Rhs) == 1 {
+				return inferTupleElement(d.Rhs[0], i, ctx, visiting)
 			}
 		}
 	}
@@ -402,29 +499,81 @@ func inferExprType(expr ast.Expr, ctx *pageTypeContext, visiting map[*ast.Object
 			return *base.elem
 		}
 	case *ast.CallExpr:
-		if id, ok := unwrapParenExpr(e.Fun).(*ast.Ident); ok {
-			if id.Name == "new" && len(e.Args) == 1 {
-				t := typeInfoFromTypeExpr(e.Args[0])
-				if t.name != "" {
-					t.ptr = true
-				}
-				return t
-			}
-			if t, ok := ctx.funcs[id.Name]; ok {
-				return t
-			}
+		if ts := callResultTypes(e, ctx, visiting); len(ts) == 1 {
+			return ts[0]
 		}
 	case *ast.SelectorExpr:
-		base := inferExprType(e.X, ctx, visiting)
+		base := ctx.resolve(inferExprType(e.X, ctx, visiting))
 		if base.name != "" {
-			if fields, ok := ctx.structs[base.name]; ok {
-				if ft, ok := fields[e.Sel.Name]; ok {
-					return ft
-				}
+			if ft, ok := ctx.lookupField(base.name, e.Sel.Name, map[string]bool{}); ok {
+				return ft
 			}
 		}
 	}
 	return typeInfo{}
+}
+
+// callResultTypes 返回调用的全部结果类型：普通函数按名登记，方法按接收者类型登记，
+// new(T) 视为 *T。多返回值由 inferTupleElement 按下标取用。
+func callResultTypes(call *ast.CallExpr, ctx *pageTypeContext, visiting map[*ast.Object]bool) []typeInfo {
+	switch fn := unwrapParenExpr(call.Fun).(type) {
+	case *ast.Ident:
+		if fn.Name == "new" && len(call.Args) == 1 {
+			t := typeInfoFromTypeExpr(call.Args[0])
+			if t.name != "" {
+				t.ptr = true
+			}
+			return []typeInfo{t}
+		}
+		return ctx.funcs[fn.Name]
+	case *ast.SelectorExpr:
+		recv := ctx.resolve(inferExprType(fn.X, ctx, visiting))
+		if recv.name == "" {
+			return nil
+		}
+		return ctx.methods[recv.name][fn.Sel.Name]
+	}
+	return nil
+}
+
+// inferTupleElement 取多返回值表达式的第 idx 个结果；非多值表达式只有 idx 0 有效。
+func inferTupleElement(expr ast.Expr, idx int, ctx *pageTypeContext, visiting map[*ast.Object]bool) typeInfo {
+	if call, ok := unwrapParenExpr(expr).(*ast.CallExpr); ok {
+		if ts := callResultTypes(call, ctx, visiting); ts != nil {
+			if idx < len(ts) {
+				return ts[idx]
+			}
+			return typeInfo{}
+		}
+	}
+	if idx != 0 {
+		return typeInfo{}
+	}
+	return inferExprType(expr, ctx, visiting)
+}
+
+func funcResultTypes(results *ast.FieldList) []typeInfo {
+	if results == nil {
+		return nil
+	}
+	var out []typeInfo
+	for _, field := range results.List {
+		count := len(field.Names)
+		if count == 0 {
+			count = 1
+		}
+		for i := 0; i < count; i++ {
+			out = append(out, typeInfoFromTypeExpr(field.Type))
+		}
+	}
+	return out
+}
+
+func receiverTypeName(recv *ast.FieldList) string {
+	if recv == nil || len(recv.List) == 0 {
+		return ""
+	}
+	return typeInfoFromTypeExpr(recv.List[0].Type).name
 }
 
 // assignElidedCompositeTypes 传播容器元素/键值的期望类型，覆盖 []SharePageData{{...}}、
@@ -488,7 +637,7 @@ func inspectSharePageHTMLFields(fset *token.FileSet, f *ast.File, consts *constS
 			} else {
 				expected = expectedLits[node]
 			}
-			if !isSharePageType(expected) {
+			if !ctx.isSharePageType(expected) {
 				return true
 			}
 			for _, elt := range node.Elts {
@@ -517,7 +666,7 @@ func inspectSharePageHTMLFields(fset *token.FileSet, f *ast.File, consts *constS
 				// 接收者必须是 SharePageData（值/指针，含括号与解引用），
 				// 避免误伤其它结构体的同名字段。
 				recv := inferExprType(sel.X, ctx, map[*ast.Object]bool{})
-				if recv.name != "SharePageData" {
+				if !ctx.fieldBelongsToSharePage(recv, sel.Sel.Name) {
 					continue
 				}
 				field := sel.Sel.Name
@@ -712,6 +861,56 @@ func shadow() {
 		"后赋值字段 HeaderIcon 来源不允许",
 		"后赋值字段 Description 来源不允许",
 		"字段 ExtraHint 来源不允许",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("诊断应包含 %q，实际:\n%s", want, joined)
+		}
+	}
+}
+
+// TestSharePageNamedTypeMethodEmbedClassifier 覆盖五类曾绕过门禁的来源推断缺口：
+// 命名类型、类型别名、带接收者的方法返回、多返回值、嵌入字段提升。
+// 五种形态必须各判红一条；同一夹具里的常量来源对照必须保持绿。
+func TestSharePageNamedTypeMethodEmbedClassifier(t *testing.T) {
+	const src = `package app
+type Page SharePageData
+type Alias = SharePageData
+type holder struct{}
+func (h holder) page() SharePageData { return SharePageData{} }
+func two() (SharePageData, int) { return SharePageData{}, 0 }
+type wrapper struct {
+	SharePageData
+}
+func named(p Page) {
+	p.HeaderIcon = templateHTML(config.Foo)
+}
+func aliasLit() {
+	_ = Alias{Description: templateHTML(config.Foo)}
+}
+func method(h holder) {
+	h.page().HeaderIcon = templateHTML(config.Foo)
+}
+func multi() {
+	p, _ := two()
+	p.ExtraHint = templateHTML(config.Foo)
+}
+func embedded(w wrapper) {
+	w.HeaderIcon = templateHTML(config.Foo)
+}
+func safe(p Alias, w wrapper) {
+	p.HeaderIcon = templateHTML("ok")
+	w.Description = templateHTML("ok")
+}
+`
+	diags, _ := analyzeFixtureSource(src)
+	if len(diags) != 5 {
+		t.Fatalf("五类缺口应各产生 1 条诊断，实际 %d 条: %v", len(diags), diags)
+	}
+	joined := strings.Join(diags, "\n")
+	for _, want := range []string{
+		"后赋值字段 HeaderIcon 来源不允许",
+		"字段 Description 来源不允许",
+		"后赋值字段 ExtraHint 来源不允许",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("诊断应包含 %q，实际:\n%s", want, joined)
