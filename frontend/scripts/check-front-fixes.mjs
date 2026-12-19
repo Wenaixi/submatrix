@@ -681,6 +681,68 @@ await check('r3-F3-toggle-save-ordering', '保存等待在途 toggle、保存中
   assert(nextSaved === true && dirty2 === 0 && gen2 === 2, '回滚后 dirty/gen 或下次保存语义不符');
 });
 
+// ---------- 第四轮：F1 改名清单清理时序 / F3 触屏 tooltip ----------
+await check('r4-F1-rename-clear', '保存成功只清理已提交的改名，保存在途新记的条目保留', async () => {
+  const src = read('src/views/groups/GroupsView.tsx');
+  const save = src.slice(src.indexOf('const handleSave = async'), src.indexOf('const clampIdx'));
+  assert(!/pendingRenames\.current\.clear\(\)/.test(save), '仍无条件清空改名清单');
+  const loopStart = save.indexOf('for (const { old, new: to } of renames)');
+  assert(loopStart >= 0, '缺少按条清理循环');
+  // 取出完整循环（从循环体大括号起配对），直接执行源码里的清理逻辑
+  const bodyStart = save.indexOf('{', save.indexOf('of renames)', loopStart));
+  let depth = 0;
+  let end = bodyStart;
+  for (; end < save.length; end++) {
+    if (save[end] === '{') depth++;
+    else if (save[end] === '}' && --depth === 0) { end++; break; }
+  }
+  const loop = save.slice(loopStart, end);
+  const run = new Function('pendingRenames', 'renames', loop + '; return pendingRenames;');
+  // 时序：提交 A→B 后、保存 await 期间又记录 D→E
+  let m = new Map([['A', 'B'], ['D', 'E']]);
+  run({ current: m }, [{ old: 'A', new: 'B' }]);
+  assert(m.get('D') === 'E', '保存在途新记的改名被抹掉');
+  assert(!m.has('A'), '已提交的条目未清理');
+  // 链延伸：提交 A→B，期间把 B 改名成 C（recordRename 收敛成 A→C）→ 应重锚成 B→C
+  m = new Map([['A', 'C']]);
+  run({ current: m }, [{ old: 'A', new: 'B' }]);
+  assert(!m.has('A') && m.get('B') === 'C', '延伸链未重锚到刚落盘的新组名');
+});
+
+await check('r4-F3-tooltip-touch', '触屏 focus→click 首点净打开（focus 只在 :focus-visible 展开）', async () => {
+  const src = read('src/components/InfoTooltip.tsx');
+  const start = src.indexOf('const focusShow = ');
+  assert(start >= 0, '未找到 focusShow');
+  const braceStart = src.indexOf('{', start);
+  let depth = 0;
+  let end = braceStart;
+  for (; end < src.length; end++) {
+    if (src[end] === '{') depth++;
+    else if (src[end] === '}' && --depth === 0) { end++; break; }
+  }
+  const arrow = src.slice(start + 'const focusShow = '.length, end).trim();
+  assert(/:focus-visible/.test(arrow), 'focusShow 未区分 :focus-visible');
+  // 执行真实的 focusShow：触屏事件序是 mouseenter → focus → click，
+  // 其中触屏聚焦不是 :focus-visible，随后的 click 会把状态取反。
+  const run = (focusVisible) => {
+    let visible = false;
+    const triggerRef = { current: { matches: (sel) => (sel === ':focus-visible' ? focusVisible : false) } };
+    const focusShow = new Function(
+      'triggerRef', 'timerRef', 'clearTimeout', 'updatePosition', 'setVisible',
+      'return (' + arrow + ');',
+    )(triggerRef, { current: null }, () => {}, () => {}, (v) => { visible = v; });
+    focusShow();
+    const afterFocus = visible;
+    visible = !visible; // 紧随其后的 click：setVisible(prev => !prev)
+    return { afterFocus, afterClick: visible };
+  };
+  const touch = run(false);
+  assert(touch.afterFocus === false, '触屏聚焦不应直接展开');
+  assert(touch.afterClick === true, '触屏首点应净打开');
+  const kb = run(true);
+  assert(kb.afterFocus === true, '键盘聚焦应展开');
+});
+
 console.log('');
 if (failed > 0) {
   console.log('结果：' + failed + ' 条检查失败');

@@ -136,7 +136,10 @@ export function parseGlobalNaming(yaml) {
       continue;
     }
     if (key !== 'name-blocks') continue;
-    const inline = rawVal.trim();
+    // 行尾注释不是值：`name-blocks: # 注释` 之后若跟着序列，必须按块解析，
+    // 否则注释被当成内联标量、块列表被判成 []，预览退回旧规则。
+    const inlineRaw = rawVal.trim();
+    const inline = inlineRaw.startsWith('#') ? '' : yamlScalar(inlineRaw);
     if (inline === '[]') {
       nameBlocks = [];
       continue;
@@ -155,7 +158,9 @@ export function parseGlobalNaming(yaml) {
     for (; j < lines.length; j++) {
       const rawLine = lines[j];
       if (!rawLine.trim() || rawLine.trim().startsWith('#')) continue;
-      if (!/^\s/.test(rawLine)) break;
+      // goccy 落盘的序列项与键同缩进（`name-blocks:\n- { type: country }`），
+      // 所以「无缩进」不能直接当块结束；只有无缩进且不是序列项才是下一个顶层键。
+      if (!/^\s/.test(rawLine) && !/^\s*-(?:\s|$)/.test(rawLine)) break;
       const t = rawLine.trim();
       const dash = t.match(/^-\s*(.*)$/);
       if (dash) {
@@ -302,6 +307,13 @@ export function sampleTags(input) {
   return { tags, fromProbe };
 }
 
+// 地区码等价比较：后端在 YT / Gemini / TikTok 分支一律用 strings.EqualFold
+// （check/check.go:2049,2099,2103,2122），前端用 === 会在 country 为小写
+// （如 'hk'）时多产出 YT-hk 这类标签。
+function sameRegion(a, b) {
+  return String(a ?? '').toUpperCase() === String(b ?? '').toUpperCase();
+}
+
 // 只算平台块产出的标签（不含速度与 ISP）。
 // 与后端 platformTagsFor 对齐：MediaCheck 关闭时不产出任何平台标签；
 // sample.unlocked 未明确给出的项按后端零值处理（false/空），不虚构解锁。
@@ -342,9 +354,9 @@ export function platformTagsFor(input, baseName = '') {
         const noPremium = yt.endsWith('⁻');
         const region = noPremium ? yt.slice(0, -1) : yt;
         // 无地区或 CN（封锁）不产出标签；异地输出 YT-<region>，noPremium 才追加 ⁻。
-        if (region === '' || region === 'CN') break;
+        if (region === '' || sameRegion(region, 'CN')) break;
         const suffix = noPremium ? '⁻' : '';
-        const tag = region !== input.country ? 'YT-' + region + suffix : 'YT' + suffix;
+        const tag = !sameRegion(region, input.country) ? 'YT-' + region + suffix : 'YT' + suffix;
         tags.push(tag);
         break;
       }
@@ -358,7 +370,7 @@ export function platformTagsFor(input, baseName = '') {
         if (!gRegion) break;
         if (g === 'suspect') { tags.push('GMˀ'); break; }
         const tag = g === 'eu' ? 'GM⁻' : 'GM';
-        tags.push(gRegion !== input.country ? tag + '-' + gRegion : tag);
+        tags.push(!sameRegion(gRegion, input.country) ? tag + '-' + gRegion : tag);
         break;
       }
       case 'iprisk': {
@@ -368,7 +380,7 @@ export function platformTagsFor(input, baseName = '') {
       }
       case 'tiktok': {
         const tk = typeof unlocked.tiktok === 'string' ? unlocked.tiktok : '';
-        if (tk) tags.push(tk === input.country ? 'TK' : 'TK-' + tk);
+        if (tk) tags.push(sameRegion(tk, input.country) ? 'TK' : 'TK-' + tk);
         break;
       }
     }
@@ -404,6 +416,8 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
 
   const sample = input.sample || {};
   const segments = [];
+  // index 块无前段（居首）时记下：后端占位符会自成一段，回填语义见循环后的处理。
+  let bareIndex = false;
   // 与后端一致：角标块只在上一块**真的产出过国家文本**时才生效。
   // 国家取不到值时它不产生任何文本，右侧角标随之失效，避免输出
   // 一个不带国旗的孤立 HK²。
@@ -464,6 +478,7 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
           else segments.push('[' + n + ']'); // 兜底时 fallbackEmptyName 会改写
         } else {
           if (segments.length > 0 && n > 1) segments[segments.length - 1] += '-' + (n - 1);
+          else if (segments.length === 0) bareIndex = true;
         }
         break;
       case 'custom':
@@ -479,7 +494,13 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
     prevCountryProduced = false;
   }
   // 空名判定剥掉「无段 index」的裸占位 [n]（编辑器形态）：普通形态无段时本为空串。
-  const joined = segments.join(sep);
+  let joined = segments.join(sep);
+  // index 居首且后面还有段：后端占位符自成一段，首个节点换空并剥掉首尾分隔符
+  // （join 后正好等于其余段），后续节点回填 -1/-2… 仍以分隔符连接后续段
+  // （save/save.go:489-536，实测产物 g、-1|g、-2|g）。
+  if (!showPlaceholders && bareIndex && n > 1 && segments.length > 0) {
+    joined = '-' + (n - 1) + sep + joined;
+  }
   const hasIndexBlock = blocks.some(b => (typeof b === 'string' ? b : b.type) === 'index');
   const isBareIndexPlaceholder = showPlaceholders && /^\[\d+\]$/.test(joined.trim());
   const effectiveName = isBareIndexPlaceholder ? '' : joined;

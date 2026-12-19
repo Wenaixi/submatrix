@@ -11,7 +11,7 @@ import {
   previewNameFromBlocks, editorPreview, resolveBlocks,
   countryDisplay, countryCodeToFlag, speedLabel,
   resolveSeparator, resolveIspMode, parseGlobalNaming,
-  DEFAULT_NAME_BLOCKS, BLOCK_LABELS,
+  DEFAULT_NAME_BLOCKS, BLOCK_LABELS, INDEX_PLACEHOLDER,
 } from '../src/views/groups/namingPreviewCore.js';
 
 let passed = 0;
@@ -589,6 +589,69 @@ const emptyGlobal = parseGlobalNaming('name-blocks: []\nseparator: ""\nisp-mode:
 check('全局显式空块列表保留 []，空 separator 视作未配',
   [emptyGlobal.nameBlocks, emptyGlobal.separator, emptyGlobal.ispMode],
   [[], undefined, 'auto']);
+
+// 二十五、第四轮：name-blocks 的无缩进序列与注释头（goccy 落盘风格）
+const unindentedYaml = `name-blocks:
+- { type: country }
+- { type: index }
+separator: "|"
+`;
+check('全局 name-blocks 无缩进序列也能解析',
+  parseGlobalNaming(unindentedYaml).nameBlocks,
+  [{ type: 'country' }, { type: 'index' }]);
+check('无缩进序列后的顶层键不被吞进块',
+  parseGlobalNaming(unindentedYaml).separator, '|');
+const commentYaml = `name-blocks: # 注释
+  - { type: country }
+  - type: custom
+    text: "尾"
+`;
+check('name-blocks: # 注释 后的缩进序列不被当成内联值',
+  parseGlobalNaming(commentYaml).nameBlocks,
+  [{ type: 'country' }, { type: 'custom', text: '尾' }]);
+
+// 二十六、第四轮：F4 地区比较与后端 EqualFold 等价
+check('F4 country 小写 hk 与 region HK 等价 → YT',
+  previewNameFromBlocks({
+    ...base, country: 'hk', mediaCheck: true, platforms: ['youtube'],
+    sample: { unlocked: { youtube: 'HK' } },
+    blocks: [{ type: 'rawName' }, { type: 'platform' }],
+  }, 1, false),
+  'HK-hy2-01|YT');
+
+// 二十七、第四轮：index 居首时预览必须模拟后端占位符回填
+//
+// 后端规则：check/check.go:1997-2009 在 index 无前段时让占位符自成一段；
+// save/save.go:489-536 按「占位符左侧基名」分组递增，首个节点占位符换空并
+// 剥掉首尾分隔符，后续节点换成 -N。用 Go 实测（overlay 临时测试）产物为
+// g、-1|g、-2|g，因此预览不能三个都显示 g。
+function backendIndexFirstNames(groupName, sep, count) {
+  const ph = INDEX_PLACEHOLDER;
+  const seen = new Map();
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const name = ph + sep + groupName;
+    const key = name.slice(0, name.indexOf(ph));
+    const cur = seen.get(key) ?? 0;
+    seen.set(key, cur + 1);
+    if (cur === 0) {
+      let v = name.split(ph).join('');
+      if (sep && v.startsWith(sep)) v = v.slice(sep.length);
+      if (sep && v.endsWith(sep)) v = v.slice(0, -sep.length);
+      out.push(v);
+    } else {
+      out.push(name.split(ph).join('-' + cur));
+    }
+  }
+  return out;
+}
+const indexFirst = previewNodeNames({ blocks: ['index', 'groupName'], groupName: 'g', count: 3 });
+check('index 居首：预览与后端回填逐名一致',
+  indexFirst, backendIndexFirstNames('g', '|', 3));
+check('index 居首：三个名字互异',
+  new Set(indexFirst).size, 3);
+check('index 居首：与后端实测产物对齐',
+  indexFirst, ['g', '-1|g', '-2|g']);
 
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
 if (failed > 0) process.exit(1);

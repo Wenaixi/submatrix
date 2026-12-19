@@ -465,6 +465,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   };
   const addBlock = (type: NameBlockKind) => {
     // 显式空（[]）时从空开始加；未配时从当前生效块（全局或默认七块）开始。
+    // 注意：写回的是整份生效列表，等于把「继承全局」冻结成组级显式覆盖。
+    // 这是有意的语义：用户一旦编辑块，就不再随全局配置漂移；要恢复继承需清空组级列表。
     setBlocks([...effectiveBlocks, { type }]);
   };
   const removeBlock = (idx: number) => {

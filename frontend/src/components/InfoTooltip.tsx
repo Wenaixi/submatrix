@@ -87,7 +87,20 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   // 键盘路径：聚焦即展开、离焦即收起。
   // 只有 hover 的话键盘用户看不到说明，而 InfoTooltip 承载的是参数解释，
   // 属于必须可达的信息，不能只对鼠标用户开放。
+  //
+  // 但触屏点「?」的事件序是 mouseenter → focus → click：focus 若直接展开，
+  // 紧随其后的 click 取反会把首点净关掉（Android Chromium 实测；iOS 不聚焦，
+  // 所以只在 Android 上坏）。因此只在键盘聚焦（:focus-visible）时展开，
+  // 指针聚焦交给 click 决定。
   const focusShow = () => {
+    const el = triggerRef.current;
+    let focusVisible = true;
+    try {
+      focusVisible = !!el && el.matches(':focus-visible');
+    } catch {
+      // 旧浏览器不认该选择器：退回「聚焦即展开」，保住键盘可达性。
+    }
+    if (!focusVisible) return;
     clearTimeout(timerRef.current);
     updatePosition();
     setVisible(true);

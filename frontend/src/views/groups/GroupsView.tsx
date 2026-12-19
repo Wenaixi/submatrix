@@ -409,7 +409,20 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       // F4：基数改为 gen 快照而非计数读数；结算只认 gen 是否变化，不做计数减法。
       const genAtSave = dirtyGenRef.current;
       await saveGroups(latestGroups, renames);
-      pendingRenames.current.clear();
+      // 只清理本次真正提交的条目：保存 await 期间抽屉仍可打开并记录新改名，
+      // 无条件 clear() 会把它们一并抹掉。下次保存缺少映射后，后端会 prune 旧默认
+      // 分享、再按新码重建，已发出去的链接全部失效。
+      // 判据是「当前链头是否仍是提交值」：若期间又被续成更长的链
+      // （提交 A→B，随后把 B 改名成 C，链已变 A→C），把链头重锚到刚落盘的
+      // 新名（B→C），否则下次会拿已不存在的 A 去迁移。
+      for (const { old, new: to } of renames) {
+        const cur = pendingRenames.current.get(old);
+        if (cur === undefined) continue;
+        pendingRenames.current.delete(old);
+        if (cur !== to && !pendingRenames.current.has(to)) {
+          pendingRenames.current.set(to, cur);
+        }
+      }
       if (dirtyGenRef.current === genAtSave) {
         // 无在途新编辑：整份清零，并按既有语义整份刷新对齐磁盘状态。
         dirtyRef.current = 0;
