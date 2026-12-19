@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -183,13 +184,28 @@ func (app *App) SetPorts(httpPort, subStorePort string) error {
 		return err
 	}
 
-	config.GlobalConfig.ListenPort = httpPort
+	config.GlobalConfig.ListenPort = listenAddrWithPort(oldHTTP, httpPort)
 	// 空 sub-store-port 是「不涉及」而非「清空」：内存保持旧值，
 	// 与不写盘同一口径，避免调用方误以为废弃字段被重置。
 	if subStorePort != "" {
 		config.GlobalConfig.SubStorePort = subStorePort
 	}
 	return nil
+}
+
+// listenAddrWithPort 把新端口合并到旧监听地址的主机部分。
+//
+// SetPorts 只接收端口，但内存里的 ListenPort 可能带主机前缀
+// （127.0.0.1:8199）。直接回写裸端口后，normalizeListenAddr 会补成
+// ":18080"（全网卡），而磁盘上 savePortsToYAML 保留着 IP 前缀
+// （127.0.0.1:18080）——同进程的端口探测与重绑因此落到所有网卡，
+// 与「只监听回环」的配置意图相反。旧地址没有主机时保持原有行为。
+func listenAddrWithPort(oldAddr, port string) string {
+	host, _, err := net.SplitHostPort(normalizeListenAddr(oldAddr))
+	if err != nil || host == "" {
+		return port
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // normalizePort 归一化端口输入：去空白、去前缀冒号，且只接受纯数字。

@@ -86,6 +86,63 @@ export function hasLocalContent(g: GroupItem): boolean {
   return getLocalContent(g).trim() !== '';
 }
 
+/**
+ * 从 config.yaml 原文解析顶层 platforms 列表。
+ *
+ * 三态返回值（调用方不可只看长度）：
+ * - null：键缺失、空块/只有注释、null 标量（`~`/`null`）或无法解析
+ *   → 回退后端默认清单（goccy 反序列化 null 时保留默认值，后端仍是四平台）；
+ * - []：显式空列表（`platforms: []`）→ 后端此时零平台，不得回退默认；
+ * - 非空：解析出的平台名。
+ *
+ * 手写行解析而非引入 YAML 库：只需要读一个已知形态的字符串列表，
+ * 引库会让前端包体多出几十 KB，收益不成比例。
+ */
+export function parsePlatforms(yaml: string): string[] | null {
+  const lines = yaml.split('\n');
+  const clean = (raw: string) => raw.split('#')[0].trim().replace(/^['"]|['"]$/g, '');
+  let found = false;
+  let inBlock = false;
+  const out: string[] = [];
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\r$/, '');
+    const trimmed = line.trim();
+    if (!inBlock) {
+      const key = line.match(/^platforms\s*:\s*(.*)$/);
+      if (!key) continue;
+      found = true;
+      inBlock = true;
+      const inline = key[1].replace(/#.*$/, '').trim();
+      if (inline === '[]') return [];
+      if (inline.startsWith('[')) {
+        const end = inline.lastIndexOf(']');
+        return inline.slice(1, end > 0 ? end : undefined).split(',').map(clean).filter(Boolean);
+      }
+      // YAML 的 null 标量与空块同义：goccy 反序列化 null 时保留字段旧值，
+      // 后端仍用默认四平台，前端必须同样返回 null 走继承，而不是当成 '~' 字符串。
+      if (inline === '~' || inline.toLowerCase() === 'null') return null;
+      if (inline) {
+        const v = clean(inline);
+        return v ? [v] : null;
+      }
+      continue;
+    }
+    // 块内空行与注释行不是列表结束：注释夹在中间时 youtube/x 曾被整段丢掉。
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    // 序列项不要求缩进：goccy 落盘的列表与顶层键同缩进。
+    const item = trimmed.match(/^-\s+(.+)$/);
+    if (item) {
+      const v = clean(item[1]);
+      if (v) out.push(v);
+      continue;
+    }
+    // 非序列项即下一个顶层键，块结束。
+    break;
+  }
+  // 空块不是显式空列表：只有真的解析出元素才算覆盖，否则继承默认。
+  return found && out.length > 0 ? out : null;
+}
+
 export function getCheckAlive(g: GroupItem): boolean {
   return (g.CheckAlive ?? g.check_alive ?? g.checkAlive) !== false;
 }
@@ -94,10 +151,25 @@ export function getPriority(g: GroupItem): number {
   return g.Priority ?? g.priority ?? 0;
 }
 
+/**
+ * 行内开关失败回滚前的身份判定。
+ *
+ * 序号是请求发起时记在「当时的组名」下的；组在途中改名后，回滚目标是
+ * resolveLiveName(旧名)。若目标名下已有更新的在途请求（cur 存在且不等于本请求），
+ * 这笔旧请求的失败必须让位，否则会把新请求已落地的开关改回去。
+ * 目标名下没有记录（改名后还没人切换过）时仍应回滚。
+ */
+export function shouldRollback(seqMap: Map<string, number>, liveName: string, seq: number): boolean {
+  const cur = seqMap.get(liveName);
+  return cur === undefined || cur === seq;
+}
+
 /** 规则预设读取：三键兜底，缺失或空串回退 acl4ssr（与后端 DefaultRulePreset 一致，r8frontui-7）。 */
 export function getRulePreset(g: GroupItem): string {
   const raw = g.RulePreset ?? g.rule_preset ?? g.rulePreset ?? '';
-  const t = raw.trim();
+  // 后端按 trim + ToLower 归一（config/group.go），前端只 trim 会让「MRS」
+  // 这类写法在摘要徽章里显示成原样、与真正生效的预设判断分叉。
+  const t = raw.trim().toLowerCase();
   return t || 'acl4ssr';
 }
 

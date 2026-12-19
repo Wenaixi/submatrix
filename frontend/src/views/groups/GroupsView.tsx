@@ -9,6 +9,7 @@ import { GroupSharesPanel } from './GroupSharesPanel';
 import { ExportDialog } from './ExportDialog';
 import {
   patchGroup, getGroupName, getGroupUrls, hasLocalContent, newGroupTemplate, validateGroupName,
+  parsePlatforms, shouldRollback,
 } from './model';
 import { parseGlobalNaming, type NamingGlobalConfig } from './namingPreview';
 
@@ -24,7 +25,7 @@ interface GroupsViewProps {
 
 /**
  * 后端 config.go 里 platforms 的默认清单。
- * 配置未写该项或写成空值时，后端就用这四个，预览必须与之一致。
+ * 只有配置完全没写该项时后端才用这四个；显式写成空列表是零平台，前端不得回退。
  */
 const DEFAULT_PLATFORMS = ['iprisk', 'openai', 'gemini', 'youtube'];
 
@@ -41,40 +42,6 @@ const DEMO_SAMPLE = {
     tiktok: 'HK', ipRisk: '0%',
   },
 } as const;
-
-/**
- * 从 config.yaml 原文里解析 platforms 列表。
- *
- * 为什么手写行解析而不是引入 YAML 库：这里只需要读一个已知形态的
- * 二级列表（`platforms:` 后跟若干 `  - xxx`），引入解析库会让前端包体
- * 增加几十 KB，且要处理任意 YAML 的所有边界情况，收益不成比例。
- * 解析失败或该项不存在都返回空数组，调用方回退到默认清单。
- */
-function parsePlatforms(yaml: string): string[] {
-  const lines = yaml.split('\n');
-  const out: string[] = [];
-  let inBlock = false;
-  for (const raw of lines) {
-    const line = raw.replace(/\r$/, '');
-    if (/^platforms\s*:/.test(line)) {
-      inBlock = true;
-      continue;
-    }
-    if (!inBlock) continue;
-    // 块内的列表项：允许 2~4 空格缩进
-    const m = line.match(/^\s{2,4}-\s+(.+)$/);
-    if (m) {
-      // 去掉行尾注释与引号
-      const v = m[1].split('#')[0].trim().replace(/^['"]|['"]$/g, '');
-      if (v) out.push(v);
-      continue;
-    }
-    // 遇到空行继续；遇到非列表项（下一个顶层键）则结束
-    if (line.trim() === '') continue;
-    break;
-  }
-  return out;
-}
 
 export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRefresh, onDirtyChange, groupsError }) => {
   const { showToast } = useToast();
@@ -126,7 +93,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       .then(r => {
         if (!live) return;
         const parsed = parsePlatforms(r.content);
-        if (parsed.length) setPlatforms(parsed);
+        // null 才是「键缺失/解析失败」；显式 [] 表示后端零平台，不能回退默认四平台。
+        if (parsed !== null) setPlatforms(parsed);
         setGlobalNaming(parseGlobalNaming(r.content));
       })
       .catch(() => {
@@ -180,8 +148,21 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   // 行内启用开关的在途序号（按组名）：快速连点时只认最新一次请求的成败，
   // 旧请求的失败回滚若晚于新请求落地会把已翻对的开关改回去。
   const toggleSeqByGroup = useRef<Map<string, number>>(new Map());
+  // 全局单调序号：A→B 改名后两个命名空间若各自从 1 起，
+  // 身份判定会把旧请求误认成新请求。全局递增保证任意两个在途请求的 seq 不同。
+  const toggleSeqRef = useRef(0);
   // 在途 toggle 请求集合：保存前先等它们全部落定，避免保存发出半新半旧状态。
   const pendingTogglesRef = useRef<Set<Promise<void>>>(new Set());
+
+  // 改名时把在途 toggle 的序号沿链挂到新名下：回滚身份判定读的是「当前名」，
+  // 序号留在旧名会让它既找不到新名下的更新请求，也认不出自己。
+  const rehangToggleSeq = (oldName: string, newName: string) => {
+    const m = toggleSeqByGroup.current;
+    const seq = m.get(oldName);
+    if (seq === undefined) return;
+    m.delete(oldName);
+    m.set(newName, Math.max(m.get(newName) ?? 0, seq));
+  };
 
   // 记录一次改名（含链式收敛与「改一圈回原点即整条撤销」）。
   const recordRename = (oldName: string, newName: string) => {
@@ -193,6 +174,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       pendingRenames.current.delete(oldN);
       return;
     }
+    rehangToggleSeq(oldN, newN);
     // 链式改名 A→B→C：找到终点是 oldN 的那条，把它续成 newN。
     // 若续上之后起点恰好等于 newN（A→B→A，绕了一圈回到原点），
     // 整条链路等于没改，必须删除而不是留下 A→A 这种无效记录。
@@ -229,7 +211,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     const g = groupsRef.current[idx];
     if (!g) return;
     const name = getGroupName(g);
-    const seq = (toggleSeqByGroup.current.get(name) ?? 0) + 1;
+    const seq = ++toggleSeqRef.current;
     toggleSeqByGroup.current.set(name, seq);
     const isLatest = () => toggleSeqByGroup.current.get(name) === seq;
     applyGroups((prev) => prev.map((gg) => (
@@ -246,17 +228,18 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         await toggleGroup(name, checked);
         settleDirty();
         if (!isLatest()) return;
-      } catch (err) {
-        if (!isLatest()) {
-          settleDirty();
-          return;
-        }
-        // 失败回滚：不扣掉这笔 dirty 并递增 gen，防止刷新/loadData 把回滚后的 UI 冲掉；
-        // 下次保存再以回滚后的状态与磁盘对齐。按组名回滚，避免下标移位误伤相邻组。
-        dirtyGenRef.current++;
-        // 按「当前名」回滚：在途请求期间组可能已被改名，旧名已不在列表里。
-        const liveName = resolveLiveName(name);
-        applyGroups((prev) => prev.map((g) => (
+    } catch (err) {
+      // 身份判定必须用回滚目标名：请求可能发起于改名 A→B 之前，
+      // 只在 A 命名空间里查 isLatest 会漏掉 B 上更新的请求。
+      const liveName = resolveLiveName(name);
+      if (!shouldRollback(toggleSeqByGroup.current, liveName, seq)) {
+        settleDirty();
+        return;
+      }
+      // 失败回滚：不扣掉这笔 dirty 并递增 gen，防止刷新/loadData 把回滚后的 UI 冲掉；
+      // 下次保存再以回滚后的状态与磁盘对齐。按组名回滚，避免下标移位误伤相邻组。
+      dirtyGenRef.current++;
+      applyGroups((prev) => prev.map((g) => (
           getGroupName(g) === liveName ? patchGroup([g], 0, { enabled: !checked })[0] : g
         )));
         showToast(`切换失败: ${err instanceof Error ? err.message : String(err)}`, true);

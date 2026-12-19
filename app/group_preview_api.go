@@ -77,15 +77,9 @@ func (app *App) previewGroupHandler(c *gin.Context) {
 	}
 
 	resolved := config.ResolveGroup(g, *config.GlobalConfig)
-	sources := proxies.ProbeGroupSources(resolved)
-	// B 口径：OK=true 含「部分坏但有好节点」行，其 Nodes 须计入 total；
-	// 全坏/空壳 OK=false 不计。渲染错仍走下方 200+renderError（前端红字），不改契约。
-	total := 0
-	for _, s := range sources {
-		if s.OK {
-			total += s.Nodes
-		}
-	}
+	// 第二个返回值是跨源清洗去重后的总数，与 FetchGroupProxies 的返回长度同口径；
+	// 单条来源的 Nodes 只是源内可拉取数，不能直接相加当总数。
+	sources, total := proxies.ProbeGroupSources(resolved)
 
 	// 渲染预览（Task 4）：与落盘同形态（规则覆盖 + 引用校验已内含）；
 	// 凭据按下载期口径注入（本组 provider 行带当前订阅凭据）。

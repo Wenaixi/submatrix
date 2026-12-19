@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { IsoGrid } from './IsoGrid'
 import { ThemeSwitch } from '../components/ThemeSwitch'
+import { absoluteShareURL } from '../shareUrl'
 import {
   ThemePreference,
   applyTheme,
@@ -208,14 +209,14 @@ export function SharePage() {
                 id="share-universal-url"
                 type="text"
                 readOnly
-                value={data.UniversalURL}
+                value={absoluteShareURL(data.UniversalURL)}
                 onFocus={e => e.currentTarget.select()}
                 spellCheck={false}
               />
               <button
                 className="auth-ghost share-copy"
                 type="button"
-                onClick={() => copyText(data.UniversalURL!)}
+                onClick={() => copyText(absoluteShareURL(data.UniversalURL!))}
               >
                 {copied === '__universal' ? '已复制' : '复制'}
               </button>
@@ -238,14 +239,14 @@ export function SharePage() {
                 id="share-sub-url"
                 type="text"
                 readOnly
-                value={data.SubscriptionURL}
+                value={absoluteShareURL(data.SubscriptionURL)}
                 onFocus={e => e.currentTarget.select()}
                 spellCheck={false}
               />
               <button
                 className="auth-ghost share-copy"
                 type="button"
-                onClick={() => copyText(data.SubscriptionURL!)}
+                onClick={() => copyText(absoluteShareURL(data.SubscriptionURL!))}
               >
                 {copied === '__sub' ? '已复制' : '复制'}
               </button>

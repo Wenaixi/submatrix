@@ -12,6 +12,25 @@ var (
 	counterLock = sync.Mutex{}
 )
 
+// PirateFlag 是「未知地区」占位旗：U+1F3F4 U+200D U+2620（黑旗 + ZWJ + 骷髅），
+// 不含变体选择符 VS16。
+//
+// 生产侧与消费侧必须共用这一个字面量：曾出现生产侧写无 VS16 的序列、
+// 消费侧按带 VS16 的串做 contains，导致 X 标签抑制永不命中。
+const PirateFlag = "\U0001F3F4\u200D\u2620"
+
+// stripVS16 去掉 emoji 变体选择符 U+FE0F。
+func stripVS16(s string) string { return strings.ReplaceAll(s, "\uFE0F", "") }
+
+// ContainsPirateFlag 判断 s 是否含海盗旗。
+//
+// 比较前对两侧都剥 VS16：外部输入（上游节点名、模板）可能带变体选择符，
+// 而常量本身不带。不做「带/不带 VS16 两种形态各 contains 一次」的双形态判断，
+// 那种写法会随第三种变体再次失效。
+func ContainsPirateFlag(s string) bool {
+	return strings.Contains(stripVS16(s), stripVS16(PirateFlag))
+}
+
 // continentCodes 是大洲码集合，与 ISO 3166-1 的两位国家码在字面上会撞车：
 // AS 既是「亚洲」也是「美属萨摩亚」，NA 既是「北美洲」也是「纳米比亚」，
 // AF 既是「非洲」也是「阿富汗」，EU 既是「欧洲」也是「欧盟」。
@@ -135,7 +154,7 @@ func CountryDisplay(code string) string {
 
 func CountryCodeToFlag(code string) string {
 	if !twoASCIILetters.MatchString(code) {
-		return "🏴‍☠"
+		return PirateFlag
 	}
 
 	code = strings.ToUpper(code)

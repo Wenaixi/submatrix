@@ -61,11 +61,14 @@ export function resolveSeparator(ownSeparator, globalSeparator) {
   return undefined;
 }
 
-// ISP 判定模式：组级非空覆盖全局（空值继承），两处都空默认 auto；
+// ISP 判定模式：组级非 null/undefined 即覆盖（显式空串归一 auto，
+// 后端 ISPModeOf("")=auto），只有 null/undefined 才继承全局；两处都空默认 auto。
 // local 与 auto 等价，仅 off 关闭 ISP 标签产出。
 export function resolveIspMode(groupMode, globalMode) {
-  const g = String(groupMode ?? '').trim().toLowerCase();
-  if (g) return g;
+  if (groupMode !== undefined && groupMode !== null) {
+    const g = String(groupMode).trim().toLowerCase();
+    return g || 'auto';
+  }
   const gl = String(globalMode ?? '').trim().toLowerCase();
   return gl || 'auto';
 }
@@ -208,14 +211,20 @@ export function parseGlobalNaming(yaml) {
 // 因此这里用「必须两个 ASCII 字母」表达后端真正想要的语义。
 const TWO_LETTERS = /^[A-Za-z]{2}$/;
 
+// 海盗旗（未知地区占位）：U+1F3F4 U+200D U+2620，不含变体选择符 VS16。
+// 与后端 proxy/rename.go 的 PirateFlag 是同一序列；比较前两侧都剥 VS16，
+// 不做「带/不带 VS16 各 contains 一次」的双形态判断。
+export const PIRATE_FLAG = '\u{1F3F4}\u200D\u2620';
+const stripVS16 = (s) => String(s ?? '').replace(/\uFE0F/g, '');
+
 // 大洲码集合，与后端 proxy/rename.go 的 continentCodes 逐项对齐。
 const CONTINENT_CODES = new Set(['AS', 'EU', 'AF', 'NA', 'SA', 'OC', 'AN']);
 
 export function countryCodeToFlag(code) {
-  if (!TWO_LETTERS.test(code)) return '🏴‍☠';
+  if (!TWO_LETTERS.test(code)) return PIRATE_FLAG;
   const up = code.toUpperCase();
   // 大洲码按「无位置信息」处理，与后端一致
-  if (CONTINENT_CODES.has(up)) return '🏴‍☠';
+  if (CONTINENT_CODES.has(up)) return PIRATE_FLAG;
   const base = 0x1f1e6;
   const r1 = base + (up.charCodeAt(0) - 'A'.charCodeAt(0));
   const r2 = base + (up.charCodeAt(1) - 'A'.charCodeAt(0));
@@ -291,7 +300,7 @@ export function sampleTags(input) {
   }
 
   // 平台标签：baseName 取预览实际前缀（sample.baseName 缺省用 countryCodeTag/rawName 兜底），
-  // 使 X 的 ⁻¹/🏴‍☠️ 抑制与真正拼块路径一致，而不是空串恒不抑制。
+  // 使 X 的 ⁻¹/海盗旗 抑制与真正拼块路径一致，而不是空串恒不抑制。
   if (input.mediaCheck) {
     const baseName = typeof s.baseName === 'string' ? s.baseName
       : (input.countryCodeTag || input.rawName || '');
@@ -321,7 +330,7 @@ function sameRegion(a, b) {
 // 与后端 platformTagsFor 对齐：MediaCheck 关闭时不产出任何平台标签；
 // sample.unlocked 未明确给出的项按后端零值处理（false/空），不虚构解锁。
 // baseName 须为「拼平台块之前的已拼前缀」：后端 X 标签在 baseName 含
-// 「⁻¹」或「🏴‍☠️」时不产出（国家角标为封锁标记、或未知地区占位）。
+// 「⁻¹」或「海盗旗」时不产出（国家角标为封锁标记、或未知地区占位）。
 export function platformTagsFor(input, baseName = '') {
   if (!input.mediaCheck) return [];
   const tags = [];
@@ -343,7 +352,7 @@ export function platformTagsFor(input, baseName = '') {
         else if (unlocked.copilot === true) tags.push('CP⁻');
         break;
       case 'x':
-        if (unlocked.x === true && !baseName.includes('⁻¹') && !baseName.includes('🏴‍☠️')) tags.push('X');
+        if (unlocked.x === true && !baseName.includes('⁻¹') && !stripVS16(baseName).includes(PIRATE_FLAG)) tags.push('X');
         break;
       case 'netflix':
         if (unlocked.netflix === true) tags.push('NF');

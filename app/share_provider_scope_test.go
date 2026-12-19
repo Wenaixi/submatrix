@@ -160,7 +160,7 @@ func TestShareMihomoProviderFallbackStaysUsable(t *testing.T) {
 func TestShareFileScopeDrivesLinksAndServe(t *testing.T) {
 	r, sh := shareScopeEnv(t, []string{"all.yaml"})
 
-	entries := sharePageFileEntries(sh, sh.ID)
+	entries := sharePageFileEntries(sh, sh.ID, "https://sub.example.com")
 	if len(entries) != 1 || entries[0].Name != "all.yaml" {
 		t.Fatalf("文件列表必须按分享范围过滤，实际 %+v", entries)
 	}
@@ -175,7 +175,7 @@ func TestShareFileScopeDrivesLinksAndServe(t *testing.T) {
 		}
 	}
 
-	sub := buildShareSubscriptionLink(sh)
+	sub := buildShareSubscriptionLink(sh, "https://sub.example.com")
 	if !strings.Contains(sub, "/all.yaml?code=") || strings.Contains(sub, "mihomo.yaml") {
 		t.Fatalf("mihomo 不在范围时订阅链接应回退 all.yaml，实际 %q", sub)
 	}

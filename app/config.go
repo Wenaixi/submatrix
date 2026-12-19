@@ -550,11 +550,12 @@ func (app *App) ApplyConfigAfterSave() (bool, error) {
 		return true, nil
 	}
 	// advanceTo 非零才在出口推进 mtime：只推进到「加载时观察到的值」，
-	// 失败或加载期间文件再变时保持为零，让轮询能拿同一变更重试。
+	// 失败、加载期间文件再变、或检测进行中（见下方 checking 分支）时
+	// 保持为零，让轮询能拿同一变更重试。
 	// 这与 reloadByModTimeInner 失败分支回滚 mtime 是同一口径。
 	var advanceTo time.Time
 	defer func() {
-		// r8appcore-4：成功/pending 出口在释放 reloading 前推进 lastConfigMod，
+		// r8appcore-4：成功出口在释放 reloading 前推进 lastConfigMod，
 		// 使轮询不再把同一变更重复当作新变化重载一遍。
 		// 推进必须在 reloading 仍持有时完成，与 reloadByModTime 的
 		// 「先抢 CAS 再消费 mtime」顺序一致，避免中间窗口被轮询抢走。
@@ -565,8 +566,13 @@ func (app *App) ApplyConfigAfterSave() (bool, error) {
 	}()
 
 	if app.checking.Load() {
+		// r6appcore-1：这里刻意不推进 lastConfigMod。
+		// pendingReload 的唯一消费者是检测收尾的 applyPendingReload，
+		// 但它可能已经跑过（保存晚于收尾），或因抢不到 reloading 而放弃；
+		// 此时若 mtime 已被消费，3s 轮询见「无新变化」不再重试，
+		// 配置要等到下一轮检测才生效（最坏一个检测间隔）。
+		// 保留 mtime 让轮询在检测结束后自然重试；重复重载是幂等的。
 		app.pendingReload.Store(true)
-		advanceTo = loadMod
 		slog.Info("检测进行中，配置已落盘并标记为待应用，将在本轮检测结束后生效")
 		return true, nil
 	}

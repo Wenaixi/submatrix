@@ -51,6 +51,48 @@ func ListenPortNumber(raw string) string {
 	return DefaultListenPort
 }
 
+// IsLoopbackBaseURL 判断基准地址是否指向本机（回环 / 未指定 / localhost 字面量）。
+//
+// 纯文本判定，绝不做 DNS 解析：解析失败时把公网地址误判成本机会让自拉回退
+// 指向错误目标，而离线环境下 DNS 本来就不可靠。
+func IsLoopbackBaseURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	host := s
+	if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+		host = u.Hostname()
+	} else if h, _, err := net.SplitHostPort(s); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1", "0.0.0.0":
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	return false
+}
+
+// ExternalBaseURL 返回可对外分发的基准地址（无尾部斜杠）。
+//
+// ok=false 表示「没有可用的外部地址」：未配置、或显式配置成回环/本机字面量。
+// 显式回环刻意等同未配置，而不是更糟的拒绝：调用方应回退 LocalBaseURL
+// 或按请求推导，让「想配公网却填了 127.0.0.1」的误配仍能自拉跑通并有警告。
+func ExternalBaseURL() (string, bool) {
+	if GlobalConfig == nil {
+		return "", false
+	}
+	raw := strings.TrimSpace(GlobalConfig.PublicURL)
+	if raw == "" || IsLoopbackBaseURL(raw) {
+		return "", false
+	}
+	return strings.TrimRight(raw, "/"), true
+}
+
 // LocalBaseURL 返回后台自拉本机订阅时使用的基准地址（无尾部斜杠）。
 // 供 public-url 未配置时的组间引用回退，以及本地导入场景的 provider 直链兜底。
 func LocalBaseURL() string {

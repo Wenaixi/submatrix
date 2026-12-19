@@ -6,12 +6,16 @@
 // 内部把调用原样转发给本模块）。因此这里不存在「第二份等价实现」，
 // 断言失败即预览逻辑真的错了。
 
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import {
   previewNodeNames, previewBranch, sampleTags,
   previewNameFromBlocks, editorPreview, resolveBlocks,
   countryDisplay, countryCodeToFlag, speedLabel,
   resolveSeparator, resolveIspMode, parseGlobalNaming,
-  DEFAULT_NAME_BLOCKS, BLOCK_LABELS, INDEX_PLACEHOLDER,
+  DEFAULT_NAME_BLOCKS, BLOCK_LABELS, INDEX_PLACEHOLDER, PIRATE_FLAG,
 } from '../src/views/groups/namingPreviewCore.js';
 
 let passed = 0;
@@ -59,6 +63,10 @@ check('country 块：非两字母码走海盗旗', countryDisplay('火星'), '�
 check('country 块：空输入不产出', countryDisplay(''), '');
 check('非法国家码 → 海盗旗', countryCodeToFlag('USA'), '🏴‍☠');
 check('大洲码 AS → 海盗旗', countryCodeToFlag('AS'), '🏴‍☠');
+// 单一常量：三个码点（黑旗 + ZWJ + 骷髅），不含变体选择符 VS16。
+// 生产侧与消费侧同形，X 抑制才不会因码点差异永不命中。
+check('海盗旗常量码点', Array.from(PIRATE_FLAG).map(ch => ch.codePointAt(0).toString(16)), ['1f3f4', '200d', '2620']);
+check('海盗旗常量不含 VS16', /\uFE0F/.test(PIRATE_FLAG), false);
 
 // 三、速度块：KB/s 与 MB/s 两种形态
 check('速度 80 → 80KB/s', speedLabel(80), '80KB/s');
@@ -343,6 +351,25 @@ check('未配块（无 blocks 字段）仍回退默认七块',
   resolveBlocks({ ...base }),
   DEFAULT_NAME_BLOCKS);
 
+// 十七之二、与后端 Rename 的共享契约：同一份 fixture 也被
+// proxy/rename_preview_contract_test.go 读取，两边不再各自硬编码期望值。
+// enhanced=false 的产物只由后端测试覆盖：前端在关闭 enhancedTag 时表达的是
+// 「不改名」，本就不产出国旗+代码，不是同一契约。
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const renameContract = JSON.parse(
+  readFileSync(path.join(scriptDir, '../../proxy/testdata/naming_contract.json'), 'utf8'));
+let renameContractChecked = 0;
+for (const c of renameContract) {
+  if (!c.enhanced) continue;
+  renameContractChecked++;
+  check(`Rename 契约：${c.desc}`,
+    previewNameFromBlocks({
+      country: c.country, countryCodeTag: c.tag, enhancedTag: true, blocks: [],
+    }, 1, false),
+    c.want);
+}
+check('Rename 契约至少执行 7 条增强角标用例', renameContractChecked >= 7, true);
+
 // 十八、F5 块模式空名兜底：与后端 fallbackEmptyName（raw_name → 组名，保留 index 占位）对齐
 check('F5 块全空 → 回退 raw_name',
   previewNameFromBlocks({
@@ -406,6 +433,8 @@ check('sampleTags X 受 ⁻¹ 前缀抑制（实际 baseName）',
   sampleTags({ ...base, mediaCheck: true, platforms: ['x'], countryCodeTag: 'HK⁻¹', sample: { unlocked: { x: true } } }).tags, []);
 check('sampleTags X 受 🏴‍☠️ 前缀抑制',
   sampleTags({ ...base, mediaCheck: true, platforms: ['x'], rawName: '🏴‍☠️', countryCodeTag: '', sample: { unlocked: { x: true } } }).tags, []);
+check('sampleTags X 受无 VS16 海盗旗抑制',
+  sampleTags({ ...base, mediaCheck: true, platforms: ['x'], rawName: PIRATE_FLAG, countryCodeTag: '', sample: { unlocked: { x: true } } }).tags, []);
 check('legacy 全名口径：标记在首|之后仍抑制 X',
   previewNameFromBlocks({
     ...base, blocks: [], rawName: 'A|HK⁻¹',
@@ -524,10 +553,14 @@ check('preview separator=null → 默认 |',
   }, 1, false),
   '🇭🇰 香港|HK-hy2-01');
 
-// 二十三、F10 ISP 模式：组级空继承全局，local≡auto，off 不产标签
-check('isp-mode 继承/覆盖解析',
-  [resolveIspMode('', 'off'), resolveIspMode('auto', 'off'), resolveIspMode('', ''), resolveIspMode(' OFF ', undefined)],
-  ['off', 'auto', 'auto', 'off']);
+// 二十三、F10 ISP 模式：只有 null/undefined 继承全局，显式空串是覆盖（后端 ISPModeOf("")=auto）
+check('组级显式空串覆盖全局（后端 ISPModeOf("")=auto）',
+  resolveIspMode('', 'off'), 'auto');
+check('组级未配（undefined）才继承全局',
+  resolveIspMode(undefined, 'off'), 'off');
+check('isp-mode 其余解析',
+  [resolveIspMode('auto', 'off'), resolveIspMode('', ''), resolveIspMode(' OFF ', undefined), resolveIspMode(null, 'local')],
+  ['auto', 'auto', 'off', 'local']);
 check('ispMode=off 时 ISP 块不产标签',
   previewNameFromBlocks({
     ...base, ispCheck: true, ispMode: 'off', sample: { ispTag: '机房' },

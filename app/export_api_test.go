@@ -160,3 +160,32 @@ func TestExportFileRejectsIllegalGroupName(t *testing.T) {
 		t.Errorf("非法组名应返回 400，实际 %d", w.Code)
 	}
 }
+
+// R6：显式回环 public-url 等同未配置，导出链接按请求基址给出。
+// 此前 exportBaseURL 直读 PublicURL，会把 127.0.0.1 导出给远程用户。
+func TestExportLinksLoopbackPublicURLUsesRequestBase(t *testing.T) {
+	restoreGlobalConfig(t)
+	dir := t.TempDir()
+	config.GlobalConfig = &config.Config{
+		PublicURL:       "http://127.0.0.1:8199",
+		SubscriptionKey: "test-key-abc",
+		Groups:          []config.GroupConfig{{Name: "g1", Enabled: boolPtr(true)}},
+	}
+	app := &App{configPath: filepath.Join(dir, "config.yaml")}
+	router := exportRouter(app, dir)
+
+	req := httptest.NewRequest(http.MethodGet, "http://sub.example.com/api/export/links", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("应返回 200，实际 %d: %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !stringsContains(body, "http://sub.example.com/group/g1") {
+		t.Errorf("回环 public-url 应按请求基址导出: %s", body)
+	}
+	if stringsContains(body, "127.0.0.1") {
+		t.Errorf("导出链接不得包含回环地址: %s", body)
+	}
+}

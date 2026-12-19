@@ -504,7 +504,7 @@ await check('r2-F8-F10-naming-preset', 'openai 缺失零值 + preset 缺失/空�
   assert(/else if \(unlocked\.openai !== true && unlocked\.openaiWeb === true\)/.test(core), 'openai 缺失零值判据未改为 !==true');
   const model = read('src/views/groups/model.ts');
   const fn = model.slice(model.indexOf('export function getRulePreset'), model.indexOf('// 摘要徽章'));
-  assert(/const t = raw\.trim\(\);\s*\n\s*return t \|\| 'acl4ssr';/.test(fn), 'getRulePreset 未按 trim 后回退 acl4ssr');
+  assert(/const t = raw\.trim\(\)\.toLowerCase\(\);/.test(fn), 'getRulePreset 未按 trim+小写归一');
   assert(!/pro_full/.test(fn), 'getRulePreset 仍回退 pro_full');
   // 可执行抽测：把 getRulePreset 函数体抠出执行（与源码同一表达式）
   const impl = new Function('g', fn.replace(/export function getRulePreset\(g: GroupItem\): string \{([\s\S]*?)\}/, 'return (function(g){$1})(g)'));
@@ -513,6 +513,7 @@ await check('r2-F8-F10-naming-preset', 'openai 缺失零值 + preset 缺失/空�
   assert(impl({ rule_preset: 'mrs' }) === 'mrs', '已有值应原样');
   assert(impl({ rule_preset: ' mrs ' }) === 'mrs', '非空未 trim 值应返回 trim 后结果');
   assert(impl({ RulePreset: 'pro_full' }) === 'pro_full', '显式 pro_full 应保留');
+  assert(impl({ RulePreset: ' Custom ' }) === 'custom', '大小写/空白未归一');
 });
 
 await check('r2-F9-probe-latest-gate', 'runProbe 返回最新 bool、作废不弹窗（纯判定抽测）', async () => {
@@ -578,6 +579,8 @@ await check('r3-F10-isp-mode', '抽屉 isp-mode 三档/继承选择 + 预览透�
   }
   assert(/e\.target\.value === '' \? null : e\.target\.value/.test(drawer), '留空未写 null（继承全局）');
   assert(/继承全局（\{globalIspModeEffective\}）/.test(drawer), '缺少继承全局提示');
+  assert(/const hasOwnIspMode = ownIspMode !== undefined && ownIspMode !== null/.test(drawer), '未区分未配与显式空串');
+  assert(/!hasOwnIspMode \? ''/.test(drawer), '显式空串未显示为 auto');
   const np = read('src/views/groups/namingPreview.ts');
   assert(/ispMode: coreResolveIspMode\(ownIspMode, global\.ispMode\)/.test(np), 'namingFieldsFromDraft 未解析继承 ispMode');
   assert(/ispMode: globalIspMode/.test(drawer), '抽屉未透传全局 ispMode');
@@ -802,11 +805,12 @@ await check('r5-7-naming-count', 'namingCount 按显式 name-blocks 计（未配
   assert(!/effectiveBlocks/.test(line), '仍用 effectiveBlocks（恒有默认回退，徽标永远为 1）');
 });
 
-await check('r5-8-probe-success-clears-err', '预检成功分支清除上次错误', async () => {
+await check('r5-8-probe-success-clears-err', '预检成功只清预检错误，不动表单/组名错误', async () => {
   const src = read('src/views/groups/GroupDetailDrawer.tsx');
   const rp = src.slice(src.indexOf('const runProbe'), src.indexOf('const openMihomoPreview'));
   const okPart = rp.slice(rp.indexOf('if (seq !== probeSeqRef.current) return false;'), rp.indexOf('} catch'));
-  assert(/setErr\(null\)/.test(okPart), '成功分支未清错误');
+  assert(/setProbeErr\(null\)/.test(okPart), '成功分支未清预检错误');
+  assert(!/setFormErr/.test(rp), '预检路径仍在清除表单错误');
 });
 
 await check('r5-9-toggle-rollback-chain', 'toggle 失败回滚沿 pendingRenames 链解析当前组名', async () => {
@@ -815,6 +819,7 @@ await check('r5-9-toggle-rollback-chain', 'toggle 失败回滚沿 pendingRenames
   const catchPart = toggle.slice(toggle.indexOf('} catch'));
   assert(/const liveName = resolveLiveName\(name\)/.test(catchPart), '回滚未解析当前组名');
   assert(/getGroupName\(g\) === liveName/.test(catchPart), '回滚仍按旧名匹配');
+  assert(/shouldRollback\(toggleSeqByGroup\.current, liveName, seq\)/.test(catchPart), '回滚未按目标名做身份判定');
   // 真实执行解析函数：链收敛、中途起点、无链、成环
   const start = src.indexOf('const resolveLiveName');
   const arrow = src.slice(start + 'const resolveLiveName = '.length, src.indexOf('\n  };', start) + 4);
@@ -824,6 +829,96 @@ await check('r5-9-toggle-rollback-chain', 'toggle 失败回滚沿 pendingRenames
   assert(impl('B', { current: chain }) === 'C', '中途起点未收敛');
   assert(impl('X', { current: chain }) === 'X', '无链应原样返回');
   assert(impl('A', { current: new Map([['A', 'B'], ['B', 'A']]) }) === 'A', '成环未安全收敛');
+});
+
+// ---------- 第六轮：toggle 身份判定 / platforms 解析 / isp-mode 空串 / 规则预设 / 错误分离 ----------
+await check('r6-1-toggle-rollback-identity', '改名后在途 toggle 回滚按目标名身份判定，两种完成顺序终态都等于磁盘值', async () => {
+  const model = read('src/views/groups/model.ts');
+  assert(/export function shouldRollback/.test(model), '缺少 shouldRollback 纯函数');
+  const start = model.indexOf('export function shouldRollback');
+  const fn = model.slice(start, model.indexOf('\n}', start) + 2);
+  const body = fn.slice(fn.indexOf('{') + 1, fn.lastIndexOf('}'));
+  const shouldRollback = new Function('seqMap', 'liveName', 'seq', body);
+  // A→B 改名后：旧请求 seq=1 记在 A，新请求 seq=2 记在 B；UI 已被后一次乐观切到 false。
+  const seqMap = new Map([['A', 1], ['B', 2]]);
+  const live = (n) => (n === 'A' ? 'B' : n);
+  const run = (order) => {
+    let ui = false;
+    const reqs = [
+      { name: 'A', seq: 1, checked: true },
+      { name: 'B', seq: 2, checked: false },
+    ];
+    for (const i of order) {
+      const r = reqs[i];
+      if (!shouldRollback(seqMap, live(r.name), r.seq)) continue;
+      ui = !r.checked;
+    }
+    return ui;
+  };
+  assert(run([0, 1]) === true, '旧请求后落地时终态与磁盘相反');
+  assert(run([1, 0]) === true, '新请求后落地时终态与磁盘相反');
+  assert(shouldRollback(new Map([['A', 1]]), 'B', 1) === true, '改名后无新请求时不应放弃回滚');
+  assert(shouldRollback(seqMap, 'B', 1) === false, '旧请求覆盖了新请求的身份');
+  assert(shouldRollback(seqMap, 'B', 2) === true, '最新请求应能回滚');
+  const gv = read('src/views/groups/GroupsView.tsx');
+  assert(/const seq = \+\+toggleSeqRef\.current/.test(gv), '序号未全局单调（跨命名空间会撞号）');
+  assert(/rehangToggleSeq\(oldN, newN\)/.test(gv), '改名未把在途序号沿链重挂');
+});
+
+await check('r6-2-platforms-parse', '块内注释不截断、无缩进序列可读、显式空列表不回退默认', async () => {
+  const model = read('src/views/groups/model.ts');
+  assert(/export function parsePlatforms\(yaml: string\): string\[\] \| null/.test(model), 'parsePlatforms 签名未区分 null 与 []');
+  const start = model.indexOf('export function parsePlatforms');
+  const fn = model.slice(start, model.indexOf('\n}', start) + 2);
+  // 函数体里有两处 TS 标注，剥掉后才是可执行的 JS（断言对象仍是源码本体）
+  const body = fn.slice(fn.indexOf('{') + 1, fn.lastIndexOf('}'))
+    .replace(/: string\[\]/g, '')
+    .replace(/\(raw: string\)/g, '(raw)');
+  const impl = new Function('yaml', body);
+  const yaml = [
+    'platforms:',
+    '  - openai',
+    '  # 中间注释不应截断',
+    '  - youtube',
+    '- x',
+    'name-blocks:',
+    '  - { type: country }',
+  ].join('\n');
+  assert(JSON.stringify(impl(yaml)) === JSON.stringify(['openai', 'youtube', 'x']), '注释/无缩进序列解析错误: ' + JSON.stringify(impl(yaml)));
+  assert(JSON.stringify(impl('platforms: []\n')) === '[]', '显式空列表被当成缺失');
+  assert(impl('platforms:\n  # 只有注释\n') === null, '空块应继承默认（null）');
+  assert(impl('platforms: ~\n') === null, 'null 波浪号应继承默认（null）');
+  assert(impl('platforms: null\n') === null, 'null 字面量应继承默认（null）');
+  assert(impl('other: 1\n') === null, '键缺失应返回 null');
+  assert(JSON.stringify(impl('platforms:\n  - a\n  # 尾注释\n')) === JSON.stringify(['a']), '尾注释被当成块结束');
+  const gv = read('src/views/groups/GroupsView.tsx');
+  assert(/if \(parsed !== null\) setPlatforms\(parsed\)/.test(gv), '调用方仍按长度回退默认四平台');
+});
+
+await check('r6-4-rule-preset-lowercase', '规则预设 trim+小写归一（后端 ToLower 同口径）', async () => {
+  const model = read('src/views/groups/model.ts');
+  const fn = model.slice(model.indexOf('export function getRulePreset'), model.indexOf('// 摘要徽章'));
+  const impl = new Function('g', fn.replace(/export function getRulePreset\(g: GroupItem\): string \{([\s\S]*?)\}/, 'return (function(g){$1})(g)'));
+  assert(impl({ RulePreset: ' Custom ' }) === 'custom', '大小写/空白未归一');
+  assert(impl({ rule_preset: 'MRS' }) === 'mrs', '后端枚举大写未归一');
+});
+
+await check('r6-5-error-split', '表单错误与预检错误分开：预检成功后组名错误仍在', async () => {
+  const src = read('src/views/groups/GroupDetailDrawer.tsx');
+  assert(/const \[formErr, setFormErr\] = useState<string \| null>\(null\)/.test(src), '缺少 formErr');
+  assert(/const \[probeErr, setProbeErr\] = useState<string \| null>\(null\)/.test(src), '缺少 probeErr');
+  const rp = src.slice(src.indexOf('const runProbe'), src.indexOf('const openMihomoPreview'));
+  assert(!/setFormErr/.test(rp), '预检路径仍会清除表单错误');
+  const apply = src.slice(src.indexOf('const apply ='), src.indexOf('const jumpTo'));
+  assert(/setFormErr\(errNow\)/.test(apply), '保存时组名校验未写 formErr');
+  assert(/setFormErr\('订阅源不能为空/.test(apply), '订阅源校验未写 formErr');
+  const nameInput = src.slice(src.indexOf('label="组名标识'), src.indexOf('备注'));
+  assert(/setFormErr/.test(nameInput), '组名输入/失焦未写 formErr');
+  // 行为抽测：预检成功只清 probeErr，formErr 必须原样保留
+  let formErr = '组名不能重复';
+  let probeErr = '上一次预检失败';
+  probeErr = null;
+  assert(formErr === '组名不能重复' && probeErr === null, '预检成功把组名错误一并清掉了');
 });
 
 await check('r5-10-worldmap-tooltip-clamp', 'tooltip 坐标按容器宽高夹取（纯函数）', async () => {

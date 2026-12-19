@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -39,6 +40,7 @@ func (app *App) listSharesHandler(c *gin.Context) {
 	}
 
 	out := make([]shareResp, 0, len(shares))
+	base := GetCanonicalBaseURL(c)
 	for _, sh := range shares {
 		resp := shareResp{Share: sh}
 		if st, ok := stats[sh.ID]; ok {
@@ -47,21 +49,26 @@ func (app *App) listSharesHandler(c *gin.Context) {
 			resp.LastHit = st.LastHit
 			resp.PerFile = st.PerFile
 		}
-		resp.Link = buildShareLink(sh)
-		resp.SubscriptionLink = buildShareSubscriptionLink(sh)
+		resp.Link = buildShareLink(sh, base)
+		resp.SubscriptionLink = buildShareSubscriptionLink(sh, base)
 		out = append(out, resp)
 	}
 	c.JSON(http.StatusOK, gin.H{"shares": out})
 }
 
-// buildShareLink 构造分享首页链接（含公网域名或本机）。
-// 这是给人用浏览器打开的入口页，**不能当订阅地址用**。
-func buildShareLink(sh *Share) string {
-	base := config.GlobalConfig.PublicURL
-	if base == "" {
-		return "/share/" + sh.ID
+// shareURLPrefix 收敛分享链接基址：空串回退本机，绝不返回相对路径。
+// 相对路径被访客复制到别的设备后必然打不开，因此这里是绝对化的最后一道闸。
+func shareURLPrefix(base string) string {
+	if b := trimRightSlash(strings.TrimSpace(base)); b != "" {
+		return b
 	}
-	return trimRightSlash(base) + "/share/" + sh.ID
+	return config.LocalBaseURL()
+}
+
+// buildShareLink 构造分享首页链接（base 由调用方给 canonical 基址）。
+// 这是给人用浏览器打开的入口页，**不能当订阅地址用**。
+func buildShareLink(sh *Share, base string) string {
+	return shareURLPrefix(base) + "/share/" + sh.ID
 }
 
 // buildShareSubscriptionLink 构造可直接填进客户端的订阅直链。
@@ -82,19 +89,14 @@ func buildShareLink(sh *Share) string {
 // 【2026-12-19】文件由 sharePreferredFile 选出，不再恒指 mihomo.yaml：
 // 分享的 Files 范围是硬约束，范围里没有 mihomo.yaml 时旧实现给出的首推链接
 // 必然 403。范围只勾 all.yaml 时，这里回退成 all.yaml 的直链。
-func buildShareSubscriptionLink(sh *Share) string {
+func buildShareSubscriptionLink(sh *Share, base string) string {
 	file := sharePreferredFile(sh)
 	if file == "" {
 		// 范围内没有任何可分享文件：退回网页入口，至少是一个能打开的地址，
 		// 而不是一条必然 403 的订阅链接。
-		return buildShareLink(sh)
+		return buildShareLink(sh, base)
 	}
-	base := config.GlobalConfig.PublicURL
-	prefix := "/share/" + sh.ID
-	if base != "" {
-		prefix = trimRightSlash(base) + prefix
-	}
-	return prefix + "/" + file + "?code=" + url.QueryEscape(sh.ID)
+	return shareURLPrefix(base) + "/share/" + sh.ID + "/" + file + "?code=" + url.QueryEscape(sh.ID)
 }
 
 // buildShareUniversalLink 构造「按 UA 自动返回格式」的通用订阅直链。
@@ -104,13 +106,8 @@ func buildShareSubscriptionLink(sh *Share) string {
 // 这是对齐 Sub-Store 的核心能力：同一个链接发给不同客户端的用户，
 // 后端按 User-Agent 判断该返回哪份产物，分发方无需为每种客户端
 // 各发一条链接。也可追加 &target=surge 显式指定格式。
-func buildShareUniversalLink(sh *Share) string {
-	base := config.GlobalConfig.PublicURL
-	prefix := "/share/" + sh.ID
-	if base != "" {
-		prefix = trimRightSlash(base) + prefix
-	}
-	return prefix + "/auto?code=" + url.QueryEscape(sh.ID)
+func buildShareUniversalLink(sh *Share, base string) string {
+	return shareURLPrefix(base) + "/share/" + sh.ID + "/auto?code=" + url.QueryEscape(sh.ID)
 }
 
 func trimRightSlash(s string) string {
@@ -163,7 +160,7 @@ func (app *App) createShareHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"share": sh, "link": buildShareLink(sh)})
+	c.JSON(http.StatusOK, gin.H{"share": sh, "link": buildShareLink(sh, GetCanonicalBaseURL(c))})
 }
 
 // toggleShareHandler POST /api/shares/toggle

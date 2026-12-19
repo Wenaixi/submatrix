@@ -52,7 +52,20 @@ func fetchProxyForGroup(grp config.ResolvedGroupConfig) string {
 // ProbeGroupSources 对一组的全部来源（远程 URLs + 本地内容）逐条试拉：
 // 远程复用 FetchSubsDataWithProxy 策略链（SSRF/重定向/体积防护不变），
 // 本地直接走 fetchGroupLocalContent。只读，不写统计、不写产物。
-func ProbeGroupSources(grp config.ResolvedGroupConfig) []ProbeResult {
+func ProbeGroupSources(grp config.ResolvedGroupConfig) ([]ProbeResult, int) {
+	// 每条来源的 Nodes 是「源内清洗去重后」的可拉取节点数（页面文案「可拉取」）；
+	// 跨源去重后的总数单独返回，与 FetchGroupProxies 的返回长度同口径。
+	// 为什么不把跨源贡献塞进单条来源：整条都与其它来源重复时贡献为 0，
+	// 会被误报成解析失败，而它其实拉取成功。
+	var probeAll []map[string]any
+	// countUsable 返回源内可拉取数与清洗失败数：FailedNodes 因此同时覆盖
+	// 解析失败与「解析出来但清洗不通过」两类，不再把畸形节点当纯成功。
+	countUsable := func(nodes []map[string]any) (usable, invalid int) {
+		probeAll = append(probeAll, nodes...)
+		cleaned, invalid := cleanNodes(nodes)
+		return len(dedupGroupNodes(cleaned)), invalid
+	}
+
 	var results []ProbeResult
 	for _, rawURL := range grp.URLs {
 		u := strings.TrimSpace(rawURL)
@@ -70,31 +83,32 @@ func ProbeGroupSources(grp config.ResolvedGroupConfig) []ProbeResult {
 			continue
 		}
 		nodes, failed, err := fetchGroupSubscriptionWithFail(data, fetchURL)
+		usable, invalid := countUsable(nodes)
 		if err != nil {
-			// err!=nil 但已有部分节点：保留节点并汇总提示，不得整条丢弃。
-			pr := ProbeResult{Kind: "url", Ref: canonicalSubStatKey(fetchURL), Nodes: len(nodes), FailedNodes: failed, FailKind: failKindOf(err), Error: "解析失败: " + redactErrURL(err).Error()}
-			if len(nodes) > 0 {
+			// err!=nil 但已有可用节点：保留节点并汇总提示，不得整条丢弃。
+			pr := ProbeResult{Kind: "url", Ref: canonicalSubStatKey(fetchURL), Nodes: usable, FailedNodes: failed + invalid, FailKind: failKindOf(err), Error: "解析失败: " + redactErrURL(err).Error()}
+			if usable > 0 {
 				pr.OK = true
 				pr.FailKind = "部分节点失败"
-				pr.Error = fmt.Sprintf("部分节点失败: %s（失败 %d，已取好节点 %d 个）", failKindOf(err), failed, len(nodes))
+				pr.Error = fmt.Sprintf("部分节点失败: %s（失败 %d，已取好节点 %d 个）", failKindOf(err), failed, usable)
 			}
 			results = append(results, pr)
 			continue
 		}
-		// 统一口径（与本地一致）：有好节点仍 OK=true（totalNodes 须计入好节点），
-		// 但带 FailedNodes/FailKind/Error 提示，避免页面纯绿误导；仅全无效/空壳/空 body 才 OK=false。
-		pr := ProbeResult{Kind: "url", Ref: canonicalSubStatKey(fetchURL), Nodes: len(nodes), FailedNodes: failed}
+		// 统一口径（与本地一致）：有可拉取节点才 OK=true（totalNodes 单独按跨源去重计），
+		// 但带 FailedNodes/FailKind/Error 提示，避免页面纯绿误导；全无效/空壳/空 body 均 OK=false。
+		pr := ProbeResult{Kind: "url", Ref: canonicalSubStatKey(fetchURL), Nodes: usable, FailedNodes: failed + invalid}
 		switch {
 		case len(nodes) == 0 && len(strings.TrimSpace(string(data))) == 0:
 			pr.FailKind = "空响应"
 			pr.Error = "上游返回空内容"
-		case len(nodes) == 0:
+		case usable == 0:
 			pr.FailKind = "解析失败"
 			pr.Error = "解析失败: 上游返回无可识别节点（空壳响应）"
 		case failed > 0:
 			pr.OK = true
 			pr.FailKind = "部分节点失败"
-			pr.Error = fmt.Sprintf("部分节点失败: %d 个节点无法解析（已取好节点 %d 个）", failed, len(nodes))
+			pr.Error = fmt.Sprintf("部分节点失败: %d 个节点无法解析（已取好节点 %d 个）", failed, usable)
 		default:
 			pr.OK = true
 		}
@@ -103,15 +117,16 @@ func ProbeGroupSources(grp config.ResolvedGroupConfig) []ProbeResult {
 	if strings.TrimSpace(grp.LocalContent) != "" {
 		localKey := "local://" + grp.Name
 		nodes, failed, segErrs, segOK, err := fetchGroupLocalContentFull(grp.LocalContent, localKey)
+		usable, invalid := countUsable(nodes)
 		if err != nil {
 			// B 口径：部分分段失败但仍有好节点 → OK=true 带提示并保留 Nodes；
 			// 全坏（0 节点）→ OK=false。fetchGroupLocalContentFull 部分失败返回 nodes+err。
-			r := ProbeResult{Kind: "local", Ref: localKey, Nodes: len(nodes), FailedNodes: failed}
-			if len(nodes) > 0 {
+			r := ProbeResult{Kind: "local", Ref: localKey, Nodes: usable, FailedNodes: failed + invalid}
+			if usable > 0 {
 				r.OK = true
 				if len(segErrs) > 0 {
 					r.FailKind = "部分分段失败"
-					r.Error = fmt.Sprintf("部分分段失败: %d/%d 段（%s，已取好节点 %d 个）", len(segErrs), len(segErrs)+segOK, joinFailKinds(segErrs), len(nodes))
+					r.Error = fmt.Sprintf("部分分段失败: %d/%d 段（%s，已取好节点 %d 个）", len(segErrs), len(segErrs)+segOK, joinFailKinds(segErrs), usable)
 					if r.FailedNodes == 0 {
 						r.FailedNodes = len(segErrs)
 					}
@@ -128,20 +143,19 @@ func ProbeGroupSources(grp config.ResolvedGroupConfig) []ProbeResult {
 			}
 			results = append(results, r)
 		} else {
-			// 与远程统一口径：有好节点 OK=true 带提示；全无效/全段失败/0节点0失败空壳才 OK=false。
-			r := ProbeResult{Kind: "local", Ref: localKey, OK: true, Nodes: len(nodes), FailedNodes: failed}
-			if len(nodes) == 0 && failed == 0 {
+			// 与远程统一口径：有可拉取节点才 OK=true 带提示；全无效/全段失败/空壳才 OK=false。
+			r := ProbeResult{Kind: "local", Ref: localKey, Nodes: usable, FailedNodes: failed + invalid}
+			r.OK = usable > 0
+			if usable == 0 && failed == 0 {
 				// 本地空壳残余：空内容/无可识别节点且无失败计数时此前 OK=true，走空壳假成功。
-				r.OK = false
 				r.FailKind = "空响应"
 				r.Error = "本地内容无可识别节点（空壳响应）"
 			}
-			if len(nodes) == 0 && failed > 0 {
-				r.OK = false
+			if usable == 0 && failed > 0 {
 				r.FailKind = "解析失败节点"
 				r.Error = fmt.Sprintf("解析失败节点 %d，无可用节点", failed)
 			}
-			if len(segErrs) > 0 && len(nodes) > 0 {
+			if len(segErrs) > 0 && usable > 0 {
 				r.Error = fmt.Sprintf("部分分段失败: %d/%d 段（%s）", len(segErrs), len(segErrs)+segOK, joinFailKinds(segErrs))
 				r.FailKind = "部分分段失败"
 				if failed == 0 {
@@ -149,14 +163,14 @@ func ProbeGroupSources(grp config.ResolvedGroupConfig) []ProbeResult {
 				}
 			}
 			// 本地整份短路残余：nodes>0、failed>0、err=nil 时此前纯绿无提示。
-			if len(nodes) > 0 && failed > 0 && r.FailKind == "" {
+			if usable > 0 && failed > 0 && r.FailKind == "" {
 				r.FailKind = "部分节点失败"
-				r.Error = fmt.Sprintf("部分节点失败: %d 个节点无法解析（已取好节点 %d 个）", failed, len(nodes))
+				r.Error = fmt.Sprintf("部分节点失败: %d 个节点无法解析（已取好节点 %d 个）", failed, usable)
 			}
 			results = append(results, r)
 		}
 	}
-	return results
+	return results, len(cleanAndDedupNodes(probeAll))
 }
 
 // subStatErrParts 把远程/本地三类计数拼成 ErrMsg 片段，互不掩盖：
@@ -337,6 +351,59 @@ func fetchGroupSubscriptionWithFail(data []byte, subURL string) ([]map[string]an
 	return out, fallbackFailed, nil
 }
 
+// inboundNodeType 返回上游节点的小写协议名；ok=false 表示必然无效
+// （nil、缺 type、type=invalid）。其余字段归一与校验由 parse.NormalizeNode 负责。
+// 预检与正式拉取共用这一判据，避免两边对「什么算一个节点」各有一套口径。
+func inboundNodeType(node map[string]any) (string, bool) {
+	if node == nil {
+		return "", false
+	}
+	typ := strings.ToLower(fmt.Sprintf("%v", node["type"]))
+	if typ == "" || typ == "invalid" {
+		return "", false
+	}
+	return typ, true
+}
+
+// dedupGroupNodes 组内跨源去重（凭证指纹，同 IP 不同账号保留），
+// 并清理去重缓存字段，避免污染输出。
+func dedupGroupNodes(nodes []map[string]any) []map[string]any {
+	deduped := utils.DeduplicateNodes(nodes)
+	for _, n := range deduped {
+		utils.DeleteNodeKey(n)
+	}
+	return deduped
+}
+
+// cleanNodes 按正式拉取同一判据清洗节点，并回报被丢弃的畸形/无效条数。
+// invalid 是「解析成功但清洗失败」的数量（nil、缺 type、type=invalid、
+// NormalizeNode 校验失败），与 FetchGroupProxies 累计进 ErrMsg 的 invalid 同口径。
+func cleanNodes(nodes []map[string]any) (cleaned []map[string]any, invalid int) {
+	cleaned = make([]map[string]any, 0, len(nodes))
+	for _, node := range nodes {
+		if _, ok := inboundNodeType(node); !ok {
+			invalid++
+			continue
+		}
+		if !parse.NormalizeNode(node) {
+			invalid++
+			continue
+		}
+		cleaned = append(cleaned, node)
+	}
+	return cleaned, invalid
+}
+
+// cleanAndDedupNodes 是预检复用的纯函数：按正式拉取同一判据清洗后跨源去重。
+//
+// 正式路径因为要顺带累计 SubStats、打 skipped 标记而保留逐节点循环，
+// 但「协议有效性 + NormalizeNode」与最终去重都调用同一组助手，
+// 预检 total 因此与 FetchGroupProxies 返回的节点数同口径。
+func cleanAndDedupNodes(nodes []map[string]any) []map[string]any {
+	cleaned, _ := cleanNodes(nodes)
+	return dedupGroupNodes(cleaned)
+}
+
 // FetchGroupProxies 按单个组的配置拉取其全部 URL，合并去重后返回节点列表。
 //
 //   - 只拉取本组的 URLs（不涉及 sub-urls-remote / last-result / history）
@@ -418,12 +485,8 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 		rawBefore := rawCount
 		for _, node := range nodes {
 			rawCount++
-			if node == nil {
-				invalid++
-				continue
-			}
-			typ := strings.ToLower(fmt.Sprintf("%v", node["type"]))
-			if typ == "" || typ == "invalid" {
+			typ, ok := inboundNodeType(node)
+			if !ok {
 				invalid++
 				continue
 			}
@@ -507,12 +570,8 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			rawBefore := rawCount
 			for _, node := range localNodes {
 				rawCount++
-				if node == nil {
-					invalid++
-					continue
-				}
-				typ := strings.ToLower(fmt.Sprintf("%v", node["type"]))
-				if typ == "" || typ == "invalid" {
+				typ, ok := inboundNodeType(node)
+				if !ok {
 					invalid++
 					continue
 				}
@@ -563,12 +622,9 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 		return nil, rawCount, fmt.Errorf("组 %s 未获取到任何节点", grp.Name)
 	}
 
-	// 组内跨 URL 去重：凭证指纹（同 IP 不同账号保留），保留先出现的 URL 版本
-	deduped := utils.DeduplicateNodes(all)
-	// 清理去重缓存字段，避免污染输出
-	for _, n := range deduped {
-		utils.DeleteNodeKey(n)
-	}
+	// 组内跨 URL 去重：凭证指纹（同 IP 不同账号保留），保留先出现的 URL 版本。
+	// 与预检共用 dedupGroupNodes，保证两边长度口径一致。
+	deduped := dedupGroupNodes(all)
 	// 同名节点追加序号，避免客户端冲突
 	utils.RenameDuplicateNodes(deduped)
 
@@ -616,13 +672,14 @@ func expandGroupRelativeURL(raw string) (string, error) {
 		return "", fmt.Errorf("组内相对引用不合法: %w", err)
 	}
 
-	base := strings.TrimRight(strings.TrimSpace(publicURL()), "/")
-	// 显式配置了 public-url 却指向本机，仍视为误配并拒绝，
-	// 避免把「想配公网域名却填了 127.0.0.1」的配置静默跑通。
-	if base != "" && isLoopbackLiteral(base) {
-		return "", fmt.Errorf("public-url 指向本机地址，无法用于组间引用: %s", base)
-	}
-	if base == "" {
+	base, external := config.ExternalBaseURL()
+	if !external {
+		// 显式回环等同未配置：仍回退本机自拉，只提示这是误配。
+		// 不能让「写了 127.0.0.1」比「什么都不写」更糟（此前这里直接报错）。
+		if raw := strings.TrimSpace(publicURL()); raw != "" {
+			slog.Warn("public-url 指向本机地址，按未配置处理，组间引用回退本机自拉",
+				"public-url", raw, "回退", config.LocalBaseURL())
+		}
 		base = config.LocalBaseURL()
 	}
 

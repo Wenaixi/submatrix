@@ -214,7 +214,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const [baselineNumTexts, setBaselineNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }));
   // 预检序号：草稿变更即递增作废在途结果（与清结果同口径）
   const probeSeqRef = useRef(0);
-  const [err, setErr] = useState<string | null>(null);
+  // 表单校验错误与预检错误分开：同一个状态会让预检成功清掉组名错误、
+  // 组名失焦又清掉预检错误，用户看到的消息互相覆盖。
+  const [formErr, setFormErr] = useState<string | null>(null);
+  const [probeErr, setProbeErr] = useState<string | null>(null);
   const [active, setActive] = useState('basic');
   const [warn, setWarn] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -265,7 +268,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     setBaselineNumTexts(numTextsFromDraft(init as GroupItem));
     // 初始化/切换组作废在途预检并复位 probing、清结果。
     invalidateProbe();
-    setErr(null);
+    setFormErr(null);
+    setProbeErr(null);
     setWarn(false);
     setActive('basic');
     // 打开时把滚动位置复位，避免上一组的滚动位置残留。
@@ -342,11 +346,16 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const checkSpeed = (draft.CheckSpeed ?? draft.check_speed ?? draft.checkSpeed) === true;
   const mediaCheck = (draft.MediaCheck ?? draft.media_check ?? draft.mediaCheck) === true;
   const ispCheck = (draft.ISPCheck ?? draft.isp_check ?? draft.ispCheck) === true;
-  // ISP 模式三态：组级空/未配继承全局；local 与 auto 等价，仅 off 关闭。
-  const rawGroupIspMode = String(draft.ISPMode ?? draft.isp_mode ?? draft.ispMode ?? '').trim().toLowerCase();
-  const groupIspMode = rawGroupIspMode === 'auto' || rawGroupIspMode === 'local' || rawGroupIspMode === 'off'
-    ? rawGroupIspMode
-    : '';
+  // ISP 模式三态：只有 null/undefined 继承全局；显式空串是组级覆盖，
+  // 后端 ISPModeOf("")=auto，因此下拉必须显示 auto 而不是「继承」。
+  // local 与 auto 等价，仅 off 关闭。
+  const ownIspMode = draft.ISPMode ?? draft.isp_mode ?? draft.ispMode;
+  const hasOwnIspMode = ownIspMode !== undefined && ownIspMode !== null;
+  const ownIspModeNorm = String(ownIspMode ?? '').trim().toLowerCase();
+  const groupIspMode = !hasOwnIspMode ? ''
+    : ownIspModeNorm === 'local' ? 'local'
+      : ownIspModeNorm === 'off' ? 'off'
+        : 'auto';
   const rawGlobalIspMode = String(globalIspMode ?? '').trim().toLowerCase();
   const globalIspModeEffective = rawGlobalIspMode === 'auto' || rawGlobalIspMode === 'local' || rawGlobalIspMode === 'off'
     ? rawGlobalIspMode
@@ -574,8 +583,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
       const res = await previewGroup(buildCommittedDraft(draft));
       // 草稿变更已递增 seq 作废：旧结果直接丢，不写状态
       if (seq !== probeSeqRef.current) return false;
-      // 成功即清掉上一次失败留下的错误提示，否则旧错误会一直挂在界面上。
-      setErr(null);
+      // 成功只清预检错误：表单/组名错误与预检无关，不能被顺手抹掉。
+      setProbeErr(null);
       setProbe(res.sources);
       setRenderError(res.renderError ?? null);
       setMihomoPreview(res.mihomoYaml ?? null);
@@ -586,7 +595,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
       setProbe(null);
       setMihomoPreview(null);
       setRenderError(null);
-      setErr(e instanceof Error ? e.message : '预检失败');
+      setProbeErr(e instanceof Error ? e.message : '预检失败');
       // 失败不开预览窗：仅最新且成功才允许 showModal。
       return false;
     } finally {
@@ -634,18 +643,18 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     const committed = buildCommittedDraft(draft);
     const errNow = validateGroupName(name, groups, selfIdx);
     if (errNow) {
-      setErr(errNow);
+      setFormErr(errNow);
       // 提交失败时把焦点送到出错的字段，键盘与读屏用户能立即定位
       document.getElementById('group-name-error')?.closest('.group-drawer-grid')
         ?.querySelector('input')?.focus();
       return;
     }
     if (getGroupUrls(committed).length === 0 && !hasLocalContent(committed)) {
-      setErr('订阅源不能为空，至少保留一条订阅链接或一段本地节点文本');
+      setFormErr('订阅源不能为空，至少保留一条订阅链接或一段本地节点文本');
       document.querySelector<HTMLTextAreaElement>('#sec-sources textarea')?.focus();
       return;
     }
-    setErr(null);
+    setFormErr(null);
     setWarn(false);
     // 保存成功（父关闭）前先复位草稿回基线并同步上报干净：随后的关闭 effect
     // 也会以 open 门上报 false，这里先落一拍保证最终态干净、无闪烁。
@@ -740,9 +749,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   onChange={(e) => {
                     set({ name: e.target.value.trim() });
                     // 输入阶段只清除错误，不即时报错，避免键入过程中被反复打断
-                    if (nameErr) setErr(null);
+                    if (nameErr) setFormErr(null);
                   }}
-                  onBlur={() => setErr(validateGroupName(name, groups, selfIdx))}
+                  onBlur={() => setFormErr(validateGroupName(name, groups, selfIdx))}
                 />
               </Field>
               <Field label="备注" full>
@@ -1335,8 +1344,11 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
           本组有未保存的改动。请先点「保存本组」或「放弃改动」。
         </div>
 
-        {err && (
-          <div role="alert" style={{ padding: '8px 20px', color: 'var(--danger, #dc2626)', fontSize: '12px', borderTop: '1px solid var(--border)' }}>{err}</div>
+        {(formErr || probeErr) && (
+          <div role="alert" style={{ padding: '8px 20px', color: 'var(--danger, #dc2626)', fontSize: '12px', borderTop: '1px solid var(--border)' }}>
+            {formErr && <div>{formErr}</div>}
+            {probeErr && <div>{probeErr}</div>}
+          </div>
         )}
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', padding: '14px 20px', borderTop: '1px solid var(--border)' }}>

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X, Plus, Link2, ExternalLink, ChevronDown, ChevronRight, Power, Trash2 } from 'lucide-react';
 import { ShareItem, ShareIPHit, getShares, createShare, toggleShare, deleteShare, getShareStats } from '../../api/client';
+import { absoluteShareURL } from '../../shareUrl';
 import { useToast } from '../../components/Toast';
 
 // 可选分享文件必须与后端白名单 app/share_handler.go 的 shareAllowedFiles 完全一致
@@ -165,17 +166,6 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
     }
   };
 
-  // 后端在未配置公网地址时返回相对路径（/share/<id>），
-  // 用浏览器实际访问的 origin 补全，保证复制出去的链接在别的设备上也能打开。
-  const shareURL = (link: string): string => {
-    if (!link) return '';
-    try {
-      return new URL(link, window.location.origin).href;
-    } catch {
-      return link;
-    }
-  };
-
   const copy = (text: string) => {
     // http 明文访问下 navigator.clipboard 为 undefined，直接调用会抛 TypeError。
     if (navigator.clipboard) {
@@ -324,7 +314,7 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
                   <button
                     type="button"
                     className="btn-primary"
-                    onClick={() => copy(shareURL(s.subscription_link))}
+                    onClick={() => copy(absoluteShareURL(s.subscription_link))}
                     title="填进 Clash / Mihomo 等客户端的订阅地址"
                     aria-label={`复制分组 ${groupName} 的分享 ${s.id} 订阅地址`}
                   >
@@ -333,7 +323,7 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
                   <button
                     type="button"
                     className="btn-ghost"
-                    onClick={() => copy(shareURL(s.link))}
+                    onClick={() => copy(absoluteShareURL(s.link))}
                     title="给人用浏览器打开的分享页，不是订阅地址"
                     aria-label={`复制分组 ${groupName} 的分享 ${s.id} 网页入口`}
                   >

@@ -59,10 +59,11 @@ func TestExpandGroupRelativeURL(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "拒绝 public-url 是本机地址",
-			raw:     "/group/a/all.yaml",
-			public:  "http://127.0.0.1:8199",
-			wantErr: true,
+			name:   "public-url 是本机地址时按未配置回退（不再拒绝）",
+			raw:    "/group/a/all.yaml",
+			public: "http://127.0.0.1:8199",
+			apiKey: "k",
+			want:   "http://127.0.0.1:8199/group/a/all.yaml?token=k",
 		},
 		{
 			name:    "非路径非绝对地址",
@@ -128,17 +129,23 @@ func TestExpandGroupRelativeURLFallsBackToListenPort(t *testing.T) {
 	}
 }
 
-func TestExpandGroupRelativeURLRejectsExplicitLocalPublicURL(t *testing.T) {
-	// 显式把 public-url 配成本机地址仍视为误配，必须拒绝；
-	// 只有「未配置」这一种情况才走本机兜底。
+func TestPublicBaseLoopbackFallsBackToLocal(t *testing.T) {
+	// 显式把 public-url 配成本机地址等同未配置：必须回退本机自拉而不是报错，
+	// 否则「写了 127.0.0.1」比「什么都不写」更糟（前者整组 0 节点）。
 	for _, public := range []string{
 		"http://127.0.0.1:8199",
 		"http://localhost",
 		"https://0.0.0.0",
 	} {
-		withGlobalOpts(t, config.Config{PublicURL: public})
-		if _, err := expandGroupRelativeURL("/group/a/all.yaml"); err == nil {
-			t.Errorf("public-url=%q 应被拒绝", public)
+		withGlobalOpts(t, config.Config{PublicURL: public, SubscriptionKey: "k"})
+		got, err := expandGroupRelativeURL("/group/a/all.yaml")
+		if err != nil {
+			t.Errorf("public-url=%q 不应报错，应回退本机自拉: %v", public, err)
+			continue
+		}
+		want := config.LocalBaseURL() + "/group/a/all.yaml?token=k"
+		if got != want {
+			t.Errorf("public-url=%q: got %q, want %q", public, got, want)
 		}
 	}
 }

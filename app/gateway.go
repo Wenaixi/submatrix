@@ -188,7 +188,11 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 
 // providerURLPattern 从一行里提取每一个 URL（引号可选：模板落盘后
 // goccy 序列化无引号纯 URL，126 模板源文件则带引号，两种形态都要命中）。
-var providerURLPattern = regexp.MustCompile(`https?://[^"\s]+`)
+// 双引号与单引号都必须排除：引号是 YAML 的包裹而不是 URL 本身，
+// 被吞进来时 url.Parse 会把收尾引号算进 query 值（重写 query 时引号丢失）
+// 或 Path（路径判据失配，永不注入）。成对引号留在匹配之外，
+// 由 rewriteProviderURLs 按下标回写原样保留。
+var providerURLPattern = regexp.MustCompile(`https?://[^"'\s]+`)
 
 // renderMihomoForClient 是三端点共用出口（r8appweb-8）：/group 动态出口、
 // /api/export 附件下载、preview 预检渲染共用同一套「基址归一 + 凭据注入」
@@ -214,6 +218,8 @@ func renderMihomoForClient(content string, c *gin.Context) string {
 // 无引号 flow 形态（`{url: http://x/all.yaml, name: y}`）下正则会连 `,` 一起
 // 吞进 URL：不剥就解析成路径的一部分，改写后逗号被百分号编码、右括号消失，
 // 整行结构损坏。调用方在替换时把 suffix 原样回填。
+// 引号不会出现在 raw 里（providerURLPattern 已排除），成对引号由行内
+// 下标回写保留，不需要在这里配对。
 func splitFlowSuffix(raw string) (urlPart, suffix string) {
 	end := len(raw)
 	for end > 0 && strings.ContainsRune(",}]", rune(raw[end-1])) {
@@ -370,9 +376,11 @@ func rewriteShareProviderURLs(content, groupName, shareURL string) string {
 
 // GetCanonicalBaseURL 计算当前请求的权威基准 URL（优先 public-url，次之 X-Forwarded 反代头，兜底 Host）
 func GetCanonicalBaseURL(c *gin.Context) string {
-	if config.GlobalConfig != nil && strings.TrimSpace(config.GlobalConfig.PublicURL) != "" {
-		return strings.TrimRight(strings.TrimSpace(config.GlobalConfig.PublicURL), "/")
+	if base, ok := config.ExternalBaseURL(); ok {
+		return base
 	}
+	// 未配置 public-url，或显式配成回环/本机：都按「没有外部地址」处理，
+	// 退到请求头推导。显式回环绝不能比不配更糟。
 	// appweb-12（fix-later，部署前提）：未配 public-url 时采信 X-Forwarded-Host/Proto。
 	// 有意取舍：直连/自有反代部署下客户端可伪造 Host 污染拼出的订阅直链
 	// （自伤为主）；配了 public-url 的隧道形态不走此分支。
@@ -385,7 +393,7 @@ func GetCanonicalBaseURL(c *gin.Context) string {
 		host = c.Request.Host
 	}
 	if host == "" {
-		host = "127.0.0.1:" + config.ListenPortNumber(config.GlobalConfig.ListenPort)
+		return config.LocalBaseURL()
 	}
 	return proto + "://" + host
 }

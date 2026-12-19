@@ -23,7 +23,7 @@ func TestBuildShareSubscriptionLinkIsDirectFileURL(t *testing.T) {
 	config.GlobalConfig.PublicURL = "https://sub.example.com/"
 
 	sh := &Share{ID: "abc123", GroupName: "g1"}
-	got := buildShareSubscriptionLink(sh)
+	got := buildShareSubscriptionLink(sh, "https://sub.example.com")
 
 	// 必须指向具体文件，且把分享码带上——否则拿到的是网页入口或 403
 	// 【2026-12-13】默认文件由 all.yaml 改为 mihomo.yaml：
@@ -51,7 +51,7 @@ func TestBuildShareLinkStaysPageEntry(t *testing.T) {
 	config.GlobalConfig.PublicURL = "https://sub.example.com"
 
 	sh := &Share{ID: "abc123"}
-	got := buildShareLink(sh)
+	got := buildShareLink(sh, "https://sub.example.com")
 
 	// 网页入口保持原样：不带文件名、不带 code。两件事不能混。
 	if strings.Contains(got, "all.yaml") || strings.Contains(got, "code=") {

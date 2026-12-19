@@ -758,7 +758,8 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 	api.Use(app.authMiddleware())
 	api.Use(bodyLimitMiddleware(defaultAPIBodyBytes))
 	{
-		api.GET("/config", app.getConfig)
+		// 配置含脱敏后的密钥结构，响应不得被中间缓存留存。
+		api.GET("/config", noStoreMiddleware(), app.getConfig)
 		api.POST("/config", app.updateConfig)
 		api.GET("/status", app.getStatus)
 		api.POST("/trigger-check", app.triggerCheckHandler)
@@ -780,12 +781,12 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 		api.POST("/groups/toggle", app.toggleGroupHandler)
 		api.POST("/notify/test", app.notifyTestHandler)
 
-		// 分享管理
-		api.GET("/shares", app.listSharesHandler)
+		// 分享管理：列表与统计含分享码与访客统计，同样 no-store。
+		api.GET("/shares", noStoreMiddleware(), app.listSharesHandler)
 		api.POST("/shares", app.createShareHandler)
 		api.POST("/shares/toggle", app.toggleShareHandler)
 		api.POST("/shares/delete", app.deleteShareHandler)
-		api.GET("/shares/stats", app.shareStatsHandler)
+		api.GET("/shares/stats", noStoreMiddleware(), app.shareStatsHandler)
 
 	}
 	// R5：POST /api/groups 独立组（10MB = 8MB 本地内容 + JSON 转义余量）。
@@ -907,7 +908,19 @@ func normalizeListenAddr(s string) string {
 		// 变成内网可达；host 为空时 JoinHostPort 自然给出 ":8199"。
 		return net.JoinHostPort(host, strings.TrimPrefix(DefaultPort, ":"))
 	}
-	// 连 host:port 都拆不出来（如裸主机名），维持原有默认监听地址。
+	// 裸主机（无端口）：SplitHostPort 对 127.0.0.1、localhost、::1、[::1]
+	// 一律报错。直接回落 DefaultPort 会把「只监听回环」变成 0.0.0.0，
+	// 与本函数「绝不丢弃主机」的约定矛盾。先剥方括号按 IP 识别，
+	// 再按「无冒号即裸主机名」处理；只有真正无法识别的串才回落默认值。
+	bareHost := strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+	portNum := strings.TrimPrefix(DefaultPort, ":")
+	if ip := net.ParseIP(bareHost); ip != nil {
+		return net.JoinHostPort(ip.String(), portNum)
+	}
+	if !strings.Contains(s, ":") {
+		return net.JoinHostPort(s, portNum)
+	}
+	// 多冒号等无法识别的形态，维持原有默认监听地址。
 	return DefaultPort
 }
 
@@ -1003,9 +1016,10 @@ func redactConfigSecrets(content string) string {
 // （最典型是多个组各自的 share-password）时，后几处会被静默改成第一处的值，
 // UI 仍显示保存成功 —— 数据正确性缺陷。
 //
-// 现改为**按出现顺序成对还原**：磁盘值与提交值各自按顺序列出，逐个对齐。
-// 若提交值与磁盘值数量不一致（用户增删了条目），按共同前缀对齐，
-// 多出的占位符原样保留（后续 YAML 预检会因非法标量拒绝，不会静默写坏）。
+// 现改为**按出现顺序成对还原**：磁盘值与提交值各自按顺序列出，逐个对齐；
+// 无论该条是不是占位符都推进位置（用户改写的条目同样占用它的位置）。
+// 若提交值与磁盘值数量不一致（用户增删了条目），无法判断哪个占位符对应
+// 哪个磁盘值，整键放弃还原：占位符留给后续 YAML 预检拒绝，绝不静默错配。
 func restoreRedactedSecrets(submitted, onDisk string) string {
 	out := submitted
 	for _, k := range sensitiveConfigKeys {
@@ -1015,6 +1029,11 @@ func restoreRedactedSecrets(submitted, onDisk string) string {
 		if len(diskVals) == 0 {
 			continue
 		}
+		// 按位置配对的前提是两边条目数一致：少一条（删组）或多一条（新增组）
+		// 都无法知道占位符该对应哪个磁盘值，错配会把 A 组的凭据写到 B 组。
+		if len(re.FindAllStringIndex(out, -1)) != len(diskVals) {
+			continue
+		}
 
 		idx := 0
 		out = re.ReplaceAllStringFunc(out, func(line string) string {
@@ -1022,17 +1041,24 @@ func restoreRedactedSecrets(submitted, onDisk string) string {
 			if len(m) != 3 {
 				return line
 			}
+			// 先取磁盘值再推进，越界不推：非占位符也必须消耗一个位置，
+			// 否则「磁盘 aa/bb/cc + 提交 占位/NEW/占位」的末处会错拿 bb。
+			var v string
+			paired := false
+			if idx < len(diskVals) {
+				v = diskVals[idx]
+				idx++
+				paired = true
+			}
 			// 比较时去掉引号：配置里常写 'value' 或 "value"，
 			// 而占位符是裸文本。不脱引号会让带引号的占位符永远匹配不上，
 			// 表现为「保存后占位符原样写进磁盘」。
 			if strings.Trim(strings.TrimSpace(m[2]), `"'`) != redactedPlaceholder {
-				return line // 用户填了新明文，按用户的来
+				return line // 用户填了新明文，按用户的来（位置已被占用）
 			}
-			if idx >= len(diskVals) {
+			if !paired {
 				return line // 磁盘值不够，保留占位符（预检会拒，不会静默写坏）
 			}
-			v := diskVals[idx]
-			idx++
 			return m[1] + v
 		})
 	}

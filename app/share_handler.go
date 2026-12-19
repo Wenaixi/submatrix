@@ -365,16 +365,9 @@ func warnTrustedProxyMissing() {
 	if len(config.GlobalConfig.TrustedProxyIPs) > 0 {
 		return
 	}
-	publicURL := strings.TrimSpace(config.GlobalConfig.PublicURL)
-	if publicURL == "" {
-		return
-	}
-	// 仅公网形态才警告：解析失败或指向本机字面量都不算反代部署。
-	host := publicURL
-	if u, err := url.Parse(publicURL); err == nil && u.Hostname() != "" {
-		host = u.Hostname()
-	}
-	if isLoopbackHostname(host) {
+	// 仅公网形态才警告：未配置或显式回环都不算反代部署。
+	// 与 gateway / save / 组间引用共用 config.ExternalBaseURL 的同一口径。
+	if _, ok := config.ExternalBaseURL(); !ok {
 		return
 	}
 	slog.Warn("已配置公网 public-url 但未配置 trusted-proxy-ips，来源判定不采信 X-Forwarded-For，全体访客将塌缩为回源地址",
@@ -648,12 +641,8 @@ func serveShareBase64(c *gin.Context, code, clientIP string) {
 //
 // 只列磁盘上真实存在的文件：某组若从未产出过 surge.conf（例如零可用轮次
 // 跳过了多格式写入），页面上就不该出现一个点了会 403 的按钮。
-func sharePageFileEntries(sh *Share, code string) []FileEntry {
-	base := config.GlobalConfig.PublicURL
-	prefix := "/share/" + code
-	if base != "" {
-		prefix = trimRightSlash(base) + prefix
-	}
+func sharePageFileEntries(sh *Share, code, base string) []FileEntry {
+	prefix := shareURLPrefix(base) + "/share/" + code
 
 	available := map[string]bool{}
 	for _, name := range listGroupFiles(sh.GroupName) {
@@ -726,6 +715,7 @@ func (app *App) registerGroupShareRoutes(router *gin.Engine) {
 			return
 		}
 
+		base := GetCanonicalBaseURL(c)
 		renderSharePage(c, http.StatusOK, SharePageData{
 			Title:       "订阅分享",
 			HeaderColor: "var(--accent)",
@@ -739,15 +729,15 @@ func (app *App) registerGroupShareRoutes(router *gin.Engine) {
 			ShareCode:   code,
 			// 完整直链由 buildShareSubscriptionLink 统一构造，与 WebUI 面板同源，
 			// 避免两处各拼一次、其中一处漏掉 all.yaml 或 ?code= 又制造同类问题。
-			SubscriptionURL: buildShareSubscriptionLink(sh),
+			SubscriptionURL: buildShareSubscriptionLink(sh, base),
 			// 通用链接：同一个地址发给任何客户端都能拿到匹配格式，
 			// 这是分享页上最该被复制的那个链接。
-			UniversalURL: buildShareUniversalLink(sh),
+			UniversalURL: buildShareUniversalLink(sh, base),
 			FooterText:   "Shared via SubMatrix",
 			ExtraHint:    templateHTML("管理分享见 WebUI「节点分组」页，点击对应组的分享图标。分享码泄漏即可拉取，请妥善保管。"),
 			// 列出该组目录下所有可分享的产物，让访客按自己的客户端挑。
 			// 默认直链是 mihomo.yaml（规则+节点），其余为各客户端专属格式。
-			Files: sharePageFileEntries(sh, code),
+			Files: sharePageFileEntries(sh, code, base),
 		})
 	})
 

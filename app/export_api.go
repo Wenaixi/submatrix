@@ -11,20 +11,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/gin-gonic/gin"
 )
 
-// exportBaseURL 计算某组的订阅基地址，规则与 groupProviderURL 保持一致：
-// 优先 public-url，缺失时退回请求来源。
+// exportBaseURL 计算某组的订阅基地址，与网关/分享同一口径：
+// public-url 为空或指向回环都视为未配置，由 GetCanonicalBaseURL 按请求推导。
+// 显式回环因此不会导出给远程用户（此前直读 PublicURL 会把 127.0.0.1 发出去）。
 func exportBaseURL(c *gin.Context, groupName string) string {
-	base := strings.TrimRight(strings.TrimSpace(config.GlobalConfig.PublicURL), "/")
-	if base == "" {
-		base = GetCanonicalBaseURL(c)
-	}
-	return base + "/group/" + groupName
+	return GetCanonicalBaseURL(c) + "/group/" + groupName
 }
 
 // handleExportLinks 返回每组拼链接所需的 base 与 token。
