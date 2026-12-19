@@ -2,6 +2,7 @@ package utils
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -30,21 +31,24 @@ func TestProcessAliveTodayDeadPID(t *testing.T) {
 // GLUE-5 回归：枚举后 PID 身份变化（被回收）时，动手前重验必须拦住终止，
 // 且相对 -f 路径视为不可验证。接缝注入假清单，不真正发信号。
 func TestIdentityStillStaleRejectsRecycledPID(t *testing.T) {
-	selfExe := `C:\apps\submatrix.exe`
-	selfCfg := `C:\apps\config\config.yaml`
+	// 必须是当前平台的绝对路径：sameInstanceIdentity 用 filepath.IsAbs 判定，
+	// 硬编码 Windows 盘符路径在 Linux 上会被当成相对路径而误判「不可验证」。
+	dir := t.TempDir()
+	selfExe := filepath.Join(dir, "submatrix.exe")
+	selfCfg := filepath.Join(dir, "config", "config.yaml")
 	orig := listInstancesForPurge
 	t.Cleanup(func() { listInstancesForPurge = orig })
 
 	// 身份已变：同 PID 但 exe 不同 —— 不应放行。
 	listInstancesForPurge = func() ([]processInstance, error) {
-		return []processInstance{{PID: 4242, ExePath: `C:\other\evil.exe`, Cmdline: "evil.exe -f " + selfCfg}}, nil
+		return []processInstance{{PID: 4242, ExePath: filepath.Join(dir, "evil.exe"), Cmdline: "evil.exe -f " + selfCfg}}, nil
 	}
 	if alive, matched := identityStillStale(4242, selfExe, selfCfg); !alive || matched {
 		t.Fatalf("身份已变应拦截，得到 alive=%v matched=%v", alive, matched)
 	}
 	// 相对 -f 路径不可验证 —— 不应放行。
 	listInstancesForPurge = func() ([]processInstance, error) {
-		return []processInstance{{PID: 4242, ExePath: selfExe, Cmdline: `submatrix.exe -f config\config.yaml`}}, nil
+		return []processInstance{{PID: 4242, ExePath: selfExe, Cmdline: "submatrix.exe -f " + filepath.Join("config", "config.yaml")}}, nil
 	}
 	if alive, matched := identityStillStale(4242, selfExe, selfCfg); !alive || matched {
 		t.Fatalf("相对路径应判不可验证，得到 alive=%v matched=%v", alive, matched)

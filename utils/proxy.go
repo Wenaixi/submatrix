@@ -505,7 +505,15 @@ func SetFindBestGhProxyForTest(f func(manualProxy string, isManual bool) FindBes
 // 原子标记，下载侧需要代理串时经 FindBestGhProxyResult.ProxyUsed 取（
 // CheckUpdateAndRestart 的 ghProxy 拼接需同步改为取结果值，见 updater.go）。
 func GetGhProxy() bool {
-	if config.GlobalConfig.GithubProxy == "" && len(config.GlobalConfig.GithubProxyGroup) == 0 {
+	// 配置未加载时直接判不可用：本函数会被 updater 的后台 goroutine 调用，
+	// 而 goroutine 可能晚于启动它的测试/请求执行，此时 GlobalConfig 可能已被
+	// 置空（测试隔离或关闭流程）。与 authMiddleware 的 nil 保护同一模式。
+	cfg := config.GlobalConfig
+	if cfg == nil {
+		IsGhProxyAvailable.Store(false)
+		return false
+	}
+	if cfg.GithubProxy == "" && len(cfg.GithubProxyGroup) == 0 {
 		slog.Debug("未配置 githubproxy，将不使用 githubproxy")
 		IsGhProxyAvailable.Store(false)
 		return false

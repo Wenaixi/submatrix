@@ -16,6 +16,20 @@
 
 ---
 
+## [0.1.0-beta.10] - 2026-12-20
+
+### Fixed
+
+- **utils 用例依赖 Windows 路径**：`TestIdentityStillStaleRejectsRecycledPID`
+  硬编码 `C:\...` 路径，而身份比较使用平台的 `filepath.IsAbs`；Linux runner 上
+  该路径被判为相对路径，正向用例失败，beta.9 因此没有产出镜像。
+  改用 `t.TempDir()` 生成当前平台的绝对路径。
+- **GetGhProxy 在配置未加载时崩溃**：updater 的后台探测 goroutine 可能晚于
+  启动它的测试执行，此时全局配置已被置空，空指针会让整个测试进程失败（偶发）。
+  现对未加载的配置直接判不可用，与鉴权中间件的 nil 保护同一模式。
+
+---
+
 ## [0.1.0-beta.9] - 2026-12-20
 
 ### Fixed
