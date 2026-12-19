@@ -137,7 +137,7 @@ func TestCallbackReadShebangHeader(t *testing.T) {
 }
 
 func TestCallbackHasWindowsCmdMeta(t *testing.T) {
-	for _, ch := range []string{"%", "^", "&", "|", "<", ">", "\"", "\n", "\r"} {
+	for _, ch := range []string{"%", "^", "&", "|", "<", ">", "\"", "(", ")", ",", ";", "=", "\n", "\r"} {
 		if !hasWindowsCmdMeta(`C:\output\a` + ch + `b.cmd`) {
 			t.Errorf("元字符 %q 应被识别", ch)
 		}

@@ -29,11 +29,33 @@ const createResponse = (data, status = 200, contentType = 'application/json', en
     return new Response(body, { status, headers });
 };
 
-// 转发上游前剥除调用方凭据，避免本站 token / Cookie 泄漏给第三方。
-const stripUpstreamCredentials = (headers) => {
-    headers.delete('Authorization');
-    headers.delete('Cookie');
+// 转发上游只带必要头：白名单之外一律丢弃，调用方凭据（X-API-Key / Authorization /
+// Cookie 等）绝不随行。逐个 pick 而不是「复制全部再删几个」，新增敏感头不会被漏删。
+const upstreamHeaderAllowlist = ['Accept', 'Accept-Language', 'Content-Type', 'If-None-Match', 'If-Modified-Since', 'Range'];
+const pickUpstreamHeaders = (source) => {
+    const headers = new Headers();
+    for (const name of upstreamHeaderAllowlist) {
+        const value = source.get(name);
+        if (value !== null) headers.set(name, value);
+    }
     return headers;
+};
+
+// GitHub 代理只允许这两个上游主机，且必须精确相等：
+// 路径片段里的 @ 会改写 authority（https://github.com@evil.com/x 的真实 host 是
+// evil.com），子域名（github.com.evil.com）同理，字符串前缀判断挡不住。
+const allowedGithubHosts = new Set(['github.com', 'raw.githubusercontent.com']);
+const parseGithubTarget = (targetUrl) => {
+    let parsed;
+    try {
+        parsed = new URL(targetUrl);
+    } catch {
+        return null;
+    }
+    if (parsed.protocol !== 'https:' || !allowedGithubHosts.has(parsed.hostname)) {
+        return null;
+    }
+    return parsed;
 };
 
 // handleError 统一出口：所有调用点必须传 env, request，才能带上配置白名单的 CORS 头，
@@ -51,8 +73,7 @@ const routeHandlers = {
         try {
             const githubPath = url.pathname.replace('/github/', '');
             const githubUrl = `https://api.github.com/${githubPath}`;
-            const headers = new Headers(request.headers);
-            stripUpstreamCredentials(headers);
+            const headers = pickUpstreamHeaders(request.headers);
             headers.set('User-Agent', 'Cloudflare-Worker');
 
             const githubResponse = await fetch(githubUrl, {
@@ -149,8 +170,7 @@ const routeHandlers = {
 
             const speedTestUrl = `https://speed.cloudflare.com/__down?bytes=${byteCount}`;
             // speed.cloudflare.com 对 bytes >= 1e8 (约 95.37 MiB) 的请求会做来源校验：
-            const headers = new Headers(request.headers);
-            stripUpstreamCredentials(headers);
+            const headers = pickUpstreamHeaders(request.headers);
             headers.set('Referer', 'https://speed.cloudflare.com/');
 
             const response = await fetch(speedTestUrl, {
@@ -207,13 +227,19 @@ const routeHandlers = {
                 }
             }
 
+            // 拼接完成后必须解析并精确校验 hostname：路径里的 @ / 子域名
+            // 都可能把目标改写到任意主机，不能只看字符串前缀。
+            const target = parseGithubTarget(targetUrl);
+            if (!target) {
+                return handleError('仅支持 github.com / raw.githubusercontent.com 的目标地址', 400, env, request);
+            }
+
             // 设置请求头
-            const headers = new Headers(request.headers);
-            stripUpstreamCredentials(headers);
+            const headers = pickUpstreamHeaders(request.headers);
             headers.set('User-Agent', 'Cloudflare-Worker');
 
             // 通过 Cloudflare 代理下载
-            const response = await fetch(targetUrl, {
+            const response = await fetch(target.toString(), {
                 method: 'GET',
                 headers
             });
@@ -302,3 +328,6 @@ export default {
         }
     }
 };
+
+// 供 Node 自测（doc/cloudflare/worker_test.mjs）导入；Workers 只消费 default export。
+export { parseGithubTarget, pickUpstreamHeaders };

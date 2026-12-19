@@ -31,8 +31,15 @@ var shareHTMLFields = map[string]bool{
 func TestSharePageHTMLFieldsAreConstantOnly(t *testing.T) {
 	files := discoverSharePageFiles(t)
 
-	// 先收集已声明的字符串常量名（const 块中值是字符串字面量的标识符）。
-	svgConsts := map[string]bool{}
+	// 每个文件只解析一次：const 的作用域判定按 *ast.Object 身份比对，
+	// 两次解析会产生不同的对象指针，必然误判为遮蔽。
+	type parsedFile struct {
+		name string
+		fset *token.FileSet
+		f    *ast.File
+	}
+	var parsed []parsedFile
+	consts := newConstSet()
 	typeCtx := newPageTypeContext()
 	for _, name := range files {
 		fset := token.NewFileSet()
@@ -40,20 +47,17 @@ func TestSharePageHTMLFieldsAreConstantOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("解析 %s 失败: %v", name, err)
 		}
-		collectStringConsts(f, svgConsts)
+		parsed = append(parsed, parsedFile{name: name, fset: fset, f: f})
+		collectStringConsts(f, consts)
 		typeCtx.collectFile(f)
 	}
+	// range 变量的元素类型可能依赖另一个文件里的声明，必须等全部文件收集完再解析。
+	typeCtx.resolveRanges()
 
 	// 字段名要真实存在于被检文件中，避免改名后测试静默假绿。
 	seenFields := map[string]bool{}
-	for _, name := range files {
-		fset := token.NewFileSet()
-		path := filepath.Join(".", name)
-		f, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil {
-			t.Fatalf("解析 %s 失败: %v", name, err)
-		}
-		for _, diag := range inspectSharePageHTMLFields(fset, f, svgConsts, seenFields, typeCtx) {
+	for _, pf := range parsed {
+		for _, diag := range inspectSharePageHTMLFields(pf.fset, pf.f, consts, seenFields, typeCtx) {
 			t.Error(diag)
 		}
 	}
@@ -64,7 +68,9 @@ func TestSharePageHTMLFieldsAreConstantOnly(t *testing.T) {
 	}
 }
 
-// discoverSharePageFiles 解析 app 包内所有引用 SharePageData 的非测试 Go 文件。
+// discoverSharePageFiles 列出 app 包内所有非测试 Go 文件。
+// 不按「是否含 SharePageData 子串」筛选：一个文件可能只经类型推断间接触达
+// SharePageData（例如 pages[i].HeaderIcon = ...），按子串筛会静默漏掉。
 func discoverSharePageFiles(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir(".")
@@ -81,13 +87,6 @@ func discoverSharePageFiles(t *testing.T) []string {
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		src, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatalf("读取 %s 失败: %v", name, err)
-		}
-		if !strings.Contains(string(src), "SharePageData") {
-			continue
-		}
 		files = append(files, name)
 		if _, ok := required[name]; ok {
 			required[name] = true
@@ -95,15 +94,50 @@ func discoverSharePageFiles(t *testing.T) []string {
 	}
 	for name, found := range required {
 		if !found {
-			t.Fatalf("必需文件 %s 未引用 SharePageData，门禁可能已失效", name)
+			t.Fatalf("必需文件 %s 不存在，门禁可能已失效", name)
 		}
 	}
 	sort.Strings(files)
 	return files
 }
 
-// collectStringConsts 收集文件内所有值为字符串字面量的常量名。
-func collectStringConsts(f *ast.File, out map[string]bool) {
+// constSet 按声明对象记录包级字符串常量，而不是只按名字：
+// 局部同名变量/常量会遮蔽包级常量，按名字判定会把被遮蔽的值误认为白名单来源。
+type constSet struct {
+	byName map[string]bool
+	objs   map[*ast.Object]bool
+}
+
+func newConstSet() *constSet {
+	return &constSet{byName: map[string]bool{}, objs: map[*ast.Object]bool{}}
+}
+
+// contains 判断标识符是否指向已登记的包级常量。
+// go/parser 只做单文件作用域解析，跨文件引用的 Obj 为 nil，此时按名字回退；
+// 同文件内声明的标识符 Obj 非 nil，必须对象本身命中，遮蔽即判红。
+func (s *constSet) contains(id *ast.Ident) bool {
+	if id == nil {
+		return false
+	}
+	if id.Obj != nil {
+		return s.objs[id.Obj]
+	}
+	return s.byName[id.Name]
+}
+
+func (s *constSet) add(id *ast.Ident) {
+	if id == nil {
+		return
+	}
+	s.byName[id.Name] = true
+	if id.Obj != nil {
+		s.objs[id.Obj] = true
+	}
+}
+
+// collectStringConsts 收集文件内所有值为字符串字面量的包级常量。
+// 函数内局部常量不进白名单：它的值与包级同名常量无关。
+func collectStringConsts(f *ast.File, out *constSet) {
 	ast.Inspect(f, func(n ast.Node) bool {
 		gd, ok := n.(*ast.GenDecl)
 		if !ok || gd.Tok != token.CONST {
@@ -118,8 +152,11 @@ func collectStringConsts(f *ast.File, out map[string]bool) {
 				if i >= len(vs.Values) {
 					continue
 				}
+				if id.Obj != nil && f.Scope.Objects[id.Name] != id.Obj {
+					continue // 局部常量
+				}
 				if bl, ok := vs.Values[i].(*ast.BasicLit); ok && bl.Kind == token.STRING {
-					out[id.Name] = true
+					out.add(id)
 				}
 			}
 		}
@@ -130,12 +167,19 @@ func collectStringConsts(f *ast.File, out map[string]bool) {
 type typeInfo struct {
 	name string
 	ptr  bool
+	// elem/key 是容器类型的元素/键类型（切片、数组、map）；非容器为 nil。
+	elem *typeInfo
+	key  *typeInfo
 }
 
 type pageTypeContext struct {
 	structs map[string]map[string]typeInfo
 	funcs   map[string]typeInfo
 	vars    map[string]typeInfo
+	// ranges 记录 range 变量对象对应的元素类型；pendingRanges 延迟到全部文件
+	// 收集完成后再解析（range 表达式可能是另一个文件里的函数返回值）。
+	ranges        map[*ast.Object]typeInfo
+	pendingRanges []*ast.RangeStmt
 }
 
 func newPageTypeContext() *pageTypeContext {
@@ -143,6 +187,7 @@ func newPageTypeContext() *pageTypeContext {
 		structs: map[string]map[string]typeInfo{},
 		funcs:   map[string]typeInfo{},
 		vars:    map[string]typeInfo{},
+		ranges:  map[*ast.Object]typeInfo{},
 	}
 }
 
@@ -201,6 +246,41 @@ func (c *pageTypeContext) collectFile(f *ast.File) {
 			c.funcs[d.Name.Name] = typeInfoFromTypeExpr(r.Type)
 		}
 	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if rs, ok := n.(*ast.RangeStmt); ok {
+			c.pendingRanges = append(c.pendingRanges, rs)
+		}
+		return true
+	})
+}
+
+// resolveRanges 在全部文件的声明收集完成后解析 range 变量：
+// 值变量取容器元素类型，键盘量取 map 的键类型（切片/数组的键是 int，不追踪）。
+func (c *pageTypeContext) resolveRanges() {
+	for _, rs := range c.pendingRanges {
+		if rs.Tok != token.DEFINE {
+			continue
+		}
+		rangeType := inferExprType(rs.X, c, map[*ast.Object]bool{})
+		pairs := []struct {
+			expr ast.Expr
+			info *typeInfo
+		}{
+			{rs.Key, rangeType.key},
+			{rs.Value, rangeType.elem},
+		}
+		for _, pair := range pairs {
+			if pair.info == nil {
+				continue
+			}
+			id, ok := unwrapParenExpr(pair.expr).(*ast.Ident)
+			if !ok || id.Obj == nil {
+				continue
+			}
+			c.ranges[id.Obj] = *pair.info
+		}
+	}
+	c.pendingRanges = nil
 }
 
 func unwrapParenExpr(expr ast.Expr) ast.Expr {
@@ -226,6 +306,13 @@ func typeInfoFromTypeExpr(expr ast.Expr) typeInfo {
 		return typeInfo{name: e.Name}
 	case *ast.SelectorExpr:
 		return typeInfo{name: e.Sel.Name}
+	case *ast.ArrayType:
+		elem := typeInfoFromTypeExpr(e.Elt)
+		return typeInfo{elem: &elem}
+	case *ast.MapType:
+		key := typeInfoFromTypeExpr(e.Key)
+		elem := typeInfoFromTypeExpr(e.Value)
+		return typeInfo{key: &key, elem: &elem}
 	default:
 		return typeInfo{}
 	}
@@ -261,6 +348,9 @@ func inferIdentType(id *ast.Ident, ctx *pageTypeContext, visiting map[*ast.Objec
 	}
 	visiting[obj] = true
 	defer delete(visiting, obj)
+	if t, ok := ctx.ranges[obj]; ok {
+		return t
+	}
 	switch d := obj.Decl.(type) {
 	case *ast.Field:
 		return typeInfoFromTypeExpr(d.Type)
@@ -306,6 +396,11 @@ func inferExprType(expr ast.Expr, ctx *pageTypeContext, visiting map[*ast.Object
 		}
 	case *ast.CompositeLit:
 		return typeInfoFromTypeExpr(e.Type)
+	case *ast.IndexExpr:
+		// pages[i] / m[k]：取容器的元素类型，让下标取出的 SharePageData 继续被追踪。
+		if base := inferExprType(e.X, ctx, visiting); base.elem != nil {
+			return *base.elem
+		}
 	case *ast.CallExpr:
 		if id, ok := unwrapParenExpr(e.Fun).(*ast.Ident); ok {
 			if id.Name == "new" && len(e.Args) == 1 {
@@ -380,7 +475,7 @@ func assignElidedCompositeTypes(lit *ast.CompositeLit, fallback ast.Expr, out ma
 // inspectSharePageHTMLFields 校验 SharePageData 字段的全部写入形态：
 // 带字段名的复合字面量（含省略类型的嵌套字面量）、后赋值 AssignStmt（仅接收者为
 // SharePageData/指针，含 (*p)/(&d)）以及未命名字段字面量。
-func inspectSharePageHTMLFields(fset *token.FileSet, f *ast.File, svgConsts map[string]bool, seen map[string]bool, ctx *pageTypeContext) []string {
+func inspectSharePageHTMLFields(fset *token.FileSet, f *ast.File, consts *constSet, seen map[string]bool, ctx *pageTypeContext) []string {
 	var diags []string
 	expectedLits := map[*ast.CompositeLit]ast.Expr{}
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -408,7 +503,7 @@ func inspectSharePageHTMLFields(fset *token.FileSet, f *ast.File, svgConsts map[
 					continue
 				}
 				seen[key.Name] = true
-				if !isAllowedConstantSource(kv.Value, svgConsts) {
+				if !isAllowedConstantSource(kv.Value, consts) {
 					diags = append(diags, fmt.Sprintf("%s 字段 %s 来源不允许：%s（只允许 templateHTML/template.HTML 接收字面量或已声明常量）",
 						fset.Position(kv.Pos()), key.Name, describeExpr(kv.Value)))
 				}
@@ -437,7 +532,7 @@ func inspectSharePageHTMLFields(fset *token.FileSet, f *ast.File, svgConsts map[
 						fset.Position(node.Pos()), field))
 					continue
 				}
-				if !isAllowedConstantSource(node.Rhs[i], svgConsts) {
+				if !isAllowedConstantSource(node.Rhs[i], consts) {
 					diags = append(diags, fmt.Sprintf("%s 后赋值字段 %s 来源不允许：%s",
 						fset.Position(node.Pos()), field, describeExpr(node.Rhs[i])))
 				}
@@ -587,18 +682,56 @@ func d() {
 	}
 }
 
+// TestSharePageContainerAndScopeClassifier 覆盖三类曾绕过门禁的形态：
+// 切片下标取值、range 变量、局部同名常量遮蔽。三者都必须判红。
+func TestSharePageContainerAndScopeClassifier(t *testing.T) {
+	const src = `package app
+const svgShieldCheck = "<svg/>"
+type holder struct {
+	pages []SharePageData
+}
+func index(h holder, i int) {
+	h.pages[i].HeaderIcon = templateHTML(config.Foo)
+}
+func rangeVar(h holder) {
+	for _, p := range h.pages {
+		p.Description = templateHTML(config.Foo)
+	}
+}
+func shadow() {
+	const svgShieldCheck = "<script>"
+	_ = SharePageData{ExtraHint: templateHTML(svgShieldCheck)}
+}
+`
+	diags, _ := analyzeFixtureSource(src)
+	if len(diags) != 3 {
+		t.Fatalf("下标/range/遮蔽三类应各产生 1 条诊断，实际 %d 条: %v", len(diags), diags)
+	}
+	joined := strings.Join(diags, "\n")
+	for _, want := range []string{
+		"后赋值字段 HeaderIcon 来源不允许",
+		"后赋值字段 Description 来源不允许",
+		"字段 ExtraHint 来源不允许",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("诊断应包含 %q，实际:\n%s", want, joined)
+		}
+	}
+}
+
 func analyzeFixtureSource(src string) ([]string, map[string]bool) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "fixture.go", src, 0)
 	if err != nil {
 		return []string{"解析夹具失败: " + err.Error()}, map[string]bool{}
 	}
-	svgConsts := map[string]bool{}
-	collectStringConsts(f, svgConsts)
+	consts := newConstSet()
+	collectStringConsts(f, consts)
 	seen := map[string]bool{}
 	ctx := newPageTypeContext()
 	ctx.collectFile(f)
-	return inspectSharePageHTMLFields(fset, f, svgConsts, seen, ctx), seen
+	ctx.resolveRanges()
+	return inspectSharePageHTMLFields(fset, f, consts, seen, ctx), seen
 }
 
 // TestSharePageConstSourceClassifier 合成表达式夹具：白名单形态必绿，
@@ -623,14 +756,14 @@ func f() {
 	if err != nil {
 		t.Fatalf("解析夹具失败: %v", err)
 	}
-	svgConsts := map[string]bool{}
+	consts := newConstSet()
 	ast.Inspect(f, func(n ast.Node) bool {
 		gd, ok := n.(*ast.GenDecl)
 		if ok && gd.Tok == token.CONST {
 			for _, spec := range gd.Specs {
 				if vs, ok := spec.(*ast.ValueSpec); ok {
 					for _, id := range vs.Names {
-						svgConsts[id.Name] = true
+						consts.add(id)
 					}
 				}
 			}
@@ -648,7 +781,7 @@ func f() {
 		}
 		for _, elt := range lit.Elts {
 			if kv, ok := elt.(*ast.KeyValueExpr); ok {
-				got = append(got, isAllowedConstantSource(kv.Value, svgConsts))
+				got = append(got, isAllowedConstantSource(kv.Value, consts))
 			}
 		}
 		return true
@@ -665,7 +798,7 @@ func f() {
 }
 
 // isAllowedConstantSource 判断表达式是否为允许的常量来源。
-func isAllowedConstantSource(expr ast.Expr, svgConsts map[string]bool) bool {
+func isAllowedConstantSource(expr ast.Expr, consts *constSet) bool {
 	switch e := expr.(type) {
 	case *ast.CallExpr:
 		// templateHTML(x) / template.HTML(x)：入参必须是字面量或已声明 svg 常量
@@ -675,11 +808,11 @@ func isAllowedConstantSource(expr ast.Expr, svgConsts map[string]bool) bool {
 		if len(e.Args) != 1 {
 			return false
 		}
-		return isStringLitOrSVGConst(e.Args[0], svgConsts)
+		return isStringLitOrSVGConst(e.Args[0], consts)
 	case *ast.BasicLit:
 		return e.Kind == token.STRING
 	case *ast.Ident:
-		return svgConsts[e.Name]
+		return consts.contains(e)
 	default:
 		return false
 	}
@@ -697,12 +830,12 @@ func isTemplateHTMLCall(call *ast.CallExpr) bool {
 	return false
 }
 
-func isStringLitOrSVGConst(expr ast.Expr, svgConsts map[string]bool) bool {
+func isStringLitOrSVGConst(expr ast.Expr, consts *constSet) bool {
 	switch e := expr.(type) {
 	case *ast.BasicLit:
 		return e.Kind == token.STRING
 	case *ast.Ident:
-		return svgConsts[e.Name]
+		return consts.contains(e)
 	default:
 		return false
 	}

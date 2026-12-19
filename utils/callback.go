@@ -154,8 +154,10 @@ func ExecuteCallback(successCount int) error {
 }
 
 // hasWindowsCmdMeta 判断路径是否含 Windows cmd 元字符。
+// 除 % ^ & | < > " 与换行外，cmd 还会把 ( ) 当命令分组、把 , ; = 当参数分隔符，
+// 例如 "notify (1).bat" 会被解析成两条命令，因此一并拒绝。
 func hasWindowsCmdMeta(path string) bool {
-	return strings.ContainsAny(path, "%^&|<>\"\n\r")
+	return strings.ContainsAny(path, "%^&|<>\"(),;=\n\r")
 }
 
 // readShebangHeader 只读取脚本前 2 字节判断是否为 "#!"，不读取整份文件。

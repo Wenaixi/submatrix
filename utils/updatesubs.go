@@ -213,13 +213,16 @@ func updateSubs(ctx context.Context, client httpClient, names []string) error {
 	ok := 0
 	failed := 0
 	var errList []error
+	// 截断统一出口：循环顶部与「请求期间预算耗尽」两处共用同一份计数与措辞。
+	truncated := func(unprocessed int) error {
+		slog.Warn("订阅更新超出总预算，停止剩余 provider", "已完成", ok, "失败", failed, "未处理", unprocessed, "总数", len(names))
+		allErrs := append(append([]error{}, errList...), fmt.Errorf("总预算耗尽: %w", ctx.Err()))
+		return fmt.Errorf("订阅更新预算截断：成功 %d/%d，失败 %d，未处理 %d: %w",
+			ok, len(names), failed, unprocessed, errors.Join(allErrs...))
+	}
 	for i, name := range names {
 		if ctx.Err() != nil {
-			unprocessed := len(names) - i
-			slog.Warn("订阅更新超出总预算，停止剩余 provider", "已完成", ok, "失败", failed, "未处理", unprocessed, "总数", len(names))
-			allErrs := append(errList, fmt.Errorf("总预算耗尽: %w", ctx.Err()))
-			return fmt.Errorf("订阅更新预算截断：成功 %d/%d，失败 %d，未处理 %d: %w",
-				ok, len(names), failed, unprocessed, errors.Join(allErrs...))
+			return truncated(len(names) - i)
 		}
 
 		putCtx, cancel := context.WithTimeout(ctx, providerPutTimeout)
@@ -237,6 +240,11 @@ func updateSubs(ctx context.Context, client httpClient, names []string) error {
 			slog.Error("更新订阅失败", "name", name, "error", err)
 			failed++
 			errList = append(errList, fmt.Errorf("%s: %w", name, err))
+			// 预算在本次请求期间耗尽时，循环顶部的检查不会再执行；
+			// 必须在这里报告截断，否则只会退化成一条不提预算的部分失败。
+			if ctx.Err() != nil {
+				return truncated(len(names) - i - 1)
+			}
 			continue
 		}
 		ok++

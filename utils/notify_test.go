@@ -150,6 +150,36 @@ func TestRedactNotifyURLStripsPassword(t *testing.T) {
 	}
 }
 
+// 前缀 + 默认参数：Apprise 的标签前缀（"1:alerts=bark"）属于 scheme 的一部分，
+// 补默认参数时不得丢失，否则 bark/ntfy 的 tag 路由全部失效。
+func TestNotifyDecorateURLKeepsSchemePrefix(t *testing.T) {
+	cases := []struct {
+		raw    string
+		prefix string
+		kind   NotifyKind
+		param  string
+	}{
+		{"1:alerts=bark://api.day.app/device", "1:alerts=bark", NotifyNodeStatus, "group"},
+		{"2:tag=ntfy://ntfy.sh/topic#frag", "2:tag=ntfy", NotifyNewRelease, "tags"},
+	}
+	for _, tc := range cases {
+		got := decorateURL(tc.raw, tc.kind, "")
+		if !strings.HasPrefix(got, tc.prefix+"://") {
+			t.Fatalf("前缀丢失: got=%q want prefix=%q", got, tc.prefix)
+		}
+		u, err := url.Parse("http://" + strings.TrimPrefix(got, tc.prefix+"://"))
+		if err != nil {
+			t.Fatalf("装饰后地址无法解析: %v (%q)", err, got)
+		}
+		if u.Query().Get(tc.param) == "" {
+			t.Errorf("应补默认参数 %s，得到 %q", tc.param, got)
+		}
+		if strings.Contains(tc.raw, "#") && !strings.HasSuffix(got, "#frag") {
+			t.Errorf("fragment 应保留，得到 %q", got)
+		}
+	}
+}
+
 // R2 表驱动断言：空 IconURL 不注入图标参数、不覆盖用户同名参数、保留 # fragment。
 func TestNotifyDecorateURLPreservesUserParamsAndFragment(t *testing.T) {
 	cases := []struct {

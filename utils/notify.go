@@ -219,12 +219,13 @@ func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
 
 	// 重新组装 URL
 	// 格式: scheme://body?new_query_string#fragment
+	// 两个分支统一用 parts[0]：Apprise 的标签前缀（如 "1:alerts=bark"）属于
+	// scheme 的一部分，用剥过前缀的 schemePart 会在补默认参数时把它丢掉，
+	// bark/ntfy 这类恒补默认参数的渠道前缀必丢、tag 路由随之失效。
 	newQuery := q.Encode()
-	var rebuilt string
-	if newQuery == "" {
-		rebuilt = parts[0] + "://" + body
-	} else {
-		rebuilt = schemePart + "://" + body + "?" + newQuery
+	rebuilt := parts[0] + "://" + body
+	if newQuery != "" {
+		rebuilt += "?" + newQuery
 	}
 	if hasFragment {
 		rebuilt += "#" + fragment

@@ -5,19 +5,15 @@
 # `docker buildx imagetools inspect node:22-bookworm-slim` 的 digest 钉住并同步三处镜像。
 FROM node:22-bookworm-slim AS frontend
 WORKDIR /src
-# 代理只经 build-arg 透传（HTTP_PROXY 等），需要时由 `docker build --build-arg` 注入，
-# 不在此写死 127.0.0.1（那是容器自己的回环，必然连不上），不传时为空直连。
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG http_proxy=
-ARG https_proxy=
-ARG ALL_PROXY=
-ARG all_proxy=
-ARG NO_PROXY=
-ARG no_proxy=
-ENV HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY} http_proxy=${http_proxy} https_proxy=${https_proxy} ALL_PROXY=${ALL_PROXY} all_proxy=${all_proxy}
+# 代理只经自定义 build-arg（NPM_PROXY）透传，需要时由 `docker build --build-arg` 注入。
+# 不要用 HTTP_PROXY 这类预定义 ARG 名：BuildKit 会把 daemon 的 proxies 配置自动注入
+# 预定义参数（即使本文件声明了空默认值也压不住），而容器内的 127.0.0.1 是它自己，
+# 代理必然连不上。下方 ENV 显式覆盖全部大小写代理变量（ENV 优先于同名 ARG）。
+ARG NPM_PROXY=
+ARG NPM_NO_PROXY=
+ENV HTTP_PROXY=${NPM_PROXY} HTTPS_PROXY=${NPM_PROXY} http_proxy=${NPM_PROXY} https_proxy=${NPM_PROXY} ALL_PROXY=${NPM_PROXY} all_proxy=${NPM_PROXY}
 # ARG 为空时保留默认回环 NO_PROXY，只有 build-arg 显式非空时才覆盖。
-ENV NO_PROXY=${NO_PROXY:-localhost,127.0.0.1} no_proxy=${no_proxy:-localhost,127.0.0.1}
+ENV NO_PROXY=${NPM_NO_PROXY:-localhost,127.0.0.1} no_proxy=${NPM_NO_PROXY:-localhost,127.0.0.1}
 COPY frontend/package.json frontend/package-lock.json ./frontend/
 RUN cd frontend && npm ci
 COPY frontend/ ./frontend/
@@ -28,26 +24,21 @@ RUN cd frontend && npm run build
 FROM golang:1.24-bookworm AS builder
 
 WORKDIR /src
-# 代理只经 build-arg 透传；先把代理清空再跑 apt，避免 daemon 的 proxies 段
-# （容器内 127.0.0.1 回环）污染 apt 把安装拖死。需要代理时用 --build-arg 注入，
-# apt 阶段保持清空（见下 ARG/ENV），后续 Go 下载阶段再按透传值生效。
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG http_proxy=
-ARG https_proxy=
-ARG ALL_PROXY=
-ARG all_proxy=
-ARG NO_PROXY=
-ARG no_proxy=
+# 代理只经自定义 build-arg（GO_HTTP_PROXY）透传。先显式清空全部代理变量再跑 apt：
+# BuildKit 会把 daemon 的 proxies 段注入预定义 HTTP_PROXY 等参数，而容器内的
+# 127.0.0.1 是它自己，代理必然连不上并把 apt 拖死。ENV 覆盖优先于同名 ARG，
+# 因此这里不声明预定义 ARG，也不写死任何回环地址。
+ARG GO_HTTP_PROXY=
+ARG GO_NO_PROXY=
 ENV HTTP_PROXY= HTTPS_PROXY= http_proxy= https_proxy= ALL_PROXY= all_proxy=
 # apt 阶段沿用什么 NO_PROXY：ARG 非空则用 build-arg，否则用默认值。
-ENV NO_PROXY=${NO_PROXY:-localhost,127.0.0.1} no_proxy=${no_proxy:-localhost,127.0.0.1}
+ENV NO_PROXY=${GO_NO_PROXY:-localhost,127.0.0.1} no_proxy=${GO_NO_PROXY:-localhost,127.0.0.1}
 # 安装 CGO 编译工具链（换阿里云源，国内网络）——已在清代理之后执行
 RUN apt-get update -o Acquire::Check-Valid-Until=false -o Acquire::http::Timeout=60 -o Acquire::Retries=5 && apt-get install -y gcc g++ && rm -rf /var/lib/apt/lists/*
-# apt 完成后恢复透传代理，供后续 go mod download / go build 使用
-ENV HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY} http_proxy=${http_proxy} https_proxy=${https_proxy} ALL_PROXY=${ALL_PROXY} all_proxy=${all_proxy}
+# apt 完成后按透传值恢复代理，供后续 go mod download / go build 使用
+ENV HTTP_PROXY=${GO_HTTP_PROXY} HTTPS_PROXY=${GO_HTTP_PROXY} http_proxy=${GO_HTTP_PROXY} https_proxy=${GO_HTTP_PROXY} ALL_PROXY=${GO_HTTP_PROXY} all_proxy=${GO_HTTP_PROXY}
 # 保留前面解析出的 NO_PROXY（build-arg 非空覆盖，空则回退回环默认），不被空 ARG 清掉。
-ENV NO_PROXY=${NO_PROXY:-localhost,127.0.0.1} no_proxy=${no_proxy:-localhost,127.0.0.1}
+ENV NO_PROXY=${GO_NO_PROXY:-localhost,127.0.0.1} no_proxy=${GO_NO_PROXY:-localhost,127.0.0.1}
 ENV GOTOOLCHAIN=auto
 ENV GOPROXY=https://goproxy.cn,direct
 

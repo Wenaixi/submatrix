@@ -167,6 +167,40 @@ func TestUpdateSubsJoinsAllFailures(t *testing.T) {
 	}
 }
 
+// 预算在最后一个 PUT 期间耗尽：循环顶部的检查不会再有下一次，
+// 必须当场报告截断，而不是退化成不提预算的部分失败。
+func TestUpdateSubsBudgetDuringLastPutReportsTruncation(t *testing.T) {
+	withMihomoAPIURL(t, "http://mihomo.invalid")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	client := stubHTTPClient(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 3 {
+			cancel()
+			return nil, fmt.Errorf("provider timeout")
+		}
+		return newStubResponse(http.StatusNoContent, ""), nil
+	})
+
+	err := updateSubs(ctx, client, []string{"a", "b", "c"})
+	if err == nil {
+		t.Fatal("预算在最后一个请求期间耗尽必须返回错误")
+	}
+	msg := err.Error()
+	for _, want := range []string{"预算截断", "成功 2/3", "失败 1", "未处理 0", "c:", "总预算耗尽"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("错误应包含 %q，实际: %s", want, msg)
+		}
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("合并错误应可通过 errors.Is 识别 context.Canceled，实际: %v", err)
+	}
+	if calls != 3 {
+		t.Errorf("只应调用到第三个 provider，实际 %d 次", calls)
+	}
+}
+
 func TestUpdateSubsBudgetSeparatesFailedAndUnprocessed(t *testing.T) {
 	withMihomoAPIURL(t, "http://mihomo.invalid")
 	ctx, cancel := context.WithCancel(context.Background())
