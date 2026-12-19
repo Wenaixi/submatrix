@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -203,6 +204,13 @@ func normalizePort(port string) (string, error) {
 	}
 	if !isAllDigits(trimmed) {
 		return "", fmt.Errorf("端口只接受数字端口号: %q", port)
+	}
+	// 纯数字不等于合法端口：0 与 >65535 在运行期会被 normalizeListenAddr
+	// 静默回落 DefaultPort，用户却以为已经换端口。这里在写盘前就拒绝，
+	// 保证 SetPorts 报错时内存与磁盘都保持原样。
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("端口必须在 1-65535 之间: %q", port)
 	}
 	return trimmed, nil
 }

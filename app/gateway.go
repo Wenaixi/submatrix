@@ -186,9 +186,9 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 	})
 }
 
-// providerURLPattern 从一行里提取 URL 值（引号可选：模板落盘后
+// providerURLPattern 从一行里提取每一个 URL（引号可选：模板落盘后
 // goccy 序列化无引号纯 URL，126 模板源文件则带引号，两种形态都要命中）。
-var providerURLPattern = regexp.MustCompile(`"?(https?://[^"\s]+)"?`)
+var providerURLPattern = regexp.MustCompile(`https?://[^"\s]+`)
 
 // renderMihomoForClient 是三端点共用出口（r8appweb-8）：/group 动态出口、
 // /api/export 附件下载、preview 预检渲染共用同一套「基址归一 + 凭据注入」
@@ -210,44 +210,83 @@ func renderMihomoForClient(content string, c *gin.Context) string {
 	return content
 }
 
-// mapProviderURLs 是网关注入与分享改写共用的逐行 URL 变换器：
-// 只在含 marker 的行上定位第一个 URL，解析后交给 rewrite 决定改不改。
-// rewrite 返回 false（或该行没有可解析的 URL）时原行逐字保留，
-// 避免裸正则误改第三方 provider 参数；行尾与空行由 Split/Join 原样往返。
-func mapProviderURLs(content, marker string, rewrite func(u *url.URL) bool) string {
+// splitFlowSuffix 把裸 URL 末尾粘着的 YAML flow 结构字符（, } ]）剥出来。
+// 无引号 flow 形态（`{url: http://x/all.yaml, name: y}`）下正则会连 `,` 一起
+// 吞进 URL：不剥就解析成路径的一部分，改写后逗号被百分号编码、右括号消失，
+// 整行结构损坏。调用方在替换时把 suffix 原样回填。
+func splitFlowSuffix(raw string) (urlPart, suffix string) {
+	end := len(raw)
+	for end > 0 && strings.ContainsRune(",}]", rune(raw[end-1])) {
+		end--
+	}
+	return raw[:end], raw[end:]
+}
+
+// ownArtifactPath 判断解析后的 URL 路径是否为本程序的组产物相对路径：
+// /group/<组名>/(all|all-raw|mihomo).yaml。收敛到 config.GroupArtifactRelPath
+// 一处判定（PROXY-4），与 proxy 包的同名消费点同源，不再各写一套。
+func ownArtifactPath(u *url.URL) bool {
+	return u != nil && config.GroupArtifactRelPath.MatchString(u.Path)
+}
+
+// rewriteProviderURLs 是网关注入与分享改写共用的逐行 URL 变换器：
+// 只在含 marker 的行上工作，对行内**每一个** URL 调用 rewrite，
+// 改不改由 rewrite 按解析后的 host/path 决定；没命中的 URL 逐字保留。
+//
+// 为什么逐个 URL 判定而不是只取第一个：
+//   - 一行里可以有多个 URL（flow 列表/映射），本组直链未必是第一个；
+//   - 旧实现「行含 marker 就改第一个 URL」会因 marker 只出现在别人的
+//     query/fragment 里而误改第三方 URL（注入订阅凭据或换成分享地址）。
+//
+// 替换按下标逆序进行：前面的替换不会让后面的位置漂移；同一 URL 在一行出现
+// 多次时也只改它自己那一段，不会像 strings.Replace 那样误伤首个相同子串。
+func rewriteProviderURLs(content, marker string, rewrite func(u *url.URL) bool) string {
 	lines := strings.Split(content, "\n")
 	for i, line := range lines {
 		if !strings.Contains(line, marker) {
 			continue
 		}
-		m := providerURLPattern.FindStringSubmatch(line)
-		if m == nil {
-			// 引号形态异常：保留原行不改写，避免裸正则误改第三方参数。
-			continue
+		matches := providerURLPattern.FindAllStringIndex(line, -1)
+		for j := len(matches) - 1; j >= 0; j-- {
+			start, end := matches[j][0], matches[j][1]
+			urlPart, suffix := splitFlowSuffix(line[start:end])
+			if urlPart == "" {
+				continue
+			}
+			u, err := url.Parse(urlPart)
+			if err != nil || !rewrite(u) {
+				continue
+			}
+			line = line[:start] + u.String() + suffix + line[end:]
 		}
-		rawURL := m[1]
-		u, err := url.Parse(rawURL)
-		if err != nil {
-			continue
-		}
-		if !rewrite(u) {
-			continue
-		}
-		lines[i] = strings.Replace(line, rawURL, u.String(), 1)
+		lines[i] = line
 	}
 	return strings.Join(lines, "\n")
 }
 
 // rewriteOwnProviderTokens 把「指向自身 /group/ 的 provider 直链」注入当前订阅凭据：
 // 盘上已有 token 时替换值；盘上无 token 时同样追加（产物落盘不含凭据是既定取舍，
-// 凭据只能在网关下载期出现）。其它行（第三方 provider）原样返回。
+// 凭据只能在网关下载期出现）。其它 URL（第三方 provider）原样返回。
 //
-// marker 是 baseURL + "/group/"：上面的地址替换已把所有自身直链归一成 baseURL
-// 前缀，因此用 marker 定位即可，不会误伤第三方 URL 自带的 token 参数
-// （那类行的 host 不是本服务）。注入用结构化解析（url.Parse + Query().Set），
-// 因此参数编码、#片段（订阅链接的组名标记）天然保留。
+// 判据是 URL 自身，而不是「这一行里出现过 marker」：
+//   - host 必须与 marker 的 origin 相同（大小写不敏感）；
+//   - 路径必须精确命中 config.GroupArtifactRelPath（组产物白名单）。
+//
+// 这样 query/fragment 里带着本服务 marker 的第三方 URL 不会被注入凭据
+// （凭据一旦进了第三方地址就是订阅 token 外泄），同一行里的多个 URL 也各判各的。
+// 基址漂移：marker 本就含当前 origin，旧 host 的直链连 marker 都命中不了
+// （旧实现同样如此），host 判据不会让漂移情况更糟；渲染前对 127.0.0.1 基址的
+// 替换（renderMihomoForClient）负责把本机直链归一成当前基址。
+// 注入用结构化解析（url.Parse + Query().Set），参数编码与 #片段天然保留。
 func rewriteOwnProviderTokens(content, marker, token string) string {
-	return mapProviderURLs(content, marker, func(u *url.URL) bool {
+	base, err := url.Parse(marker)
+	if err != nil || base.Host == "" {
+		return content
+	}
+	return rewriteProviderURLs(content, marker, func(u *url.URL) bool {
+		if !ownArtifactPath(u) || !strings.EqualFold(u.Host, base.Host) {
+			return false
+		}
 		q := u.Query()
 		// token 与 api_key 都是网关接受的凭据键，且键名大小写/百分号编码不受盘上文件控制。
 		// 先用共用判定（先解码再 EqualFold）删尽各变体键，再只写一份小写 token：
@@ -263,6 +302,30 @@ func rewriteOwnProviderTokens(content, marker, token string) string {
 	})
 }
 
+// isOwnProviderHost 判断 provider URL 的 host 是否属于本程序：
+//   - 与参照 host（当前分享/订阅地址的 origin）一致；
+//   - 或是本机字面量（127.0.0.0/8、::1、localhost、0.0.0.0）。
+//
+// 为什么必须认可回环字面量：未配置 public-url 时 save 层的 groupProviderURL
+// 用 config.LocalBaseURL() 落盘成 http://127.0.0.1:<listen-port>/...，
+// 而分享地址的 host 是访客实际请求的域名。只比较 host 相等会让 provider
+// 永不改写，且下一轮检测仍按同一基址落盘，永不自愈。
+// 回环地址指向的是客户端自己，不可能是第三方服务；再叠加本组产物路径判定，
+// 不会放宽到别人的 provider。
+//
+// 不比较 scheme：host:port 才是服务身份，scheme 只是传输方式，且命中后
+// 整条 URL 会被分享地址替换（http 落盘基址升级为 https 分享是正确方向）。
+func isOwnProviderHost(u *url.URL, expectedHost string) bool {
+	if u == nil {
+		return false
+	}
+	if strings.EqualFold(u.Host, expectedHost) {
+		return true
+	}
+	// 复用 share_handler.go 的纯文本回环判定（不查 DNS，离线也可靠）。
+	return isLoopbackHostname(u.Hostname())
+}
+
 // rewriteShareProviderURLs 把分享 mihomo.yaml 内指向本组的 provider 直链
 // 改写为分享作用域地址，是分享出口对「provider 刷新必 401」的修复。
 //
@@ -276,17 +339,23 @@ func rewriteOwnProviderTokens(content, marker, token string) string {
 // 这里整条 URL 被替换，磁盘上哪怕残留旧 token 也会随之消失，
 // 出口随后还会再剥一次作为兜底。
 //
-// marker 用「/group/<组名>/」而非完整基址：基址可能因 public-url 变更而与
-// 落盘时不同，按路径定位对基址漂移免疫。非本组（第三方或跨组引用）的行
-// 原样保留。
+// marker 用「/group/<组名>/」圈定本组，但 host 必须是自有 host：
+// 路径定位对基址漂移免疫的代价是「同路径第三方 provider 也会被命中」，
+// 而分享改写是整条 URL 替换，会把别人的 provider 指到我们的分享上
+// （并把分享码扩散出去）。因此这里多重判据：路径圈本组 + 精确产物路径 +
+// isOwnProviderHost（分享地址 host 或本机回环字面量）。
+// 代价：public-url 变更后，旧产物里的旧公网 host 不再命中，客户端刷新 provider
+// 会 401，直到下一轮检测按新基址重新落盘；而 127.0.0.1 落盘形态不受影响。
+// 这是有意的安全取舍。
 func rewriteShareProviderURLs(content, groupName, shareURL string) string {
 	marker := "/group/" + groupName + "/"
 	share, err := url.Parse(shareURL)
-	if err != nil {
+	if err != nil || share.Host == "" {
 		return content
 	}
-	return mapProviderURLs(content, marker, func(u *url.URL) bool {
-		if !strings.HasPrefix(u.Path, marker) {
+	return rewriteProviderURLs(content, marker, func(u *url.URL) bool {
+		if !strings.HasPrefix(u.Path, marker) || !ownArtifactPath(u) ||
+			!isOwnProviderHost(u, share.Host) {
 			return false
 		}
 		u.Scheme = share.Scheme

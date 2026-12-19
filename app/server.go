@@ -888,7 +888,8 @@ func checkPortFree(listenAddr string) bool {
 	return true
 }
 
-// normalizeListenAddr 处理监听端口
+// normalizeListenAddr 归一化监听地址：裸端口补前导冒号，host:port 保留主机；
+// 端口缺失或越界时只回落端口（DefaultPort 的端口号），绝不丢弃主机。
 func normalizeListenAddr(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -898,11 +899,15 @@ func normalizeListenAddr(s string) string {
 		return ":" + s
 	}
 	if host, port, err := net.SplitHostPort(s); err == nil {
-		if n, err := strconv.Atoi(port); err == nil && n > 0 && n <= 65535 {
+		if n, perr := strconv.Atoi(port); perr == nil && n > 0 && n <= 65535 {
 			return net.JoinHostPort(host, port)
 		}
-		return DefaultPort
+		// 端口非法（缺失/越界/非数字）但主机可解析：只回落端口，保留主机。
+		// 整体丢弃 host 会退化成 0.0.0.0:8199，把「只监听回环」的意图
+		// 变成内网可达；host 为空时 JoinHostPort 自然给出 ":8199"。
+		return net.JoinHostPort(host, strings.TrimPrefix(DefaultPort, ":"))
 	}
+	// 连 host:port 都拆不出来（如裸主机名），维持原有默认监听地址。
 	return DefaultPort
 }
 

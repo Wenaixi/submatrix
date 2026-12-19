@@ -398,6 +398,20 @@ func isLoopbackHostname(host string) bool {
 
 // ---------- 分享文件服务 ----------
 
+// validateUnderDir 判断 target 是否位于 dir 之内（且不是 dir 自身）。
+//
+// 判据与 gateway 的路径穿越检查同口径：filepath.Rel 后拒绝绝对路径、
+// "." 与以 ".." 开头的相对路径。字符串前缀比较（HasPrefix）做不到这件事：
+// output/groups/g10/x.yaml 以 output/groups/g1 开头，却是兄弟目录不是子路径；
+// 分隔符写法差异（正反斜杠、大小写）也会让前缀比较失真。
+func validateUnderDir(dir, target string) bool {
+	rel, err := filepath.Rel(dir, target)
+	if err != nil || filepath.IsAbs(rel) || rel == "." {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
 // serveShareFile 校验并返回分享文件：
 // 鉴权链：码校验 → 分享存在 → 启用 → 未过期 → 文件白名单 → 记统计 → 返回
 func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
@@ -435,8 +449,10 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 		return
 	}
 	absPath := filepath.Join(groupDir, fileName)
-	// 防路径穿越双保险
-	if !strings.HasPrefix(absPath, groupDir) {
+	// 防路径穿越双保险：filepath.Rel 判定目标确实在组目录之内。
+	// 不用 strings.HasPrefix 比较 —— 前缀相同不等于子路径，
+	// output/groups/g10 也是 output/groups/g1 的字符串前缀（兄弟目录）。
+	if !validateUnderDir(groupDir, absPath) {
 		c.String(http.StatusForbidden, "非法路径")
 		return
 	}

@@ -58,8 +58,11 @@ func (app *App) handleExportLinks(c *gin.Context) {
 // exportableFiles 是允许下载的文件白名单。
 // 用白名单而不是黑名单：产物目录里还有 history.yaml 等内部文件，不该被导出。
 var exportableFiles = map[string]bool{
-	"mihomo.yaml":  true,
-	"all.yaml":     true,
+	"mihomo.yaml": true,
+	"all.yaml":    true,
+	// all-raw.yaml 与 /group 订阅端点、分享出口同属可分发产物
+	//（已剥离 _state 等内部标记），此前漏在这里导致下载 400。
+	"all-raw.yaml": true,
 	"surge.conf":   true,
 	"loon.conf":    true,
 	"qx.conf":      true,

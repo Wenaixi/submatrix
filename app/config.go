@@ -523,6 +523,10 @@ func (app *App) applyPendingReload() {
 // setTimer/ensureAPIKey/configureTrustedProxies 这些副作用。
 // 抢不到不算失败：配置已落盘，交给正在跑的那一轮或 pending 机制应用。
 func (app *App) ApplyConfigAfterSave() (bool, error) {
+	// loadMod 是本次加载开始前观察到的文件 mtime，成功出口只推进到它。
+	// 若加载期间文件被再次改写，新 mtime 必然晚于 loadMod：绝不能把「更新的
+	// mtime」标成已消费，否则 3s 轮询与 inotify 都认为无变化，那次写入永久丢失。
+	loadMod := app.configModTime()
 	// 未走完整生命周期（测试直接构造的 App）时只重载配置内容，不重配定时器：
 	// onConfigChange 会调用 app.setTimer()，那里依赖 app.ctx，而零值 App 没有 ctx。
 	if app.ctx == nil {
@@ -532,7 +536,11 @@ func (app *App) ApplyConfigAfterSave() (bool, error) {
 		if err := app.loadConfig(); err != nil {
 			return false, err
 		}
-		app.advanceLastConfigModLocked()
+		if !app.configModTime().Equal(loadMod) {
+			app.pendingReload.Store(true)
+			return false, nil
+		}
+		app.advanceLastConfigModTo(loadMod)
 		return false, nil
 	}
 
@@ -541,25 +549,24 @@ func (app *App) ApplyConfigAfterSave() (bool, error) {
 		slog.Info("另一轮配置重载正在进行，本次变更已落盘并标记为待应用")
 		return true, nil
 	}
-	// consumeMod 只在「真正应用成功」或「已明确记 pending」时为真。
-	// 失败时不得推进 lastConfigMod：推进等于把这次变更标成已消费，
-	// 3s 轮询见 mtime 无前进便不再重试，坏配置修好后也不会自动生效。
+	// advanceTo 非零才在出口推进 mtime：只推进到「加载时观察到的值」，
+	// 失败或加载期间文件再变时保持为零，让轮询能拿同一变更重试。
 	// 这与 reloadByModTimeInner 失败分支回滚 mtime 是同一口径。
-	consumeMod := false
+	var advanceTo time.Time
 	defer func() {
-		// r8appcore-4：成功/pending 出口在释放 reloading 前按当前文件 mtime
-		// 推进 lastConfigMod，使轮询不再把同一变更重复当作新变化重载一遍。
+		// r8appcore-4：成功/pending 出口在释放 reloading 前推进 lastConfigMod，
+		// 使轮询不再把同一变更重复当作新变化重载一遍。
 		// 推进必须在 reloading 仍持有时完成，与 reloadByModTime 的
 		// 「先抢 CAS 再消费 mtime」顺序一致，避免中间窗口被轮询抢走。
-		if consumeMod {
-			app.advanceLastConfigModLocked()
+		if !advanceTo.IsZero() {
+			app.advanceLastConfigModTo(advanceTo)
 		}
 		app.reloading.Store(false)
 	}()
 
 	if app.checking.Load() {
 		app.pendingReload.Store(true)
-		consumeMod = true
+		advanceTo = loadMod
 		slog.Info("检测进行中，配置已落盘并标记为待应用，将在本轮检测结束后生效")
 		return true, nil
 	}
@@ -570,24 +577,40 @@ func (app *App) ApplyConfigAfterSave() (bool, error) {
 		app.pendingReload.Store(true)
 		return false, err
 	}
-	consumeMod = true
+	// 核对加载期间文件是否被外部改写：loadMod 之后的内容尚未应用，
+	// 不推进 mtime 并置 pending，下一轮轮询会再拉一次。
+	if cur := app.configModTime(); !cur.Equal(loadMod) {
+		app.pendingReload.Store(true)
+		slog.Info("配置在加载期间被再次修改，本次不推进 mtime，稍后重试")
+		return false, nil
+	}
+	advanceTo = loadMod
 	return false, nil
 }
 
-// advanceLastConfigModLocked 在 configModMu 内按当前文件 mtime 推进
-// lastConfigMod（只前进不倒退）。stat 失败则不动，下轮轮询再试。
-// 调用方须已持有 reloading（或 ctx==nil 直调路径），保证推进与重载互斥。
-func (app *App) advanceLastConfigModLocked() {
+// configModTime 返回配置文件当前 mtime；路径为空或 stat 失败时返回零值。
+func (app *App) configModTime() time.Time {
 	if app.configPath == "" {
-		return
+		return time.Time{}
 	}
 	info, err := os.Stat(app.configPath)
 	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
+}
+
+// advanceLastConfigModTo 在 configModMu 内把 lastConfigMod 推进到 captured
+// （只前进不倒退）。captured 必须是加载前观察到的 mtime，不能在此重新 stat：
+// 重新 stat 会把握手期间外部写入的新 mtime 记成已消费，那次变更就再也不会被应用。
+// 调用方须已持有 reloading（或 ctx==nil 直调路径），保证推进与重载互斥。
+func (app *App) advanceLastConfigModTo(captured time.Time) {
+	if captured.IsZero() {
 		return
 	}
 	app.configModMu.Lock()
-	if info.ModTime().After(app.lastConfigMod) {
-		app.lastConfigMod = info.ModTime()
+	if captured.After(app.lastConfigMod) {
+		app.lastConfigMod = captured
 	}
 	app.configModMu.Unlock()
 }

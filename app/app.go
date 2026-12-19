@@ -545,6 +545,12 @@ func deferRecoverCheck(app *App, released *bool, r any, stack []byte) {
 
 // triggerCheck 内部检测方法
 func (app *App) triggerCheck() {
+	// 关闭流程中不得再起检测：与 claimGroupCheck 同一互斥口径，
+	// shuttingDown 判断必须先于 CAS。否则停机收尾窗口里仍能抢占 checking，
+	// 与 Run 的 defer 清理并发，ForceClose 也会被新一轮检测清零。
+	if app.shuttingDown.Load() {
+		return
+	}
 	// 如果已经在检测中，直接返回
 	if !app.checking.CompareAndSwap(false, true) {
 		slog.Warn("已有检测正在进行，跳过本次检测")
