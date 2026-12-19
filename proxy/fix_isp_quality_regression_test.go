@@ -155,3 +155,17 @@ func TestClassifyISPTypeResidentialHintVotes(t *testing.T) {
 		}
 	}
 }
+
+// 4(第六轮): is_residential 显式 false 时不得再由 dc/mobile 双 false 推断住宅；
+// 只有 is_residential=true 才产住宅票。
+func TestISPParseIPQueryResidentialExplicitFalse(t *testing.T) {
+	res, ok := parseIPQuery([]byte(`{"risk":{"is_datacenter":false,"is_mobile":false,"is_residential":false}}`))
+	if ok || res.ResidentialHint {
+		t.Fatalf("is_residential 显式 false 不应产住宅票: ok=%v res=%+v", ok, res)
+	}
+
+	res, ok = parseIPQuery([]byte(`{"risk":{"is_datacenter":false,"is_mobile":false,"is_residential":true}}`))
+	if !ok || !res.ResidentialHint {
+		t.Fatalf("is_residential true 应产住宅票: ok=%v res=%+v", ok, res)
+	}
+}

@@ -62,6 +62,7 @@ func CheckCloudflareCtx(ctx context.Context, httpClient *http.Client) (cloudflar
 	// 不再用串行 time.Sleep 跑满时长。明文 http 兜底已删（r8checkplat-7）：
 	// http 204 任何在途者都能伪造，不能单独作通过依据。
 	// 无论 204 结果如何，最终仍须 https trace 拿到 loc/ip 才判 true。
+precheck:
 	for i := range retries {
 		ok, err = checkCFEndpoint(ctx, httpClient, cfGenerate204URL)
 		if ok {
@@ -73,7 +74,9 @@ func CheckCloudflareCtx(ctx context.Context, httpClient *http.Client) (cloudflar
 		if i < retries-1 {
 			select {
 			case <-ctx.Done():
-				break
+				// 裸 break 只退出 select，循环还会再发一次 204 预检；
+				// ctx 已取消时必须退出整层预检循环。
+				break precheck
 			case <-time.After(time.Duration(i+1) * 300 * time.Millisecond):
 			}
 		}

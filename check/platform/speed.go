@@ -221,7 +221,9 @@ func CheckSpeed(ctx context.Context, httpClient *http.Client, getNetBytes func()
 		}
 		if kb > 0 {
 			if attempt == attempts-1 {
-				return kb, nb, nil
+				// 末次 partial 同样返回跨源最佳：kb 已并入 bestSpeed，
+				// 直接返回 kb 会在末次更慢时低报，与上方 best 兜底注释矛盾。
+				return bestSpeed, bestBytes, nil
 			}
 			continue
 		}

@@ -352,8 +352,11 @@ func parseIPQuery(body []byte) (ispSourceResult, bool) {
 		return ispSourceResult{DeclaredType: "business"}, true
 	}
 	// 显式双 false => ResidentialHint（需两字段都出现，缺失不算）。
+	// is_residential 显式 false 时否决该推断：否则机房/移动都为 false 的
+	// 非住宅 IP 也投住宅票，平局序住宅>机房会把机房节点误判成住宅。
 	explicitBothFalse := raw.Risk.IsDatacenter != nil && raw.Risk.IsMobile != nil && !dc && !mob
-	if explicitBothFalse || (raw.Risk.IsResidential != nil && *raw.Risk.IsResidential) {
+	residentialDenied := raw.Risk.IsResidential != nil && !*raw.Risk.IsResidential
+	if (explicitBothFalse && !residentialDenied) || (raw.Risk.IsResidential != nil && *raw.Risk.IsResidential) {
 		return ispSourceResult{ResidentialHint: true}, true
 	}
 	if raw.Risk.IsDatacenter == nil && raw.Risk.IsMobile == nil && raw.Risk.IsResidential == nil {
