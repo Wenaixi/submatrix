@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -1538,104 +1537,18 @@ func isLoopbackLiteral(raw string) bool {
 	return false
 }
 
-// isLoopbackIPLiteral 用 netip 解析主机字面量并判 IsLoopback/IsUnspecified。
-// netip.ParseAddr 只认标准点分/冒号形态，认不了 127.0.0.2 之外的怪写法：
-//   - 整数形态（2130706433）：按 32 位整数还原成点分四元组再判；
-//   - 十六进制形态（0x7f000001）：同样按整数还原；
-//   - v4-mapped IPv6（::ffff:127.0.0.1）：netip 原生认，但 IsLoopback
-//     对映射地址的判定依实现而异，这里先 Unmap 再判，口径统一。
+// isLoopbackIPLiteral 判断主机字面量是否为回环/未指定地址。
+//
+// 唯一实现在 config.IsLoopbackHostLiteral：netip 标准形态之外，它还认
+// inet_aton 点分写法（127.1、0177.0.0.1、0x7f.1、2130706433 等）与
+// v4-mapped IPv6（先 Unmap 再判）。此前 proxy 与 config 各有一份解析，
+// proxy 认 inet_aton 而 config 不认，导致 ValidateSubURL 放行、
+// 运行期却被拒绝；收拢成一处后两边同真同假。
 //
 // 拨号层 guardDialer 仍是最终兜底：它拿到的是已解析 IP，本判定只
 // 服务于「不行的话直接拒绝」的前置文本检查，不替代拨号层。
 func isLoopbackIPLiteral(host string) bool {
-	if addr, err := netip.ParseAddr(host); err == nil {
-		addr = addr.Unmap()
-		return addr.IsLoopback() || addr.IsUnspecified()
-	}
-	// inet_aton 兼容：127.1、0177.0.0.1、0x7f.0.0.1 等非标准点分写法。
-	if addr, ok := parseInetAton(host); ok {
-		return addr.IsLoopback() || addr.IsUnspecified()
-	}
-	// 整数 / 十六进制形态：0x 前缀按 16 进制，其余纯数字按 10 进制。
-	s := host
-	base := 10
-	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
-		base = 16
-		s = s[2:]
-	}
-	if s == "" {
-		return false
-	}
-	for _, c := range s {
-		if base == 10 && (c < '0' || c > '9') {
-			return false
-		}
-		if base == 16 && !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	n, err := strconv.ParseUint(s, base, 32)
-	if err != nil {
-		return false
-	}
-	addr := netip.AddrFrom4([4]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)})
-	return addr.IsLoopback() || addr.IsUnspecified()
-}
-
-// parseInetAton 按 inet_aton 语义解析点分数字形态：
-// 每段可为十进制、八进制（0 前缀）或十六进制（0x 前缀）；
-// 段数 1~4，末段按剩余字节宽度展开（如 127.1 → 127.0.0.1）。
-// 只接受纯数字段组成的字面量，域名直接返回 false。
-func parseInetAton(host string) (netip.Addr, bool) {
-	parts := strings.Split(host, ".")
-	if len(parts) < 1 || len(parts) > 4 {
-		return netip.Addr{}, false
-	}
-	vals := make([]uint64, len(parts))
-	for i, p := range parts {
-		if p == "" {
-			return netip.Addr{}, false
-		}
-		base := 10
-		s := p
-		if len(s) > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') {
-			base, s = 16, s[2:]
-		} else if len(s) > 1 && s[0] == '0' {
-			base, s = 8, s[1:]
-			if s == "" {
-				s = "0"
-			}
-		}
-		if s == "" {
-			return netip.Addr{}, false
-		}
-		v, err := strconv.ParseUint(s, base, 32)
-		if err != nil {
-			return netip.Addr{}, false
-		}
-		vals[i] = v
-	}
-	// 非末段必须 ≤255；末段按 (5-n) 字节宽校验。
-	n := len(vals)
-	for i := 0; i < n-1; i++ {
-		if vals[i] > 255 {
-			return netip.Addr{}, false
-		}
-	}
-	maxLast := uint64(1)<<(8*(5-n)) - 1
-	if vals[n-1] > maxLast {
-		return netip.Addr{}, false
-	}
-	var b [4]byte
-	for i := 0; i < n-1; i++ {
-		b[i] = byte(vals[i])
-	}
-	last := vals[n-1]
-	for i := 3; i >= n-1; i-- {
-		b[i] = byte(last)
-		last >>= 8
-	}
-	return netip.AddrFrom4(b), true
+	return config.IsLoopbackHostLiteral(host)
 }
 
 // isLocalRequest 判断请求是否指向「本机自己的订阅产物」，这类请求才允许注入订阅凭据。

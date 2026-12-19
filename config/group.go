@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"net"
-	"net/netip"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -841,9 +840,10 @@ var GroupArtifactRelPath = regexp.MustCompile(`^/group/[A-Za-z0-9_-]+/(all|all-r
 var groupArtifactRelConfig = GroupArtifactRelPath
 
 // IsLoopbackLiteralURL 纯文本判断 URL 是否指向回环字面量，不做 DNS 解析（PROXY-4）。
-// 集合与 proxy 包 isLoopbackLiteral 一致：localhost / 127.0.0.0/8 / ::1 / 0.0.0.0/::，
-// 含整数/十六进制与 v4-mapped 形态。import 方向 config 被 utils 依赖，
-// 故回环判定落在 config，utils.IsLoopbackLiteralURL 转调此处同口径。
+// 主机字面量的唯一实现在 IsLoopbackHostLiteral（config/inet_aton.go）：
+// localhost / 127.0.0.0/8 / ::1 / 0.0.0.0/::，含整数/十六进制/点分八进制与
+// v4-mapped 形态。import 方向 config 被 utils/proxy 依赖，故判定落在 config，
+// utils.IsLoopbackLiteralURL 与 proxy.isLoopbackIPLiteral 均转调此处同口径。
 func IsLoopbackLiteralURL(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" {
@@ -853,37 +853,7 @@ func IsLoopbackLiteralURL(raw string) bool {
 			return false
 		}
 	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if host == "localhost" {
-		return true
-	}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		addr = addr.Unmap()
-		return addr.IsLoopback() || addr.IsUnspecified()
-	}
-	s := host
-	base := 10
-	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
-		base = 16
-		s = s[2:]
-	}
-	if s == "" {
-		return false
-	}
-	for _, c := range s {
-		if base == 10 && (c < '0' || c > '9') {
-			return false
-		}
-		if base == 16 && !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	n, err := strconv.ParseUint(s, base, 64)
-	if err != nil || n > 0xffffffff {
-		return false
-	}
-	ip := netip.AddrFrom4([4]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)})
-	return ip.IsLoopback() || ip.IsUnspecified()
+	return IsLoopbackHostLiteral(u.Hostname())
 }
 
 // ValidateGroupName 校验组名：^[A-Za-z0-9_-]+$ 且非 Windows 保留名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）。
@@ -915,6 +885,10 @@ func ValidateSubURL(raw string) error {
 	}
 	lower := strings.ToLower(u)
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		parsed, err := url.Parse(u)
+		if err != nil || parsed.Host == "" {
+			return fmt.Errorf("订阅 URL 缺少主机名: %s", u)
+		}
 		if IsLoopbackLiteralURL(u) {
 			return fmt.Errorf("订阅 URL 不允许指向本机回环地址（组间引用请写相对路径 /group/<组名>/all.yaml）: %s", u)
 		}

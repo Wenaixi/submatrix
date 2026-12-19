@@ -43,7 +43,8 @@ const ispSourceTimeout = 4 * time.Second
 // ispMaxConcurrent 限制同时在飞的探源数量（对齐 FlClash 的 outboundIpConcurrency）。
 //
 // 一个节点要打三条不同域名的请求，节点数 × 源数会瞬间放大连接数；
-// 3 路并发足够让最快的一个先回来，又不至于把代理链路和小鸡带宽打满。
+// 3 路并发只限制在飞请求数（收齐全部结果后统一投票），
+// 又不至于把代理链路和小鸡带宽打满。
 const ispMaxConcurrent = 3
 
 // ispMaxBody 限制单次响应体大小，防止大 JSON／错误页吃内存。

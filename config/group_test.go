@@ -260,3 +260,78 @@ func TestListenPortNumber(t *testing.T) {
 		}
 	}
 }
+
+// TestLoopbackLiteralCrossCheck 锁定回环判定的单一口径（R5 网络修复）：
+// 校验层（ValidateSubURL）放行 当且仅当 主机不是回环字面量，
+// 且 inet_aton 形态（点分八进制/多段/末段展开/纯整数/十六进制）都按
+// inet_aton 语义展开。修复前 ValidateSubURL 只认 netip 与单段整数，
+// http://127.1/、http://0177.0.0.1/、http://0x7f.1/ 能存进配置，
+// 运行期拉取却被 isLoopbackIPLiteral 拒绝。
+func TestLoopbackLiteralCrossCheck(t *testing.T) {
+	cases := []struct {
+		host     string
+		loopback bool
+		// expand 非空时断言 parseInetAton 展开结果（点分四元组）。
+		expand string
+		// urlHost 非空时用它拼 URL（IPv6 字面量必须是 [::1] 形态）。
+		urlHost string
+	}{
+		{"127.0.0.1", true, "127.0.0.1", ""},
+		{"127.1", true, "127.0.0.1", ""},
+		{"0177.0.0.1", true, "127.0.0.1", ""},
+		{"0x7f.1", true, "127.0.0.1", ""},
+		{"0x7f000001", true, "127.0.0.1", ""},
+		{"2130706433", true, "127.0.0.1", ""},
+		{"localhost", true, "", ""},
+		{"LOCALHOST.", true, "", ""},
+		{"0.0.0.0", true, "0.0.0.0", ""},
+		{"0", true, "0.0.0.0", ""},
+		{"::1", true, "", "[::1]"},
+		{"::ffff:127.0.0.1", true, "", "[::ffff:127.0.0.1]"},
+		{"127.0.0.1.", true, "", ""},
+		{"8.8.8.8", false, "8.8.8.8", ""},
+		{"example.com", false, "", ""},
+		{"127.0.0.300", false, "", ""},
+		{"1.2.3.4.5", false, "", ""},
+		{"08", false, "", ""},
+	}
+	for _, tc := range cases {
+		got := IsLoopbackHostLiteral(tc.host)
+		if got != tc.loopback {
+			t.Errorf("IsLoopbackHostLiteral(%q)=%v want %v", tc.host, got, tc.loopback)
+		}
+		// 校验层与判定层必须同口径：放行当且仅当不是回环。
+		urlHost := tc.host
+		if tc.urlHost != "" {
+			urlHost = tc.urlHost
+		}
+		err := ValidateSubURL("http://" + urlHost + "/x")
+		if (err == nil) == tc.loopback {
+			t.Errorf("ValidateSubURL(http://%s/x)=%v，与回环判定 %v 不一致", urlHost, err, tc.loopback)
+		}
+		if tc.expand != "" {
+			addr, ok := parseInetAton(tc.host)
+			if !ok {
+				t.Errorf("parseInetAton(%q) 应成功", tc.host)
+			} else if addr.String() != tc.expand {
+				t.Errorf("parseInetAton(%q)=%s want %s", tc.host, addr, tc.expand)
+			}
+		}
+	}
+}
+
+
+// TestValidateSubURLRejectsEmptyHost 回归：http:// 这类无主机地址必须拒绝，
+// 不能只凭 scheme 前缀放行（IsLoopbackLiteralURL 对空 host 会拼出 http://http://）。
+func TestValidateSubURLRejectsEmptyHost(t *testing.T) {
+	for _, u := range []string{"http://", "https://", "http:///path", "https://?x=1"} {
+		if err := ValidateSubURL(u); err == nil {
+			t.Errorf("ValidateSubURL(%q) 应报错", u)
+		}
+	}
+	for _, u := range []string{"http://host/x", "https://example.com/sub?token=1"} {
+		if err := ValidateSubURL(u); err != nil {
+			t.Errorf("ValidateSubURL(%q) 不应报错: %v", u, err)
+		}
+	}
+}

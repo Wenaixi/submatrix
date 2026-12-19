@@ -273,3 +273,26 @@ func TestExpandGroupRelativeURLPublicURLTrailingSlash(t *testing.T) {
 		t.Fatalf("尾部斜杠应归一, 实际 %s", got)
 	}
 }
+
+// TestIsLoopbackIPLiteralDelegatesToConfig 锁定回环判定只有一份实现（R5）：
+// proxy 侧必须与 config 侧同真同假，尤其是 inet_aton 形态。
+// 修复前 proxy 认 127.1 / 0177.0.0.1 / 0x7f.1，config 不认，
+// 于是这些地址能通过 ValidateSubURL 却在拉取时被拒。
+func TestLoopbackIPLiteralDelegatesToConfig(t *testing.T) {
+	hosts := []string{
+		"127.0.0.1", "127.1", "0177.0.0.1", "0x7f.1", "0x7f000001",
+		"2130706433", "localhost", "0.0.0.0", "0", "::1", "::ffff:127.0.0.1",
+		"8.8.8.8", "example.com", "127.0.0.300", "1.2.3.4.5", "08",
+	}
+	for _, h := range hosts {
+		if got, want := isLoopbackIPLiteral(h), config.IsLoopbackHostLiteral(h); got != want {
+			t.Errorf("两端口径漂移 %q: proxy=%v config=%v", h, got, want)
+		}
+	}
+	// 三个曾经「校验放行、运行期拒绝」的具体形态必须被判回环。
+	for _, h := range []string{"127.1", "0177.0.0.1", "0x7f.1"} {
+		if !isLoopbackIPLiteral(h) {
+			t.Errorf("inet_aton 形态 %q 必须判回环", h)
+		}
+	}
+}
