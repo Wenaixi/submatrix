@@ -9,7 +9,9 @@ import {
 } from './model';
 import {
   previewNodeNames, namingFieldsFromDraft, sampleTags,
-  editorPreview, resolveEffectiveBlocks, resolveDraftBlocks, BLOCK_LABELS, DEFAULT_NAME_BLOCKS,
+  editorPreview, resolveEffectiveBlocks, resolveDraftBlocks, BLOCK_LABELS,
+  PLATFORM_LABELS, platformVendorOfBlock,
+  insertBlocksByOrder, blocksWithCategory, quickAddBlockTypes, filterBlocksBySwitches,
   EditorBlock, NameBlockKind, PreviewSample,
 } from './namingPreview';
 
@@ -34,6 +36,12 @@ interface GroupDetailDrawerProps {
   globalSeparator?: string;
   /** 全局 isp-mode（config.yaml 顶层）；组留空时继承 */
   globalIspMode?: string;
+  /** 全局 enhanced-tag（config.yaml 顶层）；组留空时继承 */
+  globalEnhancedTag?: boolean;
+  /** 全局 min-speed（config.yaml 顶层）；组留空时作为默认显示值 */
+  globalMinSpeed?: number;
+  /** 全局 success-limit（config.yaml 顶层）；组留空时作为默认显示值 */
+  globalSuccessLimit?: number;
 }
 
 const LABEL: React.CSSProperties = {
@@ -50,6 +58,9 @@ const LABEL: React.CSSProperties = {
 const DEFAULT_DOWNLOAD_TIMEOUT_SEC = 10;
 const DEFAULT_MEDIA_TIMEOUT_SEC = 10;
 const DEFAULT_DOWNLOAD_MB = 0;
+// 最低速度门槛与最大保留节点数的默认值：0 表示不过滤 / 不限。
+const DEFAULT_MIN_SPEED = 0;
+const DEFAULT_SUCCESS_LIMIT = 0;
 
 // 数字字段本地文本草稿（F-11）：逐键只改文本，失焦/保存时解析钳制，
 // 禁止逐键写数值 draft（"-" 会变 NaN、清空变默认 10、"1" 变 600 之类）。
@@ -59,15 +70,21 @@ const NUM_FIELD_PATCH: Record<NumKey, string> = {
   timeout: 'timeout', downloadTimeout: 'download_timeout', mediaTimeout: 'media_check_timeout',
   minSpeed: 'min_speed', downloadMb: 'download_mb', successLimit: 'success_limit',
 };
-function numTextsFromDraft(d: GroupItem): NumTexts {
+function numTextsFromDraft(
+  d: GroupItem,
+  globalMinSpeed: number = DEFAULT_MIN_SPEED,
+  globalSuccessLimit: number = DEFAULT_SUCCESS_LIMIT,
+): NumTexts {
   const s = (v: number | null | undefined) => (v === null || v === undefined ? '' : String(v));
   return {
     timeout: s(d.Timeout ?? d.timeout ?? 0),
     downloadTimeout: s(d.DownloadTimeout ?? d.download_timeout ?? DEFAULT_DOWNLOAD_TIMEOUT_SEC),
     mediaTimeout: s(d.MediaCheckTimeout ?? d.media_check_timeout ?? DEFAULT_MEDIA_TIMEOUT_SEC),
-    minSpeed: s(d.MinSpeed ?? d.min_speed ?? null),
+    // 未配（null/undefined）时展示实际生效值：组级 → 全局 → 内置 0。
+    // 不再留空，用户一打开就知道当前门槛是多少。
+    minSpeed: s(d.MinSpeed ?? d.min_speed ?? globalMinSpeed),
     downloadMb: s(d.DownloadMB ?? d.download_mb ?? DEFAULT_DOWNLOAD_MB),
-    successLimit: s(d.SuccessLimit ?? d.success_limit ?? null),
+    successLimit: s(d.SuccessLimit ?? d.success_limit ?? globalSuccessLimit),
   };
 }
 // 在子树里找首个真实可聚焦控件并给它写 id/aria；找不到返回 found=false。
@@ -179,7 +196,7 @@ const RULE_PRESETS = [
   { id: 'custom', name: '自定义外部直链' },
 ];
 
-export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, openName: openNameProp, onClose, onApply, onDelete, onDirtyChange, platforms = [], sample, globalNameBlocks, globalSeparator, globalIspMode }) => {
+export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, openName: openNameProp, onClose, onApply, onDelete, onDirtyChange, platforms = [], sample, globalNameBlocks, globalSeparator, globalIspMode, globalEnhancedTag, globalMinSpeed, globalSuccessLimit }) => {
   const { showToast } = useToast();
   const [draft, setDraft] = useState<GroupItem>({ Name: '', name: '' });
   /**
@@ -208,10 +225,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [baseline, setBaseline] = useState('');
   // 数字字段文本草稿：逐键只改这里，失焦/保存时才解析写数值 draft（F-11）
-  const [numTexts, setNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }));
+  const [numTexts, setNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }, globalMinSpeed, globalSuccessLimit));
   // 数字草稿基线：打开时文本，用于 dirty 对比（未提交的数字改动同样算未保存，
   // 否则只改数字不失焦就关抽屉，Esc/遮罩拦截与「未保存」标记都看不出来）
-  const [baselineNumTexts, setBaselineNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }));
+  const [baselineNumTexts, setBaselineNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }, globalMinSpeed, globalSuccessLimit));
   // 预检序号：草稿变更即递增作废在途结果（与清结果同口径）
   const probeSeqRef = useRef(0);
   // 表单校验错误与预检错误分开：同一个状态会让预检成功清掉组名错误、
@@ -263,9 +280,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     // 同步初始化文本框原始内容（不能让它停留在上一组的文本）
     setUrlsText(getGroupUrls(init as GroupItem).join('\n'));
     setRulesText((init.RuleOverrides?.rules ?? init.rule_overrides?.rules ?? []).join('\n'));
-    setNumTexts(numTextsFromDraft(init as GroupItem));
+    setNumTexts(numTextsFromDraft(init as GroupItem, globalMinSpeed, globalSuccessLimit));
     setBaseline(JSON.stringify(init));
-    setBaselineNumTexts(numTextsFromDraft(init as GroupItem));
+    setBaselineNumTexts(numTextsFromDraft(init as GroupItem, globalMinSpeed, globalSuccessLimit));
     // 初始化/切换组作废在途预检并复位 probing、清结果。
     invalidateProbe();
     setFormErr(null);
@@ -364,16 +381,28 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 默认开启：未显式关掉就当 true，与后端 ResolveGroup 的默认值一致
   const useHistoryResult = (draft.UseHistoryResult ?? draft.use_history_result ?? draft.useHistoryResult) !== false;
   const unifyName = (draft.UnifyName ?? draft.unify_name ?? draft.unifyName) === true;
-  const enhancedTag = (draft.EnhancedTag ?? draft.enhanced_tag ?? draft.enhancedTag) === true;
 
   // 命名块编辑器：草稿里的块列表是唯一事实来源。
-  // 没配块时用默认顺序（与后端 OriginDefaultConfig 全局默认一致），但**不写回草稿**——
+  // 没配块时用默认顺序展开（与后端默认块/全局 platforms 一致），但**不写回草稿**——
   // 只在用户真的动了块之后才把列表落到配置里，避免每个组都被填上默认块。
   // 三态（FU-05）：undefined 未配 → 默认预览；[] 显式空 → 旧规则等价预览，不回填默认七块。
-  const resolvedBlocks = resolveEffectiveBlocks(draft, globalNameBlocks);
-  const effectiveBlocks: EditorBlock[] = resolvedBlocks === undefined
-    ? DEFAULT_NAME_BLOCKS.map((t) => ({ type: t as NameBlockKind }))
-    : resolvedBlocks;
+  // 旧聚合 platform 块按 platforms 展开成厂商独立块；旧 countryTag 块被丢弃。
+  // 关闭的探测开关对应块不参与展示与保存（继承来的默认块也按开关过滤），
+  // 打开时由开关联动函数按默认位置补回。
+  const effectiveBlocks: EditorBlock[] = filterBlocksBySwitches(
+    resolveEffectiveBlocks(draft, globalNameBlocks, platforms),
+    { checkSpeed, mediaCheck, ispCheck },
+  );
+  // 角标开关的生效值：旧 countryTag 块强制开（与后端归一一致），
+  // 否则组级显式值优先、未配继承全局 enhanced-tag。
+  const rawOwnBlocks = resolveDraftBlocks(draft);
+  const rawBlocksForBadge = rawOwnBlocks !== undefined ? rawOwnBlocks : globalNameBlocks;
+  const hasLegacyBadgeBlock = Array.isArray(rawBlocksForBadge) && rawBlocksForBadge.some((b) => b.type === 'countryTag');
+  const ownEnhanced = draft.EnhancedTag ?? draft.enhanced_tag ?? draft.enhancedTag;
+  const inheritedEnhanced = ownEnhanced !== undefined && ownEnhanced !== null
+    ? ownEnhanced === true
+    : globalEnhancedTag === true;
+  const enhancedTag = hasLegacyBadgeBlock || inheritedEnhanced;
   // 分隔符展示：组级显式值（含空串）优先，未配时输入框留空并继承全局。
   const rawSeparator = draft.Separator !== undefined && draft.Separator !== null
     ? draft.Separator
@@ -393,6 +422,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     nameBlocks: globalNameBlocks,
     separator: globalSeparator,
     ispMode: globalIspMode,
+    enhancedTag: globalEnhancedTag,
   });
   // 仅当演示样例显式给出 unlocked 时才透传；缺失即不传 sample，核心按后端零值不产标签。
   const demoSample = sample?.unlocked ? sample : undefined;
@@ -459,7 +489,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     setDraft(init);
     setUrlsText(getGroupUrls(init).join('\n'));
     setRulesText((init.RuleOverrides?.rules ?? init.rule_overrides?.rules ?? []).join('\n'));
-    setNumTexts(numTextsFromDraft(init));
+    setNumTexts(numTextsFromDraft(init, globalMinSpeed, globalSuccessLimit));
   };
 
   const probeCount = checkAlive
@@ -469,44 +499,44 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 不能用 effectiveBlocks：它带全局/默认回退，未配时恒为非空，徽标永远亮着。
   const namingCount = (resolveDraftBlocks(draft)?.length ?? 0) > 0 ? 1 : 0;
 
-  // 写块列表：只有用户真的操作过才落配置
+  // 写块列表：只有用户真的操作过才落配置。
+  // 写回的是整份生效列表（含展开后的厂商块），等于把「继承全局」冻结成组级显式覆盖；
+  // 这是有意的语义：用户一旦编辑块，就不再随全局配置漂移。
   const setBlocks = (next: EditorBlock[]) => {
     set({ name_blocks: next } as any);
   };
+  // 开关与块列表必须同一批写入草稿：分开 set 会让预检/预览看到「块已增删、开关还是旧值」的中间态。
+  const setBlocksAnd = (next: EditorBlock[], patch: Partial<GroupItem>) => {
+    invalidateProbe();
+    setDraft((d) => patchGroup([{ ...d }], 0, { name_blocks: next, ...patch } as any)[0]);
+  };
   const addBlock = (type: NameBlockKind) => {
-    // 显式空（[]）时从空开始加；未配时从当前生效块（全局或默认七块）开始。
-    // 注意：写回的是整份生效列表，等于把「继承全局」冻结成组级显式覆盖。
-    // 这是有意的语义：用户一旦编辑块，就不再随全局配置漂移；要恢复继承需清空组级列表。
-    setBlocks([...effectiveBlocks, { type }]);
+    // 单例块已在列表里就不重复添加；自定义文本可有多个，每次追加一块新的。
+    if (type !== 'custom' && effectiveBlocks.some((b) => b.type === type)) return;
+    setBlocks(insertBlocksByOrder(effectiveBlocks, [{ type: type as NameBlockKind, text: type === 'custom' ? '' : undefined }]));
   };
   const removeBlock = (idx: number) => {
-    const list = effectiveBlocks;
-    // ISP 块由开关驱动，不允许在这里删（删了会出现块已移除但开关仍开着的半生效状态）
-    if (list[idx]?.type === 'isp') return;
-    setBlocks(list.filter((_, i) => i !== idx));
+    // 所有块都可单独删除；开关仍开着时对应添加按钮仍在，可随时加回来。
+    setBlocks(effectiveBlocks.filter((_, i) => i !== idx));
   };
 
-  // ISP 类型打标与「isp」块是同一个能力的两个面：开关决定要不要查，
-  // 块决定标签落在名字的哪个位置。因此由开关联动块列表，而不是让用户
-  // 既点开关又手动加块（漏点一处就会出现「开了开关但名字里没标签」）。
-  //
-  // 规则：打开时补上 isp 块（没有才补），关闭时移除它；该块不给删除按钮，
-  // 想删就关开关——否则会出现「块还在但开关关了」的半生效状态。
-  const toggleISPCheck = (on: boolean) => {
-    const base = effectiveBlocks;
-    const hasISP = base.some((b) => b.type === 'isp');
-    let next = base;
-    if (on && !hasISP) {
-      // 落在默认位置：普通标签与自定义文本之间
-      const customIdx = next.findIndex((b) => b.type === 'custom');
-      next = customIdx >= 0
-        ? [...next.slice(0, customIdx), { type: 'isp' as NameBlockKind }, ...next.slice(customIdx)]
-        : [...next, { type: 'isp' as NameBlockKind }];
-    } else if (!on && hasISP) {
-      next = next.filter((b) => b.type !== 'isp');
+  // 开关联动规则（速度 / 流媒体 / ISP 一致）：
+  //   打开 → 补齐该开关归属的块（缺哪个补哪个），并显示对应的同级添加按钮；
+  //   关闭 → 移除归属块，按钮也随开关消失。
+  // 这样开关决定「测不测」，块决定「标签落在名字哪个位置、要不要显示」。
+  const toggleSpeedCheck = (on: boolean) => {
+    setBlocksAnd(blocksWithCategory(effectiveBlocks, 'speed', on), { check_speed: on });
+  };
+  const toggleMediaCheck = (on: boolean) => {
+    // 首次打开按全局 platforms 清单补齐厂商块；之后用户可自由增删。
+    const next = blocksWithCategory(effectiveBlocks, 'media', on, platforms);
+    if (on && !next.some((b) => !!platformVendorOfBlock(b.type))) {
+      showToast('全局平台清单为空：请用下方「+ ChatGPT」等按钮添加要检测的厂商');
     }
-    setBlocks(next);
-    set({ isp_check: on });
+    setBlocksAnd(next, { media_check: on });
+  };
+  const toggleISPCheck = (on: boolean) => {
+    setBlocksAnd(blocksWithCategory(effectiveBlocks, 'isp', on), { isp_check: on });
   };
   const updateBlockText = (idx: number, text: string) => {
     setBlocks(effectiveBlocks.map((b, i) => (i === idx ? { ...b, text } : b)));
@@ -534,10 +564,12 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 数字字段解析（F-11）：blur 时解析钳制；MinSpeed 空 → null 三态在 blur 判定。
   const parseNumField = (key: NumKey, rawText: string): { value: number | null; text: string } => {
     const raw = rawText.trim();
-    if (key === 'minSpeed') {
-      if (raw === '') return { value: null, text: '' };
+    // 最低速度门槛与单组最大保留节点数：0 是有效默认值（不过滤 / 不限），
+    // 清空或输入非法时都回落到 0 并写回文本框，避免保存出 null 或空串。
+    if (key === 'minSpeed' || key === 'successLimit') {
+      if (raw === '') return { value: 0, text: '0' };
       const v = parseInt(raw, 10);
-      if (!Number.isFinite(v)) return { value: null, text: '' };
+      if (!Number.isFinite(v)) return { value: 0, text: '0' };
       const next = Math.max(0, v);
       return { value: next, text: String(next) };
     }
@@ -668,6 +700,17 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     const el = document.getElementById(`sec-${id}`);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
+
+  // 块显示名：国家块随角标开关显示「国家（带角标）」，厂商块显示厂商名（ChatGPT 等）。
+  const blockLabel = (type: string): string => {
+    if (type === 'country') return enhancedTag ? '国家（带角标）' : '国家';
+    const vendor = platformVendorOfBlock(type);
+    if (vendor) return PLATFORM_LABELS[vendor as keyof typeof PLATFORM_LABELS];
+    return BLOCK_LABELS[type] || type;
+  };
+  // 同级添加按钮：由探测开关决定出现哪些类别（与块增删共用同一份纯函数逻辑）。
+  const quickAddTypes = quickAddBlockTypes({ checkSpeed, mediaCheck, ispCheck });
+  const hasVendorBlock = effectiveBlocks.some((b) => !!platformVendorOfBlock(b.type));
 
   return (
     <dialog
@@ -814,15 +857,15 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   </Field>
                   <SwitchField
                     label="带宽测速"
-                    tip={<InfoTooltip title="带宽测速 (Check Speed)" text="实测节点下载速度，把慢的挑出来。" hint="节点不多时开着更好；几千个节点建议关掉，否则耗时很久。" />}
+                    tip={<InfoTooltip title="带宽测速 (Check Speed)" text="实测节点下载速度，把慢的挑出来，并在名字里加上速度块。" hint="开启后自动加上「速度」块和同名添加按钮；关闭则一起消失。节点不多时开着更好，几千个节点建议关掉。" />}
                     checked={checkSpeed}
-                    onChange={(c) => set({ check_speed: c })}
+                    onChange={toggleSpeedCheck}
                   />
                   <SwitchField
                     label="流媒体AI检测"
-                    tip={<InfoTooltip title="流媒体AI检测 (Media Check)" text="逐个测试节点能不能解锁 Netflix、ChatGPT 这类平台，并在名字上打标。" hint="需要专线节点时开启；会明显拉长检测时间。" />}
+                    tip={<InfoTooltip title="流媒体AI检测 (Media Check)" text="逐个测试节点能不能解锁 Netflix、ChatGPT 这类平台，并在名字上打标。" hint="开启后每个平台厂商都是独立的块与按钮，可自由增删；删掉某厂商块就不再检测并标注它。会明显拉长检测时间。" />}
                     checked={mediaCheck}
-                    onChange={(c) => set({ media_check: c })}
+                    onChange={toggleMediaCheck}
                   />
                   <SwitchField
                     label="失败丢弃"
@@ -842,7 +885,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   />
                   <SwitchField
                     label="ISP 类型打标"
-                    tip={<InfoTooltip title="ISP 类型打标 (ISP Check)" text="查节点出口 IP 属于住宅、移动网络、商业还是机房，并在名字上标出来。" hint="开启后会自动在命名块里加一个 ISP 块；关闭则自动移除。" />}
+                    tip={<InfoTooltip title="ISP 类型打标 (ISP Check)" text="查节点出口 IP 属于住宅、移动网络、商业还是机房，并在名字上标出来。" hint="开启后会自动在命名块里加一个 ISP 块并出现 + ISP 按钮；关闭则块和按钮一起自动移除。" />}
                     checked={ispCheck}
                     onChange={toggleISPCheck}
                   />
@@ -910,36 +953,65 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   免检模式仅直连放行节点，命名与打标不生效
                 </div>
               ) : (<>
-              {/* 快捷按钮只保留两类「纯文本」块。
-                 国家/角标/序号/速度/平台/ISP 这些是由探测与开关驱动的：
-                 它们该不该出现由对应的开关决定，不该靠用户手动加一个块来猜。
-                   - ISP 块由上方「ISP 类型打标」开关自动增删
-                   - 其余标签由探测结果决定，开关控制要不要测
-                 而「节点原名」与「自定义文本」没有对应开关，用户想加才有，
-                 所以只有这两个留作手动添加。 */}
+              {/* 角标不再单独占块：它直接作用到国家块，由这个开关决定国家块是否带角标。 */}
+              <SwitchField
+                label="国家角标"
+                tip={<InfoTooltip
+                  title="国家角标 (Enhanced Tag)"
+                  text="开启后「国家」块会在国家名后带上位置角标（如 🇭🇰 香港²），不再单独占用一个角标块。"
+                  hint="想区分节点地区/混淆程度时开启；关闭后国家块只显示国旗和国家名。"
+                />}
+                checked={enhancedTag}
+                onChange={(c) => set({ enhanced_tag: c })}
+              />
+
+              {/* 同级添加按钮：开关决定出现哪些类别。
+                  - 国家/组名/序号/原名/自定义 始终可用；
+                  - 带宽测速开启时出现「速度」，关闭时块和按钮一起消失；
+                  - 流媒体AI检测开启时出现全部厂商（ChatGPT、Netflix 等），每个厂商是独立块；
+                  - ISP 类型打标开启时出现「ISP」；
+                  - 单例块已在列表中时按钮置灰，删除对应块后即可重新添加；自定义文本可加多块。 */}
               <div className="span-full" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <span style={LABEL}>
                   节点名由这些块按顺序拼成
                   <InfoTooltip
                     title="命名块列表 (Name Blocks)"
                     text="名字按块的顺序拼出来。把「序号」放在组名后面，就得到 mtf-1；放在最后就得到 mtf|免费A-1。"
-                    hint="拖动块可以调整顺序；取不到值的块会自动跳过，不会留下多余的分隔符。国家、角标、速度、平台、ISP 等块由探测开关决定，这里只能加节点原名与自定义文本。"
+                    hint="拖动或上下移动可调整顺序；取不到值的块自动跳过，不会留下多余分隔符。开关打开/关闭时，对应的块和同级按钮会自动出现或消失；也可以先删掉某个块，再用按钮加回来。"
                   />
                 </span>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                  {(['rawName', 'custom'] as NameBlockKind[]).map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      className="btn-ghost"
-                      onClick={() => addBlock(t)}
-                      aria-label={`添加「${BLOCK_LABELS[t]}」块`}
-                      style={{ padding: '4px 10px', fontSize: '11px', border: '1px solid var(--border)' }}
-                    >
-                      + {BLOCK_LABELS[t]}
-                    </button>
-                  ))}
+                  {quickAddTypes.map((t) => {
+                    const exists = effectiveBlocks.some((b) => b.type === t);
+                    const disabled = t !== 'custom' && exists;
+                    const label = blockLabel(t);
+                    return (
+                      <button
+                        key={t}
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() => addBlock(t)}
+                        disabled={disabled}
+                        aria-label={disabled ? `「${label}」块已添加` : `添加「${label}」块`}
+                        title={disabled ? `「${label}」块已在下面的列表中，删除它后可重新添加` : `添加「${label}」块`}
+                        style={{
+                          padding: '4px 10px', fontSize: '11px', border: '1px solid var(--border)',
+                          opacity: disabled ? 0.45 : 1, cursor: disabled ? 'not-allowed' : 'pointer',
+                        }}
+                      >
+                        + {label}
+                      </button>
+                    );
+                  })}
                 </div>
+                {mediaCheck && !hasVendorBlock && (
+                  <div role="status" style={{
+                    fontSize: '11px', color: 'var(--warning, #d97706)', background: 'var(--surface-1)',
+                    border: '1px solid var(--border)', padding: '8px 10px',
+                  }}>
+                    流媒体AI检测已开启，但当前没有平台厂商块：本轮不会检测任何平台。点上方「+ ChatGPT」等按钮添加要检测的厂商即可。
+                  </div>
+                )}
               </div>
 
               {/* 块列表本体：每块一行，可拖动重排、可删除、自定义块带输入框 */}
@@ -982,14 +1054,14 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       }}
                     >
                       <span style={{ fontSize: '11px', color: 'var(--text-secondary)', minWidth: '16px' }}>{idx + 1}</span>
-                      <span style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', minWidth: '48px' }}>{BLOCK_LABELS[b.type] || b.type}</span>
+                      <span style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', minWidth: '48px' }}>{blockLabel(b.type)}</span>
                       {/* 键盘重排（F-07）：与拖拽共用 reorderBlocks，首尾 disabled */}
                       <button
                         type="button"
                         className="btn-ghost"
                         onClick={() => moveBlock(idx, -1)}
                         disabled={idx === 0}
-                        aria-label={`将第 ${idx + 1} 个块（${BLOCK_LABELS[b.type] || b.type}）上移`}
+                        aria-label={`将第 ${idx + 1} 个块（${blockLabel(b.type)}）上移`}
                         style={{ padding: '2px 6px', fontSize: '11px' }}
                       >
                         ↑
@@ -999,7 +1071,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                         className="btn-ghost"
                         onClick={() => moveBlock(idx, 1)}
                         disabled={idx >= effectiveBlocks.length - 1}
-                        aria-label={`将第 ${idx + 1} 个块（${BLOCK_LABELS[b.type] || b.type}）下移`}
+                        aria-label={`将第 ${idx + 1} 个块（${blockLabel(b.type)}）下移`}
                         style={{ padding: '2px 6px', fontSize: '11px' }}
                       >
                         ↓
@@ -1014,27 +1086,17 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                           style={{ flex: 1, minWidth: '120px' }}
                         />
                       )}
-                      {/* ISP 块不给删除按钮：它的存在由上方「ISP 类型打标」开关决定，
-                          想移除就关开关。否则会出现「块还在、开关关了」的半生效状态，
-                          用户看到块以为有标签，产物里却没有。 */}
-                      {b.type === 'isp' ? (
-                        <span
-                          style={{ marginLeft: 'auto', fontSize: '10px', color: 'var(--text-secondary)' }}
-                          title="由「探测与质检」里的 ISP 类型打标开关控制，关闭开关即可移除"
-                        >
-                          由开关控制
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn-ghost"
-                          onClick={() => removeBlock(idx)}
-                          aria-label={`删除第 ${idx + 1} 个块（${BLOCK_LABELS[b.type] || b.type}）`}
-                          style={{ padding: '2px 6px', fontSize: '11px', marginLeft: 'auto' }}
-                        >
-                          删除
-                        </button>
-                      )}
+                      {/* 所有块都可单独删除；开关仍开着时对应添加按钮还在，随时可以加回来。
+                          对厂商块而言，删掉它不仅去掉标签，也会让该组不再检测这个平台。 */}
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() => removeBlock(idx)}
+                        aria-label={`删除第 ${idx + 1} 个块（${blockLabel(b.type)}）`}
+                        style={{ padding: '2px 6px', fontSize: '11px', marginLeft: 'auto' }}
+                      >
+                        删除
+                      </button>
                     </div>
                   );
                 })}
@@ -1115,8 +1177,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   </ul>
                   <div style={{ marginTop: '8px', fontSize: '10px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                     {tagInfo.tags.length > 0
-                      ? '速度、平台、ISP 是探测结果，预览里是示例值，实际取决于节点检测。'
-                      : '当前没有可打标的探测项，名字只由上面的块和分隔符决定。'}
+                      ? '速度、平台、ISP 是探测结果，预览里是示例值，实际取决于节点检测；删掉厂商块后该厂商不再检测与打标。'
+                      : '当前没有开启会打标的探测项，名字只由上面的块、国家角标开关和分隔符决定。'}
                     {' '}序号仅为形态示意，实际由检测顺序决定。
                   </div>
                 </div>

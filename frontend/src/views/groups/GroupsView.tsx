@@ -613,6 +613,9 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         globalNameBlocks={globalNaming.nameBlocks}
         globalSeparator={globalNaming.separator}
         globalIspMode={globalNaming.ispMode}
+        globalEnhancedTag={globalNaming.enhancedTag}
+        globalMinSpeed={globalNaming.minSpeed}
+        globalSuccessLimit={globalNaming.successLimit}
       />
 
       {/* 导出面板同样始终挂载：卸载节点会让 dialog 的 close() 无处调用，

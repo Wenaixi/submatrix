@@ -378,6 +378,102 @@ export function normalizeBlocksForEdit(blocks, platforms) {
   return list;
 }
 
+// 块默认排列顺序：只用于自动补块/按钮加块决定插入位置，不重排用户已摆好的块。
+function blockRank(type) {
+  if (type === 'country') return 0;
+  if (type === 'groupName') return 1;
+  if (type === 'rawName') return 2;
+  if (type === 'index') return 3;
+  if (type === 'speed') return 4;
+  if (type === 'platform') return 5;
+  const vendor = platformVendorOfBlock(type);
+  if (vendor) return 5 + PLATFORM_VENDORS.indexOf(vendor);
+  if (type === 'isp') return 20;
+  if (type === 'custom') return 21;
+  return 30;
+}
+
+function blockTypeOf(b) {
+  return typeof b === 'string' ? b : (b && typeof b.type === 'string' ? b.type : '');
+}
+
+// 把 additions 插入 base 的默认位置（不重排 base 已有块）。
+// 非 custom 的同类型块（含同一厂商块）已存在则跳过，永不产生重复块。
+export function insertBlocksByOrder(base, additions) {
+  const out = (Array.isArray(base) ? base : []).map(b => (typeof b === 'string' ? { type: b } : { ...b }));
+  for (const raw of (Array.isArray(additions) ? additions : [])) {
+    const add = typeof raw === 'string' ? { type: raw } : { ...raw };
+    if (!add.type) continue;
+    if (add.type !== 'custom' && out.some(b => b.type === add.type)) continue;
+    const rank = blockRank(add.type);
+    let at = out.findIndex(b => blockRank(b.type) > rank);
+    if (at < 0) at = out.length;
+    out.splice(at, 0, add);
+  }
+  return out;
+}
+
+// 块归属：speed 归「带宽测速」，isp 归「ISP 类型打标」，
+// 旧聚合 platform 与全部厂商块归「流媒体AI检测」。
+export function blockCategory(type) {
+  if (type === 'speed') return 'speed';
+  if (type === 'isp') return 'isp';
+  if (type === 'platform' || platformVendorOfBlock(type)) return 'media';
+  return '';
+}
+
+// 探测开关切换后应得到的新块列表：
+//   on=true  → 补齐归属块（媒体检测按 platforms 清单补厂商块；缺哪个补哪个）；
+//   on=false → 移除归属块（媒体检测连同旧聚合块与全部厂商块一起移除）。
+export function blocksWithCategory(base, category, on, platforms) {
+  const list = (Array.isArray(base) ? base : []).map(b => (typeof b === 'string' ? { type: b } : { ...b }));
+  if (!on) return list.filter(b => blockCategory(b.type) !== category);
+  if (category === 'speed') return insertBlocksByOrder(list, [{ type: 'speed' }]);
+  if (category === 'isp') return insertBlocksByOrder(list, [{ type: 'isp' }]);
+  if (category === 'media') {
+    const seen = new Set();
+    const adds = [];
+    for (const raw of (Array.isArray(platforms) ? platforms : [])) {
+      const vendor = String(raw ?? '').trim().toLowerCase();
+      if (!PLATFORM_VENDORS.includes(vendor) || seen.has(vendor)) continue;
+      seen.add(vendor);
+      adds.push({ type: platformBlockType(vendor) });
+    }
+    return insertBlocksByOrder(list, adds);
+  }
+  return list;
+}
+
+// 按探测开关过滤可见块：关闭的开关对应块不展示、也不随其它编辑写回配置。
+// 用于初始草稿与预览（继承来的默认块可能包含尚未开启的类别）；
+// 开关打开时由 blocksWithCategory 按默认位置补回。
+export function filterBlocksBySwitches(blocks, input) {
+  const { checkSpeed = false, mediaCheck = false, ispCheck = false } = input || {};
+  const out = [];
+  for (const raw of (Array.isArray(blocks) ? blocks : [])) {
+    const b = typeof raw === 'string' ? { type: raw } : { ...raw };
+    const category = blockCategory(b.type);
+    if (category === 'speed' && !checkSpeed) continue;
+    if (category === 'media' && !mediaCheck) continue;
+    if (category === 'isp' && !ispCheck) continue;
+    out.push(b);
+  }
+  return out;
+}
+
+// 同级添加按钮的显示清单：开关决定对应类别是否出现。
+export function quickAddBlockTypes(input) {
+  const { checkSpeed = false, mediaCheck = false, ispCheck = false } = input || {};
+  const types = ['country', 'groupName', 'index', 'rawName'];
+  if (checkSpeed) types.push('speed');
+  if (mediaCheck) {
+    for (const vendor of PLATFORM_VENDORS) types.push(platformBlockType(vendor));
+  }
+  if (ispCheck) types.push('isp');
+  types.push('custom');
+  return types;
+}
+
 // 速度标签：<100 用 KB/s，>=100 用 MB/s。与后端 speedLabel 对齐。
 export function speedLabel(speed) {
   if (!(speed > 0)) return '';

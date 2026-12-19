@@ -147,6 +147,36 @@ export function normalizeBlocksForEdit(
   platforms?: string[],
 ): NameBlockShape[];
 
+/** 按默认顺序插入缺失块（不重排已有块；非 custom 同类型已存在则跳过）。 */
+export function insertBlocksByOrder(
+  base: Array<NameBlockShape | NameBlockType>,
+  additions: Array<NameBlockShape | NameBlockType>,
+): NameBlockShape[];
+
+/** 块所属探测类别：speed / media / isp；无归属返回空串。 */
+export function blockCategory(type: string): 'speed' | 'media' | 'isp' | '';
+
+/** 探测开关切换后的块列表：打开补块、关闭移除归属块。 */
+export function blocksWithCategory(
+  base: Array<NameBlockShape | NameBlockType>,
+  category: 'speed' | 'media' | 'isp',
+  on: boolean,
+  platforms?: string[],
+): NameBlockShape[];
+
+/** 按探测开关过滤可见块：关闭的开关对应块不展示、不随其它编辑写回。 */
+export function filterBlocksBySwitches(
+  blocks: Array<NameBlockShape | NameBlockType>,
+  input: { checkSpeed?: boolean; mediaCheck?: boolean; ispCheck?: boolean },
+): NameBlockShape[];
+
+/** 同级添加按钮的显示清单：开关决定对应类别是否出现。 */
+export function quickAddBlockTypes(input: {
+  checkSpeed?: boolean;
+  mediaCheck?: boolean;
+  ispCheck?: boolean;
+}): NameBlockType[];
+
 /** 块分隔符三态解析：组级显式值（含空串）优先，null/undefined 继承全局，全空返回 undefined。 */
 export function resolveSeparator(ownSeparator?: string | null, globalSeparator?: string | null): string | undefined;
 

@@ -13,6 +13,11 @@ import {
   resolveIspMode as coreResolveIspMode,
   parseGlobalNaming as coreParseGlobalNaming,
   normalizeBlocksForEdit as coreNormalizeBlocksForEdit,
+  insertBlocksByOrder as coreInsertBlocksByOrder,
+  blocksWithCategory as coreBlocksWithCategory,
+  quickAddBlockTypes as coreQuickAddBlockTypes,
+  blockCategory as coreBlockCategory,
+  filterBlocksBySwitches as coreFilterBlocksBySwitches,
   BLOCK_LABELS,
   BLOCK_TYPES,
   DEFAULT_NAME_BLOCKS,
@@ -148,6 +153,39 @@ export function legacyName(input: PreviewInput, n = 1, showPlaceholders = false)
 /** 把块列表归一为编辑器可见形态（默认块/旧聚合块展开为厂商块、旧角标块忽略）。 */
 export function normalizeBlocksForEdit(blocks: unknown, platforms: string[] = []): EditorBlock[] {
   return coreNormalizeBlocksForEdit(blocks as any, platforms) as EditorBlock[];
+}
+
+/** 按默认顺序插入缺失块（不重排已有块；非 custom 同类型已存在则跳过）。 */
+export function insertBlocksByOrder(base: EditorBlock[], additions: EditorBlock[]): EditorBlock[] {
+  return coreInsertBlocksByOrder(base as any, additions as any) as EditorBlock[];
+}
+
+/** 块所属探测类别：speed / media / isp；无归属返回空串。 */
+export function blockCategory(type: string): 'speed' | 'media' | 'isp' | '' {
+  return coreBlockCategory(type) as 'speed' | 'media' | 'isp' | '';
+}
+
+/** 探测开关切换后的块列表：打开补块、关闭移除归属块（媒体类连同聚合块与全部厂商块）。 */
+export function blocksWithCategory(
+  base: EditorBlock[],
+  category: 'speed' | 'media' | 'isp',
+  on: boolean,
+  platforms: string[] = [],
+): EditorBlock[] {
+  return coreBlocksWithCategory(base as any, category, on, platforms) as EditorBlock[];
+}
+
+/** 同级添加按钮的显示清单：国家/组名/序号/原名始终有，其余由探测开关决定。 */
+export function quickAddBlockTypes(input: { checkSpeed?: boolean; mediaCheck?: boolean; ispCheck?: boolean }): NameBlockKind[] {
+  return coreQuickAddBlockTypes(input) as NameBlockKind[];
+}
+
+/** 按探测开关过滤可见块：关闭的开关对应块不展示、不随其它编辑写回。 */
+export function filterBlocksBySwitches(
+  blocks: EditorBlock[],
+  input: { checkSpeed?: boolean; mediaCheck?: boolean; ispCheck?: boolean },
+): EditorBlock[] {
+  return coreFilterBlocksBySwitches(blocks as any, input) as EditorBlock[];
 }
 
 /**

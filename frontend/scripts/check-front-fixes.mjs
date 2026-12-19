@@ -617,7 +617,7 @@ await check('r3-E2-global-naming', '全局 name-blocks/separator/isp-mode 经现
   assert((gv.match(/getConfig\(\)/g) || []).length === 1, '不应新增额外 getConfig 调用');
   const drawer = read('src/views/groups/GroupDetailDrawer.tsx');
   assert(/globalNameBlocks\?: EditorBlock\[\]/.test(drawer) && /globalSeparator\?: string/.test(drawer) && /globalIspMode\?: string/.test(drawer), '抽屉缺全局命名 props');
-  assert(/resolveEffectiveBlocks\(draft, globalNameBlocks\)/.test(drawer), '抽屉未用全局块兜底');
+  assert(/resolveEffectiveBlocks\(draft, globalNameBlocks, platforms\)/.test(drawer), '抽屉未用全局块按平台清单兜底');
   assert(/namingFieldsFromDraft\(draft, platforms, \{[\s\S]{0,200}?nameBlocks: globalNameBlocks,[\s\S]{0,120}?separator: globalSeparator,[\s\S]{0,120}?ispMode: globalIspMode,/.test(drawer), '预览字段未透传全局配置');
   const np = read('src/views/groups/namingPreview.ts');
   assert(/export function parseGlobalNaming/.test(np), 'namingPreview 未导出全局解析');

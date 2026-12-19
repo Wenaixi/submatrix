@@ -18,6 +18,8 @@ import {
   DEFAULT_NAME_BLOCKS, BLOCK_LABELS, INDEX_PLACEHOLDER, PIRATE_FLAG,
   PLATFORM_VENDORS, PLATFORM_LABELS, platformBlockType, platformVendorOfBlock,
   countryTagSuffix, normalizeBlocksForEdit,
+  insertBlocksByOrder, blocksWithCategory, quickAddBlockTypes,
+  filterBlocksBySwitches,
 } from '../src/views/groups/namingPreviewCore.js';
 
 let passed = 0;
@@ -417,6 +419,78 @@ check('归一：平台清单为空时旧聚合块不产出任何厂商块',
 check('归一：未知厂商块被丢弃',
   normalizeBlocksForEdit([{ type: 'rawName' }, { type: 'platform-unknown' }], ['openai']),
   [{ type: 'rawName' }]);
+
+// 十七之一之二、开关联动纯函数（抽屉与断言共用同一份真实实现）
+check('同级按钮：全部关闭时只有国家/组名/序号/原名/自定义',
+  quickAddBlockTypes({}),
+  ['country', 'groupName', 'index', 'rawName', 'custom']);
+check('同级按钮：测速开启只多出速度',
+  quickAddBlockTypes({ checkSpeed: true }),
+  ['country', 'groupName', 'index', 'rawName', 'speed', 'custom']);
+check('同级按钮：ISP 开启多出 ISP（在自定义之前）',
+  quickAddBlockTypes({ ispCheck: true }),
+  ['country', 'groupName', 'index', 'rawName', 'isp', 'custom']);
+check('同级按钮：流媒体开启出现全部 9 个厂商按钮',
+  quickAddBlockTypes({ mediaCheck: true }),
+  [
+    'country', 'groupName', 'index', 'rawName',
+    'platform-openai', 'platform-copilot', 'platform-x', 'platform-netflix',
+    'platform-disney', 'platform-youtube', 'platform-gemini', 'platform-tiktok',
+    'platform-iprisk', 'custom',
+  ]);
+check('同级按钮：三类开关全开 16 个按钮（4+测速+9厂商+ISP+自定义）',
+  quickAddBlockTypes({ checkSpeed: true, mediaCheck: true, ispCheck: true }).length, 16);
+check('开关联动：打开测速按默认位置补速度块且不改已有相对顺序',
+  blocksWithCategory([{ type: 'country' }, { type: 'custom', text: 'A' }], 'speed', true),
+  [{ type: 'country' }, { type: 'speed' }, { type: 'custom', text: 'A' }]);
+check('开关联动：重复打开测速不产生第二个速度块',
+  blocksWithCategory([{ type: 'speed' }], 'speed', true),
+  [{ type: 'speed' }]);
+check('开关联动：关闭测速移除速度块',
+  blocksWithCategory([{ type: 'country' }, { type: 'speed' }, { type: 'custom', text: 'A' }], 'speed', false),
+  [{ type: 'country' }, { type: 'custom', text: 'A' }]);
+check('开关联动：打开 ISP 补在自定义之前',
+  blocksWithCategory([{ type: 'country' }, { type: 'custom', text: 'A' }], 'isp', true),
+  [{ type: 'country' }, { type: 'isp' }, { type: 'custom', text: 'A' }]);
+check('开关联动：关闭 ISP 移除 ISP 块',
+  blocksWithCategory([{ type: 'country' }, { type: 'isp' }], 'isp', false),
+  [{ type: 'country' }]);
+check('开关联动：打开流媒体按全局 platforms 补齐厂商块',
+  blocksWithCategory([{ type: 'rawName' }, { type: 'custom', text: 'A' }], 'media', true, ['openai', 'netflix', 'unknown']),
+  [{ type: 'rawName' }, { type: 'platform-openai' }, { type: 'platform-netflix' }, { type: 'custom', text: 'A' }]);
+check('开关联动：已存在的厂商块不重复补',
+  blocksWithCategory([{ type: 'platform-netflix' }, { type: 'custom', text: 'A' }], 'media', true, ['netflix', 'openai']),
+  [{ type: 'platform-openai' }, { type: 'platform-netflix' }, { type: 'custom', text: 'A' }]);
+check('开关联动：关闭流媒体移除聚合块与全部厂商块，保留其它块',
+  blocksWithCategory([
+    { type: 'country' }, { type: 'platform-openai' }, { type: 'platform-netflix' },
+    { type: 'platform' }, { type: 'isp' }, { type: 'custom', text: 'A' },
+  ], 'media', false),
+  [{ type: 'country' }, { type: 'isp' }, { type: 'custom', text: 'A' }]);
+check('同级加块：单例块已存在时跳过，custom 可追加多个',
+  [
+    insertBlocksByOrder([{ type: 'rawName' }], [{ type: 'rawName' }, { type: 'custom', text: 'A' }]),
+    insertBlocksByOrder([{ type: 'rawName' }, { type: 'custom', text: 'A' }], [{ type: 'custom', text: 'B' }]),
+  ],
+  [[{ type: 'rawName' }, { type: 'custom', text: 'A' }], [{ type: 'rawName' }, { type: 'custom', text: 'A' }, { type: 'custom', text: 'B' }]]);
+check('可见块过滤：开关全关时速度/厂商/ISP 块都不展示，只留其它块',
+  filterBlocksBySwitches(
+    [{ type: 'country' }, { type: 'speed' }, { type: 'platform-openai' }, { type: 'platform' }, { type: 'isp' }, { type: 'custom', text: 'A' }],
+    {},
+  ),
+  [{ type: 'country' }, { type: 'custom', text: 'A' }]);
+check('可见块过滤：对应开关打开时保留对应块',
+  filterBlocksBySwitches(
+    [{ type: 'country' }, { type: 'speed' }, { type: 'platform-netflix' }, { type: 'isp' }],
+    { checkSpeed: true, mediaCheck: true, ispCheck: true },
+  ).map(b => b.type),
+  ['country', 'speed', 'platform-netflix', 'isp']);
+check('可见块过滤：只开测速时只保留速度块',
+  filterBlocksBySwitches(
+    [{ type: 'speed' }, { type: 'platform-openai' }, { type: 'isp' }],
+    { checkSpeed: true, mediaCheck: false, ispCheck: false },
+  ).map(b => b.type),
+  ['speed']);
 
 // 十七之二、与后端 Rename 的共享契约：同一份 fixture 也被
 // proxy/rename_preview_contract_test.go 读取，两边不再各自硬编码期望值。
