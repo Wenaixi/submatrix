@@ -36,12 +36,17 @@ const (
 	mmdbMaxBytes        = 200 << 20
 )
 
-// mmdbPublishMu 只串行化 publish 段（rename 发布），不覆盖下载——下载最长 300s，
-// 持锁下载会把其它发布与解压全堵住。checking 状态信号不在本包可达，待 app 集成。
+// mmdbPublishMu 只串行化 publish 段（单次 rename 发布）与打开/解压短段，
+// 不覆盖下载，也不覆盖等待读者松手的退避睡眠（见 publishMMDBAtomically）——
+// 下载最长 300s、退避最长 5s，持锁等待会把其它发布与解压全堵住。
+// checking 状态信号不在本包可达，待 app 集成。
 var mmdbPublishMu sync.Mutex
 
 // mmdbRenameRetryInterval 是 Windows 目标被 Reader 打开时等读者松手的退避。
 var mmdbRenameRetryInterval = 200 * time.Millisecond
+
+// mmdbRenameAttempts 是发布段 rename 的总尝试次数；每次尝试之间在锁外退避。
+const mmdbRenameAttempts = 25
 
 // mmdbRenameFn 是发布段的 rename 实现；声明为变量只为让测试在临界区内注入阻塞替身。
 var mmdbRenameFn = os.Rename
@@ -73,15 +78,15 @@ func OpenMaxMindDB(dbPath string) (*maxminddb.Reader, error) {
 		return nil, err
 	}
 
-	// 「缺失解压 / 损坏删-重建-打开」短段纳入 mmdbPublishMu 全程串行，
-	// 与并发 publish 不再交错（否则 Remove 好库或把刚发布的新版回退成内嵌版）；
-	// 内嵌解压非 300s 慢下载，持锁可接受，慢下载仍在锁外。
+	// 「缺失解压 / 损坏隔离-重建-打开」短段纳入 mmdbPublishMu 全程串行，
+	// 与并发 publish 不再交错（否则误删好库或把刚发布的新版回退成内嵌版）；
+	// 内嵌解压非 300s 慢下载，持锁可接受，慢下载与退避睡眠仍在锁外。
 	mmdbPublishMu.Lock()
 	defer mmdbPublishMu.Unlock()
 	return openMaxMindDBLocked(mmdbPath)
 }
 
-// openMaxMindDBLocked 是「初始解压/打开 + 损坏删-重建-打开」无锁内层：
+// openMaxMindDBLocked 是「初始解压/打开 + 损坏隔离-重建-打开」无锁内层：
 // 调用方必须已持 mmdbPublishMu，只走 Locked 助手（只加一层，不自锁）。
 func openMaxMindDBLocked(mmdbPath string) (*maxminddb.Reader, error) {
 	// 如果数据库不存在，先解压生成
@@ -95,18 +100,58 @@ func openMaxMindDBLocked(mmdbPath string) (*maxminddb.Reader, error) {
 	if err == nil {
 		return db, nil
 	}
+	// 第一次失败可能只是瞬时资源错误（句柄/内存），重试一次再下结论。
+	if retryDB, retryErr := openDBWithArch(mmdbPath); retryErr == nil {
+		return retryDB, nil
+	} else {
+		err = retryErr
+	}
+
+	// 只有「疑似库文件损坏/截断」才动磁盘上的库。
+	// EMFILE/ENOMEM/权限不足等是环境问题：删库重建既解决不了环境错误，
+	// 还会把在线更新过的好库静默换成旧的内嵌库，且重建本身同样会失败。
+	if !isSuspectedMMDBCorruption(mmdbPath, err) {
+		return nil, err
+	}
 
 	// 「文件存在即信任」是历史缺陷的另一半：只在缺失时解压，
 	// 解压中途被杀留下的截断文件永远不会重建，只能人工删。
-	// 打开失败即视为损坏，删掉重解压一次；再失败才真的报错。
-	if rmErr := os.Remove(mmdbPath); rmErr != nil {
+	// 隔离而不是删除：重建失败时还能把上一版完整库恢复回来。
+	badPath := mmdbPath + ".bad"
+	_ = os.Remove(badPath) // 清理上次隔离的残留，rename 才能成功
+	if renameErr := os.Rename(mmdbPath, badPath); renameErr != nil {
 		return nil, err
 	}
-	slog.Warn("内嵌 MaxMind 数据库损坏，已删除并重新解压", "error", err)
+	slog.Warn("内嵌 MaxMind 数据库损坏，已隔离并重新解压", "error", err, "isolated", badPath)
 	if derr := decompressEmbeddedMMDBLocked(mmdbPath); derr != nil {
+		if restoreErr := os.Rename(badPath, mmdbPath); restoreErr != nil {
+			slog.Error("重建 MaxMind 数据库失败且无法恢复原库", "error", derr, "restore_error", restoreErr)
+		}
 		return nil, derr
 	}
+	_ = os.Remove(badPath)
 	return openDBWithArch(mmdbPath)
+}
+
+// isSuspectedMMDBCorruption 判断打开失败更像「库文件损坏/截断」而不是
+// 句柄耗尽（EMFILE/ENFILE）、内存不足或权限问题。
+//
+// 只有前者才允许隔离并重建：环境类错误下重建既无效，又会把在线更新过的
+// 好库换成旧内嵌库。判据取正向证据（解析器报非法库、读到意外 EOF、零字节
+// 残骸），未知错误一律按环境问题保守处理，不动磁盘上的库。
+func isSuspectedMMDBCorruption(mmdbPath string, err error) bool {
+	var invalid maxminddb.InvalidDatabaseError
+	if errors.As(err, &invalid) {
+		return true
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return true
+	}
+	// 零字节文件是「解压/下载中途被杀」的典型残骸，库本身只会报 "file is empty"。
+	if st, statErr := os.Stat(mmdbPath); statErr == nil && st.Size() == 0 {
+		return true
+	}
+	return false
 }
 
 // 根据 GOARCH 选择合适的打开方式
@@ -126,31 +171,35 @@ func openDBWithArch(path string) (*maxminddb.Reader, error) {
 // 此前两条路径共用固定 .tmp 名且无 Sync，cron 更新与检测打开/重建可重叠互覆，
 // validate 通过的 A 字节可能 rename 发布 B 的混合体；rename 后断电又丢目录项。
 func publishMMDBAtomically(tmpPath, targetPath string) error {
-	mmdbPublishMu.Lock()
-	defer mmdbPublishMu.Unlock()
-	return publishMMDBLocked(tmpPath, targetPath)
-}
-
-// publishMMDBLocked 是 publish 段无锁内层：调用方必须已持 mmdbPublishMu。
-// OpenMaxMindDB 的「删-重建-打开」短段在同一把锁内复用本助手，只加一层，
-// 避免 Go Mutex 不可重入的自锁；慢下载（最长 300s）始终在锁外。
-func publishMMDBLocked(tmpPath, targetPath string) error {
-	// Windows 下目标被 Reader 打开时 Rename 覆盖同一目标会失败；短退避重试至读者松手，
-	// 每次失败目标仍是上一版完整库（非损坏），与旧「3 重试后保旧库」同语义但更耐心。
+	// 重试在锁外进行：每次 rename 只短暂持锁。
+	// Windows 下目标被 Reader 打开时 Rename 会失败，而 Reader 的生命周期不受
+	// 本包控制；若像旧实现那样在锁内退避 25×200ms，整把锁被占满 5 秒，
+	// 其它 Open / 解压 / 发布全部排队。锁外退避时每轮之间都给它们让路，
+	// 全部失败也只是保留上一版完整库，等下一轮 cron 再试。
 	var lastErr error
-	for attempt := 0; attempt < 25; attempt++ {
-		if err := mmdbRenameFn(tmpPath, targetPath); err == nil {
-			lastErr = nil
-			break
-		} else {
-			lastErr = err
+	for attempt := 0; attempt < mmdbRenameAttempts; attempt++ {
+		mmdbPublishMu.Lock()
+		err := publishMMDBLocked(tmpPath, targetPath)
+		mmdbPublishMu.Unlock()
+		if err == nil {
+			return nil
 		}
-		if attempt < 24 {
+		lastErr = err
+		if attempt < mmdbRenameAttempts-1 {
 			time.Sleep(mmdbRenameRetryInterval)
 		}
 	}
-	if lastErr != nil {
-		return fmt.Errorf("maxmind数据库文件替换失败: %w", lastErr)
+	return lastErr
+}
+
+// publishMMDBLocked 是 publish 段无锁内层：调用方必须已持 mmdbPublishMu。
+// 只做一次 rename + 目录同步；需要等待读者松手的在线更新路径由
+// publishMMDBAtomically 在锁外退避重试。OpenMaxMindDB 的「隔离-重建-打开」
+// 短段在同一把锁内复用本助手，只加一层，避免 Go Mutex 不可重入的自锁；
+// 该路径下目标已被隔离，单次 rename 足够。慢下载（最长 300s）始终在锁外。
+func publishMMDBLocked(tmpPath, targetPath string) error {
+	if err := mmdbRenameFn(tmpPath, targetPath); err != nil {
+		return fmt.Errorf("maxmind数据库文件替换失败: %w", err)
 	}
 	if d, derr := os.Open(filepath.Dir(targetPath)); derr == nil {
 		if serr := d.Sync(); serr != nil && runtime.GOOS != "windows" {

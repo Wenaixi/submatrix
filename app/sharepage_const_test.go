@@ -12,9 +12,12 @@ import (
 	"testing"
 )
 
-// shareHTMLFields 是分享页三处允许内联 HTML 的字段。
+// shareHTMLFields 登记 SharePageData 里允许内联 HTML 的字段。
 // 它们都经 dangerouslySetInnerHTML 直达前端，任何拼接 / 变量中转 / 配置输入
 // 都是 XSS 风险，必须锁死为常量来源。
+//
+// 登记不是可选的：测试会解析 SharePageData 声明的全部 template.HTML 字段，
+// 新增字段却忘了登记时直接判红（见 unregisteredShareHTMLFields）。
 var shareHTMLFields = map[string]bool{
 	"HeaderIcon":  true,
 	"Description": true,
@@ -39,6 +42,7 @@ func TestSharePageHTMLFieldsAreConstantOnly(t *testing.T) {
 		f    *ast.File
 	}
 	var parsed []parsedFile
+	var fileASTs []*ast.File
 	consts := newConstSet()
 	typeCtx := newPageTypeContext()
 	for _, name := range files {
@@ -48,11 +52,21 @@ func TestSharePageHTMLFieldsAreConstantOnly(t *testing.T) {
 			t.Fatalf("解析 %s 失败: %v", name, err)
 		}
 		parsed = append(parsed, parsedFile{name: name, fset: fset, f: f})
+		fileASTs = append(fileASTs, f)
 		collectStringConsts(f, consts)
 		typeCtx.collectFile(f)
 	}
 	// range 变量的元素类型可能依赖另一个文件里的声明，必须等全部文件收集完再解析。
 	typeCtx.resolveRanges()
+
+	// SharePageData 声明的每个 template.HTML 字段都必须登记：字段清单从结构体
+	// 解析而不是只看手工白名单，新增字段不登记（也就不会被上面逐字面量校验）即红。
+	if len(shareHTMLFieldNames(fileASTs)) == 0 {
+		t.Fatal("未解析到 SharePageData 的 template.HTML 字段，门禁可能已失效")
+	}
+	for _, field := range unregisteredShareHTMLFields(fileASTs, shareHTMLFields) {
+		t.Errorf("SharePageData 的 template.HTML 字段 %s 未登记：确认它只接收常量 HTML 后加入 shareHTMLFields", field)
+	}
 
 	// 字段名要真实存在于被检文件中，避免改名后测试静默假绿。
 	seenFields := map[string]bool{}
@@ -99,6 +113,55 @@ func discoverSharePageFiles(t *testing.T) []string {
 	}
 	sort.Strings(files)
 	return files
+}
+
+// shareHTMLFieldNames 列出 SharePageData 中类型为 template.HTML 的全部字段。
+// 从结构体声明解析而不是维护第二份手工清单：结构体加字段时这里自动跟上。
+func shareHTMLFieldNames(files []*ast.File) []string {
+	var names []string
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			ts, ok := n.(*ast.TypeSpec)
+			if !ok || ts.Name.Name != "SharePageData" {
+				return true
+			}
+			st, ok := ts.Type.(*ast.StructType)
+			if !ok || st.Fields == nil {
+				return false
+			}
+			for _, field := range st.Fields.List {
+				if !isTemplateHTMLType(field.Type) {
+					continue
+				}
+				for _, name := range field.Names {
+					names = append(names, name.Name)
+				}
+			}
+			return false
+		})
+	}
+	return names
+}
+
+// isTemplateHTMLType 判断类型表达式是否为 template.HTML。
+func isTemplateHTMLType(expr ast.Expr) bool {
+	sel, ok := unwrapParenExpr(expr).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Name == "template" && sel.Sel.Name == "HTML"
+}
+
+// unregisteredShareHTMLFields 返回「是 template.HTML 但未登记进 registered」的字段。
+func unregisteredShareHTMLFields(files []*ast.File, registered map[string]bool) []string {
+	var out []string
+	for _, name := range shareHTMLFieldNames(files) {
+		if !registered[name] {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // constSet 按声明对象记录包级字符串常量，而不是只按名字：
@@ -173,12 +236,15 @@ type typeInfo struct {
 }
 
 type pageTypeContext struct {
-	structs  map[string]map[string]typeInfo
-	embedded map[string][]typeInfo
-	named    map[string]typeInfo
-	funcs    map[string][]typeInfo
-	methods  map[string]map[string][]typeInfo
-	vars     map[string]typeInfo
+	structs map[string]map[string]typeInfo
+	// structAST 保留结构体声明本身：省略类型的字段字面量（holder{data: {...}}）
+	// 需要按键名取到字段的 AST 类型表达式才能继续递归。
+	structAST map[string]*ast.StructType
+	embedded  map[string][]typeInfo
+	named     map[string]typeInfo
+	funcs     map[string][]typeInfo
+	methods   map[string]map[string][]typeInfo
+	vars      map[string]typeInfo
 	// ranges 记录 range 变量对象对应的元素类型；pendingRanges 延迟到全部文件
 	// 收集完成后再解析（range 表达式可能是另一个文件里的函数返回值）。
 	ranges        map[*ast.Object]typeInfo
@@ -187,13 +253,14 @@ type pageTypeContext struct {
 
 func newPageTypeContext() *pageTypeContext {
 	return &pageTypeContext{
-		structs:  map[string]map[string]typeInfo{},
-		embedded: map[string][]typeInfo{},
-		named:    map[string]typeInfo{},
-		funcs:    map[string][]typeInfo{},
-		methods:  map[string]map[string][]typeInfo{},
-		vars:     map[string]typeInfo{},
-		ranges:   map[*ast.Object]typeInfo{},
+		structs:   map[string]map[string]typeInfo{},
+		structAST: map[string]*ast.StructType{},
+		embedded:  map[string][]typeInfo{},
+		named:     map[string]typeInfo{},
+		funcs:     map[string][]typeInfo{},
+		methods:   map[string]map[string][]typeInfo{},
+		vars:      map[string]typeInfo{},
+		ranges:    map[*ast.Object]typeInfo{},
 	}
 }
 
@@ -205,6 +272,7 @@ func (c *pageTypeContext) collectFile(f *ast.File) {
 			return true
 		}
 		if st, ok := ts.Type.(*ast.StructType); ok {
+			c.structAST[ts.Name.Name] = st
 			fields := map[string]typeInfo{}
 			if st.Fields != nil {
 				for _, field := range st.Fields.List {
@@ -576,9 +644,10 @@ func receiverTypeName(recv *ast.FieldList) string {
 	return typeInfoFromTypeExpr(recv.List[0].Type).name
 }
 
-// assignElidedCompositeTypes 传播容器元素/键值的期望类型，覆盖 []SharePageData{{...}}、
-// map[string]SharePageData{...}、[][]SharePageData{{{...}}} 等省略类型的嵌套复合字面量。
-func assignElidedCompositeTypes(lit *ast.CompositeLit, fallback ast.Expr, out map[*ast.CompositeLit]ast.Expr) {
+// assignElidedCompositeTypes 传播容器元素/键值与结构体字段的期望类型，覆盖
+// []SharePageData{{...}}、map[string]SharePageData{...}、[][]SharePageData{{{...}}}、
+// holder{data: {...}} 等省略类型的嵌套复合字面量。
+func assignElidedCompositeTypes(lit *ast.CompositeLit, fallback ast.Expr, out map[*ast.CompositeLit]ast.Expr, ctx *pageTypeContext) {
 	if lit == nil {
 		return
 	}
@@ -594,6 +663,13 @@ func assignElidedCompositeTypes(lit *ast.CompositeLit, fallback ast.Expr, out ma
 	if star, ok := typ.(*ast.StarExpr); ok {
 		typ = unwrapParenExpr(star.X)
 	}
+	// 命名结构体（holder）先展开到声明，字段类型才能按键名取到；
+	// 命名/别名链（type Page SharePageData）同样经 resolve 归一。
+	if id, ok := typ.(*ast.Ident); ok {
+		if st, ok := ctx.structAST[ctx.resolve(typeInfo{name: id.Name}).name]; ok {
+			typ = st
+		}
+	}
 	switch t := typ.(type) {
 	case *ast.ArrayType:
 		for _, elt := range lit.Elts {
@@ -602,7 +678,7 @@ func assignElidedCompositeTypes(lit *ast.CompositeLit, fallback ast.Expr, out ma
 				expr = kv.Value
 			}
 			if child, ok := expr.(*ast.CompositeLit); ok {
-				assignElidedCompositeTypes(child, t.Elt, out)
+				assignElidedCompositeTypes(child, t.Elt, out, ctx)
 			}
 		}
 	case *ast.MapType:
@@ -612,10 +688,36 @@ func assignElidedCompositeTypes(lit *ast.CompositeLit, fallback ast.Expr, out ma
 				continue
 			}
 			if child, ok := kv.Key.(*ast.CompositeLit); ok {
-				assignElidedCompositeTypes(child, t.Key, out)
+				assignElidedCompositeTypes(child, t.Key, out, ctx)
 			}
 			if child, ok := kv.Value.(*ast.CompositeLit); ok {
-				assignElidedCompositeTypes(child, t.Value, out)
+				assignElidedCompositeTypes(child, t.Value, out, ctx)
+			}
+		}
+	case *ast.StructType:
+		fields := map[string]ast.Expr{}
+		if t.Fields != nil {
+			for _, field := range t.Fields.List {
+				for _, name := range field.Names {
+					fields[name.Name] = field.Type
+				}
+			}
+		}
+		for _, elt := range lit.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			key, ok := kv.Key.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			child, ok := kv.Value.(*ast.CompositeLit)
+			if !ok {
+				continue
+			}
+			if fieldType := fields[key.Name]; fieldType != nil {
+				assignElidedCompositeTypes(child, fieldType, out, ctx)
 			}
 		}
 	}
@@ -632,7 +734,7 @@ func inspectSharePageHTMLFields(fset *token.FileSet, f *ast.File, consts *constS
 		case *ast.CompositeLit:
 			var expected ast.Expr
 			if node.Type != nil {
-				assignElidedCompositeTypes(node, nil, expectedLits)
+				assignElidedCompositeTypes(node, nil, expectedLits, ctx)
 				expected = node.Type
 			} else {
 				expected = expectedLits[node]
@@ -728,6 +830,7 @@ func safeNested(h holder) {
 	(&SharePageData{}).Description = templateHTML("ok")
 	p.ExtraHint = templateHTML("ok")
 	h.data.HeaderIcon = templateHTML("ok")
+	_ = holder{data: {HeaderIcon: templateHTML("ok")}}
 }
 `
 	if diags, _ := analyzeFixtureSource(safeSrc); len(diags) != 0 {
@@ -742,6 +845,7 @@ func nested() {
 	_ = []SharePageData{{HeaderIcon: templateHTML(config.Foo)}}
 	_ = map[string]SharePageData{"k": {Description: templateHTML(config.Foo)}}
 	_ = [][]SharePageData{{{ExtraHint: templateHTML(config.Foo)}}}
+	_ = holder{data: {HeaderIcon: templateHTML(config.Foo)}}
 }
 func pointer() {
 	p := &SharePageData{}
@@ -754,8 +858,8 @@ func selector(h holder) {
 }
 `
 	diags, _ := analyzeFixtureSource(unsafeSrc)
-	if len(diags) != 7 {
-		t.Fatalf("嵌套/指针/selector 夹具应产生 7 条诊断，实际 %d 条: %v", len(diags), diags)
+	if len(diags) != 8 {
+		t.Fatalf("嵌套/结构体字段/指针/selector 夹具应产生 8 条诊断，实际 %d 条: %v", len(diags), diags)
 	}
 	joined := strings.Join(diags, "\n")
 	for _, want := range []string{
@@ -915,6 +1019,30 @@ func safe(p Alias, w wrapper) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("诊断应包含 %q，实际:\n%s", want, joined)
 		}
+	}
+}
+
+// TestSharePageHTMLFieldRegistryRejectsNewField 证明「新增 template.HTML 字段
+// 未登记即红」真的在解析结构体，而不是只看手工白名单。
+func TestSharePageHTMLFieldRegistryRejectsNewField(t *testing.T) {
+	const src = `package app
+import "html/template"
+type SharePageData struct {
+	HeaderIcon  template.HTML
+	Description template.HTML
+	ExtraHint   template.HTML
+	Injected    template.HTML
+	Plain       string
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "fixture.go", src, 0)
+	if err != nil {
+		t.Fatalf("解析夹具失败: %v", err)
+	}
+	got := unregisteredShareHTMLFields([]*ast.File{f}, shareHTMLFields)
+	if len(got) != 1 || got[0] != "Injected" {
+		t.Fatalf("未登记的新 template.HTML 字段应恰好报 Injected，实际 %v", got)
 	}
 }
 

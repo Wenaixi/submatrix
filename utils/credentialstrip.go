@@ -52,22 +52,30 @@ func stripCredentialParamsOnce(content string) string {
 	// `name: foo#token=bar` 这类普通 YAML 字段会在 &/# 处被误截断。
 	// 与 inQuery/inFragment 同寿命：空白或引号结束当前 URL 语境即清零。
 	seenScheme := false
-	// segmentHasSlash 记录「当前片段」内是否已出现 '/'。'?' 只有在 URL 语境
-	// （已见 ://、已在 query/fragment）或片段含 '/' 时才是参数入口：
-	// 相对 URL /group/a/all.yaml?token=x 没有 scheme，靠 '/' 识别；
-	// 而 password: ab?token=cd 的片段是 'ab'，'?' 属于 password 值本身，
-	// 不能据此把后面当 query 剥掉。已知降级（P3）：没有 scheme 也没有 '/'
-	// 的形态（如 example.com?token=x、裸 ?token=x）不再剥，当前订阅来源
+	// tokenStartsWithSlash 记录「当前词（空白/引号/冒号分隔）是否以 '/' 开头」。
+	// '?' 只有在 URL 语境（已见 ://、已在 query/fragment）或词以 '/' 开头时
+	// 才是参数入口：相对 URL /group/a/all.yaml?token=x 没有 scheme，靠前导 '/'
+	// 识别；而 password: p/a?token=x 的词是 'p/a'，并非以 '/' 开头，
+	// '?' 属于 password 值本身，不能据此把后面当 query 剥掉。
+	// 只要求「词里出现过 '/'」会把节点密码从 '?' 处截断。
+	// 已知降级（P3）：没有 scheme 也没有前导 '/' 的形态
+	// （如 example.com?token=x、裸 ?token=x）不再剥，当前订阅来源
 	// 只有 http(s) 绝对地址与 /group/... 相对地址，不产生这种输入；
 	// '#' 同理不开启片段态，#token 在相对地址里保持原样。
-	segmentHasSlash := false
+	tokenStartsWithSlash := false
+	// atTokenStart 标记下一个写出的字节是否是当前词的首字节。
+	atTokenStart := true
+	// flowDepth 记录 YAML flow 结构（{ [）的嵌套深度。值扫描只在 flow 内
+	// 把 , } ] 当结束符：块级标量的逗号是值本身（?token=a,b 整段都是凭据），
+	// flow 内才可能是结构分隔符。
+	flowDepth := 0
 	for i < len(content) {
 		c := content[i]
 		urlCtx := seenScheme || inQuery || inFragment
 		isSep := false
 		switch c {
 		case '?':
-			if urlCtx || segmentHasSlash {
+			if urlCtx || tokenStartsWithSlash {
 				isSep = true
 				inQuery = true
 				inFragment = false
@@ -86,15 +94,31 @@ func stripCredentialParamsOnce(content string) string {
 			if c == ':' && i+2 < len(content) && content[i+1] == '/' && content[i+2] == '/' {
 				seenScheme = true
 			}
-			if c == '/' {
-				segmentHasSlash = true
+			// 词首的 '/' 才是 URL 路径开头；词中间的 '/'（如密码 p/a）不构成
+			// URL 语境。冒号是 YAML/JSON 键值分隔，也视为词边界。
+			if atTokenStart && c == '/' {
+				tokenStartsWithSlash = true
+			}
+			if c == ':' {
+				atTokenStart = true
+			} else if !isSpaceByte(c) && c != '"' && c != '\'' {
+				atTokenStart = false
+			}
+			switch c {
+			case '{', '[':
+				flowDepth++
+			case '}', ']':
+				if flowDepth > 0 {
+					flowDepth--
+				}
 			}
 			// 空白或引号结束当前 URL 语境，避免分号/分隔符语义跨行、跨字段串到后文。
 			if isSpaceByte(c) || c == '"' || c == '\'' {
 				inQuery = false
 				inFragment = false
 				seenScheme = false
-				segmentHasSlash = false
+				tokenStartsWithSlash = false
+				atTokenStart = true
 				droppedFirst = false
 				droppedFirstFragment = false
 			}
@@ -172,6 +196,13 @@ func stripCredentialParamsOnce(content string) string {
 				continue
 			}
 			if ch == '&' || ch == ';' || ch == '"' || ch == '\'' || ch == '#' || isSpaceByte(ch) {
+				break
+			}
+			// flow 结构内的 , } ] 是结构分隔符而不是值的一部分：
+			// {url: /g/a.yaml?token=x, name: y} 若不在此终止，逗号会被当成
+			// 凭据值吞掉，输出变成非法 YAML。块级标量不受影响
+			// （?token=a,b 的逗号仍属值，必须整段剥除）。
+			if flowDepth > 0 && (ch == ',' || ch == '}' || ch == ']') {
 				break
 			}
 			k++

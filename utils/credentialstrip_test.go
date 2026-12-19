@@ -67,6 +67,15 @@ func TestCredentialStripEncodedKey(t *testing.T) {
 		{`url: /group/a/all.yaml?token=x`, `url: /group/a/all.yaml`},
 		{`url: "/group/a/all.yaml?token=x"`, `url: "/group/a/all.yaml"`},
 		{`url: /group/a/all.yaml?foo=1&token=x`, `url: /group/a/all.yaml?foo=1`},
+		// R6：'?' 只在已见 scheme 或当前词以 '/' 开头时才是参数入口。
+		// 节点密码里的 '/' 不构成 URL 语境，不得从 '?' 处截断。
+		{`password: p/a?token=x`, `password: p/a?token=x`},
+		{`password: p/a?x=1&token=y`, `password: p/a?x=1&token=y`},
+		// R6：flow 内的 , } ] 是结构分隔符，值扫描必须在此终止并原样回填；
+		// 块级标量的逗号是值本身，整段凭据必须剥完。
+		{`{url: /group/a/all.yaml?token=x, name: y}`, `{url: /group/a/all.yaml, name: y}`},
+		{`[https://x/a?token=x, y]`, `[https://x/a, y]`},
+		{`u: https://x/a?foo=1&token=abc,def`, `u: https://x/a?foo=1`},
 		// 真 URL 语境仍照常剥。
 		{`u: https://x/a?b=1&token=cd`, `u: https://x/a?b=1`},
 		{`u: https://x/a#token=cd`, `u: https://x/a`},

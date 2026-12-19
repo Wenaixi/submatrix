@@ -158,11 +158,13 @@ func ExecuteCallback(successCount int) error {
 	return nil
 }
 
-// hasWindowsCmdMeta 判断路径是否含 Windows cmd 元字符。
+// hasWindowsCmdMeta 判断路径是否含 Windows 命令解释器元字符。
 // 除 % ^ & | < > " 与换行外，cmd 还会把 ( ) 当命令分组、把 , ; = 当参数分隔符，
 // 例如 "notify (1).bat" 会被解析成两条命令，因此一并拒绝。
+// .bat/.cmd 之外的 .ps1 分支由 PowerShell 解析参数：! 触发延迟展开，
+// $ 做变量展开，反引号是转义符，单引号是字符串定界符，同样一并拒绝。
 func hasWindowsCmdMeta(path string) bool {
-	return strings.ContainsAny(path, "%^&|<>\"(),;=\n\r")
+	return strings.ContainsAny(path, "%^&|<>\"(),;=!$`'\n\r")
 }
 
 // readShebangHeader 只读取脚本前 2 字节判断是否为 "#!"，不读取整份文件。

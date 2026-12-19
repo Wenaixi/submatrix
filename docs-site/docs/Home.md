@@ -10,7 +10,7 @@
 <a href="https://github.com/sinspired/subs-free"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/sinspired/subs-free?include_prereleases&display_name=release&style=flat&logo=wails&logoColor=E2434B&label=%E8%B7%A8%E5%B9%B3%E5%8F%B0%E7%8E%B0%E4%BB%A3GUI" /></a>
 </p>
 
-高性能代理订阅检测器，支持测活、测速、媒体解锁，PC/移动端友好的现代 WebUI，自动生成 Mihomo/Clash 与 sing-box 订阅，集成 sub-store，支持一键分享与无缝自动更新。
+高性能代理订阅检测器，支持测活、测速、媒体解锁，PC/移动端友好的现代 WebUI，自动生成 Mihomo/Clash、sing-box、Surge、Loon 等多格式订阅，支持一键分享与无缝自动更新。
 
 同时也提供了基于 **Wails v3** 现代化框架开发的跨平台本地图形界面客户端 [subs-free](https://github.com/sinspired/subs-free)，已支持 Android 手机和 `Windows` `Linux` `Mac`。
 
@@ -35,7 +35,7 @@
 
 WebUI 集成了配置编辑、订阅分享、订阅管理、检测结果分析报告、日志查看等功能，请务必使用 WebUI 作为主要管理入口
 
-首次启动后，WebUI 初始密码写入 `auth-initial-password.txt`（0600）：打开该文件读取初始密码登录，登录后完成初始化改账号改密码；文件在初始化后自动删除。`api-key` 仅用于订阅下载与程序化 API，不用于 WebUI 登录。
+首次启动后，WebUI 初始密码写入 `auth-initial-password.txt`（0600）：打开该文件读取初始密码登录，登录后完成初始化改账号改密码；文件在初始化后自动删除。`api-key` 仅用于程序化 API；订阅下载使用独立的 `subscription-key`（首次启动自动生成并写入配置）。两者都不用于 WebUI 登录。
 
 浏览器输入 `http://localhost:8199/admin` 或 `http://127.0.0.1:8199/admin` 访问 WebUI
 

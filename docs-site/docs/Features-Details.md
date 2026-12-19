@@ -58,23 +58,14 @@ maxmind-db-path: ""       # 指定位置数据库
 threshold:  0.75
 ```
 
-## 5. 保存并加载“历次”检测可用节点
+## 5. 历次检测可用节点（history.yaml）
 
+每轮检测的可用节点会按分数保存到各组产物目录下的 `history.yaml`（历史评分池）。
+组级配置 `use-history-result`（默认开启）决定下一轮是否把它并入候选池，
 可有效缓解网络环境恶劣导致的问题。
 
-```powershell
-# 保存并加载 "上次检测成功的节点" 和 "历次检测成功的节点"
-# use-last-result: true
-# use-history-result: true
-2025-09-25 15:52:25 INF 已获取节点数量: 15872
-2025-09-25 15:52:25 INF 去重后节点数量: 11788
-2025-09-25 15:52:25 INF 已加载上次检测可用节点，数量: 110
-2025-09-25 15:52:25 INF 已加载历次检测可用节点，数量: 536
-2025-09-25 15:52:25 INF 节点乱序, 相同 CIDR/24 范围 IP 的最小间距: 785
-2025-09-25 15:52:25 INF 开始检测节点
-2025-09-25 15:52:25 INF 当前参数 enable-speedtest=true media-check=true drop-bad-cf-nodes=false auto-concurrent=true concurrent=100 :alive=515 :speed=28 :media=138 timeout=5000 min-speed=512 download-timeout=10 download-mb=20
-进度: [===========================================> ] 95.7% (11280/11788) 可用: 133
-```
+> 顶层的 `use-last-result` / `use-history-result` 已废弃、不再生效，可直接删除；
+> 只想关闭某个组的继承时，在该组配置里写 `use-history-result: false`。
 
 ## 6. 自动检查更新，无缝升级新版本
 

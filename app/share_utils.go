@@ -113,15 +113,15 @@ func renderSharePage(c *gin.Context, statusCode int, data SharePageData) {
 
 	// 组装交给 React 的视图数据
 	view := sharePageView{
-		HeaderIcon:  string(data.HeaderIcon),
-		HeaderTitle: data.HeaderTitle,
-		Description: string(data.Description),
-		ExtraHint:   string(data.ExtraHint),
-		FooterText:  data.FooterText,
-		ShowInput:   data.ShowInput,
-		BadgeStyle:  data.BadgeStyle,
-		BadgeText:   data.BadgeText,
-		Files:       data.Files,
+		HeaderIcon:      string(data.HeaderIcon),
+		HeaderTitle:     data.HeaderTitle,
+		Description:     string(data.Description),
+		ExtraHint:       string(data.ExtraHint),
+		FooterText:      data.FooterText,
+		ShowInput:       data.ShowInput,
+		BadgeStyle:      data.BadgeStyle,
+		BadgeText:       data.BadgeText,
+		Files:           data.Files,
 		SubscriptionURL: data.SubscriptionURL,
 		UniversalURL:    data.UniversalURL,
 	}
@@ -388,7 +388,7 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 					ShowInput:   true,
 					BadgeStyle:  "idle",
 					BadgeText:   "Encrypted",
-					ExtraHint:   template.HTML("开启 <code>use-last-result: true</code> 加载上次检测节点 all.yaml；开启 <code>use-history-result: true</code> 加载并保存历史节点 history.html"),
+					ExtraHint:   template.HTML("历次检测可用节点保存在本目录 <code>history.yaml</code>，上次检测结果见 <code>all.yaml</code>。"),
 				})
 				return
 			}
@@ -418,7 +418,7 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 				BadgeText:   "Verified",
 				Files:       readDirFiles(basePath),
 				FooterText:  "Encrypted Access",
-				ExtraHint:   template.HTML("开启 <code>use-last-result: true</code> 加载上次检测节点 all.yaml；开启 <code>use-history-result: true</code> 加载并保存历史节点 history.html"),
+				ExtraHint:   template.HTML("历次检测可用节点保存在本目录 <code>history.yaml</code>，上次检测结果见 <code>all.yaml</code>。"),
 			})
 			return
 		}
@@ -468,7 +468,7 @@ func (app *App) handleFileShare(basePath string, _ bool) gin.HandlerFunc {
 				BadgeStyle:  "warning",
 				BadgeText:   "Public",
 				FooterText:  "Open Access",
-				ExtraHint:   template.HTML("开启 <code>use-last-result: true</code> 加载上次检测节点 all.yaml；开启 <code>use-history-result: true</code> 加载并保存历史节点 history.html"),
+				ExtraHint:   template.HTML("历次检测可用节点保存在本目录 <code>history.yaml</code>，上次检测结果见 <code>all.yaml</code>。"),
 			})
 			return
 		}

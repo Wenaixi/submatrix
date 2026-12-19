@@ -146,8 +146,13 @@ const routeHandlers = {
 
         try {
             const key = url.searchParams.get('key');
+            // key 会拼进上游 URL 的路径段：先做形状校验再转义。
+            // 拒绝 / （改写路径）、.. （路径穿越）、空白（截断/换行注入）。
+            if (!key || key.includes('/') || key.includes('..') || /\s/.test(key)) {
+                return handleError('key 参数非法', 400, env, request);
+            }
             const timestamp = Date.now();
-            const gistUrl = `https://gist.githubusercontent.com/${env.GITHUB_USER}/${env.GITHUB_ID}/raw/${key}?timestamp=${timestamp}`;
+            const gistUrl = `https://gist.githubusercontent.com/${env.GITHUB_USER}/${env.GITHUB_ID}/raw/${encodeURIComponent(key)}?timestamp=${timestamp}`;
             const gistResponse = await fetch(gistUrl);
             if (!gistResponse.ok) {
                 return handleError('获取 Gist 内容失败: 上游返回 ' + gistResponse.status, gistResponse.status, env, request);

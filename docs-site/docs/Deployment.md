@@ -6,7 +6,7 @@
 
 WebUI 集成了配置编辑、订阅分享、订阅管理、检测结果分析报告、日志查看等功能，请务必使用 WebUI 作为主要管理入口
 
-首次启动后，WebUI 初始密码写入 `auth-initial-password.txt`（0600）：打开该文件读取初始密码登录，登录后完成初始化改账号改密码；文件在初始化后自动删除。`api-key` 仅用于订阅下载与程序化 API，不用于 WebUI 登录。
+首次启动后，WebUI 初始密码写入 `auth-initial-password.txt`（0600）：打开该文件读取初始密码登录，登录后完成初始化改账号改密码；文件在初始化后自动删除。`api-key` 仅用于程序化 API；订阅下载使用独立的 `subscription-key`（首次启动自动生成并写入配置）。两者都不用于 WebUI 登录。
 
 浏览器输入 `http://localhost:8199/admin` 或 `http://127.0.0.1:8199/admin` 访问 WebUI
 
