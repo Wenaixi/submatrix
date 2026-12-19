@@ -20,7 +20,7 @@ var ErrRetryableStatus = errors.New("platform: retryable http status")
 
 // RetryableStatusError 是 ErrRetryableStatus 哨兵的 typed 实现：携带上游
 // Retry-After 给出的等待时长，供总控集成阶段在 withRetry 里取
-// max(退避, RetryAfter)（封顶 60s、受 ctx 约束）。当前未接线，见交接报告。
+// max(退避, RetryAfter)（封顶 60s、受 ctx 约束）。
 type RetryableStatusError struct {
 	StatusCode int
 	RetryAfter time.Duration

@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"regexp"
@@ -11,10 +12,34 @@ import (
 // reYoutubeGL 提取 INNERTUBE_CONTEXT_GL 国家码（大写 ISO 3166-1 alpha-2）
 var reYoutubeGL = regexp.MustCompile(`"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"`)
 
-// reYoutubeGLCN 正文结构化 gl 字段（"gl":"CN"）。仅认结构化信号：
-// 页脚普通文本里的 google.cn 链接不得判 CN。落地 host/path 的
-// google.cn 系与 /sorry、unsupported_browser 在下方落地检查处理。
-var reYoutubeGLCN = regexp.MustCompile(`"gl"\s*:\s*"CN"`)
+// innertubeGL 从 INNERTUBE_CONTEXT 段解析 client.gl。
+//
+// 旧实现在整篇正文里裸匹配 `"gl":"CN"`：页脚、推荐数据、实验配置等
+// 无关 JSON 同样可能带 gl 字段，与地区结论无关，会把 US 节点误判成 CN。
+// 这里先定位 INNERTUBE_CONTEXT 键，再从紧随的 `{` 起交给 json.Decoder
+// 只解一个 JSON 值（Decoder 读完该对象即停，不会吞掉后面的无关段）；
+// 任何一步失败都返回空串，不猜。
+func innertubeGL(body string) string {
+	const key = `"INNERTUBE_CONTEXT"`
+	i := strings.Index(body, key)
+	if i < 0 {
+		return ""
+	}
+	rest := body[i+len(key):]
+	j := strings.Index(rest, "{")
+	if j < 0 {
+		return ""
+	}
+	var ctx struct {
+		Client struct {
+			GL string `json:"gl"`
+		} `json:"client"`
+	}
+	if err := json.NewDecoder(strings.NewReader(rest[j:])).Decode(&ctx); err != nil {
+		return ""
+	}
+	return ctx.Client.GL
+}
 
 // youtubeURL 与 youtubeBodyLimit 抽成变量/常量，便于 httptest 覆盖状态码分支。
 var youtubeURL = "https://www.youtube.com/premium"
@@ -139,7 +164,7 @@ func CheckYoutube(ctx context.Context, httpClient *http.Client) (string, error) 
 	if m := reYoutubeGL.FindStringSubmatch(bodyStr); len(m) > 1 {
 		region = m[1]
 	}
-	if region == "" && reYoutubeGLCN.MatchString(bodyStr) {
+	if region == "" && innertubeGL(bodyStr) == "CN" {
 		return "CN", nil
 	}
 

@@ -33,8 +33,18 @@ const minPartialSpeedBytes = 128 << 10
 // 以兼容上轮「100KB reset 不判死」的既有语义。
 const minUsablePartialBytes = 64 << 10
 
+// minCompleteSpeedBytes 是完整 EOF 也必须达到的最小正文长度。
+// 完整下载只有几个字节时（占位文件、空壳响应），耗时分母被 0.1s 下限兜住，
+// 算出的速度纯属噪声；min-speed=0 时更会被直接判成功，既不换源也不丢节点。
+// 低于 1KiB 无法计算可信速度，一律按失败处理以触发换源。
+const minCompleteSpeedBytes = 1 << 10
+
 // speedSniffBytes 正文嗅探读取前缀长度：Content-Type 谎报 text/plain 时
 // 靠正文开头识别 HTML 劫持页。
+//
+// 512B 与 speedBodyLooksHTML 的行首锚定（^）都是刻意的权衡（P4）：
+// 劫持页的标记必然出现在正文开头，读更多只是多耗流量；锚定行首则避免
+// 把二进制数据中间偶然出现的 "<" 误判成 HTML。两者都不改。
 const speedSniffBytes = 512
 
 func init() {
@@ -315,6 +325,12 @@ func speedOnce(ctx context.Context, speedClient http.Client, getNetBytes func() 
 	// 握手与响应头，拿它当分子会把「什么都没下到」吹成高速。此处直接判失败。
 	if copiedBytes <= 0 {
 		return 0, 0, fmt.Errorf("no body bytes read")
+	}
+	// 完整 EOF 的小正文同样不可信：7B 占位文件配上 4096 网络字节，
+	// 0.1s 下限会把速度算成 0 并当成功返回，min-speed=0 时既不换源也不丢节点。
+	// 低于 minCompleteSpeedBytes 直接判失败，交给上层换源。
+	if !incomplete && copiedBytes < int64(minCompleteSpeedBytes) {
+		return 0, 0, fmt.Errorf("speed sample too small: %d bytes", copiedBytes)
 	}
 	// 只有未完成的 partial 才按样本大小区分处理：
 	// - <64KiB 的断流/超时样本直接失败，避免虚高过 min-speed；

@@ -271,13 +271,18 @@ func FetchCFTrace(httpClient *http.Client, ctx context.Context, baseURL string) 
 var reCFLoc = regexp.MustCompile(`^[A-Z]{2}$`)
 
 // isReasonableCFTimestamp 判断 ts 是否落在合理纪元区间：
-// 下限 1e9（2001-09）排除 0/占位值，上限当前时间 +1 年容忍时钟漂移。
+// 下限 1e9（2001-09）排除 0/占位值；毫秒级 ts（>=1e12）先除以 1000
+// 归一到秒（1e12 秒约为公元 33658 年，真实秒级 ts 不可能达到）；
+// 上限当前时间 +10 年，容忍本机时钟漂移与超前时间。
 // NaN/Inf 与两个边界比较均不成立，一并被拒。
 func isReasonableCFTimestamp(ts float64) bool {
+	if ts >= 1e12 {
+		ts /= 1000
+	}
 	if ts < 1e9 {
 		return false
 	}
-	return ts <= float64(time.Now().AddDate(1, 0, 0).Unix())
+	return ts <= float64(time.Now().AddDate(10, 0, 0).Unix())
 }
 
 // isReasonableCFFl 判断 fl 值是否像真实 trace 的字段：

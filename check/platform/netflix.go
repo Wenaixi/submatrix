@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // netflixTitleURL 用一个具体片名页做解锁探测：Netflix 的地区封锁页同样是 200，
@@ -88,10 +90,13 @@ var netflixGeoBlockMarkers = []string{
 // netflixNormalizeText 把可见文本归一成封锁词匹配用的形态：
 // 先解 HTML 实体（&aacute; / &#233; 之类），再把排版用的弯引号折成 ASCII
 // 单引号、NBSP 折成普通空格。机场提示页常带实体与弯引号，不归一就永远
-// 匹配不上 ASCII 封锁句；正向证据仍用原文，归一不放松 fail-closed 口径。
+// 匹配不上 ASCII 封锁句。最后统一成 NFC：带重音的封锁句常以 NFD
+// （字母 + 组合符号）形式出现，不合成预组合字符就匹配不上封锁词表。
+// 正向证据同样在归一化文本上匹配，两边口径一致。
 func netflixNormalizeText(s string) string {
 	s = html.UnescapeString(s)
-	return strings.NewReplacer("\u2019", "'", "\u2018", "'", "\u00a0", " ").Replace(s)
+	s = strings.NewReplacer("\u2019", "'", "\u2018", "'", "\u00a0", " ").Replace(s)
+	return norm.NFC.String(s)
 }
 
 // reNetflixOgTitle 片名页正向证据：og:title meta。
@@ -222,7 +227,7 @@ func CheckNetflix(ctx context.Context, httpClient *http.Client) (bool, error) {
 	// （og:title 非空 或 <title>Watch ...</title>）才判解锁。
 	// <h1> 不作单独证据——普通首页/提示页同样有 h1，单凭 h1 放行等于后门；
 	// h1 只在同时命中 og:title/Watch 时随正文存在，不单独起作用。
-	if reNetflixOgTitle.MatchString(visible) || reNetflixTitleTag.MatchString(visible) {
+	if reNetflixOgTitle.MatchString(normalized) || reNetflixTitleTag.MatchString(normalized) {
 		return true, nil
 	}
 	return false, nil

@@ -170,7 +170,9 @@ func TestR4NetflixNormalizedBlockMarkers(t *testing.T) {
 // ---------- 5: CF trace 的 ts 纪元区间与 fl 占位形态 ----------
 
 func TestR4CFTraceTimestampAndFL(t *testing.T) {
-	future := fmt.Sprintf("%d", time.Now().AddDate(2, 0, 0).Unix())
+	future2y := fmt.Sprintf("%d", time.Now().AddDate(2, 0, 0).Unix())
+	future11y := fmt.Sprintf("%d", time.Now().AddDate(11, 0, 0).Unix())
+	msFuture := fmt.Sprintf("%d", time.Now().AddDate(2, 0, 0).UnixMilli())
 	cases := []struct {
 		name string
 		body string
@@ -179,7 +181,9 @@ func TestR4CFTraceTimestampAndFL(t *testing.T) {
 		{"fl=ab ts=0 拒", "fl=ab\nip=203.0.113.9\nts=0\nloc=HK\n", false},
 		{"fl=ab 拒（占位两位纯字母）", "fl=ab\nip=203.0.113.9\nts=1700000000\nloc=HK\n", false},
 		{"ts=0 拒", "fl=abc\nip=203.0.113.9\nts=0\nloc=HK\n", false},
-		{"ts 超前一年以上拒", "fl=abc\nip=203.0.113.9\nts=" + future + "\nloc=HK\n", false},
+		{"ts 超前十一年拒", "fl=abc\nip=203.0.113.9\nts=" + future11y + "\nloc=HK\n", false},
+		{"ts 超前两年过", "fl=abc\nip=203.0.113.9\nts=" + future2y + "\nloc=HK\n", true},
+		{"毫秒 ts 归一过", "fl=abc\nip=203.0.113.9\nts=" + msFuture + "\nloc=HK\n", true},
 		{"ts=NaN 拒", "fl=abc\nip=203.0.113.9\nts=NaN\nloc=HK\n", false},
 		{"正常 trace 过", "fl=abc\nip=203.0.113.9\nts=1700000000\nloc=HK\n", true},
 		{"FPS 形态过", "fl=484f1-FPS\nip=203.0.113.9\nts=1700000000.5\nloc=HK\n", true},
