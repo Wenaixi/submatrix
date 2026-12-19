@@ -130,6 +130,11 @@ func scanTemplatePlaceholders(content []byte) error {
 }
 
 // findPlaceholderString 递归查值内嵌字符串节点是否含占位符（纯数字/bool 返回 false 不误拦）。
+//
+// 跳过所有名为 proxies 的键：顶层 proxies 是真实节点数据（name / password /
+// ws-path 由机场或用户命名，含 {{x}} 不是模板残留），proxy-groups[].proxies
+// 只是节点名的引用列表。把它们当模板残留会把整份 mihomo 降级成裸节点列表，
+// 策略组与规则全丢，而日志只有一条 Warn。
 func findPlaceholderString(v any) (string, string, bool) {
 	switch val := v.(type) {
 	case string:
@@ -144,6 +149,9 @@ func findPlaceholderString(v any) (string, string, bool) {
 		}
 	case map[string]any:
 		for k, inner := range val {
+			if k == "proxies" {
+				continue
+			}
 			if placeholderRe.MatchString(k) {
 				return k, "map.key", true
 			}
@@ -524,16 +532,45 @@ func resolveIndexPlaceholders(nodes []map[string]any, separator string) {
 // `mtf||免费A`，替换成序号时是 `mtf|1|免费A`——前者必须把两侧分隔符并成一个。
 func stripIndexPlaceholder(name, seq, separator string) string {
 	if seq == "" {
-		// 裸名：占位符整段删掉。
-		// index 块是贴在上一段尾部的（mtf\x00index\x00），删掉就是 mtf，
-		// 不需要处理两侧分隔符。
-		name = strings.ReplaceAll(name, config.NameIndexPlaceholder, "")
-		// 兜底：序号块排在第一位时占位符自成一段，删掉后可能留下首尾分隔符
-		name = strings.TrimPrefix(name, separator)
-		return strings.TrimSuffix(name, separator)
+		// 裸名：占位符整段删掉，只清理「因删除而暴露」的拼接分隔符。
+		//
+		// 不能无条件 TrimPrefix/TrimSuffix：index 块是贴在上一段尾部的，
+		// rawName 自带的首尾分隔符（如 "|HK"）属于节点名本身，
+		// 不是拼接产物，裁掉就是改用户的节点名。
+		return dropIndexPlaceholder(name, separator)
 	}
 	// 序号紧贴上一段，用短横线连接，与 RenameDuplicateNodes 的 -N 形态一致
 	return strings.ReplaceAll(name, config.NameIndexPlaceholder, "-"+seq)
+}
+
+// dropIndexPlaceholder 删除全部 index 占位符，并按占位符的实际位置处理相邻分隔符：
+//   - 占位符在开头：右侧多出的那一个分隔符是块间拼接符，裁掉一个；
+//   - 占位符在结尾：左侧同理；
+//   - 占位符居中且左右各有一个分隔符：合并成一个。
+//
+// 其余位置的分隔符一律不动。
+func dropIndexPlaceholder(name, separator string) string {
+	ph := config.NameIndexPlaceholder
+	for {
+		i := strings.Index(name, ph)
+		if i < 0 {
+			return name
+		}
+		before, after := name[:i], name[i+len(ph):]
+		atStart := i == 0
+		atEnd := i+len(ph) == len(name)
+		leftSep := separator != "" && strings.HasSuffix(before, separator)
+		rightSep := separator != "" && strings.HasPrefix(after, separator)
+		switch {
+		case atStart && rightSep:
+			after = strings.TrimPrefix(after, separator)
+		case atEnd && leftSep:
+			before = strings.TrimSuffix(before, separator)
+		case !atStart && !atEnd && leftSep && rightSep:
+			after = strings.TrimPrefix(after, separator)
+		}
+		name = before + after
+	}
 }
 
 // sanitizeProxyForYAML 清洗节点字典，防止外部源中由于 !!binary 导致的类型不匹配与序列化崩溃
@@ -1123,8 +1160,13 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	if _, statErr := os.Stat(filepath.Join(groupDir, "mihomo.yaml")); statErr == nil {
 		mihomoYamlExists = true
 	}
-	// S1 同代补建完成标志：若本轮补建已重写六格式，后续全坏 port 删六文件分支必须让位。
+	// S1 同代补建完成标志：取 writeGroupMultiFormat 的真实返回值。
+	// 主产物补建成功而六格式全失败时必须为 false，否则后续会误以为六格式已同代。
 	s1Rebuilt := false
+	// sixInSync 记录六格式是否与主产物同代。
+	// true 表示六格式对应磁盘上的主产物（旧代保留或本轮已同步重写），
+	// 此时任何删除六格式的分支都不得执行；false 才允许删旧防跨代分发。
+	sixInSync := true
 	switch {
 	case skipPrimaryArtifacts && allYamlExists && mihomoYamlExists:
 		slog.Warn("已有 all.yaml/mihomo.yaml 且本轮无可用节点，保留其磁盘现状不覆盖", "组", grp.Name)
@@ -1166,8 +1208,10 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 							slog.Error("补建 mihomo.yaml 写入失败", "组", grp.Name)
 						} else {
 							ok = true
-							s1Rebuilt = true
-							writeGroupMultiFormat(groupDir, grp, oldProxies)
+							// 六格式必须与补建后的主产物同代：取真实返回值，
+							// 失败即标记不同代，由末尾分支删旧。
+							s1Rebuilt = writeGroupMultiFormat(groupDir, grp, oldProxies)
+							sixInSync = s1Rebuilt
 						}
 					}
 				}
@@ -1181,11 +1225,61 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 		} else {
 			slog.Error("组产物落盘不完整", "组", grp.Name)
 		}
+	case skipPrimaryArtifacts && !allYamlExists && mihomoYamlExists:
+		// S1 的对称情形：mihomo 在而 all 丢。
+		// 不能落进 default 用本轮空 proxiesList 重写 mihomo——那会把上一份可用的
+		// 内联节点清空。改为从 mihomo 内联 proxies 重建 all.yaml，mihomo 原样保留；
+		// 六格式与 mihomo 同代，一并保留。
+		mihomoPath := filepath.Join(groupDir, "mihomo.yaml")
+		oldMihomo, rerr := os.ReadFile(mihomoPath)
+		restored := false
+		restoredCount := 0
+		if rerr != nil {
+			slog.Warn("读取已有 mihomo.yaml 失败，保留其磁盘现状", "组", grp.Name, "err", rerr)
+		} else {
+			var oldDoc map[string]any
+			if uerr := yaml.Unmarshal(oldMihomo, &oldDoc); uerr != nil {
+				slog.Warn("已有 mihomo.yaml 不可解析，不重建 all.yaml（保留 mihomo）", "组", grp.Name, "err", uerr)
+			} else {
+				arr, _ := oldDoc["proxies"].([]any)
+				rebuilt := make([]map[string]any, 0, len(arr))
+				for _, e := range arr {
+					if mm, ok3 := e.(map[string]any); ok3 {
+						rebuilt = append(rebuilt, mm)
+					}
+				}
+				if len(rebuilt) == 0 && len(arr) > 0 {
+					slog.Warn("已有 mihomo.yaml 的 proxies 列表无合法节点，不重建 all.yaml（保留 mihomo）", "组", grp.Name)
+				} else if allData, merr := yaml.Marshal(map[string]any{"proxies": rebuilt}); merr != nil {
+					slog.Error("序列化 mihomo 内联节点失败", "组", grp.Name, "err", merr)
+				} else if writeGroupFile(filepath.Join(groupDir, "all.yaml"), allData) {
+					restored = true
+					restoredCount = len(rebuilt)
+				} else {
+					slog.Error("重建 all.yaml 失败（mihomo 保留不动）", "组", grp.Name)
+				}
+			}
+		}
+		if restored {
+			slog.Info("组产物已补建缺失 all.yaml（mihomo 保留）", "组", grp.Name, "节点", restoredCount)
+		}
 	default:
-		if writeGroupYAML(grp, proxiesList) {
+		primaryOK := writeGroupYAML(grp, proxiesList)
+		if primaryOK {
 			slog.Info("组产物已落盘", "组", grp.Name, "节点", len(proxiesList), "历史", len(historyPool))
 		} else {
 			slog.Error("组产物落盘不完整", "组", grp.Name)
+		}
+		switch {
+		case !skipPrimaryArtifacts && len(proxiesList) > 0:
+			// 成对写成功才动六格式：all 写失败时六格式若先跨代，
+			// 客户端会拿到「旧 all + 新六格式」的矛盾组合。
+			if primaryOK {
+				sixInSync = writeGroupMultiFormat(groupDir, grp, proxiesList)
+			}
+		case skipPrimaryArtifacts && primaryOK:
+			// 新组无旧主产物：主产物已按空集写出，六格式没有对应内容，删旧。
+			sixInSync = false
 		}
 	}
 
@@ -1253,31 +1347,19 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 		}
 	}
 
-	// 6. 产出各客户端平台的配置格式（Surge / Loon / QX / sing-box / Stash / Egern）。
-	// 用 converter 包在本地转，不依赖任何外部服务：客户端按平台直接取对应文件。
-	// 失败只记日志不影响主产物 —— YAML 已经在上面落盘了，多格式是增强不是必需。
-	// S1 零 alive 同代补建分支已在上方用 oldProxies 重写六格式，此处只处理本轮有 alive 的常规路径；
-	// S9：非 skip 且 proxiesList 非空时 multiformat 内部全坏 port（防御层）会删六旧文件。
-	// skipPrimaryArtifacts 含两种子情形须分开（取舍）：
-	//  A) 本轮 alive 全被 S9 port 闸过滤（rawList 非空、全 skipped 皆因端口非法）：主产物走
-	//     「已有 all+mihomo 保留现状」同代语义，但六文件须删——坏 port 节点已不可用，
-	//     留旧六文件等于继续分发死节点。故调 multiformat 空集收口删六旧（入参为 proxiesList 空集
-	//     时走 len(proxies)==0 分支删旧？该分支 return false 不删，故直接在此删六旧并 Warn）。
-	//  B) 本轮真零 alive（results 空或全 skipped/slow 非端口原因）且旧 all+mihomo 在：六文件同代保留。
-	// 新组无旧 all 时 writeGroupYAML 已写空主产物，proxiesList 空亦须收口删六旧（防残留分发）。
-	if !skipPrimaryArtifacts && len(proxiesList) > 0 {
-		writeGroupMultiFormat(groupDir, grp, proxiesList)
-	} else if skipPrimaryArtifacts && badPortCount > 0 && len(proxiesList) == 0 && !s1Rebuilt {
-		// S9 A：全坏 port → 删六旧文件（主产物同代保留不动）。
+	// 6. 六格式（Surge / Loon / QX / sing-box / Stash / Egern）已在上面按分支处理：
+	//    常规路径在有 alive 且主产物成对写成功后重写；
+	//    S1 补建带 oldProxies 重写并回填 sixInSync。
+	// 这里只剩一种收尾：主产物本轮已被重写、六格式却没跟上（如 S1 主产物补建成功
+	// 但多格式全失败）时，删旧六文件防止跨代分发。
+	//
+	// 反方向同样重要：主产物保留旧代时（全坏 port、旧 all 不可解析、仅有 mihomo），
+	// 六格式必须与主产物同存，不能凭本轮 badPortCount 单方面删掉上一代的六文件。
+	if !sixInSync {
 		for _, t := range multiFormatTargets {
 			_ = os.Remove(filepath.Join(groupDir, t.file))
 		}
-		slog.Warn("本轮节点全被端口闸过滤，已移除六旧多格式产物", "组", grp.Name)
-	} else if skipPrimaryArtifacts && !allYamlExists && len(rawList) > 0 {
-		for _, t := range multiFormatTargets {
-			_ = os.Remove(filepath.Join(groupDir, t.file))
-		}
-		slog.Warn("零可用新组无旧主产物，已移除六旧多格式产物", "组", grp.Name)
+		slog.Warn("六格式与主产物跨代，已移除旧多格式产物", "组", grp.Name)
 	}
 
 	// 成功日志已在调用 writeGroupYAML 之后打印（据其返回值决定），此处不再重复
@@ -1674,6 +1756,11 @@ func writeGroupYAML(grp config.ResolvedGroupConfig, proxiesList []map[string]any
 		slog.Error("序列化组节点失败，跳过写入", "组", grp.Name, "err", err)
 		return false
 	}
-	allOK := writeGroupFile(filepath.Join(groupDir, "all.yaml"), allYamlData)
-	return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), mihomoData) && allOK
+	// 成对写盘：all 写失败（磁盘满、Windows 上文件被占导致 rename 失败）时
+	// 绝不写 mihomo，否则磁盘上会是「旧 all + 新 mihomo」跨代组合。
+	// writeGroupFile 失败时不碰目标文件，旧 all 原样保留。
+	if !writeGroupFile(filepath.Join(groupDir, "all.yaml"), allYamlData) {
+		return false
+	}
+	return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), mihomoData)
 }

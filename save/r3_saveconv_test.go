@@ -70,18 +70,24 @@ func TestR3S1RebuildPreservesAllBeforeMihomo(t *testing.T) {
 	}
 }
 
-// R3-02：模板深扫覆盖 provider 非 map、health-check.url、proxy-groups[].proxies 与全树。
+// R3-02：模板深扫覆盖 provider 非 map、health-check.url 与全树。
+// proxy-groups[].proxies 与顶层 proxies 是节点名引用/真实节点数据，不在扫描范围
+// （节点名可合法含 {{x}}，误报会让整份 mihomo 降级成裸节点列表）。
 func TestR3TemplateDeepPlaceholderScan(t *testing.T) {
 	cases := []struct{ name, doc string }{
 		{"provider值非map", "proxy-providers:\n  P: \"pre{{x}}post\"\nrules:\n  - MATCH,DIRECT\n"},
 		{"health-check.url", "health-check:\n  url: \"https://example.com/{{hc}}\"\nrules:\n  - MATCH,DIRECT\n"},
-		{"proxy-groups.proxies", "proxy-groups:\n  - name: G\n    type: select\n    proxies: [\"{{p}}\", DIRECT]\nrules:\n  - MATCH,G\n"},
 		{"全树深层嵌套", "deep:\n  nested:\n    - k: \"{{deep}}\"\nrules:\n  - MATCH,DIRECT\n"},
 	}
 	for _, tc := range cases {
 		if err := scanTemplatePlaceholders([]byte(tc.doc)); err == nil || !strings.Contains(err.Error(), "占位符") {
 			t.Errorf("[%s] 应报占位符残留，err=%v", tc.name, err)
 		}
+	}
+	// 节点名引用不误报：proxy-groups[].proxies 与顶层 proxies 里的 {{x}} 都放行。
+	nodeRefs := []byte("proxies:\n  - name: \"{{x}}\"\n    type: ss\n    server: 1.2.3.4\n    port: 443\nproxy-groups:\n  - name: G\n    type: select\n    proxies: [\"{{x}}\", DIRECT]\nrules:\n  - MATCH,G\n")
+	if err := scanTemplatePlaceholders(nodeRefs); err != nil {
+		t.Fatalf("节点名/组内引用含占位符不应误报: %v", err)
 	}
 	ok := []byte("proxy-providers:\n  P:\n    type: http\n    url: https://example.com/a.yaml\nrules:\n  - MATCH,DIRECT\n")
 	if err := scanTemplatePlaceholders(ok); err != nil {

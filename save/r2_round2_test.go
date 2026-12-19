@@ -141,9 +141,16 @@ func TestR2S9BadPortSixFilesRemoved(t *testing.T) {
 	SaveGroup(grp, []check.Result{
 		{Proxy: map[string]any{"name": "badport", "type": "ss", "server": "1.2.3.4", "port": 0, "cipher": "aes-256-gcm", "password": "p"}},
 	}, nil)
+	// 零可用轮不覆盖主产物，旧代 all/mihomo 仍在；六格式必须与主产物同存，
+	// 不能凭本轮 badPortCount 单方面删掉上一代的六文件（那会留下旧 all + 无六格式）。
 	for _, f := range multiFormatTargets {
-		if _, err := os.Stat(filepath.Join(groupDir, f.file)); !os.IsNotExist(err) {
-			t.Errorf("全坏 port 后 %s 应被删（404），stat err=%v", f.file, err)
+		data, err := os.ReadFile(filepath.Join(groupDir, f.file))
+		if err != nil {
+			t.Errorf("主产物保留旧代时 %s 应同存: %v", f.file, err)
+			continue
+		}
+		if !strings.Contains(string(data), "good") {
+			t.Errorf("%s 应仍是旧代节点 good: %s", f.file, string(data))
 		}
 	}
 }

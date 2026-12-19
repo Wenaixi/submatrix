@@ -8,8 +8,8 @@ package model
 
 import (
 	"fmt"
-	"math"
-	"strings"
+
+	"github.com/Wenaixi/submatrix/utils"
 )
 
 // Proxy 是一个规范化后的代理节点。
@@ -46,8 +46,9 @@ func (p Proxy) Type() string { return p.str("type") }
 func (p Proxy) Server() string { return p.str("server") }
 
 // Port 返回节点端口，兼容 int / float64 / string 三种来源写法。
+// 非法端口返回 0：范围与回绕判定统一由 ParsePort 收口。
 func (p Proxy) Port() int {
-	n, _ := parsePort(p.data["port"])
+	n, _ := ParsePort(p.data["port"])
 	return n
 }
 
@@ -60,84 +61,10 @@ func (p Proxy) ValidPort() bool {
 	return ok
 }
 
-// ParsePort 是端口解析与合法性校验的唯一真源（1-65535）：
-//   - 数值类型必须可表示为 int；float 必须是整数值（443.5 这类小数拒绝，不再截断）；
-//   - 字符串只接受纯数字（允许首尾空白），带符号的 "+443" / "-1" 拒绝；
-//   - 溢出与其它类型一律非法。
-func ParsePort(v any) (int, bool) {
-	port, ok := parsePort(v)
-	if !ok || port < 1 || port > 65535 {
-		return 0, false
-	}
-	return port, true
-}
-
-// parsePort 解析端口数值（不含 1-65535 范围判断）。
-func parsePort(v any) (int, bool) {
-	switch n := v.(type) {
-	case int:
-		return n, true
-	case int8:
-		return int(n), true
-	case int16:
-		return int(n), true
-	case int32:
-		return int(n), true
-	case int64:
-		return int(n), true
-	case uint:
-		return int(n), true
-	case uint8:
-		return int(n), true
-	case uint16:
-		return int(n), true
-	case uint32:
-		return int(n), true
-	case uint64:
-		if n > math.MaxInt {
-			return 0, false
-		}
-		return int(n), true
-	case float32:
-		return parseFloatPort(float64(n))
-	case float64:
-		return parseFloatPort(n)
-	case string:
-		return parsePortDigits(n)
-	default:
-		return 0, false
-	}
-}
-
-func parseFloatPort(f float64) (int, bool) {
-	if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
-		return 0, false
-	}
-	// 端口上限 65535，超出 int32 的值直接判非法，避免浮点转 int 溢出。
-	if f < math.MinInt32 || f > math.MaxInt32 {
-		return 0, false
-	}
-	return int(f), true
-}
-
-func parsePortDigits(s string) (int, bool) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0, false
-	}
-	n := 0
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return 0, false
-		}
-		d := int(r - '0')
-		if n > (math.MaxInt-d)/10 {
-			return 0, false
-		}
-		n = n*10 + d
-	}
-	return n, true
-}
+// ParsePort 是端口解析与合法性校验的唯一真源（1-65535）。
+// 实现下沉到 utils.ParsePort，与 proxy/parse 共用同一套：
+// 数值范围、浮点整值、字符串纯数字与 32 位窄化回绕都在那里判定。
+func ParsePort(v any) (int, bool) { return utils.ParsePort(v) }
 
 // Set 写入一个字段。
 func (p Proxy) Set(key string, v any) { p.data[key] = v }

@@ -23,10 +23,17 @@ func GenerateProxyKey(p map[string]any) string {
 
 	// 基础数据提取
 
-	// Server 地址 (转小写)
+	// Server 地址：只小写地址部分。
+	// IPv6 zone（%ETH0）是接口名，Linux 下区分大小写，整串 ToLower 会把
+	// %ETH0 与 %eth0 误并成同一物理节点。
 	serverAddr := ""
 	if v, ok := p["server"]; ok {
-		serverAddr = strings.ToLower(fmt.Sprint(v))
+		s := fmt.Sprint(v)
+		if i := strings.IndexByte(s, '%'); i >= 0 {
+			serverAddr = strings.ToLower(s[:i]) + s[i:]
+		} else {
+			serverAddr = strings.ToLower(s)
+		}
 	}
 
 	// 提取 SNI 和 Host

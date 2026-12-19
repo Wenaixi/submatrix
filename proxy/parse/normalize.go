@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 
@@ -27,9 +28,12 @@ func NormalizeNode(m map[string]any) bool {
 	// 去重失效导致同一节点在结果里重复存活。
 	utils.DeleteNodeKey(m)
 
-	// 1. 端口转换
+	// 1. 端口转换：严格解析成功才写成 int；失败保留原值，不做 443.5→443、
+	//    "+443"→443 这类有损改写，交由下游严格闸判定（utils.ParsePort 唯一真源）。
 	if p, ok := m["port"]; ok {
-		m["port"] = ToIntPort(p)
+		if n, valid := utils.ParsePort(p); valid {
+			m["port"] = n
+		}
 	}
 
 	// 2. Mihomo decoder 在处理非 bool 类型的布尔字段时可能 panic
@@ -67,9 +71,12 @@ func NormalizeNode(m map[string]any) bool {
 		}
 
 	case "http":
-		// 443 端口的 http 节点大概率是 HTTPS，补充推断
-		if _, hasTLS := m["tls"]; !hasTLS && ToIntPort(m["port"]) == 443 {
-			m["tls"] = true
+		// 443 端口的 http 节点大概率是 HTTPS，补充推断。
+		// 用严格解析：443.5 / "+443" 不是 443，不能因有损截断而误开 TLS。
+		if _, hasTLS := m["tls"]; !hasTLS {
+			if n, ok := utils.ParsePort(m["port"]); ok && n == 443 {
+				m["tls"] = true
+			}
 		}
 	case "vmess", "vless":
 		// V2Ray 格式用 security:"tls" 表达 TLS，Clash 格式用 tls:true
@@ -118,11 +125,11 @@ func NormalizeNode(m map[string]any) bool {
 	}
 
 	server := strings.TrimSpace(fmt.Sprintf("%v", m["server"]))
-	port := ToIntPort(m["port"])
+	_, portOK := utils.ParsePort(m["port"])
 
 	// 豁免本地和特殊策略类型（direct, reject, dns 等）
 	if t != "direct" && t != "reject" && t != "dns" {
-		if server == "" || server == "<nil>" || port <= 0 || port > 65535 {
+		if server == "" || server == "<nil>" || !portOK {
 			return false
 		}
 	}
@@ -237,7 +244,10 @@ func FixupProxyLink(link string) string {
 	return link
 }
 
-// ToIntPort 覆盖所有 Go 数值类型，兜底记录未知类型便于扩展排查
+// ToIntPort 覆盖所有 Go 数值类型，兜底记录未知类型便于扩展排查。
+// 宽类型先做平台 int 范围检查：32 位平台上 int64/uint64 直接转 int 会回绕。
+// 注意：端口字段已不再用它（NormalizeNode 走 utils.ParsePort），
+// 它只服务 mtu / alterId 等普通数值字段。
 func ToIntPort(v any) int {
 	if v == nil {
 		return 0
@@ -253,17 +263,29 @@ func ToIntPort(v any) int {
 	case int32:
 		return int(val)
 	case int64:
+		if val < math.MinInt || val > math.MaxInt {
+			return 0
+		}
 		return int(val)
 	// 无符号整数（go-yaml 常用 uint64）
 	case uint:
+		if uint64(val) > uint64(math.MaxInt) {
+			return 0
+		}
 		return int(val)
 	case uint8:
 		return int(val)
 	case uint16:
 		return int(val)
 	case uint32:
+		if uint64(val) > uint64(math.MaxInt) {
+			return 0
+		}
 		return int(val)
 	case uint64:
+		if val > math.MaxInt {
+			return 0
+		}
 		return int(val)
 	// 浮点（JSON 默认 float64）
 	case float32:
