@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/save/method"
@@ -65,12 +66,10 @@ func loadGroupHistory(groupName string) []map[string]any {
 		if raw, ok := p["raw_name"].(string); ok && raw != "" {
 			p["name"] = raw
 		}
-		// history_score 归一成 int：goccy 把 YAML 整数解成 uint64，
-		// 而 scoreAndRecycle 用 p["history_score"].(int) 读它 ——
-		// 类型不匹配会静默拿到 0，历史分数等于白存，衰减机制也就失效了。
-		if v, ok := p["history_score"]; ok {
-			p["history_score"] = normalizeHistoryScore(v)
-		}
+		// history_score 归一成 int：goccy 把 YAML 整数解成 uint64。
+		// 口径统一在 utils.NormalizeHistoryScore；认不出按 0（与排序一致），
+		// 缺失则不写键，保留「从未有分数」与「真实 0 分」的区别。
+		normalizeLoadedHistoryScore(p)
 		if name, _ := p["name"].(string); name == "" {
 			continue
 		}
@@ -79,37 +78,40 @@ func loadGroupHistory(groupName string) []map[string]any {
 	return out
 }
 
-// normalizeHistoryScore 把 YAML 解出来的任意数值类型转成 int。
-// 认不出来就返回 0，与「没有历史分」等价。
-func normalizeHistoryScore(v any) int {
-	switch n := v.(type) {
-	case int:
+// historyScoreValue 是 check 包读取 history_score 的唯一入口。
+// ok=false 表示没有可信分数，调用方按缺失处理，不能当成真实的 0 分。
+func historyScoreValue(p map[string]any) (int, bool) {
+	return utils.NormalizeHistoryScore(p["history_score"])
+}
+
+// historyScoreOrZero 是「无分数等价于 0」的口径：排序键与载入共用。
+func historyScoreOrZero(p map[string]any) int {
+	n, _ := historyScoreValue(p)
+	return n
+}
+
+// initialHistoryScore 是评分起点的口径：缺失或非法时首次打分从 10 起，
+// 与收拢前 scoreAndRecycle 的默认语义一致。
+func initialHistoryScore(p map[string]any) int {
+	if n, ok := historyScoreValue(p); ok {
 		return n
-	case int8:
-		return int(n)
-	case int16:
-		return int(n)
-	case int32:
-		return int(n)
-	case int64:
-		return int(n)
-	case uint:
-		return int(n)
-	case uint8:
-		return int(n)
-	case uint16:
-		return int(n)
-	case uint32:
-		return int(n)
-	case uint64:
-		return int(n)
-	case float32:
-		return int(n)
-	case float64:
-		return int(n)
-	default:
-		return 0
 	}
+	return 10
+}
+
+// normalizeLoadedHistoryScore 就地归一载入的历史分：
+// 有键才写（缺失保持缺失），认不出写 0（与收拢前一致）。
+func normalizeLoadedHistoryScore(p map[string]any) {
+	if _, ok := p["history_score"]; ok {
+		p["history_score"] = historyScoreOrZero(p)
+	}
+}
+
+// sortHistoryPoolByScore 按历史分降序排列历史池，最高分的排在最前。
+func sortHistoryPoolByScore(pool []map[string]any) {
+	sort.Slice(pool, func(i, j int) bool {
+		return historyScoreOrZero(pool[i]) > historyScoreOrZero(pool[j])
+	})
 }
 
 // trustedHistoryKey 是历史节点的内部可信标记键，值为本实例随机令牌。

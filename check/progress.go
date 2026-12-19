@@ -26,7 +26,7 @@ type ProgressWeight struct {
 
 // ProgressTracker 存储每个阶段的检测进度信息
 type ProgressTracker struct {
-	totalJobs atomic.Int32 // 恒定总任务数（ETA 与状态接口读此值）
+	totalJobs    atomic.Int32 // 恒定总任务数（ETA 与状态接口读此值）
 	displayTotal atomic.Int32 // 阶段显示分母（refreshStage 写，与恒定总数分开）
 
 	// 已检测数量（执行完计数）
@@ -36,7 +36,11 @@ type ProgressTracker struct {
 
 	// 成功数量（通过计数）
 	aliveSuccess atomic.Int32
-	speedSuccess atomic.Int32
+	// aliveSuccessTotal 是测活成功数的单调累计（只增不减），供阶段推进判定。
+	// aliveSuccess 会被测速阶段的 slow/达限回滚扣减（RollbackAliveSuccess），
+	// FinishAliveStage 若直接读它，可能把「已交棒」误判成「无活节点」而提前终结进度。
+	aliveSuccessTotal atomic.Int32
+	speedSuccess      atomic.Int32
 
 	// 当前处于 测活-测速-媒体检测 阶段
 	currentStage atomic.Int32
@@ -133,6 +137,7 @@ func (pt *ProgressTracker) CountAlive(success bool) {
 	AliveCount.Add(1)
 	if success {
 		pt.aliveSuccess.Add(1)
+		pt.aliveSuccessTotal.Add(1)
 	}
 	pt.refresh()
 }
@@ -198,7 +203,9 @@ func (pt *ProgressTracker) CountMedia() {
 // FinishAliveStage 在所有存活检测完成后，将追踪器转换到下一阶段。
 func (pt *ProgressTracker) FinishAliveStage() {
 	pt.finishAliveOnce.Do(func() {
-		aliveSucc := int(pt.aliveSuccess.Load())
+		// 判据用单调累计而非可回滚的 aliveSuccess：测速并发中的 slow/达限
+		// 回滚会在测活 wg.Wait 之后继续扣减 aliveSuccess，用它判会误终结进度。
+		aliveSucc := int(pt.aliveSuccessTotal.Load())
 		// 如果没有活节点，直接结束
 		if aliveSucc <= 0 && (speedON || mediaON) {
 			pt.Finalize()

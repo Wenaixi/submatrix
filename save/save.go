@@ -1510,39 +1510,12 @@ func stripValue(v any, opts stripOptions) any {
 	}
 }
 
+// historyScoreOf 取节点历史分，口径统一在 utils.NormalizeHistoryScore：
+// 字符串按数值解析（"12" → 12），NaN/Inf/非数值按「无分数」处理为 0，
+// 与 check 层评分、history 载入共用同一实现。
 func historyScoreOf(p map[string]any) float64 {
-	v := p["history_score"]
-	switch n := v.(type) {
-	case int:
-		return float64(n)
-	case int8:
-		return float64(n)
-	case int16:
-		return float64(n)
-	case int32:
-		return float64(n)
-	case int64:
-		return float64(n)
-	case uint:
-		return float64(n)
-	case uint8:
-		return float64(n)
-	case uint16:
-		return float64(n)
-	case uint32:
-		return float64(n)
-	case uint64:
-		return float64(n)
-	case float64:
-		return n
-	case float32:
-		return float64(n)
-	case string:
-		f, _ := strconv.ParseFloat(strings.TrimSpace(n), 64)
-		return f
-	default:
-		return 0
-	}
+	n, _ := utils.NormalizeHistoryScore(p["history_score"])
+	return float64(n)
 }
 
 func sortHistoryByScoreDesc(pool []map[string]any) {

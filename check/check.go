@@ -15,7 +15,6 @@ import (
 	"os"
 	"regexp"
 	"runtime/debug"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -720,11 +719,8 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	close(pc.historyChan)
 	pc.historyWg.Wait()
 
-	sort.Slice(pc.HistoryPool, func(i, j int) bool {
-		scoreI, _ := pc.HistoryPool[i]["history_score"].(int)
-		scoreJ, _ := pc.HistoryPool[j]["history_score"].(int)
-		return scoreI > scoreJ // 降序，最高分的排在前面
-	})
+	// 降序，最高分的排在前面；分数口径统一在 utils.NormalizeHistoryScore。
+	sortHistoryPoolByScore(pc.HistoryPool)
 
 	CurrentStepName.Store("处理结果")
 
@@ -1240,6 +1236,10 @@ func (pc *ProxyChecker) runSpeedStage(ctx context.Context, cancel context.Cancel
 					}
 					job.Speed = speed
 
+					// SuccessLimit 是「最多」不是「恰好」：达限只表示不再放行新节点。
+					// 此处 cancel 后，已占名额的在途任务经 abandonJob 成对回滚（名额与
+					// 活计数），最终可用数可能低于该上限（例如上限 100、实收 94）。
+					// 文案因此写「取消剩余任务、在途结果回收」，不能写「等待完成」。
 					if pc.grp.SuccessLimit > 0 && pc.available.Load() >= pc.grp.SuccessLimit {
 						stopOnce.Do(func() {
 							Successlimited.Store(true)
@@ -1248,21 +1248,21 @@ func (pc *ProxyChecker) runSpeedStage(ctx context.Context, cancel context.Cancel
 								if speedON {
 									msg = "达到成功节点数量限制 " +
 										strconv.Itoa(int(pc.grp.SuccessLimit)) +
-										", 等待测速和媒体检测任务完成..."
+										", 已取消剩余任务；在途测速与媒体检测结果回收中（上限为最多值，不是恰好值）..."
 								} else {
 									msg = "达到成功节点数量限制 " +
 										strconv.Itoa(int(pc.grp.SuccessLimit)) +
-										", 等待媒体检测任务完成..."
+										", 已取消剩余任务；在途媒体检测结果回收中（上限为最多值，不是恰好值）..."
 								}
 							} else {
 								if speedON {
 									msg = "达到成功节点数量限制 " +
 										strconv.Itoa(int(pc.grp.SuccessLimit)) +
-										", 等待测速和节点重命名任务完成..."
+										", 已取消剩余任务；在途测速与节点重命名结果回收中（上限为最多值，不是恰好值）..."
 								} else {
 									msg = "达到成功节点数量限制 " +
 										strconv.Itoa(int(pc.grp.SuccessLimit)) +
-										", 等待节点重命名任务完成..."
+										", 已取消剩余任务；节点重命名收尾中（上限为最多值，不是恰好值）..."
 								}
 							}
 							slog.Warn(msg)
@@ -1636,6 +1636,9 @@ func mediaGateSerialSegments(subURLsRetry int) int {
 // 许可最坏 max(1,N)+4 段且随 sub-urls-retry 增长（N=6 时需 10t+120s）。
 // 许可持有者可能占满这一总时长，预算须覆盖它，否则排队者被饿死；
 // 子 ctx 与父 ctx 交集，等待受父取消与本预算双重约束。
+// 这是公平性下界而非精确上界：GetAnalyzed/ISP 联网判定每轮可能发多次请求
+// （多源竞速与补查），实际串行段数可高于公式估值。多波排队
+// （acquireMediaGateWithBudget）只延迟获证、不丢结果，估值偏低不影响正确性。
 func mediaGateBudget(mediaTimeoutSec, subURLsRetry int) time.Duration {
 	if mediaTimeoutSec <= 0 {
 		mediaTimeoutSec = 10
@@ -2118,7 +2121,7 @@ func platformTagsFor(platforms []string, res *Result, baseName string) []string 
 				tags = append(tags, "CP⁻")
 			}
 		case "x":
-			if res.X && !strings.Contains(baseName, "⁻¹") && !strings.Contains(baseName, "🏴‍☠️") {
+			if res.X && !strings.Contains(baseName, "⁻¹") && !proxyutils.ContainsPirateFlag(baseName) {
 				tags = append(tags, "X")
 			}
 		case "netflix":
@@ -2956,16 +2959,8 @@ func (pc *ProxyChecker) scoreAndRecycle(proxy map[string]any, state string, spee
 		return
 	}
 
-	// 提取当前分数，首次打分赋予初始值 10
-	score := 10
-	if scoreRaw, exists := proxy["history_score"]; exists {
-		switch v := scoreRaw.(type) {
-		case int:
-			score = v
-		case float64:
-			score = int(v) // yaml 反序列化后数值可能是 float64
-		}
-	}
+	// 提取当前分数：统一口径归一，首次打分（缺失/非法）赋予初始值 10
+	score := initialHistoryScore(proxy)
 
 	// 动态调整分值
 	switch state {
