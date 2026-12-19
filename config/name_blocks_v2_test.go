@@ -178,3 +178,28 @@ func TestResolveAllGroupsDefaultBranchNormalizesBlocks(t *testing.T) {
 		t.Errorf("默认分支块归一不符，实际 %+v", eff)
 	}
 }
+
+// 显式块列表非空但既没有厂商块也没有旧聚合 platform 块时，块模式不再检测任何平台
+// （与前端「当前没有平台厂商块：本轮不会检测任何平台」提示一致）。
+// 只有显式空块（legacy 分支）或仍保留旧聚合块时，才沿用全局 platforms。
+func TestExplicitBlocksWithoutPlatformDisableDetection(t *testing.T) {
+	global := Config{Platforms: []string{"openai", "netflix"}}
+	got := ResolveGroup(GroupConfig{
+		Name: "g",
+		NameBlocks: []NameBlock{
+			{Type: NameBlockCountry},
+			{Type: NameBlockCustom, Text: "免费A"},
+		},
+	}, global)
+	if len(got.Platforms) != 0 {
+		t.Fatalf("无平台块的显式块列表不应继承全局平台检测，Platforms=%v", got.Platforms)
+	}
+	// 仍有旧聚合块：保留全局检测清单。
+	got = ResolveGroup(GroupConfig{
+		Name:       "g2",
+		NameBlocks: []NameBlock{{Type: NameBlockCountry}, {Type: NameBlockPlatform}},
+	}, global)
+	if !reflect.DeepEqual(got.Platforms, global.Platforms) {
+		t.Fatalf("保留旧聚合块时应沿用全局 platforms，实际 %v", got.Platforms)
+	}
+}
