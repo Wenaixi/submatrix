@@ -16,6 +16,16 @@
 
 ---
 
+## [0.1.0-beta.11] - 2026-12-20
+
+### Fixed
+
+- **check 包的 slow 用例存在自身竞态**：worker 投递到带缓冲 `resultChan` 是同步的，
+  但搬运到测试断言通道的 collector goroutine 是异步的；零等待的 `select/default`
+  在慢 runner 上会假失败，beta.10 因此没有产出镜像。改为带 2 秒超时等待。
+
+---
+
 ## [0.1.0-beta.10] - 2026-12-20
 
 ### Fixed

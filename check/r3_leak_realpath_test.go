@@ -112,6 +112,8 @@ func TestSpeedStageSlowRealPath(t *testing.T) {
 	assertCountsZero(t, pc, "slow真驱动")
 	// slow 仍投递 collector（一行），但不占成功名额：results 有条、available 为 0，
 	// 三者分母口径：available==alive型results计数(0)，names 供明细。
+	// 必须带超时等待：worker 投递到带缓冲的 resultChan 是同步的，但搬运到
+	// collected 的 collector goroutine 是异步的，零等待的 default 在慢 runner 上会假失败。
 	select {
 	case r := <-collected:
 		if st, _ := r.Proxy["_state"].(string); st != "slow" {
@@ -120,7 +122,7 @@ func TestSpeedStageSlowRealPath(t *testing.T) {
 		if !strings.Contains(r.Proxy["_state_reason"].(string), "速度") {
 			t.Fatalf("slow 原因应可读，实际 %v", r.Proxy["_state_reason"])
 		}
-	default:
+	case <-time.After(2 * time.Second):
 		t.Fatal("slow 应入 results 供明细展示，实际无投递")
 	}
 }
