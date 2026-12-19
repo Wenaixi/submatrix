@@ -16,6 +16,8 @@ import {
   countryDisplay, countryCodeToFlag, speedLabel,
   resolveSeparator, resolveIspMode, parseGlobalNaming,
   DEFAULT_NAME_BLOCKS, BLOCK_LABELS, INDEX_PLACEHOLDER, PIRATE_FLAG,
+  PLATFORM_VENDORS, PLATFORM_LABELS, platformBlockType, platformVendorOfBlock,
+  countryTagSuffix, normalizeBlocksForEdit,
 } from '../src/views/groups/namingPreviewCore.js';
 
 let passed = 0;
@@ -44,16 +46,18 @@ const base = {
 
 console.log('命名预览规则检查（直接执行 namingPreviewCore.js）');
 
-// 一、块类型表：9 种类型齐全，显示名与顺序表自洽
-check('块类型共 9 种', Object.keys(BLOCK_LABELS).length, 9);
-check('默认顺序块数', DEFAULT_NAME_BLOCKS.length, 7);
+// 一、块类型表：基础 9 种 + 9 个平台厂商独立块，显示名与顺序表自洽
+check('块标签共 18 种', Object.keys(BLOCK_LABELS).length, 18);
+check('平台厂商共 9 个', PLATFORM_VENDORS.length, 9);
+check('平台厂商块名与标签', [platformBlockType('openai'), platformVendorOfBlock('platform-netflix'), BLOCK_LABELS[platformBlockType('openai')], PLATFORM_LABELS.youtube], ['platform-openai', 'netflix', 'ChatGPT', 'YouTube']);
+check('默认顺序块数', DEFAULT_NAME_BLOCKS.length, 6);
 check('默认首位是国家',
   DEFAULT_NAME_BLOCKS[0], 'country');
 check('默认顺序含序号',
   DEFAULT_NAME_BLOCKS.includes('index'), true);
-check('默认顺序：国家→角标→序号→速度→平台→ISP→自定义',
+check('默认顺序：国家→序号→速度→平台→ISP→自定义',
   DEFAULT_NAME_BLOCKS,
-  ['country', 'countryTag', 'index', 'speed', 'platform', 'isp', 'custom']);
+  ['country', 'index', 'speed', 'platform', 'isp', 'custom']);
 
 // 二、国家块：国旗 + 中文名
 check('country 块：HK → 🇭🇰 香港', countryDisplay('HK'), '🇭🇰 香港');
@@ -155,13 +159,16 @@ check('自定义分隔符生效',
   '🇭🇰 香港-HK-hy2-01');
 
 // 十、默认块顺序（不传 blocks）应当产出完整形态
-// 默认顺序里 countryTag 有值、speed/platform/isp 关闭、custom 无文本
-check('默认顺序：国家→角标→序号',
+// 默认顺序里 speed/platform/isp 关闭、custom 无文本；角标默认关闭，开启后附在国家上。
+check('默认顺序：国家→序号',
   previewNodeNames({ ...base, count: 2 })[0],
-  '🇭🇰 香港|HK¹');
-check('默认顺序：第二个节点序号紧贴角标',
+  '🇭🇰 香港');
+check('默认顺序：第二个节点序号紧贴国家段',
   previewNodeNames({ ...base, count: 2 })[1],
-  '🇭🇰 香港|HK¹-1');
+  '🇭🇰 香港-1');
+check('默认顺序 + 开启角标：序号的短横线贴在角标之后',
+  previewNodeNames({ ...base, enhancedTag: true, count: 2 })[1],
+  '🇭🇰 香港¹-1');
 
 // 十一、数量上下限保护
 check('count 上限 8', previewNodeNames({ ...base, count: 99 }).length, 8);
@@ -270,19 +277,19 @@ check('ISP 检测关闭 → ISP 块不产出',
   }, 1, false),
   'HK-hy2-01');
 
-// 十三、完整默认顺序 + 全部探测项：验证块顺序与产物顺序一致
-check('全块顺序：国家→角标→序号→速度→平台→ISP→自定义',
+// 十三、完整顺序 + 全部探测项：验证块顺序与产物顺序一致（角标由开关作用到国家）
+check('全块顺序：国家（带角标）→序号→速度→平台→ISP→自定义',
   previewNameFromBlocks({
     ...base,
-    checkSpeed: true, mediaCheck: true, platforms: ['youtube'], ispCheck: true,
+    enhancedTag: true, checkSpeed: true, mediaCheck: true, platforms: ['youtube'], ispCheck: true,
     sample: { speed: 2560, ispTag: '机房', unlocked: { youtube: 'US' } },
     blocks: [
-      { type: 'country' }, { type: 'countryTag' }, { type: 'index' },
-      { type: 'speed' }, { type: 'platform' }, { type: 'isp' },
+      { type: 'country' }, { type: 'index' }, { type: 'speed' },
+      { type: 'platform' }, { type: 'isp' },
       { type: 'custom', text: '免费A' },
     ],
   }, 2, false),
-  '🇭🇰 香港|HK¹-1|2.5MB/s|YT-US|机房|免费A');
+  '🇭🇰 香港¹-1|2.5MB/s|YT-US|机房|免费A');
 
 // 十四、sampleTags 的 fromProbe 标记：预览编造的示例值一律标 false，不得假装来自探测
 const tagRes = sampleTags({ ...base, ispCheck: true, checkSpeed: true, sample: { speed: 2560, ispTag: '机房' } });
@@ -297,26 +304,32 @@ check('resolveBlocks 返回类型数组',
   ['country', 'rawName']);
 check('块模式分支标识', previewBranch({ ...base }), 'blocks');
 
-// 十六、角标必须紧邻「真的产出过国家文本」的块（2026-12-13）
-// 与后端 check/check.go 的 prevCountryProduced 判定同口径。
-check('角标紧邻国家时生效',
+// 十六、角标并入国家块：旧 countryTag 块被忽略，开关作用到 country 块
+check('未开角标开关：国家块不带角标',
   previewNameFromBlocks({
-    ...base, country: 'HK', countryCodeTag: 'HK¹',
+    ...base, enhancedTag: false,
     blocks: [{ type: 'country' }, { type: 'countryTag' }],
   }, 1, false),
-  '🇭🇰 香港|HK¹');
-
-check('角标被别的块隔开时不生效',
+  '🇭🇰 香港');
+check('开启角标开关：国家块尾部带上标，旧角标块不重复输出',
   previewNameFromBlocks({
-    ...base, country: 'HK', countryCodeTag: 'HK¹', checkSpeed: true,
+    ...base, enhancedTag: true,
+    blocks: [{ type: 'country' }, { type: 'countryTag' }],
+  }, 1, false),
+  '🇭🇰 香港¹');
+check('角标后缀函数：去掉两位国家码只留上标',
+  [countryTagSuffix('HK²'), countryTagSuffix('HK⁻¹'), countryTagSuffix('HK¹⁺'), countryTagSuffix('HK'), countryTagSuffix('')],
+  ['²', '⁻¹', '¹⁺', '', '']);
+check('开启角标时中间隔别的块也不影响（角标已属于国家块）',
+  previewNameFromBlocks({
+    ...base, country: 'HK', countryCodeTag: 'HK¹', enhancedTag: true, checkSpeed: true,
     sample: { speed: 2560 },
     blocks: [{ type: 'country' }, { type: 'speed' }, { type: 'countryTag' }],
   }, 1, false),
-  '🇭🇰 香港|2.5MB/s');
-
-check('国家为空时角标也不生效（不得输出孤立 HK¹）',
+  '🇭🇰 香港¹|2.5MB/s');
+check('国家为空时开启角标也不得输出孤立角标',
   previewNameFromBlocks({
-    ...base, country: '', countryCodeTag: 'HK¹',
+    ...base, country: '', countryCodeTag: 'HK¹', enhancedTag: true,
     blocks: [{ type: 'country' }, { type: 'countryTag' }, { type: 'custom', text: '免费A' }],
   }, 1, false),
   '免费A');
@@ -341,15 +354,69 @@ check('显式空块 [] + enhancedTag → 国旗角标_序号',
 check('显式空块 [] + nodePrefix → 前缀加原始名',
   previewNameFromBlocks({ ...base, blocks: [], nodePrefix: 'P-' }, 1, false),
   'P-HK-hy2-01');
-check('显式空块不应命中默认七块（无国家段）',
+check('显式空块不应命中默认块（无国家段）',
   previewNameFromBlocks({ ...base, blocks: [] }, 1, false).startsWith('🇭🇰'),
   false);
 check('显式空块：score 分支标记为 legacy（不回退默认块）',
   resolveBlocks({ blocks: [] }),
   []);
-check('未配块（无 blocks 字段）仍回退默认七块',
+check('未配块（无 blocks 字段）仍回退默认块',
   resolveBlocks({ ...base }),
   DEFAULT_NAME_BLOCKS);
+
+// 十七之一、平台厂商独立块与编辑器归一（2026-12-20）
+check('厂商块只输出自己厂商的标签（按块所在位置）',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: ['openai'],
+    sample: { unlocked: { openai: true, netflix: true } },
+    blocks: [{ type: 'rawName' }, { type: 'platform-netflix' }, { type: 'platform-openai' }],
+  }, 1, false),
+  'HK-hy2-01|NF|GPT⁺');
+check('厂商块顺序决定标签顺序',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: [],
+    sample: { unlocked: { openai: true, netflix: true } },
+    blocks: ['platform-openai', 'rawName', 'platform-netflix'],
+  }, 1, false),
+  'GPT⁺|HK-hy2-01|NF');
+check('流媒体检测关闭：厂商块不产出',
+  previewNameFromBlocks({
+    ...base, mediaCheck: false,
+    sample: { unlocked: { netflix: true } },
+    blocks: [{ type: 'rawName' }, { type: 'platform-netflix' }],
+  }, 1, false),
+  'HK-hy2-01');
+check('未解锁的厂商块跳过且不留空段',
+  previewNameFromBlocks({
+    ...base, mediaCheck: true, platforms: [],
+    sample: { unlocked: { openai: true } },
+    blocks: [{ type: 'rawName' }, { type: 'platform-netflix' }, { type: 'platform-openai' }],
+  }, 1, false),
+  'HK-hy2-01|GPT⁺');
+check('归一：默认块按 platforms 展开为厂商块',
+  normalizeBlocksForEdit(undefined, ['openai', 'netflix']),
+  [
+    { type: 'country' }, { type: 'index' }, { type: 'speed' },
+    { type: 'platform-openai' }, { type: 'platform-netflix' },
+    { type: 'isp' }, { type: 'custom', text: '' },
+  ]);
+check('归一：显式空块保持为空（不展开默认）',
+  normalizeBlocksForEdit([], ['openai']), []);
+check('归一：旧角标块丢弃、旧聚合按平台展开',
+  normalizeBlocksForEdit([{ type: 'country' }, { type: 'countryTag' }, { type: 'platform' }, { type: 'index' }], ['iprisk', 'openai']),
+  [{ type: 'country' }, { type: 'platform-iprisk' }, { type: 'platform-openai' }, { type: 'index' }]);
+check('归一：已有厂商块时移除聚合块并去重',
+  normalizeBlocksForEdit([{ type: 'platform-netflix' }, { type: 'platform' }, { type: 'platform-openai' }, { type: 'platform-netflix' }], ['openai']),
+  [{ type: 'platform-netflix' }, { type: 'platform-openai' }]);
+check('归一：已有厂商块时不按 platforms 追加其他厂商',
+  normalizeBlocksForEdit([{ type: 'rawName' }, { type: 'platform-netflix' }], ['openai', 'netflix']),
+  [{ type: 'rawName' }, { type: 'platform-netflix' }]);
+check('归一：平台清单为空时旧聚合块不产出任何厂商块',
+  normalizeBlocksForEdit([{ type: 'country' }, { type: 'platform' }, { type: 'index' }], []),
+  [{ type: 'country' }, { type: 'index' }]);
+check('归一：未知厂商块被丢弃',
+  normalizeBlocksForEdit([{ type: 'rawName' }, { type: 'platform-unknown' }], ['openai']),
+  [{ type: 'rawName' }]);
 
 // 十七之二、与后端 Rename 的共享契约：同一份 fixture 也被
 // proxy/rename_preview_contract_test.go 读取，两边不再各自硬编码期望值。
@@ -583,7 +650,7 @@ check('ispMode=off 时 sampleTags 不产 ISP',
   []);
 
 // 二十四、E2 全局 name-blocks / separator / isp-mode 解析（只认顶层键）
-check('未配全局 name-blocks → undefined（预览仍回默认七块）',
+check('未配全局 name-blocks → undefined（预览仍回默认块）',
   parseGlobalNaming('').nameBlocks, undefined);
 check('组内缩进的 name-blocks 不误当全局',
   parseGlobalNaming('groups:\n  - name: a\n    name-blocks:\n      - { type: rawName }\n').nameBlocks,
@@ -599,6 +666,9 @@ const globalYaml = [
   '    text: "尾块"',
   'separator: "-"',
   'isp-mode: "OFF"',
+  'enhanced-tag: true',
+  'min-speed: 0',
+  'success-limit: 50',
 ].join('\n');
 const parsedGlobal = parseGlobalNaming(globalYaml);
 check('全局 name-blocks 两种写法都能解析',
@@ -613,6 +683,12 @@ check('全局 separator 解析',
   parsedGlobal.separator, '-');
 check('全局 isp-mode 归一小写',
   parsedGlobal.ispMode, 'off');
+check('全局 enhanced-tag / min-speed / success-limit 解析',
+  [parsedGlobal.enhancedTag, parsedGlobal.minSpeed, parsedGlobal.successLimit],
+  [true, 0, 50]);
+check('全局 enhanced-tag=false 与缺省区分',
+  [parseGlobalNaming('enhanced-tag: false\n').enhancedTag, parseGlobalNaming('').enhancedTag],
+  [false, undefined]);
 check('全局 name-blocks + separator 喂给预览',
   previewNameFromBlocks({
     ...base, blocks: parsedGlobal.nameBlocks, separator: parsedGlobal.separator,

@@ -29,10 +29,42 @@ export const BLOCK_TYPES = {
   custom: 'custom',
 };
 
+// 平台检测厂商清单与展示名。与后端 config.KnownPlatforms 对齐；
+// 展示顺序按界面习惯（AI/流媒体在前，IP 风险在后），检测顺序仍以平台清单/块顺序为准。
+export const PLATFORM_VENDORS = [
+  'openai', 'copilot', 'x', 'netflix', 'disney', 'youtube', 'gemini', 'tiktok', 'iprisk',
+];
+export const PLATFORM_LABELS = {
+  openai: 'ChatGPT',
+  copilot: 'Copilot',
+  x: 'X',
+  netflix: 'Netflix',
+  disney: 'Disney+',
+  youtube: 'YouTube',
+  gemini: 'Gemini',
+  tiktok: 'TikTok',
+  iprisk: 'IP 风险',
+};
+
+// 厂商独立平台块的类型前缀：platform-<厂商>。与后端 config.PlatformNameBlockType 对齐。
+export const PLATFORM_BLOCK_PREFIX = 'platform-';
+
+export function platformBlockType(vendor) {
+  return PLATFORM_BLOCK_PREFIX + String(vendor || '').trim().toLowerCase();
+}
+
+export function platformVendorOfBlock(type) {
+  const t = String(type || '');
+  if (!t.startsWith(PLATFORM_BLOCK_PREFIX)) return '';
+  const v = t.slice(PLATFORM_BLOCK_PREFIX.length);
+  return PLATFORM_VENDORS.includes(v) ? v : '';
+}
+
 // 默认顺序，与后端 OriginDefaultConfig 全局默认一致。
+// 角标已并入 country 块（由 enhanced-tag 驱动），平台默认是旧聚合块：
+// 展示/编辑时由 normalizeBlocksForEdit 按 platforms 展开为厂商独立块。
 export const DEFAULT_NAME_BLOCKS = [
   BLOCK_TYPES.country,
-  BLOCK_TYPES.countryTag,
   BLOCK_TYPES.index,
   BLOCK_TYPES.speed,
   BLOCK_TYPES.platform,
@@ -43,15 +75,18 @@ export const DEFAULT_NAME_BLOCKS = [
 // 块在编辑器里的显示名。
 export const BLOCK_LABELS = {
   country: '国家',
-  countryTag: '角标',
+  countryTag: '角标（旧）',
   groupName: '组名',
   rawName: '原名',
   speed: '速度',
-  platform: '平台',
+  platform: '平台（全部）',
   isp: 'ISP',
   index: '序号',
   custom: '自定义',
 };
+for (const vendor of PLATFORM_VENDORS) {
+  BLOCK_LABELS[platformBlockType(vendor)] = PLATFORM_LABELS[vendor];
+}
 
 // 块分隔符三态解析：组级显式值（含空串 ""）优先，null/undefined 才继承全局；
 // 全局为空/未配时返回 undefined，由预览核心回落默认 "|"。
@@ -125,6 +160,9 @@ export function parseGlobalNaming(yaml) {
   let nameBlocks;
   let separator;
   let ispMode;
+  let enhancedTag;
+  let minSpeed;
+  let successLimit;
   for (let i = 0; i < lines.length; i++) {
     const top = lines[i].match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
     if (!top) continue;
@@ -137,6 +175,21 @@ export function parseGlobalNaming(yaml) {
     }
     if (key === 'isp-mode') {
       ispMode = yamlScalar(rawVal).toLowerCase();
+      continue;
+    }
+    if (key === 'enhanced-tag') {
+      const v = yamlScalar(rawVal).toLowerCase();
+      if (v === 'true') enhancedTag = true;
+      else if (v === 'false') enhancedTag = false;
+      continue;
+    }
+    if (key === 'min-speed' || key === 'success-limit') {
+      const v = Number(yamlScalar(rawVal));
+      if (Number.isFinite(v)) {
+        const n = Math.max(0, Math.trunc(v));
+        if (key === 'min-speed') minSpeed = n;
+        else successLimit = n;
+      }
       continue;
     }
     if (key !== 'name-blocks') continue;
@@ -193,7 +246,7 @@ export function parseGlobalNaming(yaml) {
     nameBlocks = blocks.length > 0 ? blocks : undefined;
     i = j - 1;
   }
-  return { nameBlocks, separator, ispMode };
+  return { nameBlocks, separator, ispMode, enhancedTag, minSpeed, successLimit };
 }
 
 // 国家代码 → 国旗 emoji。与后端 proxy/rename.go 的 CountryCodeToFlag 对齐。
@@ -260,6 +313,69 @@ export function countryDisplay(code) {
   const flag = countryCodeToFlag(raw);
   const name = COUNTRY_NAMES[raw.toUpperCase()] || raw.toUpperCase();
   return flag + ' ' + name;
+}
+
+// 角标（如 HK² / HK⁻¹ / HK¹⁺）挂在国家段后的尾缀：与后端 countryTagSuffix 同口径，
+// 以两位 ASCII 字母开头时去掉国家码只留上标；否则原样返回。
+export function countryTagSuffix(tag) {
+  const t = String(tag ?? '').trim();
+  if (!t) return '';
+  if (/^[A-Za-z]{2}/.test(t)) return t.slice(2).trim();
+  return t;
+}
+
+// 把块列表归一为「编辑器可见」的形态（不修改入参）：
+//   - undefined/null：用默认六块；显式 [] 保持空（走旧规则）。
+//   - 丢弃旧 countryTag 块（角标已由 enhanced-tag 作用到 country 块）。
+//   - 厂商块去重；出现厂商块时移除旧聚合 platform 块。
+//   - 没有厂商块时，把旧聚合 platform 块按 platforms 清单展开成厂商独立块。
+// 统一返回新数组，元素为 { type, text? }。
+export function normalizeBlocksForEdit(blocks, platforms) {
+  const src = (blocks === undefined || blocks === null)
+    ? DEFAULT_NAME_BLOCKS.map(t => ({ type: t }))
+    : (Array.isArray(blocks) ? blocks : []);
+  const out = [];
+  const seenVendor = new Set();
+  let hasVendor = false;
+  for (const raw of src) {
+    const type = typeof raw === 'string' ? raw : (raw && typeof raw.type === 'string' ? raw.type : '');
+    if (!type || type === 'countryTag') continue;
+    const vendor = platformVendorOfBlock(type);
+    if (vendor) {
+      hasVendor = true;
+      if (seenVendor.has(vendor)) continue;
+      seenVendor.add(vendor);
+      out.push({ type });
+      continue;
+    }
+    if (type === 'custom') {
+      out.push({ type, text: raw && typeof raw === 'object' && raw.text !== undefined ? String(raw.text) : '' });
+      continue;
+    }
+    if (type === 'country' || type === 'groupName' || type === 'rawName' ||
+        type === 'speed' || type === 'isp' || type === 'index' || type === 'platform') {
+      out.push({ type });
+    }
+  }
+  if (hasVendor) {
+    return out.filter(b => b.type !== 'platform');
+  }
+  const list = [];
+  const seen = new Set();
+  const platList = Array.isArray(platforms) ? platforms : [];
+  for (const b of out) {
+    if (b.type !== 'platform') {
+      list.push(b);
+      continue;
+    }
+    for (const raw of platList) {
+      const vendor = String(raw ?? '').trim().toLowerCase();
+      if (!PLATFORM_VENDORS.includes(vendor) || seen.has(vendor)) continue;
+      seen.add(vendor);
+      list.push({ type: platformBlockType(vendor) });
+    }
+  }
+  return list;
 }
 
 // 速度标签：<100 用 KB/s，>=100 用 MB/s。与后端 speedLabel 对齐。
@@ -413,7 +529,7 @@ export const INDEX_PLACEHOLDER = '\u0000index\u0000';
  * false 时返回接近真实产物的形态（序号已按组内次序填入）。
  */
 export function previewNameFromBlocks(input, n, showPlaceholders) {
-  // 三态：undefined 未配置 → 默认七块；显式 [] → 旧规则等价预览（不回填默认块）。
+  // 三态：undefined 未配置 → 默认块；显式 [] → 旧规则等价预览（不回填默认块）。
   const blocks = (input.blocks === undefined || input.blocks === null)
     ? DEFAULT_NAME_BLOCKS.map(t => ({ type: t }))
     : input.blocks;
@@ -430,11 +546,6 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
   const segments = [];
   // index 块无前段（居首）时记下：后端占位符会自成一段，回填语义见循环后的处理。
   let bareIndex = false;
-  // 与后端一致：角标块只在上一块**真的产出过国家文本**时才生效。
-  // 国家取不到值时它不产生任何文本，右侧角标随之失效，避免输出
-  // 一个不带国旗的孤立 HK²。
-  let prevCountryProduced = false;
-
   const join = (seg) => {
     const v = String(seg === undefined || seg === null ? '' : seg).trim();
     if (v) segments.push(v);
@@ -446,20 +557,15 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
 
     switch (type) {
       case 'country': {
-        const display = String(countryDisplay(input.country) || '').trim();
+        let display = String(countryDisplay(input.country) || '').trim();
+        // 角标已并入国家块：开关打开时直接接在国家段尾部（如 🇭🇰 香港²）。
+        // 国家取不到值时 display 为空，角标不会孤立输出（与后端同口径）。
+        if (display && input.enhancedTag) display += countryTagSuffix(input.countryCodeTag);
         join(display);
-        prevCountryProduced = display !== '';
         continue;
       }
       case 'countryTag':
-        // 角标在后端是独立 segment 紧贴国家（country 块产出在前段，countryTag 次段）：
-        // previous-country 判断需跨 switch 的尾部重置——此处直接查「country 块产出段是否仍是最近一段」。
-        // 后端实现：prevCountryProduced 在每轮尾部重置，country 块 continue 时已设为 display!==''
-        // 并跳过重置，所以紧邻语义 = 上一非 continue 块为 country 且其产出了文本。
-        // 这里用 lastType 判定等价（country 块 continue 不走尾部重置，lastType 需同步更新）。
-        if (prevCountryProduced) {
-          join(input.countryCodeTag);
-        }
+        // 旧独立角标块已并入 country 块；配置归一后不会出现，出现也忽略。
         break;
       case 'groupName':
         join(input.groupName);
@@ -479,6 +585,15 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
         for (const t of platformTagsFor(input, prefix)) join(t);
         break;
       }
+      default: {
+        // 厂商独立平台块：只在自身位置输出该厂商的标签，不依赖全局平台清单。
+        const vendor = platformVendorOfBlock(type);
+        if (vendor) {
+          const prefix = segments.join(sep);
+          for (const t of platformTagsFor({ ...input, platforms: [vendor] }, prefix)) join(t);
+        }
+        break;
+      }
       case 'isp':
         join(ispLabelFor(input));
         break;
@@ -496,14 +611,7 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
       case 'custom':
         join(text);
         break;
-      default:
-        break;
     }
-    // 与后端 check/check.go 同步：记录上一个块类型，供角标块判断是否紧邻国家。
-    // 除 country 之外的所有块都让「刚产出过国家」失效：角标只允许紧贴国家。
-    // country 块走 continue 不到这里；其余块（含紧邻判据之后的任意块）一律让失效。
-    // countryTag 自身在这里失效就够了：下一个非 country 块看到的 prev 恒 false。
-    prevCountryProduced = false;
   }
   // 空名判定剥掉「无段 index」的裸占位 [n]（编辑器形态）：普通形态无段时本为空串。
   let joined = segments.join(sep);
@@ -567,7 +675,7 @@ export function previewNodeNames(input) {
 
 // 把块配置统一成类型字符串数组（编辑器与断言脚本都可能传入两种形态）。
 export function resolveBlocks(input) {
-  // 三态：undefined/null 未配置 → 默认七块；显式 [] → 空（走旧规则，由 previewNameFromBlocks 处理）。
+  // 三态：undefined/null 未配置 → 默认块；显式 [] → 空（走旧规则，由 previewNameFromBlocks 处理）。
   const blocks = (input.blocks === undefined || input.blocks === null)
     ? DEFAULT_NAME_BLOCKS
     : input.blocks;

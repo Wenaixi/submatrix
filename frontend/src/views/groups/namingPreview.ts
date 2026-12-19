@@ -12,9 +12,15 @@ import {
   resolveSeparator as coreResolveSeparator,
   resolveIspMode as coreResolveIspMode,
   parseGlobalNaming as coreParseGlobalNaming,
+  normalizeBlocksForEdit as coreNormalizeBlocksForEdit,
   BLOCK_LABELS,
   BLOCK_TYPES,
   DEFAULT_NAME_BLOCKS,
+  PLATFORM_VENDORS,
+  PLATFORM_LABELS,
+  platformBlockType,
+  platformVendorOfBlock,
+  countryTagSuffix,
   NameBlockShape,
   NameBlockType,
   PreviewSample,
@@ -34,7 +40,10 @@ import {
 // index 块接在上一段后面（短横线），真实序号由去重逻辑决定，预览只展示形态。
 
 export type { NameBlockShape, NameBlockType, PreviewSample };
-export { BLOCK_LABELS, BLOCK_TYPES, DEFAULT_NAME_BLOCKS };
+export {
+  BLOCK_LABELS, BLOCK_TYPES, DEFAULT_NAME_BLOCKS,
+  PLATFORM_VENDORS, PLATFORM_LABELS, platformBlockType, platformVendorOfBlock, countryTagSuffix,
+};
 
 /** 节点名块类型（编辑器用的联合类型）。 */
 export type NameBlockKind = NameBlockType;
@@ -82,6 +91,12 @@ export interface NamingGlobalConfig {
   nameBlocks?: EditorBlock[];
   separator?: string;
   ispMode?: string;
+  /** 全局国家角标开关（config.yaml 顶层 enhanced-tag） */
+  enhancedTag?: boolean;
+  /** 全局最低速度门槛（KB/s，0 表示不过滤） */
+  minSpeed?: number;
+  /** 全局单组最大保留节点数（0 表示不限） */
+  successLimit?: number;
 }
 
 /** 解析全局 config.yaml 原文里的命名配置（无全局值时 nameBlocks 为 undefined，预览回默认七块）。 */
@@ -130,10 +145,24 @@ export function legacyName(input: PreviewInput, n = 1, showPlaceholders = false)
   return coreLegacyName(input, n, showPlaceholders);
 }
 
-/** 解析生效块列表：组级配置优先（含显式 []），未配则继承全局，全局也没有时返回 undefined（核心回默认七块）。 */
-export function resolveEffectiveBlocks(draft: GroupItem, globalBlocks?: EditorBlock[]): EditorBlock[] | undefined {
+/** 把块列表归一为编辑器可见形态（默认块/旧聚合块展开为厂商块、旧角标块忽略）。 */
+export function normalizeBlocksForEdit(blocks: unknown, platforms: string[] = []): EditorBlock[] {
+  return coreNormalizeBlocksForEdit(blocks as any, platforms) as EditorBlock[];
+}
+
+/**
+ * 解析编辑器实际展示的块列表：组级配置优先（含显式 []），未配则继承全局，
+ * 全局也没有时用默认块；旧聚合 platform 块按 platforms 展开为厂商独立块。
+ * 显式空 [] 原样返回 []（由预览核心走旧规则）。
+ */
+export function resolveEffectiveBlocks(
+  draft: GroupItem,
+  globalBlocks?: EditorBlock[],
+  platforms: string[] = [],
+): EditorBlock[] {
   const own = resolveDraftBlocks(draft);
-  return own !== undefined ? own : globalBlocks;
+  const raw = own !== undefined ? own : globalBlocks;
+  return coreNormalizeBlocksForEdit(raw as any, platforms) as EditorBlock[];
 }
 
 /** 从抽屉草稿里取出预览需要的全部字段（走双键兜底链，并合并全局命名配置）。 */
@@ -162,6 +191,13 @@ export function namingFieldsFromDraft(
     ? draft.Separator
     : draft.separator;
   const ownIspMode = draft.ISPMode ?? draft.isp_mode ?? draft.ispMode;
+  const ownBlocks = resolveDraftBlocks(draft);
+  const rawBlocks = ownBlocks !== undefined ? ownBlocks : global.nameBlocks;
+  const hasLegacyBadge = Array.isArray(rawBlocks) && rawBlocks.some((b) => b.type === 'countryTag');
+  const explicitEnhanced = draft.EnhancedTag ?? draft.enhanced_tag ?? draft.enhancedTag;
+  const inheritedEnhanced = explicitEnhanced !== undefined && explicitEnhanced !== null
+    ? explicitEnhanced === true
+    : global.enhancedTag === true;
   return {
     groupName: String(draft.Name ?? draft.name ?? '').trim() || 'group',
     blocks,
@@ -172,7 +208,8 @@ export function namingFieldsFromDraft(
     platforms,
     ispCheck: (draft.ISPCheck ?? draft.isp_check ?? draft.ispCheck) === true,
     unifyName: (draft.UnifyName ?? draft.unify_name ?? draft.unifyName) === true,
-    enhancedTag: (draft.EnhancedTag ?? draft.enhanced_tag ?? draft.enhancedTag) === true,
+    // 与后端 ResolveGroup 同口径：先组级覆盖全局，再由旧 countryTag 块强制置真。
+    enhancedTag: hasLegacyBadge || inheritedEnhanced,
     nodePrefix: String(draft.NodePrefix ?? draft.node_prefix ?? draft.nodePrefix ?? ''),
     suffix: String(draft.Suffix ?? draft.suffix ?? ''),
   };

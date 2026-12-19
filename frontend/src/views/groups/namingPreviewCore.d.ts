@@ -4,6 +4,17 @@
 // 无需剥类型或构建），而项目开启了 strict + allowJs=false，所以必须提供声明文件。
 
 /** 节点名的块类型，与后端 config/group.go 对齐。 */
+export type PlatformVendor =
+  | 'openai'
+  | 'copilot'
+  | 'x'
+  | 'netflix'
+  | 'disney'
+  | 'youtube'
+  | 'gemini'
+  | 'tiktok'
+  | 'iprisk';
+
 export type NameBlockType =
   | 'country'
   | 'countryTag'
@@ -11,6 +22,7 @@ export type NameBlockType =
   | 'rawName'
   | 'speed'
   | 'platform'
+  | `platform-${PlatformVendor}`
   | 'isp'
   | 'index'
   | 'custom';
@@ -55,8 +67,7 @@ export interface PreviewInputShape {
   country: string;
   /** 地区码角标（如 "HK¹"），后端位置 API 给出的原样值。 */
   countryCodeTag: string;
-  /** 有序块列表。为空时回退默认顺序。 */
-  /** 有序块列表。三态：undefined 未配 → 默认七块；[] 显式空 → 旧规则等价预览。 */
+  /** 有序块列表。三态：undefined 未配 → 默认块；[] 显式空 → 旧规则等价预览。 */
   blocks?: Array<NameBlockShape | NameBlockType>;
   /** 块之间的分隔符，默认 "|"。 */
   separator?: string | null;
@@ -64,9 +75,9 @@ export interface PreviewInputShape {
 
   /** 是否测速。开启且有速度时才追加速度标签。 */
   checkSpeed?: boolean;
-  /** 是否开启流媒体检测。与 platforms 共同决定平台标签。 */
+  /** 是否开启流媒体检测。聚合平台块按 platforms 产标签，厂商块只认自己的厂商。 */
   mediaCheck?: boolean;
-  /** 全局平台清单（openai/copilot/x/netflix/disney/youtube/gemini/iprisk/tiktok）。 */
+  /** 平台检测清单（openai/copilot/x/netflix/disney/youtube/gemini/iprisk/tiktok），聚合块按此顺序。 */
   platforms?: string[];
   /** 是否开启出口 ISP 检测。 */
   ispCheck?: boolean;
@@ -75,8 +86,9 @@ export interface PreviewInputShape {
   /** 示例探测数据，覆盖默认的示意值。 */
   sample?: PreviewSample;
 
-  /** 旧规则四字段：显式空块走旧规则预览时由 namingFieldsFromDraft 补齐（r8frontui-6）。 */
+  /** 旧规则字段：显式空块走旧规则预览时由 namingFieldsFromDraft 补齐（r8frontui-6）。 */
   unifyName?: boolean;
+  /** 国家角标开关：开启时 country 块尾部追加角标上标（如 🇭🇰 香港²）。 */
   enhancedTag?: boolean;
   nodePrefix?: string;
   suffix?: string;
@@ -105,7 +117,35 @@ export interface SampleTagsResult {
 export const BLOCK_TYPES: Record<NameBlockType, NameBlockType>;
 
 /** 块在编辑器里的显示名。 */
-export const BLOCK_LABELS: Record<NameBlockType, string>;
+export const BLOCK_LABELS: Record<string, string>;
+
+/** 平台厂商展示顺序。 */
+export const PLATFORM_VENDORS: PlatformVendor[];
+
+/** 平台厂商展示名（ChatGPT / Netflix / ...）。 */
+export const PLATFORM_LABELS: Record<PlatformVendor, string>;
+
+/** 厂商独立平台块的类型前缀。 */
+export const PLATFORM_BLOCK_PREFIX: string;
+
+/** 厂商 → 块类型（如 openai → platform-openai）。 */
+export function platformBlockType(vendor: string): string;
+
+/** 块类型 → 厂商；非厂商块返回空串。 */
+export function platformVendorOfBlock(type: string): PlatformVendor | '';
+
+/** 角标尾缀：去掉开头两位 ASCII 国家码（HK² → ²）；无该前缀原样返回。 */
+export function countryTagSuffix(tag: string): string;
+
+/**
+ * 归一为编辑器可见块列表：undefined/null 用默认六块；[] 保持空；
+ * 丢弃旧 countryTag；厂商块去重；有厂商块时移除旧聚合 platform；
+ * 否则把旧聚合 platform 按 platforms 清单展开为厂商块。
+ */
+export function normalizeBlocksForEdit(
+  blocks: Array<NameBlockShape | NameBlockType> | null | undefined,
+  platforms?: string[],
+): NameBlockShape[];
 
 /** 块分隔符三态解析：组级显式值（含空串）优先，null/undefined 继承全局，全空返回 undefined。 */
 export function resolveSeparator(ownSeparator?: string | null, globalSeparator?: string | null): string | undefined;
@@ -115,13 +155,16 @@ export function resolveIspMode(groupMode?: string | null, globalMode?: string | 
 
 /** 全局命名配置解析结果。 */
 export interface GlobalNamingShape {
-  /** undefined=未配（默认七块）；[]=显式回退旧规则；非空=块列表。 */
+  /** undefined=未配（默认块）；[]=显式回退旧规则；非空=块列表。 */
   nameBlocks?: NameBlockShape[];
   separator?: string;
   ispMode?: string;
+  enhancedTag?: boolean;
+  minSpeed?: number;
+  successLimit?: number;
 }
 
-/** 从 config.yaml 原文解析顶层 name-blocks / separator / isp-mode。 */
+/** 从 config.yaml 原文解析顶层 name-blocks / separator / isp-mode / enhanced-tag / min-speed / success-limit。 */
 export function parseGlobalNaming(yaml: string): GlobalNamingShape;
 
 /** 默认块顺序。 */
