@@ -132,6 +132,9 @@ jobs:
       - name: Check naming preview
         run: node frontend/scripts/check-naming-preview.mjs
 
+      - name: Check source utils
+        run: node frontend/scripts/check-source-utils.mjs
+
       - name: Check prune-orphan-chunks
         run: node frontend/scripts/check-prune-orphan-chunks.mjs
 

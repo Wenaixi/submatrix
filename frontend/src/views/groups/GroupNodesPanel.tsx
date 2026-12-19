@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { getNodesView, NodesViewResponse } from '../../api/client';
 import { useToast } from '../../components/Toast';
+import { SourceStatBadges } from './SourceBlocks';
+import { aggregateNodeSources, sourceShort } from './sourceUtils';
 
 // ---------- 组内节点明细面板 ----------
 // 就地展开在组卡片下方，不遮挡上方的组配置——用户改完配置能立刻对比节点变化。
@@ -10,12 +12,21 @@ const STATE_META: Record<string, { label: string; color: string; icon: string }>
   slow: { label: '禁用·速度', color: 'var(--warning, #d97706)', icon: '⏸' },
 };
 
+// 来源对照卡片：同时是筛选按钮，选中后用边框高亮（不依赖未定义的 --accent）。
+const sourceCardStyle = (selected: boolean): React.CSSProperties => ({
+  display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'stretch', textAlign: 'left',
+  padding: '10px 12px', minWidth: 0, cursor: 'pointer', font: 'inherit', color: 'var(--text-primary)',
+  border: selected ? '1px solid var(--border-black)' : '1px solid var(--border)',
+  background: selected ? 'var(--surface-1)' : 'var(--surface-2)',
+});
+
 export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) => {
   const { showToast } = useToast();
   const [data, setData] = useState<NodesViewResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [stateFilter, setStateFilter] = useState<'all' | 'alive' | 'skipped' | 'slow'>('all');
   const [keyword, setKeyword] = useState('');
+  const [sourceFilter, setSourceFilter] = useState('');
   const [page, setPage] = useState(0);
   const PAGE = 50;
 
@@ -23,6 +34,7 @@ export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) 
     let cancelled = false;
     setKeyword('');
     setStateFilter('all');
+    setSourceFilter('');
     setPage(0);
     // r8frontviews-11：切组先清数据，loading 期间不显示上一组计数。
     setData(null);
@@ -35,8 +47,11 @@ export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) 
   }, [groupName]);
 
   const nodes = data?.nodes || [];
+  // 按来源汇总：每条订阅链接一个对照块，来源顺序为节点中首次出现的顺序。
+  const sourceStats = aggregateNodeSources(nodes);
   const filtered = nodes.filter((n) => {
     if (stateFilter !== 'all' && n.state !== stateFilter) return false;
+    if (sourceFilter && n.source !== sourceFilter) return false;
     if (keyword) {
       const k = keyword.toLowerCase();
       const hit = n.name.toLowerCase().includes(k) || (n.server || '').toLowerCase().includes(k) || (n.raw_name || '').toLowerCase().includes(k);
@@ -50,10 +65,86 @@ export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) 
 
   return (
     <div style={{ marginTop: '12px', borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
+      {/* 订阅链接对照：每条订阅来源独立成块，点选即筛选该来源节点 */}
+      {!loading && data && nodes.length > 0 && (
+        sourceStats.length > 0 ? (
+          <div style={{ marginBottom: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '12px', fontWeight: 600 }}>订阅链接对照</span>
+              <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                共 {sourceStats.length} 条来源；点某个来源只看它拉取的节点
+              </span>
+              {sourceFilter && (
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  style={{ padding: '2px 8px', fontSize: '11px' }}
+                  onClick={() => { setSourceFilter(''); setPage(0); }}
+                >
+                  显示全部来源
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: '8px' }}>
+              <button
+                type="button"
+                aria-pressed={sourceFilter === ''}
+                title="显示全部来源的节点"
+                onClick={() => { setSourceFilter(''); setPage(0); }}
+                style={sourceCardStyle(sourceFilter === '')}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: '11px' }}>
+                  <strong>全部来源</strong>
+                  <span style={{ color: 'var(--text-secondary)' }}>{data.total} 个节点</span>
+                </div>
+                <SourceStatBadges stat={{ source: '', total: data.total, alive: data.alive, skipped: data.skipped, slow: data.slow }} />
+              </button>
+              {sourceStats.map((s, i) => {
+                const selected = sourceFilter === s.source;
+                const protocols = s.protocols ? Object.entries(s.protocols).sort((a, b) => b[1] - a[1]) : [];
+                return (
+                  <button
+                    key={s.source}
+                    type="button"
+                    aria-pressed={selected}
+                    title={`${s.source}（点击只看该来源拉取的节点）`}
+                    onClick={() => { setSourceFilter(selected ? '' : s.source); setPage(0); }}
+                    style={sourceCardStyle(selected)}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: '11px', minWidth: 0 }}>
+                      <strong style={{ flexShrink: 0 }}>来源 {i + 1}</strong>
+                      <span style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {sourceShort(s.source)}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-secondary)', wordBreak: 'break-all', lineHeight: 1.4 }}>
+                      {s.source.startsWith('local://') ? '本地导入的节点文本' : s.source}
+                    </div>
+                    <SourceStatBadges stat={s} />
+                    {protocols.length > 0 && (
+                      <div style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>
+                        协议：{protocols.slice(0, 5).map(([k, v]) => `${k} ${v}`).join(' · ')}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div style={{
+            marginBottom: '10px', fontSize: '11px', color: 'var(--text-secondary)',
+            background: 'var(--surface-1)', border: '1px solid var(--border)', padding: '8px 10px',
+          }}>
+            该组节点明细来自旧版产物，缺少订阅来源信息；重新检测一次后这里会出现每条订阅链接的独立对照块。
+          </div>
+        )
+      )}
+
       {/* 控制条 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
         <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-          {!loading && data ? `共 ${data.total} 个 · 活跃 ${data.alive} · 禁用 ${data.skipped + data.slow}` : '加载中…'}
+          {!loading && data ? `共 ${data.total} 个 · 活跃 ${data.alive} · 禁用 ${data.skipped + data.slow}${sourceFilter ? ` · 当前来源 ${filtered.length} 个` : ''}` : '加载中…'}
         </span>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
           <select value={stateFilter} aria-label="按状态筛选" onChange={(e) => { setStateFilter(e.target.value as any); setPage(0); }}
@@ -83,7 +174,7 @@ export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) 
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
               <thead>
                 <tr style={{ background: 'var(--surface-1)', color: 'var(--text-secondary)' }}>
-                  {['状态', '名称', '原始名', '协议', '服务器', '速度'].map((h) => (
+                  {['状态', '名称', '原始名', '协议', '服务器', '速度', '来源'].map((h) => (
                     <th key={h} scope="col" style={{ textAlign: 'left', padding: '6px 10px', fontWeight: 500, whiteSpace: 'nowrap' }}>{h}</th>
                   ))}
                 </tr>
@@ -102,6 +193,7 @@ export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) 
                       <td style={{ padding: '5px 10px', whiteSpace: 'nowrap' }}>{n.type}</td>
                       <td style={{ padding: '5px 10px', wordBreak: 'break-all', maxWidth: '200px', color: 'var(--text-secondary)' }}>{n.server}{n.port ? `:${n.port}` : ''}</td>
                       <td style={{ padding: '5px 10px', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>{n.speed ? `${n.speed} KB/s` : '—'}</td>
+                      <td title={n.source || ''} style={{ padding: '5px 10px', wordBreak: 'break-all', maxWidth: '180px', color: 'var(--text-secondary)' }}>{n.source ? sourceShort(n.source) : '—'}</td>
                     </tr>
                   );
                 })}

@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { GroupItem, ProbeSourceResult, previewGroup } from '../../api/client';
+import { GroupItem, GroupStat, ProbeSourceResult, previewGroup } from '../../api/client';
 import { Switch } from '../../components/Switch';
 import { InfoTooltip } from '../../components/InfoTooltip';
 import { useToast } from '../../components/Toast';
+import { GroupSourceList } from './SourceBlocks';
 import {
   getGroupName, getGroupUrls, getLocalContent, hasLocalContent, validateGroupName, patchGroup, getRulePreset,
 } from './model';
@@ -42,6 +43,8 @@ interface GroupDetailDrawerProps {
   globalMinSpeed?: number;
   /** 全局 success-limit（config.yaml 顶层）；组留空时作为默认显示值 */
   globalSuccessLimit?: number;
+  /** 当前打开组最近一轮的节点统计（汇总 + 每条订阅链接对照） */
+  groupStats?: GroupStat;
 }
 
 const LABEL: React.CSSProperties = {
@@ -196,23 +199,10 @@ const RULE_PRESETS = [
   { id: 'custom', name: '自定义外部直链' },
 ];
 
-export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, openName: openNameProp, onClose, onApply, onDelete, onDirtyChange, platforms = [], sample, globalNameBlocks, globalSeparator, globalIspMode, globalEnhancedTag, globalMinSpeed, globalSuccessLimit }) => {
+export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, openName: openNameProp, onClose, onApply, onDelete, onDirtyChange, platforms = [], sample, globalNameBlocks, globalSeparator, globalIspMode, globalEnhancedTag, globalMinSpeed, globalSuccessLimit, groupStats }) => {
   const { showToast } = useToast();
   const [draft, setDraft] = useState<GroupItem>({ Name: '', name: '' });
-  /**
-   * 订阅源文本框的原始文本。
-   *
-   * 为什么不直接用 urls.join('\n') 做受控值：那样每次按键都要
-   * split → trim → filter → join 一轮，用户刚按下的回车会被立刻吃掉
-   * （'a\nb\n' 归一化成 'a\nb'），光标被钳到行尾，继续输入的字符
-   * 会拼接到上一行末尾——逐条录入订阅源这个核心操作被静默破坏，
-   * 只有一次性粘贴多行才正常。
-   *
-   * 现在文本框持有自己的原始文本，只在「解析成 URL 列表」时做规范化，
-   * 回车与空行都能正常保留。
-   */
-  const [urlsText, setUrlsText] = useState('');
-  // 规则覆盖文本框的原始文本，与 urlsText 同口径：只在解析时规范化，不回写文本框，
+  // 规则覆盖文本框的原始文本：只在解析时规范化，不回写文本框，
   // 否则每次按键 trim/filter 一轮会吃掉刚按下的回车。
   const [rulesText, setRulesText] = useState('');
   // 预检结果：逐条来源的试拉回显（null = 还没测过）。
@@ -277,8 +267,6 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     initKeyRef.current = key;
     const init = JSON.parse(JSON.stringify(groupsRef.current[selfIdx] ?? { Name: '', name: '' }));
     setDraft(init);
-    // 同步初始化文本框原始内容（不能让它停留在上一组的文本）
-    setUrlsText(getGroupUrls(init as GroupItem).join('\n'));
     setRulesText((init.RuleOverrides?.rules ?? init.rule_overrides?.rules ?? []).join('\n'));
     setNumTexts(numTextsFromDraft(init as GroupItem, globalMinSpeed, globalSuccessLimit));
     setBaseline(JSON.stringify(init));
@@ -487,7 +475,6 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     if (!baseline) return;
     const init = JSON.parse(baseline) as GroupItem;
     setDraft(init);
-    setUrlsText(getGroupUrls(init).join('\n'));
     setRulesText((init.RuleOverrides?.rules ?? init.rule_overrides?.rules ?? []).join('\n'));
     setNumTexts(numTextsFromDraft(init, globalMinSpeed, globalSuccessLimit));
   };
@@ -672,7 +659,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
 
   const apply = () => {
     // 保存时先把数字字段文本同步提交（避免未失焦的输入被旧 draft 覆盖）
-    const committed = buildCommittedDraft(draft);
+    let committed = buildCommittedDraft(draft);
+    // 编辑中的链接可能被清空或只留空白：保存前去掉空条目，只保留真实订阅链接。
+    const cleanUrls = getGroupUrls(committed).map((u) => u.trim()).filter(Boolean);
+    committed = patchGroup([committed], 0, { urls: cleanUrls } as any)[0];
     const errNow = validateGroupName(name, groups, selfIdx);
     if (errNow) {
       setFormErr(errNow);
@@ -738,7 +728,16 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                 </span>
               )}
             </div>
-            <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>详细编辑</div>
+            <div style={{ fontSize: '11px', color: 'var(--text-secondary)', display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              <span>详细编辑</span>
+              {groupStats?.hasData ? (
+                <span title={`跳过 ${groupStats.skipped} · 慢速 ${groupStats.slow}${groupStats.updatedAt ? ` · 更新于 ${groupStats.updatedAt}` : ''}`}>
+                  总节点 {groupStats.total} · 可用 {groupStats.alive}
+                </span>
+              ) : (
+                <span>尚未检测</span>
+              )}
+            </div>
           </div>
           <button
             className="btn-ghost"
@@ -1250,30 +1249,17 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
             </Section>
 
             <Section id="sources" title="订阅源与代理">
-              <Field full label="订阅源清单（每行一个，至少一条）">
-                <textarea
-                  rows={5}
-                  value={urlsText}
-                  // 关闭软换行：长 URL 折行会让「一条订阅」看起来占了两行，
-                  // 还会把光标位置与直觉错开。改为横向滚动，一条恒占一行。
-                  wrap="off"
-                  spellCheck={false}
-                  style={{ whiteSpace: 'pre', overflowX: 'auto' }}
-                  onChange={(e) => {
-                    // 保留原始文本（含回车与空行），只把它解析成 URL 列表写进草稿。
-                    // 规范化（trim / 去空行）放在这里做，而不是回写到文本框。
-                    const raw = e.target.value;
-                    setUrlsText(raw);
-                    const lines = raw.split('\n').map((s) => s.trim()).filter(Boolean);
-                    set({ urls: lines });
-                    // URL 编辑让旧预检结果失效（F-03）：序号递增已收进 set 统一出口，
-                    // 这里保留清结果语义即可。
-                    setProbe(null);
-                    setMihomoPreview(null);
-                    setRenderError(null);
-                  }}
+              <div className="span-full" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <span style={LABEL}>订阅链接</span>
+                {/* 每行一个导入（至少一条）→ 每条链接独立成块：编辑/删除/最近一轮统计/测试结果都在块里。
+                    任何变更经 set() 统一作废在途预检并清旧预览。 */}
+                <GroupSourceList
+                  urls={urls}
+                  onChange={(next) => set({ urls: next })}
+                  sourceStats={groupStats?.sources}
+                  probe={probe}
                 />
-              </Field>
+              </div>
               <Field full label="本地节点文本（选填，可混写多种格式，空行分段）" tip={
                 <InfoTooltip title="本地导入" text="节点链接（每行一条）、Base64 订阅、或完整 Clash YAML 片段都可以直接粘贴进来，系统按空行分段逐段识别。" hint="几十个节点一次粘贴即可，不必起临时服务。" />
               }>

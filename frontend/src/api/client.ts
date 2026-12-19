@@ -353,6 +353,8 @@ export interface NodeViewItem {
   port?: string | number;
   speed?: number;
   network?: string;
+  /** 节点来源订阅的净地址（无 token/userinfo），如 https://host/sub 或 local://组名 */
+  source?: string;
 }
 
 export interface NodesViewResponse {
@@ -369,6 +371,35 @@ export const getNodesView = (group: string) => {
   const q = group ? `?group=${encodeURIComponent(group)}` : '';
   return apiRequest<NodesViewResponse>(`/api/nodes-view${q}`);
 };
+
+// 分组统计：每组最近一轮落盘的节点总量与可用数，以及按订阅来源拆分的对照。
+export interface GroupSourceStat {
+  source: string;
+  total: number;
+  alive: number;
+  skipped: number;
+  slow: number;
+  protocols?: Record<string, number>;
+}
+
+export interface GroupStat {
+  total: number;
+  alive: number;
+  skipped: number;
+  slow: number;
+  hasData: boolean;
+  /** 旧版 nodes-view 没有 source 字段时为 false，界面据此提示重新检测 */
+  sourcesKnown?: boolean;
+  updatedAt?: string;
+  sources?: GroupSourceStat[];
+}
+
+export interface GroupStatsResponse {
+  groups: Record<string, GroupStat>;
+}
+
+// 轻量接口：只返回汇总计数，不拉全量节点明细。
+export const getGroupStats = () => apiRequest<GroupStatsResponse>("/api/groups/stats");
 
 // 6. 配置中心
 export interface ConfigResponse {

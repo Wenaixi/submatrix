@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Save } from 'lucide-react';
-import { GroupItem, getConfig, saveGroups, toggleGroup, triggerGroupCheck } from '../../api/client';
+import { GroupItem, GroupStat, getConfig, getGroupStats, saveGroups, toggleGroup, triggerGroupCheck } from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { GroupsTable } from './GroupsTable';
 import { GroupDetailDrawer } from './GroupDetailDrawer';
@@ -86,6 +86,9 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
    */
   const [platforms, setPlatforms] = useState<string[]>(DEFAULT_PLATFORMS);
   const [globalNaming, setGlobalNaming] = useState<NamingGlobalConfig>({});
+  // 每组最近一轮落盘的节点统计（总节点 / 可用 / 跳过 / 慢速 + 每条订阅链接对照）。
+  // 轻量接口只读 nodes-view.json 的汇总，不拉节点明细；轮询让单组检测跑完后统计自动跟上。
+  const [groupStats, setGroupStats] = useState<Record<string, GroupStat>>({});
 
   useEffect(() => {
     let live = true;
@@ -102,6 +105,32 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       });
     return () => {
       live = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let inflight = false;
+    const loadStats = async () => {
+      if (inflight || document.hidden) return;
+      inflight = true;
+      try {
+        const r = await getGroupStats();
+        if (!cancelled && r && r.groups) setGroupStats(r.groups);
+      } catch {
+        // 统计只是只读展示：失败保留旧值，不阻塞分组编辑与保存，下次轮询再试。
+      } finally {
+        inflight = false;
+      }
+    };
+    void loadStats();
+    const timer = window.setInterval(loadStats, 5000);
+    const onVisible = () => { if (!document.hidden) void loadStats(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
 
@@ -564,6 +593,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
 
       <GroupsTable
         groups={groups}
+        stats={groupStats}
         saving={saving}
         draggingIdx={dragIdx}
         overIdx={overIdx}
@@ -616,6 +646,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         globalEnhancedTag={globalNaming.enhancedTag}
         globalMinSpeed={globalNaming.minSpeed}
         globalSuccessLimit={globalNaming.successLimit}
+        groupStats={detailGroup ? groupStats[getGroupName(detailGroup)] : undefined}
       />
 
       {/* 导出面板同样始终挂载：卸载节点会让 dialog 的 close() 无处调用，

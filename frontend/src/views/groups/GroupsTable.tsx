@@ -1,6 +1,6 @@
 import React from 'react';
 import { Pencil, Eye, Trash2, ArrowUp, ArrowDown, Link2, Play } from 'lucide-react';
-import { GroupItem } from '../../api/client';
+import { GroupItem, GroupStat } from '../../api/client';
 import { Switch } from '../../components/Switch';
 import { NumericSpinner } from './NumericSpinner';
 import {
@@ -9,6 +9,8 @@ import {
 
 interface GroupsTableProps {
   groups: GroupItem[];
+  /** 每组最近一轮的统计（总节点 / 可用 / 跳过 / 慢速），按组名索引 */
+  stats?: Record<string, GroupStat>;
   /** 保存进行中：行内启用开关暂时禁用，避免与保存请求交错 */
   saving?: boolean;
   draggingIdx: number | null;
@@ -49,6 +51,7 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
             <th scope="col" style={TH}>优先级</th>
             <th scope="col" style={TH}>测活总控</th>
             <th scope="col" style={TH}>摘要</th>
+            <th scope="col" style={TH}>节点统计</th>
             <th scope="col" style={TH}>源数</th>
             <th scope="col" style={{ ...TH, textAlign: 'right' }}>操作</th>
           </tr>
@@ -59,6 +62,7 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
             const remark = g.Remark ?? g.remark ?? '';
             const enabled = isGroupEnabled(g);
             const urls = getGroupUrls(g);
+            const stat = p.stats?.[name];
             const isDrag = p.draggingIdx === idx;
             const isOver = p.overIdx === idx && p.draggingIdx !== null && p.draggingIdx !== idx;
             return (
@@ -103,6 +107,23 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                       <span key={tag} className="badge">{tag}</span>
                     ))}
                   </div>
+                </td>
+                <td className="stack-label" style={{ ...TD, ['--stack-label' as any]: "'节点统计：'" }}>
+                  {stat?.hasData ? (
+                    <div
+                      style={{ display: 'flex', flexDirection: 'column', gap: '2px', whiteSpace: 'nowrap' }}
+                      title={`总节点 ${stat.total} · 可用 ${stat.alive} · 跳过 ${stat.skipped} · 慢速 ${stat.slow}${stat.updatedAt ? ` · 更新于 ${stat.updatedAt}` : ''}`}
+                    >
+                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                        总节点 <strong>{stat.total}</strong> · 可用 <strong>{stat.alive}</strong>
+                      </span>
+                      <span style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>
+                        跳过 {stat.skipped} · 慢速 {stat.slow}
+                      </span>
+                    </div>
+                  ) : (
+                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>未检测</span>
+                  )}
                 </td>
                 <td className="stack-label" style={{ ...TD, color: urls.length === 0 && !hasLocalContent(g) ? 'var(--danger, #dc2626)' : 'var(--text-secondary)', ['--stack-label' as any]: "'源数：'" }}>
                   {urls.length === 0 ? (hasLocalContent(g) ? '本地' : '0（保存会被拒绝）') : urls.length}
