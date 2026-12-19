@@ -185,6 +185,10 @@ threshold: 0.75
 # 如果过低，内存降低有限，将增加 CPU 使用率
 gc-threshold: 20000
 
+# 全局正则过滤表达式（字符串，留空 = 不启用）。
+# 组级更精细的协议过滤请用 groups[].filter-protocols。
+filter-regex: ''
+
 # -----------版本更新-----------
 # 是否开启新版本更新
 # 支持启动时检查更新及定时更新任务,无缝升级新版本
@@ -222,6 +226,13 @@ listen-port: ':8199'
 # 留空时后台组间引用回退 http://127.0.0.1:<listen-port>（服务端自拉自身产物）。
 # 注意：若填写，必须是真实公网域名；填 127.0.0.1/localhost 会被拒绝（防止误配回环）。
 public-url: ''
+# 可信代理 IP 白名单（精确 IP 或 CIDR 段，如 Cloudflare 边缘 173.245.48.0/20）。
+# 只有来源命中白名单时，分享限速/统计/登录退避才采信 X-Forwarded-For；
+# 否则一律以 TCP 真实来源为准（严格模式）。
+# 部署在隧道/反代后面时必须配置：Cloudflare Tunnel 回源是 127.0.0.1，
+# 不把回环写进来，所有访客会被算成同一个来源（一人输错密码，全体被限流）。
+# 例：trusted-proxy-ips: ['127.0.0.1', '::1', '173.245.48.0/20']
+trusted-proxy-ips: []
 # 是否启用Web控制面板
 # 如果为false，则不启动Web控制界面，仅启动订阅服务相关接口
 # 访问地址：http://127.0.0.1:8199/admin
@@ -249,6 +260,13 @@ subscription-key: ''
 # 文件位置放在 output/sub/filename.yaml
 # 比如: http://127.0.0.1:8199/sub/{share-password}/all.yaml
 share-password: ''
+
+# -----------Mihomo API（可选）-----------
+# 外部 mihomo 实例的 RESTful API 地址与密钥。
+# 配置后，每轮检测结束会通知该实例重拉 provider 订阅；留空 = 不通知。
+# 仅当你把本程序产出的规则配置交给另一个正在运行的 mihomo 时才需要。
+mihomo-api-url: ''
+mihomo-api-secret: ''
 
 # -----------规则模板覆写-----------
 # 生成 mihomo.yaml 时用于融合策略组的规则模板来源。
@@ -520,6 +538,8 @@ ghproxy-group:
 # -----------获取订阅-----------
 # 重试次数(获取订阅失败后重试次数)
 sub-urls-retry: 3
+# 每次重试之间等待的秒数（默认 1 秒）
+sub-urls-retry-interval: 1
 # 网络实在太差，就调高一点，比如 15
 sub-urls-timeout: 10
 
@@ -535,6 +555,11 @@ allow-insecure-sub-url: false
 # 网络拥塞保护：检测时自动探测本机网络，仅在连不上网时才收紧测活并发，恢复后自动加回
 # 如果觉得影响检测速度，可设为 false 完全关闭，如果网络和硬件设备不好，可设为 true，同时调整其他并发参数
 net-guard: false
+
+# 是否允许测活拨号到本机/内网/链路本地地址（默认 false）。
+# 节点列表来自外部订阅源、属不可信数据：放行等于把检测流程变成内网端口扫描器。
+# 仅当订阅的是自建内网中转节点（如局域网里的 hysteria）时才置 true。
+allow-private-targets: false
 
 # 订阅成功率提醒阈值
 # 低于此值会将订阅链接打印出来，用于排查质量差的订阅，使用小于1的小数，比如：0.001
@@ -632,3 +657,23 @@ sub-urls:
   - 'https://raw.githubusercontent.com/PangTouY00/Auto_proxy/main/Long_term_subscription_num'
   - 'https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge_yaml.yml'
   - 'https://raw.githubusercontent.com/Misaka-blog/chromego_merge/main/sub/merged_proxies_new.yaml'
+
+# -----------订阅处理（兼容旧配置）-----------
+# sub-process 是旧版订阅处理配置块，字段保留只为兼容既有配置文件；
+# 实际格式转换由内置 converter 完成，新配置不需要写它。
+# resolve-domain 的旧布尔写法会在启动时自动迁移成下面的对象格式。
+# sub-process:
+#   resolve-domain:
+#     enable: false
+#     provider: Ali
+#     type: IPv4
+#     cache: enabled
+#     cache-ttl: 3600
+#     edns: ''
+#     concurrency: 10
+#     timeout: 8000
+#   node-split: false
+#   regex-filter-keep: true
+#   regex-filter: []
+#   regex-sort: []
+#   sub-info: false

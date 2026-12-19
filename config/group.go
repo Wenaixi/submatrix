@@ -14,27 +14,39 @@ import (
 // DefaultListenPort 是监听端口缺省值（纯数字，不含冒号），与 config.Config 默认值一致。
 const DefaultListenPort = "8199"
 
+// ParseListenPort 严格解析 listen-port：接受 "8199"、":8199"、"host:8199"
+// （含 IPv6 方括号形态），端口必须是 1-65535 的十进制整数，返回纯端口号。
+// 校验层（subctl collectProblems）与运行期（ListenPortNumber）共用此判据，
+// 避免 ":70000" 通过校验却在运行期静默回落到默认端口。
+func ParseListenPort(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", fmt.Errorf("listen-port 为空")
+	}
+	port := s
+	if strings.HasPrefix(s, ":") {
+		port = s[1:]
+	} else if _, p, err := net.SplitHostPort(s); err == nil {
+		port = p
+	} else if strings.Contains(s, ":") {
+		return "", fmt.Errorf("listen-port 不是合法的 host:port 写法: %s", s)
+	}
+	if port == "" || strings.TrimLeft(port, "0123456789") != "" {
+		return "", fmt.Errorf("listen-port 端口必须是 1-65535 的整数: %s", s)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("listen-port 端口必须是 1-65535 的整数: %s", s)
+	}
+	return port, nil
+}
+
 // ListenPortNumber 从 listen-port 配置值中提取纯端口号。
 // 兼容 ":8199"、"8199"、"0.0.0.0:8199"、"127.0.0.1:8199" 等写法；
 // 无法解析时回退 DefaultListenPort，保证调用方永远拿到可拼接的端口。
 func ListenPortNumber(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return DefaultListenPort
-	}
-	if n, err := strconv.Atoi(s); err == nil && n > 0 && n <= 65535 {
-		return s
-	}
-	if _, port, err := net.SplitHostPort(s); err == nil {
-		if n, err := strconv.Atoi(port); err == nil && n > 0 && n <= 65535 {
-			return port
-		}
-		return DefaultListenPort
-	}
-	if strings.HasPrefix(s, ":") {
-		if n, err := strconv.Atoi(s[1:]); err == nil && n > 0 && n <= 65535 {
-			return s[1:]
-		}
+	if port, err := ParseListenPort(raw); err == nil {
+		return port
 	}
 	return DefaultListenPort
 }

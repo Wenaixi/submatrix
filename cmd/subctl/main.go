@@ -186,30 +186,6 @@ func saveConfig(path string, cfg *config.Config, allowSliceShrinkPaths ...string
 	return nil
 }
 
-// unknownTopLevelKeys 返回磁盘原文顶层键中、Marshal(cfg) 不包含的键名。
-// 解析失败返回 nil（按无未知键处理，真正的解析错误由 loadConfig 负责报错）。
-func unknownTopLevelKeys(raw []byte, cfg *config.Config) []string {
-	var disk map[string]any
-	if err := yaml.Unmarshal(raw, &disk); err != nil {
-		return nil
-	}
-	out, err := yaml.Marshal(cfg)
-	if err != nil {
-		return nil
-	}
-	var keep map[string]any
-	if err := yaml.Unmarshal(out, &keep); err != nil {
-		return nil
-	}
-	var unknown []string
-	for k := range disk {
-		if _, ok := keep[k]; !ok {
-			unknown = append(unknown, k)
-		}
-	}
-	return unknown
-}
-
 // unknownNestedKeys 递归比对磁盘 YAML any 树与 Marshal(cfg) any 树，
 // 返回磁盘有、Marshal 后没有的键路径（如 groups.0.bogus）。
 // fail-closed：解析失败、两棵树类型不符、磁盘切片比序列化树长都返回 error，

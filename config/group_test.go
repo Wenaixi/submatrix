@@ -320,6 +320,27 @@ func TestLoopbackLiteralCrossCheck(t *testing.T) {
 	}
 }
 
+// TestParseListenPort 严格端口解析：合法写法归一为纯端口，越界/非数字/坏 host:port 一律报错。
+func TestParseListenPort(t *testing.T) {
+	ok := []struct{ raw, want string }{
+		{":8199", "8199"},
+		{"8199", "8199"},
+		{"0.0.0.0:9000", "9000"},
+		{"127.0.0.1:9100", "9100"},
+		{"[::1]:9200", "9200"},
+		{"localhost:9300", "9300"},
+	}
+	for _, tc := range ok {
+		if got, err := ParseListenPort(tc.raw); err != nil || got != tc.want {
+			t.Errorf("ParseListenPort(%q) = %q, %v；期望 %q, nil", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, raw := range []string{"", ":0", ":65536", ":70000", ":abc", "abc", "host:", "host:abc", "host:70000", "::1"} {
+		if got, err := ParseListenPort(raw); err == nil {
+			t.Errorf("ParseListenPort(%q) 应报错，实际返回 %q", raw, got)
+		}
+	}
+}
 
 // TestValidateSubURLRejectsEmptyHost 回归：http:// 这类无主机地址必须拒绝，
 // 不能只凭 scheme 前缀放行（IsLoopbackLiteralURL 对空 host 会拼出 http://http://）。

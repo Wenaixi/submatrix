@@ -45,8 +45,8 @@ func credentialWarnings(cfg *config.Config) []string {
 //   - 新增 progress-mode/s3-bucket-lookup/platforms 已知值校验（R2 白名单来自消费端）。
 func collectProblems(cfg *config.Config) []string {
 	var problems []string
-	if cfg.ListenPort == "" {
-		problems = append(problems, "listen-port 为空")
+	if _, err := config.ParseListenPort(cfg.ListenPort); err != nil {
+		problems = append(problems, err.Error())
 	}
 	if !config.IsKnownISPMode(cfg.ISPMode) {
 		problems = append(problems, fmt.Sprintf("全局 isp-mode 未知: %s（合法值: %s）", cfg.ISPMode, strings.Join(config.KnownISPModes(), ", ")))
@@ -261,9 +261,17 @@ func queryHasCredentialKey(q string) bool {
 }
 
 // isURLFieldPath 判断路径末段是否为 URL 字段（urls/sub-urls/sub-urls-remote 等）。
+// 末尾的数字下标先跳过：groups.0.urls.0 与 groups.0.urls 同为 URL 字段。
 func isURLFieldPath(path string) bool {
 	segs := strings.Split(path, ".")
-	last := strings.ToLower(segs[len(segs)-1])
+	last := ""
+	for i := len(segs) - 1; i >= 0; i-- {
+		if _, err := strconv.Atoi(segs[i]); err == nil {
+			continue
+		}
+		last = strings.ToLower(segs[i])
+		break
+	}
 	switch last {
 	case "urls", "sub-urls", "sub-urls-remote", "suburls", "suburlsremote":
 		return true
@@ -542,7 +550,7 @@ func maskSensitiveValue(v reflect.Value, path string) any {
 		if raw, err := yaml.Marshal(v.Interface()); err == nil {
 			var decoded any
 			if err := yaml.Unmarshal(raw, &decoded); err == nil {
-				return redactYAMLValue(decoded)
+				return redactYAMLValueField(decoded, isURLFieldPath(path))
 			}
 		}
 	}
@@ -946,6 +954,9 @@ func setScalar(target reflect.Value, raw string) error {
 		n, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
 			return fmt.Errorf("值 %q 不是整数", raw)
+		}
+		if target.OverflowInt(n) {
+			return fmt.Errorf("值 %q 超出 %s 的可表示范围", raw, target.Type())
 		}
 		v = n
 	case reflect.String:
