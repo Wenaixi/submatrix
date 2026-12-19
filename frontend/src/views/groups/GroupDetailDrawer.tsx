@@ -15,6 +15,12 @@ import {
   insertBlocksByOrder, blocksWithCategory, quickAddBlockTypes, filterBlocksBySwitches,
   EditorBlock, NameBlockKind, PreviewSample,
 } from './namingPreview';
+import {
+  NUM_FIELD_PATCH, numTextsFromDraft, resolveNumCommit,
+  DEFAULT_DOWNLOAD_TIMEOUT_SEC, DEFAULT_MEDIA_TIMEOUT_SEC, DEFAULT_DOWNLOAD_MB,
+  DEFAULT_MIN_SPEED, DEFAULT_SUCCESS_LIMIT,
+} from './numFields';
+import type { NumKey, NumTexts } from './numFields';
 
 interface GroupDetailDrawerProps {
   open: boolean;
@@ -58,45 +64,6 @@ const LABEL: React.CSSProperties = {
   fontSize: '11px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '6px',
 };
 
-// 三个探测参数的默认值。
-//
-// 这些参数不再有「留空就沿用别处配置」的语义：输入框永远给具体值，
-// 用户看到什么就是什么。此前留空要靠后端再走一次回退，多一层口径就多一处不一致。
-//   - 测速下载超时 10 秒（够慢速免费节点读完测试文件）
-//   - 流媒体检测超时 10 秒（与 check 层 mediaTimeout 的兜底值一致）
-//   - 测速流量上限 0 = 不限制（speed.go 的 networkLimitedReader 对 0 不做限速）
-const DEFAULT_DOWNLOAD_TIMEOUT_SEC = 10;
-const DEFAULT_MEDIA_TIMEOUT_SEC = 10;
-const DEFAULT_DOWNLOAD_MB = 0;
-// 最低速度门槛与最大保留节点数的默认值：0 表示不过滤 / 不限。
-const DEFAULT_MIN_SPEED = 0;
-const DEFAULT_SUCCESS_LIMIT = 0;
-
-// 数字字段本地文本草稿（F-11）：逐键只改文本，失焦/保存时解析钳制，
-// 禁止逐键写数值 draft（"-" 会变 NaN、清空变默认 10、"1" 变 600 之类）。
-type NumKey = 'timeout' | 'downloadTimeout' | 'mediaTimeout' | 'minSpeed' | 'downloadMb' | 'successLimit';
-interface NumTexts { timeout: string; downloadTimeout: string; mediaTimeout: string; minSpeed: string; downloadMb: string; successLimit: string }
-const NUM_FIELD_PATCH: Record<NumKey, string> = {
-  timeout: 'timeout', downloadTimeout: 'download_timeout', mediaTimeout: 'media_check_timeout',
-  minSpeed: 'min_speed', downloadMb: 'download_mb', successLimit: 'success_limit',
-};
-function numTextsFromDraft(
-  d: GroupItem,
-  globalMinSpeed: number = DEFAULT_MIN_SPEED,
-  globalSuccessLimit: number = DEFAULT_SUCCESS_LIMIT,
-): NumTexts {
-  const s = (v: number | null | undefined) => (v === null || v === undefined ? '' : String(v));
-  return {
-    timeout: s(d.Timeout ?? d.timeout ?? 0),
-    downloadTimeout: s(d.DownloadTimeout ?? d.download_timeout ?? DEFAULT_DOWNLOAD_TIMEOUT_SEC),
-    mediaTimeout: s(d.MediaCheckTimeout ?? d.media_check_timeout ?? DEFAULT_MEDIA_TIMEOUT_SEC),
-    // 未配（null/undefined）时展示实际生效值：组级 → 全局 → 内置 0。
-    // 不再留空，用户一打开就知道当前门槛是多少。
-    minSpeed: s(d.MinSpeed ?? d.min_speed ?? globalMinSpeed),
-    downloadMb: s(d.DownloadMB ?? d.download_mb ?? DEFAULT_DOWNLOAD_MB),
-    successLimit: s(d.SuccessLimit ?? d.success_limit ?? globalSuccessLimit),
-  };
-}
 // 在子树里找首个真实可聚焦控件并给它写 id/aria；找不到返回 found=false。
 function assocFirstControl(children: React.ReactNode, id: string, describedBy: string | undefined, error: string | null | undefined): { node: React.ReactNode; found: boolean } {
   let found = false;
@@ -222,10 +189,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [baseline, setBaseline] = useState('');
   // 数字字段文本草稿：逐键只改这里，失焦/保存时才解析写数值 draft（F-11）
-  const [numTexts, setNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }, globalMinSpeed, globalSuccessLimit));
+  const [numTexts, setNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }));
   // 数字草稿基线：打开时文本，用于 dirty 对比（未提交的数字改动同样算未保存，
   // 否则只改数字不失焦就关抽屉，Esc/遮罩拦截与「未保存」标记都看不出来）
-  const [baselineNumTexts, setBaselineNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }, globalMinSpeed, globalSuccessLimit));
+  const [baselineNumTexts, setBaselineNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }));
   // 预检序号：草稿变更即递增作废在途结果（与清结果同口径）
   const probeSeqRef = useRef(0);
   // 表单校验错误与预检错误分开：同一个状态会让预检成功清掉组名错误、
@@ -275,9 +242,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     const init = JSON.parse(JSON.stringify(groupsRef.current[selfIdx] ?? { Name: '', name: '' }));
     setDraft(init);
     setRulesText((init.RuleOverrides?.rules ?? init.rule_overrides?.rules ?? []).join('\n'));
-    setNumTexts(numTextsFromDraft(init as GroupItem, globalMinSpeed, globalSuccessLimit));
+    setNumTexts(numTextsFromDraft(init as GroupItem));
     setBaseline(JSON.stringify(init));
-    setBaselineNumTexts(numTextsFromDraft(init as GroupItem, globalMinSpeed, globalSuccessLimit));
+    setBaselineNumTexts(numTextsFromDraft(init as GroupItem));
     // 初始化/切换组作废在途预检并复位 probing、清结果。
     invalidateProbe();
     setFormErr(null);
@@ -494,7 +461,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     const init = JSON.parse(baseline) as GroupItem;
     setDraft(init);
     setRulesText((init.RuleOverrides?.rules ?? init.rule_overrides?.rules ?? []).join('\n'));
-    setNumTexts(numTextsFromDraft(init, globalMinSpeed, globalSuccessLimit));
+    setNumTexts(numTextsFromDraft(init));
   };
 
   const probeCount = checkAlive
@@ -572,26 +539,12 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     setBlocks(next);
   };
 
-  // 数字字段解析（F-11）：blur 时解析钳制；MinSpeed 空 → null 三态在 blur 判定。
-  const parseNumField = (key: NumKey, rawText: string): { value: number | null; text: string } => {
-    const raw = rawText.trim();
-    // 最低速度门槛与单组最大保留节点数：0 是有效默认值（不过滤 / 不限），
-    // 清空或输入非法时都回落到 0 并写回文本框，避免保存出 null 或空串。
-    if (key === 'minSpeed' || key === 'successLimit') {
-      if (raw === '') return { value: 0, text: '0' };
-      const v = parseInt(raw, 10);
-      if (!Number.isFinite(v)) return { value: 0, text: '0' };
-      const next = Math.max(0, v);
-      return { value: next, text: String(next) };
-    }
-    const fallback = key === 'timeout' ? 0 : key === 'downloadTimeout' ? DEFAULT_DOWNLOAD_TIMEOUT_SEC : key === 'mediaTimeout' ? DEFAULT_MEDIA_TIMEOUT_SEC : DEFAULT_DOWNLOAD_MB;
-    if (raw === '') return { value: fallback, text: String(fallback) };
-    const v = parseInt(raw, 10);
-    const next = Number.isFinite(v) ? Math.max(0, v) : fallback;
-    return { value: next, text: String(next) };
-  };
   const commitNum = (key: NumKey) => {
-    const r = parseNumField(key, numTexts[key]);
+    // 与 buildCommittedDraft 同一判据：文本等于草稿现值就不写。
+    // 三态字段未配时文本是空串，失焦若无条件写回 0 就把「继承」钉成「不限」。
+    const baseTexts = numTextsFromDraft(draft);
+    const r = resolveNumCommit(key, numTexts[key], baseTexts[key]);
+    if (!r) return;
     setNumTexts((t) => ({ ...t, [key]: r.text }));
     set({ [NUM_FIELD_PATCH[key]]: r.value } as any);
   };
@@ -608,12 +561,13 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
         : (curRO.providers ? curRO : null),
     } as any)[0];
     const texts = { ...numTexts };
-    // 与当前草稿显示值一致的字段视为「用户没改」：不 patch，保留 null 继承态
+    // 与当前草稿显示值一致视为「用户没改」：不 patch，保留 null 继承态
     // （尤其 min_speed / success_limit 未配时不能被每次保存固化成显式值）。
-    const baseTexts = numTextsFromDraft(base, globalMinSpeed, globalSuccessLimit);
+    // 判据与 commitNum 共用 resolveNumCommit。
+    const baseTexts = numTextsFromDraft(base);
     (Object.keys(NUM_FIELD_PATCH) as NumKey[]).forEach((k) => {
-      if (numTexts[k] === baseTexts[k]) return;
-      const r = parseNumField(k, numTexts[k]);
+      const r = resolveNumCommit(k, numTexts[k], baseTexts[k]);
+      if (!r) return;
       texts[k] = r.text;
       next = patchGroup([next], 0, { [NUM_FIELD_PATCH[k]]: r.value } as any)[0];
     });
@@ -938,13 +892,14 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     </select>
                   </Field>
                   <Field label="最低下载速度门槛（KB/s，0 表示不过滤）" tip={
-                    <InfoTooltip title="最低下载速度门槛 (Min Speed)" text="测速低于这个值的节点直接淘汰。" hint="填 1024 就是要求至少 1MB/s；填 0 或不填则不看速度。" />
+                    <InfoTooltip title="最低下载速度门槛 (Min Speed)" text="测速低于这个值的节点直接淘汰。" hint="填 1024 就是要求至少 1MB/s；填 0 表示不按速度过滤；留空则继承全局设置。" />
                   }>
                     <input
                       type="text"
                       inputMode="numeric"
                       pattern="-?[0-9]*"
                       value={numTexts.minSpeed}
+                      placeholder={String(globalMinSpeed ?? DEFAULT_MIN_SPEED)}
                       onChange={(e) => { setNumTexts((t) => ({ ...t, minSpeed: e.target.value })); invalidateProbe(); }}
                       onBlur={() => commitNum('minSpeed')}
                     />
@@ -964,9 +919,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     />
                   </Field>
                   <Field label="单组最大保留节点数（0 表示不限）" tip={
-                    <InfoTooltip title="单组最大保留节点数量 (Success Limit)" text="这组最终最多导出多少个节点，超出的按质量从低到高砍掉。" hint="留空或 0 不限制；节点太多客户端会卡，填 50 到 100 比较合适。" />
+                    <InfoTooltip title="单组最大保留节点数量 (Success Limit)" text="这组最终最多导出多少个节点，超出的按质量从低到高砍掉。" hint="留空继承全局设置，填 0 不限制；节点太多客户端会卡，填 50 到 100 比较合适。" />
                   }>
-                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={numTexts.successLimit} onChange={(e) => { setNumTexts((t) => ({ ...t, successLimit: e.target.value })); invalidateProbe(); }} onBlur={() => commitNum('successLimit')} />
+                    <input type="text" inputMode="numeric" pattern="-?[0-9]*" value={numTexts.successLimit} placeholder={String(globalSuccessLimit ?? DEFAULT_SUCCESS_LIMIT)} onChange={(e) => { setNumTexts((t) => ({ ...t, successLimit: e.target.value })); invalidateProbe(); }} onBlur={() => commitNum('successLimit')} />
                   </Field>
                 </>
               ) : (
