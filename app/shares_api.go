@@ -78,13 +78,23 @@ func buildShareLink(sh *Share) string {
 // 为什么内嵌码而不是依赖 Cookie：分享链接会被粘贴到手机、路由器、
 // 另一台电脑的客户端里，那些环境根本没有本浏览器的会话 Cookie。
 // 分享码本身就是这条分享的凭据，与「人拿到链接就能用」的语义一致。
+//
+// 【2026-12-19】文件由 sharePreferredFile 选出，不再恒指 mihomo.yaml：
+// 分享的 Files 范围是硬约束，范围里没有 mihomo.yaml 时旧实现给出的首推链接
+// 必然 403。范围只勾 all.yaml 时，这里回退成 all.yaml 的直链。
 func buildShareSubscriptionLink(sh *Share) string {
+	file := sharePreferredFile(sh)
+	if file == "" {
+		// 范围内没有任何可分享文件：退回网页入口，至少是一个能打开的地址，
+		// 而不是一条必然 403 的订阅链接。
+		return buildShareLink(sh)
+	}
 	base := config.GlobalConfig.PublicURL
 	prefix := "/share/" + sh.ID
 	if base != "" {
 		prefix = trimRightSlash(base) + prefix
 	}
-	return prefix + "/mihomo.yaml?code=" + url.QueryEscape(sh.ID)
+	return prefix + "/" + file + "?code=" + url.QueryEscape(sh.ID)
 }
 
 // buildShareUniversalLink 构造「按 UA 自动返回格式」的通用订阅直链。
@@ -272,4 +282,68 @@ func listGroupFiles(groupName string) []string {
 		}
 	}
 	return out
+}
+
+// shareFileOrder 是分享页展示与链接回退共用的文件优先顺序。
+// 顺序即页面从上到下的展示顺序，把最常用的放前面。
+var shareFileOrder = []struct{ File, Note string }{
+	{"mihomo.yaml", "规则 + 节点（Clash / Mihomo，推荐）"},
+	{"stash.yaml", "Stash 客户端"},
+	{"all.yaml", "仅节点，不含规则"},
+	{"all-raw.yaml", "全量节点（含被过滤的协议）"},
+	{"surge.conf", "Surge 客户端"},
+	{"loon.conf", "Loon 客户端"},
+	{"qx.conf", "Quantumult X 客户端"},
+	{"singbox.json", "sing-box 客户端"},
+	{"egern.yaml", "Egern 客户端"},
+}
+
+// shareAllows 判断某文件是否可以经由该分享对外提供：
+// 先过全局白名单，再看分享自身的文件范围（Files 空 = 全部）。
+//
+// 文件服务、Base64 运行时生成、分享页文件列表、订阅直链与通用链接
+// 全部走这一处判定，杜绝「页面列出了但下载 403」或「链接指向范围外文件」
+// 这类口径分叉。nil 分享一律不允许。
+func shareAllows(sh *Share, file string) bool {
+	if sh == nil || !shareAllowedFiles[file] {
+		return false
+	}
+	if len(sh.Files) == 0 {
+		return true
+	}
+	for _, f := range sh.Files {
+		if f == file {
+			return true
+		}
+	}
+	return false
+}
+
+// groupFileExists 判断组产物文件是否真的在磁盘上。
+func groupFileExists(groupName, fileName string) bool {
+	if groupName == "" || !groupNamePattern.MatchString(groupName) {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(outputDir(), "groups", groupName, fileName))
+	return err == nil
+}
+
+// sharePreferredFile 返回分享范围内最适合作为订阅入口的文件：
+// 按 shareFileOrder 取第一个「在范围内且磁盘存在」的；
+// 都还没生成时退回第一个在范围内的，保证链接形态稳定；
+// 范围为空交集时返回空串，由调用方决定如何降级。
+func sharePreferredFile(sh *Share) string {
+	firstAllowed := ""
+	for _, o := range shareFileOrder {
+		if !shareAllows(sh, o.File) {
+			continue
+		}
+		if firstAllowed == "" {
+			firstAllowed = o.File
+		}
+		if groupFileExists(sh.GroupName, o.File) {
+			return o.File
+		}
+	}
+	return firstAllowed
 }

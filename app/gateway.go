@@ -210,15 +210,11 @@ func renderMihomoForClient(content string, c *gin.Context) string {
 	return content
 }
 
-// rewriteOwnProviderTokens 把「指向自身 /group/ 的 provider 直链」注入当前订阅凭据：
-// 盘上已有 token 时替换值；盘上无 token 时同样追加（产物落盘不含凭据是既定取舍，
-// 凭据只能在网关下载期出现）。其它行（第三方 provider）原样返回。
-//
-// marker 是 baseURL + "/group/"：上面的地址替换已把所有自身直链归一成 baseURL
-// 前缀，因此用 marker 定位即可，不会误伤第三方 URL 自带的 token 参数
-//（那类行的 host 不是本服务）。注入用结构化解析（url.Parse + Query().Set），
-// 因此参数编码、#片段（订阅链接的组名标记）天然保留。
-func rewriteOwnProviderTokens(content, marker, token string) string {
+// mapProviderURLs 是网关注入与分享改写共用的逐行 URL 变换器：
+// 只在含 marker 的行上定位第一个 URL，解析后交给 rewrite 决定改不改。
+// rewrite 返回 false（或该行没有可解析的 URL）时原行逐字保留，
+// 避免裸正则误改第三方 provider 参数；行尾与空行由 Split/Join 原样往返。
+func mapProviderURLs(content, marker string, rewrite func(u *url.URL) bool) string {
 	lines := strings.Split(content, "\n")
 	for i, line := range lines {
 		if !strings.Contains(line, marker) {
@@ -226,7 +222,7 @@ func rewriteOwnProviderTokens(content, marker, token string) string {
 		}
 		m := providerURLPattern.FindStringSubmatch(line)
 		if m == nil {
-			// 引号形态异常：保留原行不注入，避免裸正则误改第三方参数。
+			// 引号形态异常：保留原行不改写，避免裸正则误改第三方参数。
 			continue
 		}
 		rawURL := m[1]
@@ -234,6 +230,24 @@ func rewriteOwnProviderTokens(content, marker, token string) string {
 		if err != nil {
 			continue
 		}
+		if !rewrite(u) {
+			continue
+		}
+		lines[i] = strings.Replace(line, rawURL, u.String(), 1)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// rewriteOwnProviderTokens 把「指向自身 /group/ 的 provider 直链」注入当前订阅凭据：
+// 盘上已有 token 时替换值；盘上无 token 时同样追加（产物落盘不含凭据是既定取舍，
+// 凭据只能在网关下载期出现）。其它行（第三方 provider）原样返回。
+//
+// marker 是 baseURL + "/group/"：上面的地址替换已把所有自身直链归一成 baseURL
+// 前缀，因此用 marker 定位即可，不会误伤第三方 URL 自带的 token 参数
+// （那类行的 host 不是本服务）。注入用结构化解析（url.Parse + Query().Set），
+// 因此参数编码、#片段（订阅链接的组名标记）天然保留。
+func rewriteOwnProviderTokens(content, marker, token string) string {
+	return mapProviderURLs(content, marker, func(u *url.URL) bool {
 		q := u.Query()
 		// token 与 api_key 都是网关接受的凭据键，且键名大小写/百分号编码不受盘上文件控制。
 		// 先用共用判定（先解码再 EqualFold）删尽各变体键，再只写一份小写 token：
@@ -245,9 +259,44 @@ func rewriteOwnProviderTokens(content, marker, token string) string {
 		}
 		q.Set("token", token)
 		u.RawQuery = q.Encode()
-		lines[i] = strings.Replace(line, rawURL, u.String(), 1)
+		return true
+	})
+}
+
+// rewriteShareProviderURLs 把分享 mihomo.yaml 内指向本组的 provider 直链
+// 改写为分享作用域地址，是分享出口对「provider 刷新必 401」的修复。
+//
+// 为什么必须改写：provider 直链在盘上不含凭据（落盘剥离），而 /share 路由
+// 没有 /group 那层「下载期按订阅凭据注入」，客户端首次靠内联 proxies 可用，
+// 一旦按 interval 刷新 provider 就会 401，依赖 use: 的策略组全部变空。
+//
+// 为什么只能带分享码：分享码本身就是 /share 文件路由的验证凭据
+// （?code= 或 X-Share-Code 头），分享使用者本来就持有它；而 api-key /
+// subscription-key 是管理侧与订阅侧的凭据，绝不能出现在分享产物里。
+// 这里整条 URL 被替换，磁盘上哪怕残留旧 token 也会随之消失，
+// 出口随后还会再剥一次作为兜底。
+//
+// marker 用「/group/<组名>/」而非完整基址：基址可能因 public-url 变更而与
+// 落盘时不同，按路径定位对基址漂移免疫。非本组（第三方或跨组引用）的行
+// 原样保留。
+func rewriteShareProviderURLs(content, groupName, shareURL string) string {
+	marker := "/group/" + groupName + "/"
+	share, err := url.Parse(shareURL)
+	if err != nil {
+		return content
 	}
-	return strings.Join(lines, "\n")
+	return mapProviderURLs(content, marker, func(u *url.URL) bool {
+		if !strings.HasPrefix(u.Path, marker) {
+			return false
+		}
+		u.Scheme = share.Scheme
+		u.Host = share.Host
+		u.Path = share.Path
+		u.RawQuery = share.RawQuery
+		// 原片段是订阅名标记，换成分享地址后已无意义，且会干扰 ?code= 的解析。
+		u.Fragment = ""
+		return true
+	})
 }
 
 // GetCanonicalBaseURL 计算当前请求的权威基准 URL（优先 public-url，次之 X-Forwarded 反代头，兜底 Host）

@@ -36,6 +36,7 @@ import (
 //     节点以 proxies 内联写入，策略组用 include-all 匹配；
 //   - save 层落盘前还会无条件剥离 token 参数（stripProviderTokens），
 //     覆盖 custom 预设与用户自建模板这两条不受控路径。
+//
 // 因此即便本路由不做下载期 token 重写，下发的文件也不含任何凭据。
 //
 // 六种转换格式经核实只从节点字段拼装，不读配置与 token，可安全分享。
@@ -413,24 +414,11 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 		return
 	}
 
-	// 文件白名单
-	if !shareAllowedFiles[fileName] {
-		c.String(http.StatusForbidden, "文件类型不允许")
+	// 文件白名单 + 分享范围（Files 空 = 全部）：统一由 shareAllows 判定，
+	// 与分享页文件列表、订阅直链、通用链接同一口径。
+	if !shareAllows(sh, fileName) {
+		c.String(http.StatusForbidden, "文件不在分享范围内")
 		return
-	}
-	// 分享限定的文件列表（Files 空 = 全部）
-	if len(sh.Files) > 0 {
-		allowed := false
-		for _, f := range sh.Files {
-			if f == fileName {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			c.String(http.StatusForbidden, "文件不在分享范围内")
-			return
-		}
 	}
 
 	// 组名白名单（防路径穿越）
@@ -484,12 +472,52 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 		c.String(http.StatusInternalServerError, "读取文件失败")
 		return
 	}
-	if cleaned, stripped := stripSharedTokenParams(string(raw)); stripped {
-		slog.Warn("分享出口已剥离凭据参数", "file", fileName, "share", maskShareCode(code))
-		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(cleaned))
-		return
+	content := string(raw)
+	// 【2026-12-19】mihomo.yaml 的 provider 直链在盘上不含凭据，而 /share
+	// 没有 /group 的下载期注入层。这里按分享作用域重写本组 provider 直链，
+	// 让客户端刷新 provider 时仍能取到节点，且绝不写入订阅凭据。
+	if fileName == "mihomo.yaml" {
+		content = renderShareMihomo(content, sh, GetCanonicalBaseURL(c))
 	}
-	c.Data(http.StatusOK, "text/plain; charset=utf-8", raw)
+	cleaned, stripped := stripSharedTokenParams(content)
+	if stripped {
+		slog.Warn("分享出口已剥离凭据参数", "file", fileName, "share", maskShareCode(code))
+	}
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(cleaned))
+}
+
+// shareProviderSource 选出分享 mihomo.yaml 内 provider 应指向的节点列表文件。
+//
+// provider 的内容必须是「含顶层 proxies 的 YAML」：all.yaml / all-raw.yaml
+// 正是该形态。两者都不在分享范围（或尚未生成）时退回 mihomo.yaml 自身 ——
+// 它同样含顶层 proxies（mergeMihomoTemplate 写入），mihomo 的 provider 解析
+// 只读 proxies 字段，可用但会多传一份规则文本。返回空串表示不改写。
+func shareProviderSource(sh *Share) string {
+	for _, f := range []string{"all.yaml", "all-raw.yaml", "mihomo.yaml"} {
+		if shareAllows(sh, f) && groupFileExists(sh.GroupName, f) {
+			return f
+		}
+	}
+	// 兜底：范围内一个都还没生成时仍给首个允许项，至少不会把 provider
+	// 指回必然 401 的 /group 直链。
+	for _, f := range []string{"all.yaml", "all-raw.yaml", "mihomo.yaml"} {
+		if shareAllows(sh, f) {
+			return f
+		}
+	}
+	return ""
+}
+
+// renderShareMihomo 把分享 mihomo.yaml 里的本组 provider 直链改写成
+// 分享作用域地址。baseURL 取当前请求的权威基址（public-url 优先）。
+func renderShareMihomo(content string, sh *Share, baseURL string) string {
+	source := shareProviderSource(sh)
+	if source == "" {
+		return content
+	}
+	shareURL := strings.TrimRight(baseURL, "/") + "/share/" + sh.ID + "/" + source +
+		"?code=" + url.QueryEscape(sh.ID)
+	return rewriteShareProviderURLs(content, sh.GroupName, shareURL)
 }
 
 // stripSharedTokenParams 删除文本中所有 URL 查询串形式的凭据参数。
@@ -511,10 +539,22 @@ func stripSharedTokenParams(content string) (string, bool) {
 // 唯一例外是 Base64 节点列表 —— 它不是落盘文件，必须运行时编码。
 func serveShareAuto(c *gin.Context, code, clientIP string) {
 	targetName, target := resolveSubscriptionTarget(c.Query("target"), c.Request.UserAgent())
+	sh, _ := GetShareStore().Get(code)
 
-	// Base64 形态没有落盘产物，走运行时生成分支。
+	// Base64 形态没有落盘产物，走运行时生成分支；它只能由 all.yaml 生成。
 	if strings.HasSuffix(targetName, ":runtime") {
-		serveShareBase64(c, code, clientIP)
+		if shareAllows(sh, "all.yaml") {
+			serveShareBase64(c, code, clientIP)
+			return
+		}
+		serveShareFile(c, code, sharePreferredFile(sh), clientIP)
+		return
+	}
+
+	// UA/显式 target 选中的文件不在该分享范围内时退回首选允许文件：
+	// 分享范围是硬约束，不能因为客户端类型不同而 403。
+	if !shareAllows(sh, target.file) {
+		serveShareFile(c, code, sharePreferredFile(sh), clientIP)
 		return
 	}
 
@@ -545,19 +585,10 @@ func serveShareBase64(c *gin.Context, code, clientIP string) {
 		c.String(http.StatusForbidden, "分享未绑定有效组")
 		return
 	}
-	// all.yaml 必须在该分享的文件范围内（Files 空 = 全部）
-	if len(sh.Files) > 0 {
-		allowed := false
-		for _, f := range sh.Files {
-			if f == "all.yaml" {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			c.String(http.StatusForbidden, "文件不在分享范围内")
-			return
-		}
+	// all.yaml 必须在该分享的文件范围内（Files 空 = 全部），判据与文件路由同一处。
+	if !shareAllows(sh, "all.yaml") {
+		c.String(http.StatusForbidden, "文件不在分享范围内")
+		return
 	}
 
 	allPath := filepath.Join(outputDir(), "groups", sh.GroupName, "all.yaml")
@@ -614,27 +645,19 @@ func sharePageFileEntries(sh *Share, code string) []FileEntry {
 	}
 
 	// 顺序即页面上从上到下的展示顺序，把最常用的放前面。
-	order := []struct{ file, note string }{
-		{"mihomo.yaml", "规则 + 节点（Clash / Mihomo，推荐）"},
-		{"stash.yaml", "Stash 客户端"},
-		{"all.yaml", "仅节点，不含规则"},
-		{"all-raw.yaml", "全量节点（含被过滤的协议）"},
-		{"surge.conf", "Surge 客户端"},
-		{"loon.conf", "Loon 客户端"},
-		{"qx.conf", "Quantumult X 客户端"},
-		{"singbox.json", "sing-box 客户端"},
-		{"egern.yaml", "Egern 客户端"},
-	}
+	// 与订阅链接的回退顺序共用 shareFileOrder（shares_api.go），
+	// 避免「页面推荐的」和「首推链接指向的」不是同一份文件。
 
-	out := make([]FileEntry, 0, len(order))
-	for _, o := range order {
-		if !available[o.file] {
+	out := make([]FileEntry, 0, len(shareFileOrder))
+	for _, o := range shareFileOrder {
+		// 磁盘存在 + 在该分享的文件范围内，两者缺一都会让按钮点了 403。
+		if !available[o.File] || !shareAllows(sh, o.File) {
 			continue
 		}
 		out = append(out, FileEntry{
-			Name: o.file,
-			URL:  prefix + "/" + o.file + "?code=" + url.QueryEscape(code),
-			Note: o.note,
+			Name: o.File,
+			URL:  prefix + "/" + o.File + "?code=" + url.QueryEscape(code),
+			Note: o.Note,
 		})
 	}
 	return out
@@ -705,7 +728,7 @@ func (app *App) registerGroupShareRoutes(router *gin.Engine) {
 			// 这是分享页上最该被复制的那个链接。
 			UniversalURL: buildShareUniversalLink(sh),
 			FooterText:   "Shared via SubMatrix",
-			ExtraHint:       templateHTML("管理分享见 WebUI「节点分组」页，点击对应组的分享图标。分享码泄漏即可拉取，请妥善保管。"),
+			ExtraHint:    templateHTML("管理分享见 WebUI「节点分组」页，点击对应组的分享图标。分享码泄漏即可拉取，请妥善保管。"),
 			// 列出该组目录下所有可分享的产物，让访客按自己的客户端挑。
 			// 默认直链是 mihomo.yaml（规则+节点），其余为各客户端专属格式。
 			Files: sharePageFileEntries(sh, code),
