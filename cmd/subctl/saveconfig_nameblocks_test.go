@@ -11,7 +11,7 @@ import (
 
 // R10 回归：subctl 保存路径与 WebUI（marshalGroupsBlock dropNil）同口径保住
 // NameBlocks 三态。未配组（nil）经任意 set/toggle 落盘后重载仍为 nil，
-// ResolveGroup 继承全局默认七块；显式空仍非 nil；自定义原样。
+// ResolveGroup 继承全局默认六块；显式空仍非 nil；自定义原样。
 func TestSaveConfigPreservesNameBlocksTriState(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
@@ -36,7 +36,7 @@ func TestSaveConfigPreservesNameBlocksTriState(t *testing.T) {
 		t.Fatalf("读回文件失败: %v", err)
 	}
 	// 顶层全局默认块 1 处 + 显式空组 1 处 + 自定义组 1 处 = 3 处；
-	// 未配组不得出现该键（出现即被洗成显式空，继承默认七块丢失）。
+	// 未配组不得出现该键（出现即被洗成显式空，继承默认六块丢失）。
 	if n := strings.Count(string(raw), "name-blocks:"); n != 3 {
 		t.Errorf("应只有全局/显式空/自定义三处 name-blocks 键，实际 %d 处:\n%s", n, raw)
 	}
@@ -47,8 +47,8 @@ func TestSaveConfigPreservesNameBlocksTriState(t *testing.T) {
 	if got.Groups[0].NameBlocks != nil {
 		t.Errorf("未配组重载后应为 nil，实际 %#v", got.Groups[0].NameBlocks)
 	}
-	if eff := config.ResolveGroup(got.Groups[0], *got).EffectiveNameBlocks(); len(eff) != 7 {
-		t.Errorf("未配组应继承默认七块，实际 len=%d %+v", len(eff), eff)
+	if eff := config.ResolveGroup(got.Groups[0], *got).EffectiveNameBlocks(); len(eff) != 6 {
+		t.Errorf("未配组应继承默认六块，实际 len=%d %+v", len(eff), eff)
 	}
 	if got.Groups[1].NameBlocks == nil || len(got.Groups[1].NameBlocks) != 0 {
 		t.Errorf("显式空组重载后应为非 nil 空切片，实际 %#v", got.Groups[1].NameBlocks)

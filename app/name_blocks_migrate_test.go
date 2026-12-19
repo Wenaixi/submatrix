@@ -1,6 +1,7 @@
 package app
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -220,5 +221,54 @@ func TestHasAnyLegacyNameKey(t *testing.T) {
 	}
 	if hasAnyLegacyNameKey("enhanced-tag: true\n") {
 		t.Error("enhanced-tag 现在是活字段，不应被判为需要清理的旧键")
+	}
+}
+
+// 迁移组级旧字段时必须解析全局 enhanced-tag 的继承：
+// 组里 enhanced-tag 为 null 或缺省 → 继承全局（true 时 blocks 必须含 country，否则角标丢）；
+// 组里显式 false → 覆盖全局，不产 country（旧 switch 走 rawName 分支）。
+func TestMigrateLegacyNameFieldsInheritsGlobalEnhancedTag(t *testing.T) {
+	content := strings.Join([]string{
+		"enhanced-tag: true",
+		"groups:",
+		"  - name: inherit-null",
+		"    urls: [https://example.com/a.yaml]",
+		"    enhanced-tag: null",
+		"    suffix: 测试",
+		"  - name: inherit-omitted",
+		"    urls: [https://example.com/b.yaml]",
+		"    suffix: 忽略",
+		"  - name: override-false",
+		"    urls: [https://example.com/c.yaml]",
+		"    enhanced-tag: false",
+		"    suffix: 备用",
+		"",
+	}, "\n")
+	out, changed := migrateLegacyNameFields(content)
+	if !changed {
+		t.Fatal("应检测到旧字段迁移")
+	}
+	var cfg config.Config
+	if err := yaml.Unmarshal([]byte(out), &cfg); err != nil {
+		t.Fatalf("迁移后解析失败: %v\n%s", err, out)
+	}
+	if len(cfg.Groups) != 3 {
+		t.Fatalf("组数 = %d, want 3", len(cfg.Groups))
+	}
+	typesOf := func(blocks []config.NameBlock) []string {
+		out := make([]string, 0, len(blocks))
+		for _, b := range blocks {
+			out = append(out, b.Type)
+		}
+		return out
+	}
+	if got, want := typesOf(cfg.Groups[0].NameBlocks), []string{config.NameBlockCountry, config.NameBlockCustom}; !reflect.DeepEqual(got, want) {
+		t.Errorf("inherit-null 块 = %v, want %v（应继承全局 enhanced-tag）", got, want)
+	}
+	if got, want := typesOf(cfg.Groups[1].NameBlocks), []string{config.NameBlockCountry, config.NameBlockCustom}; !reflect.DeepEqual(got, want) {
+		t.Errorf("inherit-omitted 块 = %v, want %v（缺省应继承全局）", got, want)
+	}
+	if got, want := typesOf(cfg.Groups[2].NameBlocks), []string{config.NameBlockRawName, config.NameBlockCustom}; !reflect.DeepEqual(got, want) {
+		t.Errorf("override-false 块 = %v, want %v（显式 false 不应继承）", got, want)
 	}
 }

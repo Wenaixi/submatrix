@@ -1334,6 +1334,23 @@ func migrateLegacyNameFields(content string) (string, bool) {
 	drop := make([]bool, len(lines))
 	changed := false
 
+	// 全局 enhanced-tag 的生效值：组级值为 null/缺省时继承它（与 ResolveGroup 同口径）。
+	// 不先解析的话，像「全局 true + 组里只有 suffix」的旧配置会生成 rawName+suffix 块，
+	// 丢掉 country 与角标，升级后节点名悄悄变样。
+	globalEnhanced := false
+	for _, line := range lines {
+		body := strings.TrimSuffix(line, "\r")
+		trimmed := strings.TrimSpace(body)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(body, " ") || strings.HasPrefix(body, "\t") {
+			continue
+		}
+		if k, v, ok := splitYAMLKeyValue(trimmed); ok && k == "enhanced-tag" {
+			if val, set := parseYAMLBoolTri(v); set {
+				globalEnhanced = val
+			}
+		}
+	}
+
 	for i := 0; i < len(lines); i++ {
 		if drop[i] {
 			continue
@@ -1352,6 +1369,7 @@ func migrateLegacyNameFields(content string) (string, bool) {
 		// 读取同作用域的 enhanced-tag（活字段，不删除）。旧键可能排在它前面或后面，
 		// 因此向前后两个方向扫到缩进变浅为止；只看同缩进行，嵌套子内容跳过。
 		enhanced := false
+		enhancedSet := false
 		for step := -1; step <= 1; step += 2 {
 			for j := i + step; j >= 0 && j < len(lines); j += step {
 				jb := strings.TrimSuffix(lines[j], "\r")
@@ -1368,11 +1386,18 @@ func migrateLegacyNameFields(content string) (string, bool) {
 				}
 				k, v, ok := splitYAMLKeyValue(strings.TrimPrefix(jt, "- "))
 				if ok && k == "enhanced-tag" {
-					enhanced = parseYAMLBool(v)
+					// 只有显式 true/false 才算组级覆盖；null/空继承全局。
+					if val, set := parseYAMLBoolTri(v); set {
+						enhanced = val
+						enhancedSet = true
+					}
 					step = 2 // 找到即跳出两个方向
 					break
 				}
 			}
+		}
+		if !enhancedSet {
+			enhanced = globalEnhanced
 		}
 
 		// 从当前位置向后扫描同缩进的连续字段，收集旧键的值
@@ -1506,6 +1531,17 @@ func parseYAMLBool(raw string) bool {
 		return true
 	}
 	return false
+}
+
+// parseYAMLBoolTri 区分显式布尔值与未设（null/~/空）：第二返回值 false 表示未设、继承上层。
+func parseYAMLBoolTri(raw string) (val bool, set bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "yes", "1", "on":
+		return true, true
+	case "false", "no", "0", "off":
+		return false, true
+	}
+	return false, false
 }
 
 // unquoteYAML 去掉包裹标量的引号。
