@@ -185,6 +185,10 @@ func parseSubscriptionDataStreamC(
 				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Non-Standard JSON", "节点", len(nodes))
 				drain(nodes, "NonStandard-JSON")
 				return stats, nil
+			} else if hasKnownProtocolKey(val) {
+				// 映射分支已消费这份 JSON：不能再落到行级解析，
+				// 否则同一个坏链接会被映射与行级各计一次（实测 fc=2）。
+				return stats, fmt.Errorf("未知格式")
 			}
 		case []any:
 			if len(val) == 0 {

@@ -697,6 +697,54 @@ var dialLookupIPAddr ipLookupFunc = func(ctx context.Context, host string) ([]ne
 	return net.DefaultResolver.LookupIPAddr(ctx, host)
 }
 
+// redirectLookupIPAddr 是 checkRedirectTarget 的可替换解析函数（测试注入，避免真实 DNS）。
+var redirectLookupIPAddr ipLookupFunc = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+// checkRedirectTarget 对重定向的每一跳目标做内网判定，与 guardDialer 同口径：
+// 字面 IP 用 utils.IsInternalIP；localhost/.local/.lan/裸主机名按纯文本直接拒；
+// 其余域名解析一次后逐 IP 判定，解析失败保守拒绝
+// （guardedDialContext 同样「预解析失败直接报错」，绝不回落放行）。
+//
+// 为什么必须在这里做：配了 fetch-proxy 时 DialContext 只拨代理，
+// guardDialer 的 Control 看到的永远是代理端点（通常还在白名单内），
+// 真实目标它根本看不到；订阅源 302 到 http://127.0.0.1:... 就能打到内网。
+// 仅代理模式调用：直连模式 guardDialer 已经按真实 IP:port 校验（含白名单口径）。
+func checkRedirectTarget(ctx context.Context, u *url.URL) error {
+	if u == nil {
+		return nil
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	shown := stripQuery(u.String())
+	if host == "" {
+		return fmt.Errorf("拒绝重定向：目标缺少主机名 %s", shown)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if utils.IsInternalIP(ip) {
+			return fmt.Errorf("拒绝重定向到本地/内网地址: %s", shown)
+		}
+		return nil
+	}
+	// 纯文本层：与 utils.IsLocalURL 的文本分支同口径，但不继承它
+	// 「DNS 失败即返回 true」的保守语义（失败单独给明确理由）。
+	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".lan") || !strings.Contains(host, ".") {
+		return fmt.Errorf("拒绝重定向到本地/内网地址: %s", shown)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addrs, err := redirectLookupIPAddr(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		return fmt.Errorf("拒绝重定向：目标域名无法解析 %s", shown)
+	}
+	for _, a := range addrs {
+		if utils.IsInternalIP(a.IP) {
+			return fmt.Errorf("拒绝重定向到本地/内网地址: %s（解析到 %s）", shown, a.IP.String())
+		}
+	}
+	return nil
+}
+
 // newGuardedDialerContext 是生产拨号助手（getClient 与替身测共用同一构造）：
 // 域名预解析一次后校验并直拨预解析 IP 集，预解析失败直接报错、绝不回落域名二次解析
 // （禁止二次解析翻转窗口）；字面 IP/字面回环原始 host 例外走 guardDialer 白名单口径。
@@ -1050,9 +1098,11 @@ func getClient(proxyAddr string) *http.Client {
 	}
 
 	// 设置代理（无 scheme 的裸 host:port 按 http 处理，PROXY-12）
+	proxyMode := false
 	if proxyAddr != "direct" {
 		if u, err := url.Parse(normalizeProxyAddr(proxyAddr)); err == nil && u.Scheme != "" && u.Host != "" {
 			transport.Proxy = http.ProxyURL(u)
+			proxyMode = true
 		}
 	} else {
 		transport.Proxy = nil
@@ -1078,6 +1128,13 @@ func getClient(proxyAddr string) *http.Client {
 			// 与已剥头前的凭据暴露点降级到无加密通道，宁可失败不可降级。
 			if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
 				return fmt.Errorf("拒绝 https→http 降级重定向: %s", stripQuery(req.URL.String()))
+			}
+			// 代理模式下逐跳判内网：此时 DialContext 只拨代理，guardDialer 看不到真实目标，
+			// 这里是唯一能看到「302 要去哪」的校验点（直连模式由 guardDialer 按 IP:port 兜底）。
+			if proxyMode {
+				if err := checkRedirectTarget(req.Context(), req.URL); err != nil {
+					return err
+				}
 			}
 			// 跨主机跳转：剥除只对本站有意义的凭据头。
 			// Referer 由标准库在 CheckRedirect 前写入前一跳完整 URL（含 ?token=），

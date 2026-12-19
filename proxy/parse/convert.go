@@ -356,6 +356,18 @@ func ConvertProtocolMap(con map[string]any) []map[string]any {
 	return convertProtocolMapC(con, nil)
 }
 
+// hasKnownProtocolKey 判断 map 是否含任一已知协议键：命中即说明这是
+// 「协议名作 key」的非标准 JSON，映射分支已经消费了整份内容，
+// 调用方不得再对同一份 JSON 走行级解析（同一行走两条路会把坏项计两次）。
+func hasKnownProtocolKey(con map[string]any) bool {
+	for key := range con {
+		if _, ok := protocolSchemes[strings.ToLower(key)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // ConvertProtocolMapWithCounter 是 ConvertProtocolMap 的 per-call 计数版本：
 // JSON 源的链接转换失败只累加到 fc（调用方每次新建、只认胜出路那一份），
 // 与 ParseSubscriptionDataStreamWithCounter / ParseSubscriptionDataWithCounter 同传口径。
@@ -1056,6 +1068,7 @@ func splitSalvageItems(block []byte) [][]string {
 	lines := strings.Split(text, "\n")
 	var items [][]string
 	var cur []string
+	var curFlow flowScanState // 当前条目内未闭合 flow 的引号/深度状态
 	inItems := false
 	baseIndent := -1
 	nestedIndents := map[int]bool{}
@@ -1073,6 +1086,7 @@ func splitSalvageItems(block []byte) [][]string {
 		if trim == "" || strings.HasPrefix(trim, "#") {
 			if cur != nil {
 				cur = append(cur, ln)
+				curFlow.scanBlockLine([]byte(ln))
 			}
 			continue
 		}
@@ -1084,20 +1098,28 @@ func splitSalvageItems(block []byte) [][]string {
 			nestedIndents[indent] = true
 		}
 		nested := nestedIndents[indent] || underKey
-		if isItem && !nested {
+		// 未闭合 flow 内的行一律并入当前条目：引号标量里的续行可能形如
+		// 「- key: ...」，按 isItem 切开会把一条拆成多条，败集索引随之错位。
+		flowOpen := curFlow.depth > 0
+		if isItem && !nested && !flowOpen {
 			// 单行完整 flow（花括号已闭合）即使缩进异常也单独成条；
 			// 其余顶层形态（带键行/- 等）同样成条，嵌套项已在上面排除。
 			if cur != nil {
 				items = append(items, cur)
 			}
 			cur = []string{ln}
+			curFlow = flowScanState{}
+			curFlow.scanBlockLine([]byte(ln))
 			if baseIndent < 0 || indent < baseIndent {
 				baseIndent = indent
 			}
 		} else if cur != nil {
 			cur = append(cur, ln)
+			curFlow.scanBlockLine([]byte(ln))
 		} else if isItem {
 			cur = []string{ln}
+			curFlow = flowScanState{}
+			curFlow.scanBlockLine([]byte(ln))
 			if baseIndent < 0 || indent < baseIndent {
 				baseIndent = indent
 			}
@@ -1401,48 +1423,72 @@ func flowBraceDepth(b []byte) int {
 	return depth
 }
 
-// flowDepthAndClose 引号感知地扫描 flow 文本，返回花括号深度与是否在引号外见过闭合「}」。
-func flowDepthAndClose(b []byte) (int, bool) {
-	depth := 0
-	sawClose := false
-	inSingle, inDouble, esc := false, false, false
+// flowScanState 是 flow 扫描的可续状态：多行 flow 续拼时引号/转义状态必须跨行延续，
+// 否则下一行开头的引号会被当成「新开的引号」，引号内的花括号又会被误算成结构边界。
+type flowScanState struct {
+	depth    int
+	inSingle bool
+	inDouble bool
+	esc      bool
+	sawClose bool
+}
+
+// scan 扫描一段文本并推进状态（引号内的花括号不计入深度）。
+func (s *flowScanState) scan(b []byte) {
 	for i := 0; i < len(b); i++ {
 		c := b[i]
-		if esc {
-			esc = false
+		if s.esc {
+			s.esc = false
 			continue
 		}
-		if inDouble {
+		if s.inDouble {
 			if c == '\\' {
-				esc = true
+				s.esc = true
 			} else if c == '"' {
-				inDouble = false
+				s.inDouble = false
 			}
 			continue
 		}
-		if inSingle {
+		if s.inSingle {
 			if c == '\'' {
 				if i+1 < len(b) && b[i+1] == '\'' {
 					i++
 					continue
 				}
-				inSingle = false
+				s.inSingle = false
 			}
 			continue
 		}
 		switch c {
 		case '"':
-			inDouble = true
+			s.inDouble = true
 		case '\'':
-			inSingle = true
+			s.inSingle = true
 		case '{':
-			depth++
+			s.depth++
 		case '}':
-			depth--
-			sawClose = true
+			s.depth--
+			s.sawClose = true
 		}
 	}
-	return depth, sawClose
+}
+
+// scanBlockLine 续扫一行块式文本：只有当前 flow 尚未闭合（depth>0）时才延续引号状态。
+// 块式行之间引号不跨行：节点名里的撇号（John's）不是 YAML 引号，
+// 若把它带到后续行，整段 proxies 会被永久并成一条。
+func (s *flowScanState) scanBlockLine(b []byte) {
+	if s.depth <= 0 {
+		s.depth = 0
+		s.inSingle, s.inDouble, s.esc, s.sawClose = false, false, false, false
+	}
+	s.scan(b)
+}
+
+// flowDepthAndClose 引号感知地扫描 flow 文本，返回花括号深度与是否在引号外见过闭合「}」。
+func flowDepthAndClose(b []byte) (int, bool) {
+	var st flowScanState
+	st.scan(b)
+	return st.depth, st.sawClose
 }
 
 // isFlowItemStart 判断一行是否是新的 flow 条目行（"- {" 起头）。
@@ -1593,11 +1639,13 @@ func parseYamlFlowListImpl(data []byte, fc *FailCounter) ([]map[string]any, []st
 			continue
 		}
 
-		// 无「{」的行不是 flow 条目行；有「{」无「}」进入多行续拼（见上方 pending）。
+		// 无「{」的行不是 flow 条目行；flow 未闭合（引号感知）进入多行续拼（见上方 pending）。
+		// 闭合判定不能用 bytes.Contains("}")：`- {name: "a}b",` 的 } 在引号内，
+		// 会被误当成已闭合而提前 emit（解析必败），续行又因不是条目行被丢弃。
 		if !bytes.Contains(lineBytes, []byte("{")) {
 			continue
 		}
-		if !bytes.Contains(lineBytes, []byte("}")) {
+		if depth, closed := flowDepthAndClose(lineBytes); depth > 0 || !closed {
 			if isFlowItemStart(rawLine) {
 				pending = append([]byte(nil), lineBytes...)
 				continue

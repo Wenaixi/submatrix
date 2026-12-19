@@ -96,6 +96,10 @@ func ParseSubscriptionDataWithCounter(data []byte, subURL string, fc *FailCounte
 			if nodes := ConvertProtocolMapWithCounter(val, fc); len(nodes) > 0 {
 				slog.Debug("解析成功", "订阅", stripURLForLog(subURL), "格式", "Non-Standard JSON", "数量", len(nodes))
 				return nodes, fc.Load(), nil
+			} else if hasKnownProtocolKey(val) {
+				// 映射分支已消费这份 JSON：不能再落到行级解析，
+				// 否则同一个坏链接会被映射与行级各计一次（实测 fc=2）。
+				return nil, fc.Load(), fmt.Errorf("未知格式")
 			}
 		case []any:
 			if len(val) == 0 {
@@ -157,8 +161,10 @@ func parseLineBasedFormatsC(data []byte, subURL string, fc *FailCounter) ([]map[
 
 	// ① Base64/V2Ray 标准转换
 	//    处理整体 base64 编码的订阅（不能省略，parseRawLines 无法处理 base64 blob）
+	v2rayOK := false
 	if nodes, err := convert.ConvertsV2Ray(data); err == nil && len(nodes) > 0 {
 		// patchXhttpOpts(nodes, data) // 补丁：修复 xhttp 缺失字段
+		v2rayOK = true
 		add(toNormalizeNodesWithCounter(nodes, fc), "Base64/V2Ray")
 		slog.Debug("使用了convert.ConvertsV2Ray ", "长度", len(nodes), "总数", len(merged))
 	} else if err != nil {
@@ -168,8 +174,10 @@ func parseLineBasedFormatsC(data []byte, subURL string, fc *FailCounter) ([]map[
 	}
 
 	// ② 逐行解析（含 ConvertsV2RayExtra，处理非标准链接）
-	//    与 ① 互补：① 不认识的行，② 的 ConvertsV2RayExtra 可能认识
-	if nodes, _ := parseRawLinesC(data, subURL, fc); len(nodes) > 0 {
+	//    与 ① 互补：① 不认识的行，② 的 ConvertsV2RayExtra 可能认识。
+	//    skipStd 与 stream.go 同口径：① 已成功转换的标准链接行不再逐行重转，
+	//    否则同一行会在两条路各计一次失败（坏端口节点实测 fc=2 而非 1）。
+	if nodes, _ := parseRawLinesOptC(data, subURL, v2rayOK, fc); len(nodes) > 0 {
 		add(nodes, "Raw Lines")
 	}
 
@@ -205,11 +213,6 @@ func parseLineBasedFormatsC(data []byte, subURL string, fc *FailCounter) ([]map[
 // parseRawLines 读取纯文本行并交给统一解析器
 func parseRawLines(data []byte, subURL string) ([]map[string]any, int) {
 	return parseRawLinesOpt(data, subURL, false)
-}
-
-func parseRawLinesC(data []byte, subURL string, fc *FailCounter) ([]map[string]any, int) {
-	nodes, d := parseRawLinesOptC(data, subURL, false, fc)
-	return nodes, d
 }
 
 // coveredByStdConvert 判断一行是否已被 convert.ConvertsV2Ray(整份数据) 处理过，

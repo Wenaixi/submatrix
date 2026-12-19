@@ -177,7 +177,7 @@ func TestFetchGroupSubscriptionKeptCounterMatchesSource(t *testing.T) {
 }
 
 // 2 条全坏块式条目：分块失败与行级重试同源只计一次，兜底也空节点时计数用兜底那份 = 2。
-func TestFetchGroupSubscriptionFallbackKeptUsesFallbackCount(t *testing.T) {
+func TestFetchGroupSubscriptionBadPortCountsOnce(t *testing.T) {
 	data := []byte("proxies:\n  - name: bad1\n    type: http\n    server: [unclosed\n    port: 80\n  - name: bad2\n    type: http\n    server: [unclosed\n    port: 80\n")
 	nodes, failed, err := fetchGroupSubscriptionWithFail(data, "https://example.com/sub.yaml")
 	if err == nil {
@@ -189,16 +189,16 @@ func TestFetchGroupSubscriptionFallbackKeptUsesFallbackCount(t *testing.T) {
 	if failed != 2 {
 		t.Fatalf("2 坏块同源只计一次，failed 应为 2，得到 %d", failed)
 	}
-	// 区分两路口径：坏端口节点经 ConvertsV2Ray 解出但 Normalize 失败。
-	// 流式 skipStd 跳过后逐行重复计数（streamFailed=1）；兜底逐行重跑（fallbackFailed=2），
-	// 兜底也失败时须用 fallbackFailed，回退成 streamFailed 会得到 1 而必红。
+	// 坏端口节点经 ConvertsV2Ray 解出但 Normalize 失败，只应计一次：
+	// 兜底路 parseLineBasedFormatsC 把「整体 ConvertsV2Ray 成功」传给 skipStd，
+	// 逐行解析不再对同一行重跑。删掉该守卫（恒传 false）时这里会得到 2 而必红。
 	badNode := []byte("vless://uuid@example.com:70000#bad\n")
 	nodes2, failed2, err2 := fetchGroupSubscriptionWithFail(badNode, "https://example.com/sub.yaml")
 	if err2 == nil || len(nodes2) != 0 {
 		t.Fatalf("坏端口节点应全丢并报错，得到节点=%d err=%v", len(nodes2), err2)
 	}
-	if failed2 != 2 {
-		t.Fatalf("兜底空节点须用 fallbackFailed=2，得到 %d", failed2)
+	if failed2 != 1 {
+		t.Fatalf("整体转换与逐行解析同一行只计一次，failed 应为 1，得到 %d", failed2)
 	}
 }
 

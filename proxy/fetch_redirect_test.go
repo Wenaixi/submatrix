@@ -3,9 +3,14 @@ package proxies
 // 本文件锁定跨主机重定向的头处理（PROXY-1）与 3xx 超限处理（PROXY-11）。
 
 import (
+	"context"
+	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -102,5 +107,73 @@ func TestFetchOnceRedirectLimitNotParsedAsSubscription(t *testing.T) {
 	}
 	if fail.class != failTransient {
 		t.Errorf("3xx 超限应为 transient，实际 class=%v", fail.class)
+	}
+}
+
+// 代理模式下 302 到回环地址必须被拒，且内网目标不得被访问：
+// 配了代理时 DialContext 只拨代理，guardDialer 看不到真实目标，CheckRedirect 是唯一校验点。
+func TestProxyModeRedirectToLoopbackRejected(t *testing.T) {
+	ClearCache()
+	t.Cleanup(ClearCache)
+
+	var targetHit atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit.Store(true)
+		_, _ = w.Write([]byte("hit"))
+	}))
+	defer target.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/secret", http.StatusFound)
+	}))
+	defer source.Close()
+
+	// 极简正向代理：HTTP 代理请求的 URL 是绝对形式，直接转发即可。
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		out, err := http.NewRequestWithContext(r.Context(), r.Method, r.URL.String(), nil)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		resp, err := http.DefaultTransport.RoundTrip(out)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vs := range resp.Header {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer proxySrv.Close()
+
+	_, fail := fetchOnce(source.URL+"/start", true, 10, "ua", proxySrv.URL)
+	if fail == nil {
+		t.Fatal("代理模式下 302 到 127.0.0.1 必须被拒")
+	}
+	if targetHit.Load() {
+		t.Fatal("被拒的内网目标不得被访问")
+	}
+}
+
+// 公网目标的重定向放行（解析替身，避免真实 DNS 与网络）。
+func TestProxyModeRedirectToPublicAllowed(t *testing.T) {
+	ClearCache()
+	t.Cleanup(ClearCache)
+	old := redirectLookupIPAddr
+	redirectLookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+	}
+	defer func() { redirectLookupIPAddr = old }()
+
+	client := getClient("http://127.0.0.1:1")
+	via := []*http.Request{mustReq(t, "https://origin.example/sub")}
+	req := mustReq(t, "https://cdn.example/node.yaml")
+	if err := client.CheckRedirect(req, via); err != nil {
+		t.Fatalf("公网目标应放行，得到 %v", err)
 	}
 }
