@@ -11,18 +11,7 @@ import (
 var errParse = errors.New("模拟解析失败")
 
 // ============ 域名解析算子 ============
-// 通过解析器注册表暴露的公开入口测试，使用可注入的解析桩避免打网络。
-
-func TestResolveDomainReplacesServerAndKeepsDomain(t *testing.T) {
-	ps := []model.Proxy{
-		model.Normalize(map[string]any{"name": "a", "type": "ss", "server": "example.com", "port": 443}),
-	}
-	got, err := processor.Run(ps, []processor.Operator{{Type: "Resolve Domain Operator"}})
-	if err != nil {
-		t.Fatalf("执行失败: %v", err)
-	}
-	_ = got
-}
+// 直接调 ResolveDomain 并注入解析桩，任何用例都不打真实网络。
 
 func TestResolveWithStubResolver(t *testing.T) {
 	ps := []model.Proxy{

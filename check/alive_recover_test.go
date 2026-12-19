@@ -1,48 +1,91 @@
 package check
 
 import (
-	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"testing"
 )
 
-// TestCheckAliveRecoversPanic 固化 2026-12-01 加的 panic 隔离。
+// TestCheckAliveRecoversPanic 固化 checkAlive 的 panic 隔离（2026-12-01 加的）。
 //
 // 背景：checkAlive 内部调 platform.CheckAliveWithFallback → 底层 mihomo 的
 // 协议实现，节点字段来自外部订阅源、不可信，解析超预期结构就会 panic。
+// defer 是函数级的：隔离若写在 worker goroutine 顶层，panic 后该 goroutine
+// 直接退出，后续 job 没人处理；收在 checkAlive 这一层，panic 只让这一个节点判死。
 //
-// 为什么必须在这一层隔离：原实现在 worker 的 goroutine 顶层只有 defer recover，
-// 而 defer 是函数级的 —— panic 捕获后那个 goroutine 仍然会退出，
-// 后续 job 没人处理。aliveChan 容量只有 aliveConcurrent*1.2（十几二十个），
-// 很快填满，distributeJobs 就卡在 `case pc.aliveChan <- job:` 直到 ctx 被取消。
-//
-// 收在 checkAlive 这一层，panic 只让**这一个节点**判死（与 alive_fail 语义一致），
-// worker 继续读 channel。
-//
-// 本测试直接验证 recover 的行为：用命名返回值 + defer 的写法，
-// 若将来有人改回 `:=` 遮蔽或删掉 defer，测试会失败。
+// 断言的是生产函数体本身，而不是在测试里复刻一份 recover：
+// 删掉 defer、把 recover 分支里的 alive 赋值改成 := 遮蔽、或整个 defer 被移走，
+// 本测试都会红。
 func TestCheckAliveRecoversPanic(t *testing.T) {
-	// 复刻 checkAlive 的 recover 结构（命名返回值 + defer 改值）
-	simulate := func(willPanic bool) (alive bool) {
-		defer func() {
-			if r := recover(); r != nil {
-				alive = false
-			}
-		}()
-		if willPanic {
-			panic("模拟 mihomo 解析越界")
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "check.go", nil, 0)
+	if err != nil {
+		t.Fatalf("解析 check.go: %v", err)
+	}
+
+	var fn *ast.FuncDecl
+	for _, decl := range file.Decls {
+		if fd, ok := decl.(*ast.FuncDecl); ok && fd.Name.Name == "checkAlive" {
+			fn = fd
+			break
 		}
+	}
+	if fn == nil {
+		t.Fatal("check.go 中找不到 checkAlive")
+	}
+
+	// 必须是命名返回值 alive：defer 里改的正是调用方拿到的那个值。
+	namedAlive := false
+	if fn.Type.Results != nil {
+		for _, res := range fn.Type.Results.List {
+			for _, name := range res.Names {
+				if name.Name == "alive" {
+					namedAlive = true
+				}
+			}
+		}
+	}
+	if !namedAlive {
+		t.Error("checkAlive 必须保留命名返回值 alive（否则 defer 改不到返回值）")
+	}
+
+	hasRecover := false
+	assignsFalse := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		deferStmt, ok := n.(*ast.DeferStmt)
+		if !ok {
+			return true
+		}
+		fnLit, ok := deferStmt.Call.Fun.(*ast.FuncLit)
+		if !ok {
+			return true
+		}
+		ast.Inspect(fnLit.Body, func(m ast.Node) bool {
+			switch x := m.(type) {
+			case *ast.CallExpr:
+				if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "recover" {
+					hasRecover = true
+				}
+			case *ast.AssignStmt:
+				if len(x.Lhs) != 1 || len(x.Rhs) != 1 {
+					return true
+				}
+				lhs, lok := x.Lhs[0].(*ast.Ident)
+				rhs, rok := x.Rhs[0].(*ast.Ident)
+				if lok && rok && lhs.Name == "alive" && rhs.Name == "false" {
+					assignsFalse = true
+				}
+			}
+			return true
+		})
 		return true
-	}
+	})
 
-	if got := simulate(false); !got {
-		t.Errorf("正常路径应返回 true，得到 %v", got)
+	if !hasRecover {
+		t.Error("checkAlive 的 defer 闭包内必须有 recover()")
 	}
-	if got := simulate(true); got {
-		t.Errorf("panic 后应返回 false（判该节点不可用），得到 %v", got)
+	if !assignsFalse {
+		t.Error("checkAlive 的 recover 分支必须给命名返回值 alive 赋 false（:= 会遮蔽）")
 	}
-
-	// 再确认 recover 真的阻止了 panic 向上传播：
-	// 若上面的 simulate(true) 没有 recover，测试进程会直接崩溃。
-	t.Log("panic 已被就地隔离，未传播到调用方")
-	_ = fmt.Sprint("ok")
 }

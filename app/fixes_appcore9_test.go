@@ -5,6 +5,9 @@ package app
 // 断言修复后行为；任一条被改回旧逻辑即对应测试变红。
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,15 +94,39 @@ func TestCheckUpdateAndRestartTryLockReturnsWhenBusy(t *testing.T) {
 	app.updateMu.Unlock()
 }
 
-// TestTryUpdateOnceSignatureNoParentCtx appcore-3 编译期契约：
+// TestTryUpdateOnceSignatureNoParentCtx appcore-3 契约：
 // tryUpdateOnce 不再接受父 ctx（30s 探测 ctx 贯穿的旧签名已删）。
-// 本测试只验证函数可按新签名调用面存在——实际下载路径需真 GitHub，
-// 策略隔离由「探测 ctx 用完 cancel + 各策略独立 ctx」的代码结构保证，
-// 这里以源码结构断言兜底（函数被删除/改签名即编译失败）。
+// 实际下载路径需真 GitHub，单测驱动不了；这里用 AST 直接断言形参类型里
+// 没有 context.Context，把父 ctx 加回去即红。
 func TestTryUpdateOnceSignatureNoParentCtx(t *testing.T) {
-	// 仅引用一次以防被误判未使用；参数走零值路径分支时会先在
-	// newGitHubClient 失败或探测——此处只做签名存在性检查，不真跑更新。
-	_ = tryUpdateOnce
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "updater.go", nil, 0)
+	if err != nil {
+		t.Fatalf("解析 updater.go: %v", err)
+	}
+	var fn *ast.FuncDecl
+	for _, decl := range file.Decls {
+		if fd, ok := decl.(*ast.FuncDecl); ok && fd.Name.Name == "tryUpdateOnce" {
+			fn = fd
+			break
+		}
+	}
+	if fn == nil {
+		t.Fatal("updater.go 中找不到 tryUpdateOnce")
+	}
+	for _, param := range fn.Type.Params.List {
+		ast.Inspect(param.Type, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			pkg, pok := sel.X.(*ast.Ident)
+			if pok && pkg.Name == "context" && sel.Sel.Name == "Context" {
+				t.Errorf("tryUpdateOnce 不得接受父 context.Context（每策略独立 ctx）")
+			}
+			return true
+		})
+	}
 }
 
 // TestUpdateCronTakeSetExchange appcore-1：take/set 在锁内交换，

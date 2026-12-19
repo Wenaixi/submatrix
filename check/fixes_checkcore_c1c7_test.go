@@ -313,13 +313,15 @@ func TestDirectDistributeRealPathLimit(t *testing.T) {
 	}
 	pc.distributeJobs(proxies, ctx)
 	// distributeJobs 结束：closed aliveChan；resultChan 用 buffered，直通投递已完成。
-	if got := pc.available.Load(); got > 2 {
-		t.Fatalf("真实分发后 available=%d 超过 Limit=2", got)
+	// 5 个免检节点、Limit=2：两个计数器都必须正好停在 2——多了是限流没生效，
+	// 少了是节点被误跳过。
+	if got := pc.available.Load(); got != 2 {
+		t.Fatalf("真实分发后 available=%d，want 2（Limit=2）", got)
 	}
-	if got := Available.Load(); got > 2 {
-		t.Fatalf("真实分发后全局 Available=%d 超过 Limit=2", got)
+	if got := Available.Load(); got != 2 {
+		t.Fatalf("真实分发后全局 Available=%d，want 2（Limit=2）", got)
 	}
-	// 确认有节点真的明确已投递（至少一条，通常正好 2 条）。
+	// 投递条数同样正好 2：第 3 条起必须被 Limit 跳过。
 	n := 0
 	for {
 		select {
@@ -330,8 +332,8 @@ func TestDirectDistributeRealPathLimit(t *testing.T) {
 		}
 	}
 done:
-	if n == 0 {
-		t.Fatal("直通真实路径未投递任何结果")
+	if n != 2 {
+		t.Fatalf("直通真实路径应投递正好 2 条结果，得到 %d", n)
 	}
 }
 

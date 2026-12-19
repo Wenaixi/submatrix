@@ -211,11 +211,13 @@ func TestConvertProtocolMapWithCounter(t *testing.T) {
 	fc := NewFailCounter()
 	con := map[string]any{"vless": []any{"vless://uuid-1@example.com:443#n1", "not-a-link"}}
 	nodes := ConvertProtocolMapWithCounter(con, fc)
-	// 至少好链接应成节点；坏串是否计数取决于转换器行为，只断言计数器被传入路径触达不差于直调口径：
-	// 可靠断言是好节点产出且 fc 不为负；失败计数由 parseProxyLinksAndConvertC 内部产生，
-	// 此处只验「fc 版入口可用且产出与旧入口一致」。
-	_ = fc
-	_ = nodes
+	// 好链接应成节点，坏串应恰好计 1 次失败：证明 per-call 计数器真的传进了转换路径。
+	if len(nodes) != 1 {
+		t.Fatalf("首调应产出 1 个好节点，得到 %d", len(nodes))
+	}
+	if fc.Load() != 1 {
+		t.Fatalf("首调坏串应计 1 次失败，得到 %d", fc.Load())
+	}
 	fc2 := NewFailCounter()
 	nodes2 := ConvertProtocolMapWithCounter(map[string]any{"vless": []any{"vless://uuid-1@example.com:443#n1"}}, fc2)
 	if len(nodes2) == 0 {
@@ -377,5 +379,86 @@ func TestConvertsV2RayChunkBadLinesCountTwo(t *testing.T) {
 	_, _, _ = ParseSubscriptionDataWithCounter([]byte("foo://bar\nbaz://qux\n"), "https://example.com/sub", fc2)
 	if fc2.Load() != 2 {
 		t.Fatalf("整份 2 条坏行应计 2，得到 %d", fc2.Load())
+	}
+}
+
+// 引号内的 } 不得提前闭合多行 flow：首行无 server/uuid 时也不得零计数丢节点。
+func TestMultiLineFlowQuotedBracePreserved(t *testing.T) {
+	data := []byte("- {name: \"a}b\", type: http,\n  server: 1.1.1.1, port: 80}\n")
+	fc := NewFailCounter()
+	nodes := parseYamlFlowListC(data, fc)
+	if len(nodes) != 1 || nodes[0]["name"] != "a}b" {
+		t.Fatalf("引号内 } 的两行条目应保留 1 节点，得到 %d（%v，fc=%d）", len(nodes), nodes, fc.Load())
+	}
+	if fc.Load() != 0 {
+		t.Fatalf("合法两行条目不应记失败，得到 %d", fc.Load())
+	}
+}
+
+// 未闭合 flow 内的续行即使形如「- key: ...」也必须并入当前条目：
+// 否则一条拆多条，败集索引错位、同条被多计。
+func TestSplitSalvageItemsQuotedContinuation(t *testing.T) {
+	block := []byte("proxies:\n" +
+		"  - {name: \"first\n" +
+		"    - key: still-in-quote\", type: http, server: [unclosed, port: 80}\n" +
+		"  - name: good\n" +
+		"    type: http\n" +
+		"    server: 2.2.2.2\n" +
+		"    port: 80\n")
+	items := splitSalvageItems(block)
+	if len(items) != 2 {
+		t.Fatalf("引号内续行不得切成新条目，应为 2 条，得到 %d: %v", len(items), items)
+	}
+	var nodes []map[string]any
+	fc := NewFailCounter()
+	fails, saved := salvageBlockItemsWithFails(block, &nodes, fc)
+	if len(fails) != 1 {
+		t.Fatalf("败集应只有第 1 条，得到 %v", fails)
+	}
+	if fails[0] != 1 || fc.Load() != 1 {
+		t.Fatalf("第 1 条只应计 1 次，得到 fails=%v fc=%d", fails, fc.Load())
+	}
+	if saved != 1 || len(nodes) != 1 {
+		t.Fatalf("第 2 条应保住，得到 saved=%d nodes=%d", saved, len(nodes))
+	}
+}
+
+// 非标准 JSON 映射里的坏链接只计 1：映射分支消费后不得再落到行级重计。
+func TestProtocolMapBadLinkCountedOnce(t *testing.T) {
+	data := []byte(`{"vless":["vless://bad"]}`)
+	fc := NewFailCounter()
+	if _, _, _ = ParseSubscriptionDataWithCounter(data, "https://example.com/sub", fc); fc.Load() != 1 {
+		t.Fatalf("非流式映射坏链接应计 1，得到 %d", fc.Load())
+	}
+	fc2 := NewFailCounter()
+	if _, _ = ParseSubscriptionDataStreamWithCounter(data, "https://example.com/sub", func(map[string]any) bool { return true }, fc2); fc2.Load() != 1 {
+		t.Fatalf("流式映射坏链接应计 1，得到 %d", fc2.Load())
+	}
+}
+
+// 跨行引号状态必须延续：首行未闭合引号内的「{」不得计入深度，
+// 否则续行结束时 flow 仍被误判为未闭合，下一条目会被并进来。
+// 把 scanBlockLine 改成逐行重置（不续引号状态）时此用例必红：样本的
+// 第二行在重置视角下深度停在 2，第三个条目被误并成同一条。
+func TestSplitSalvageItemsCarriesQuoteAcrossFlowLines(t *testing.T) {
+	block := []byte("proxies:\n" +
+		"  - {name: \"first\n" +
+		"    x{\", type: http, server: 1.1.1.1, port: 80}\n" +
+		"  - name: second\n" +
+		"    type: http\n" +
+		"    server: 2.2.2.2\n" +
+		"    port: 80\n")
+	items := splitSalvageItems(block)
+	if len(items) != 2 {
+		t.Fatalf("跨行引号内的 { 不得改变深度，应为 2 条，得到 %d: %v", len(items), items)
+	}
+	var nodes []map[string]any
+	fc := NewFailCounter()
+	fails, saved := salvageBlockItemsWithFails(block, &nodes, fc)
+	if len(fails) != 0 || fc.Load() != 0 {
+		t.Fatalf("两条均应可解析，得到 fails=%v fc=%d", fails, fc.Load())
+	}
+	if saved != 2 || len(nodes) != 2 {
+		t.Fatalf("两条节点均应保留，得到 saved=%d nodes=%d", saved, len(nodes))
 	}
 }

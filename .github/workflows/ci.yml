@@ -55,6 +55,23 @@ jobs:
       - name: Test
         run: go test ./... -count=1
 
+  # -race 需要 cgo 的 race runtime（gcc），本机 Windows 无 gcc 无法本地验证，
+  # 由 ubuntu runner 覆盖。只跑并发密集的四个包控制耗时，独立 job 避免拖慢常规 test。
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test with race detector
+        run: go test -race ./app/ ./check/ ./proxy/ ./utils/ -count=1
+
   # GLUE-1：windows/darwin 活路径（utils/*_windows.go、*_darwin.go）此前从不编译，
   # 类型错误可全绿合并、Windows 发布直接构建失败。交叉编译即可覆盖 tagged 文件
   #的类型/符号错误（本仓已无 cgo，不需要 windows runner）。不改 docker.yml。
@@ -108,6 +125,9 @@ jobs:
 
       - name: Check naming preview
         run: node frontend/scripts/check-naming-preview.mjs
+
+      - name: Check prune-orphan-chunks
+        run: node frontend/scripts/check-prune-orphan-chunks.mjs
 
       - name: Verify committed dist is up to date
         run: |
