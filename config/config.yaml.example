@@ -28,7 +28,7 @@ groups:
     isp-check: false             # 是否检测出口 ISP 类型（机房/住宅/移动）
     drop-on-fail: true           # 检测失败是否淘汰
     use-history-result: true     # 是否把上一轮历史节点并入本轮复检（默认开）
-    rule-preset: pro_full        # 规则集预设：pro_full/pro_lite/acl4ssr/direct_pure/custom
+    rule-preset: pro_full        # 规则集预设：pro_full/pro_lite/acl4ssr/direct_pure/custom/mrs/sukka/minimal
     overwrite-url: ""            # rule-preset=custom 时的自定义规则模板地址
     timeout: 3000                # 单节点超时（毫秒），留空或 0 取默认 8000
     success-limit: 0             # 本组最多保留节点数，0 = 不限制

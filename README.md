@@ -11,7 +11,7 @@ Go 后端加 React 前端，打包成单个二进制。云端、路由器、桌�
 - 过滤双轨制：`filter-protocols` 命中的节点跳过检测，但照样落盘到 `all-raw.yaml`，把过滤清空就能恢复全部节点
 - 凭证指纹去重：`type + server + port + 凭证 + TLS` 全字段指纹，同 IP 不同账号的节点都保留
 - 组间引用：组 URL 可以写相对路径（`/group/<name>/all.yaml`），系统自动展开成公网地址
-- 规则预设五档，默认 `pro_full`（126 策略组，含流媒体与 AI 分流）
+- 规则预设八档，默认 `acl4ssr`；内置模板策略组名全中文
 - 每组落盘 `all.yaml`（已检测）、`all-raw.yaml`（全量原始）、`mihomo.yaml`（融合规则）、`history.yaml`（历史评分），另加 6 种客户端格式
 - 现代 WebUI：设置表单、分组拖拽排序、检测报告、节点明细、日志查看
 - 无头 CLI `subctl`，容器和服务器上精确读写配置
@@ -118,13 +118,18 @@ ResolveAllGroups → 按 priority 排序 → 逐组串行：
 
 | 预设 | 说明 |
 |---|---|
-| `pro_full`（默认） | 126 个策略组，含流媒体、AI、各厂全家桶、去广告与隐私拦截 |
-| `pro_lite` | 精简策略组 |
-| `acl4ssr` | 经典 ACL4SSR 在线全量规则集 |
+| `pro_full` | 126 个策略组，含流媒体、AI、各厂全家桶、去广告与隐私拦截 |
+| `pro_lite` | 精简策略组（Lite-CDN 模板） |
+| `acl4ssr`（默认） | 经典 ACL4SSR 在线全量规则集 |
 | `direct_pure` | 纯节点直通，只有节点列表 |
-| `custom` | 自定义外部模板，配 `overwrite-url` |
+| `custom` | 自定义外部模板，配 `overwrite-url`；未填地址时回落内置 CDN 模板 |
+| `mrs` | 骨架加 MetaCubeX 官方 MRS 规则包，加载最快 |
+| `sukka` | 骨架加 SukkA 高质量规则包 |
+| `minimal` | 骨架加极简规则包，零第三方依赖，只用内置 GEOSITE/GEOIP |
 
-`pro_full` 模板带 25 个 rule-providers：自家 5 个（指向组产物）加 blackmatrix7 全站 18 个，再加 AdRules 去广告和 Privacy 隐私。rules 头两条是 `RULE-SET,AdRules,REJECT` 与 `RULE-SET,Privacy,REJECT`，先拦广告和追踪。
+所有内置模板的策略组名均为中文，品牌名采用中文圈通行译法（奈飞视频、油管视频、谷歌服务等）。
+
+`pro_full` 模板带 26 个 rule-providers：自家 5 个（指向组产物）加 blackmatrix7 全站 18 个，再加 AdRules 去广告、Privacy 隐私和 BlockPCDN。rules 头两条是 `RULE-SET,AdRules,REJECT` 与 `RULE-SET,Privacy,REJECT`，先拦广告和追踪。
 
 ## 产物
 

@@ -159,3 +159,6 @@ test
 .omo/
 .omc/
 .gocache-f1/
+
+# 审查产物只留本地，不入库（CLAUDE.md 第 45 节）
+artifacts/
