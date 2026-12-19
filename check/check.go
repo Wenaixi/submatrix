@@ -1969,17 +1969,34 @@ func checkOnePlatform(job *ProxyJob, plat string, mediaClient *http.Client, db *
 // 抽成结构体是为了让拼装逻辑可单测：不依赖 ProxyChecker、不查网络，
 // 纯函数式地把「块列表 + 数据」变成名字。
 type nameBlockContext struct {
-	grp        config.ResolvedGroupConfig
-	blocks     []config.NameBlock
-	separator  string
-	country    string // 两字母国家码
-	countryTag string // 位置角标
-	groupName  string
-	rawName    string
-	speed      int
-	ispTag     string
-	res        *Result  // 平台标签的判据都在这里
-	platforms  []string // 平台配置清单，按此顺序出标签
+	grp         config.ResolvedGroupConfig
+	blocks      []config.NameBlock
+	separator   string
+	country     string // 两字母国家码
+	countryTag  string // 位置角标
+	enhancedTag bool   // 是否让国家块带角标（开关作用于 country 块）
+	groupName   string
+	rawName     string
+	speed       int
+	ispTag      string
+	res         *Result  // 平台标签的判据都在这里
+	platforms   []string // 平台配置清单，按此顺序出标签
+}
+
+// countryTagSuffix 把位置角标（如 HK² / HK⁻¹ / HK¹⁺）转成挂在国家段后的上标尾缀。
+// 角标以两位 ASCII 国家码开头时去掉国家码只留上标；没有该前缀时原样返回。
+func countryTagSuffix(tag string) string {
+	t := strings.TrimSpace(tag)
+	if t == "" {
+		return ""
+	}
+	isLetter := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+	}
+	if len(t) >= 2 && isLetter(t[0]) && isLetter(t[1]) {
+		return strings.TrimSpace(t[2:])
+	}
+	return t
 }
 
 // buildNameFromBlocks 按块顺序拼装节点名。
@@ -1998,33 +2015,19 @@ func buildNameFromBlocks(c nameBlockContext) string {
 			segments = append(segments, seg)
 		}
 	}
-	// 角标块必须紧邻国家块才产出内容。
-	//
-	// 角标是「HK² / HK⁰ / HK¹⁺」这类只含两位国家代码的短标记，单独出现时
-	// 读者无从知道它指哪个国家 —— 它只有贴在国旗后面才有意义
-	// （🇭🇰 香港 HK²）。用户把角标拖到别处时，静默跳过而不是产出
-	// 一个孤立无意义的 HK²，这比「照配置硬拼」更符合意图。
-	//
-	// 判定依据必须是「上一个块**真的产出了**国家文本」，而不是「上一个块是
-	// country 类型」。国家块在 res.Country 为空时不产生任何文本，此时它右侧的
-	// 角标同样没有可依附的对象 —— 若只看块类型，会输出一个不带国旗的
-	// `HK²`，正是本规则要禁止的形态。
-	prevCountryProduced := false
 	for _, b := range c.blocks {
 		switch b.Type {
 		case config.NameBlockCountry:
 			display := strings.TrimSpace(proxyutils.CountryDisplay(c.country))
+			// 角标不再单独占块：开关打开时直接接在国家段尾部（如 🇭🇰 香港²）。
+			// 国家取不到值时 display 为空，角标自然也不会孤立输出。
+			if display != "" && c.enhancedTag {
+				display += countryTagSuffix(c.countryTag)
+			}
 			joinSegments(display)
-			// 记录「本块是否真的产出了文本」：国家取不到值时它为空，
-			// 右侧角标随之失效。
-			prevCountryProduced = display != ""
 			continue
 		case config.NameBlockCountryTag:
-			// 只有上一块真的产出过国家文本时才生效。
-			// 其余情况（被别的块隔开、国家为空、排在首位）一律跳过。
-			if prevCountryProduced {
-				joinSegments(c.countryTag)
-			}
+			// 旧独立角标块已并入 country 块，运行时归一后不会出现；即便出现也忽略。
 		case config.NameBlockGroupName:
 			joinSegments(c.groupName)
 		case config.NameBlockRawName:
@@ -2032,11 +2035,20 @@ func buildNameFromBlocks(c nameBlockContext) string {
 		case config.NameBlockSpeed:
 			joinSegments(speedLabel(c.speed))
 		case config.NameBlockPlatform:
-			// 平台块可能产出多个标签。X 标签的判据要看「当前已拼好的名字」，
-			// 所以必须在这里按现场前缀算，不能在循环外预先算好。
+			// 旧聚合平台块（兼容未迁移配置）：按当前平台清单输出全部标签。
+			// X 标签的判据要看「当前已拼好的名字」，所以必须按现场前缀算。
 			prefix := strings.Join(segments, c.separator)
 			for _, p := range platformTagsFor(c.platforms, c.res, prefix) {
 				joinSegments(p)
+			}
+		default:
+			// 厂商独立平台块：只输出该厂商自己的标签，检测清单也已由
+			// config.ResolveGroup 收敛为块内厂商，删除块即不再检测与打标。
+			if vendor, ok := config.NameBlockPlatformVendor(b.Type); ok {
+				prefix := strings.Join(segments, c.separator)
+				for _, p := range platformTagsFor([]string{vendor}, c.res, prefix) {
+					joinSegments(p)
+				}
 			}
 		case config.NameBlockISP:
 			joinSegments(c.ispTag)
@@ -2056,9 +2068,6 @@ func buildNameFromBlocks(c nameBlockContext) string {
 		case config.NameBlockCustom:
 			joinSegments(b.Text)
 		}
-		// 除 country 之外的所有块都会让「刚产出过国家」失效：
-		// 角标只允许紧贴在国家之后。
-		prevCountryProduced = false
 	}
 	return fallbackEmptyName(strings.Join(segments, c.separator), c.rawName, c.groupName)
 }
@@ -2266,17 +2275,18 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	// 这样「有块」与「无块」是互斥的两种模式，不会互相污染。
 	if blocks := pc.grp.EffectiveNameBlocks(); len(blocks) > 0 {
 		built := buildNameFromBlocks(nameBlockContext{
-			grp:        pc.grp,
-			blocks:     blocks,
-			separator:  pc.grp.EffectiveSeparator(),
-			country:    res.Country,
-			countryTag: res.CountryCodeTag,
-			groupName:  pc.grp.Name,
-			rawName:    origName,
-			speed:      speed,
-			ispTag:     res.ISPTag,
-			res:        res,
-			platforms:  pc.grp.Platforms,
+			grp:         pc.grp,
+			blocks:      blocks,
+			separator:   pc.grp.EffectiveSeparator(),
+			country:     res.Country,
+			countryTag:  res.CountryCodeTag,
+			enhancedTag: pc.grp.EnhancedTag,
+			groupName:   pc.grp.Name,
+			rawName:     origName,
+			speed:       speed,
+			ispTag:      res.ISPTag,
+			res:         res,
+			platforms:   pc.grp.Platforms,
 		})
 		rawSaved, _ := res.Proxy["raw_name"].(string)
 		res.Proxy["name"] = fallbackEmptyName(built, rawSaved, pc.grp.Name)

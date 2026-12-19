@@ -17,12 +17,12 @@ import (
 // nameBlockISPContext 构造一个块模式、且 ISP 标签已知的命名上下文。
 func nameBlockISPContext(ispTag string, blocks []config.NameBlock) nameBlockContext {
 	return nameBlockContext{
-		blocks:    blocks,
-		separator: "|",
-		groupName: "mtf",
-		country:   "HK",
+		blocks:     blocks,
+		separator:  "|",
+		groupName:  "mtf",
+		country:    "HK",
 		countryTag: "HK²",
-		ispTag:    ispTag,
+		ispTag:     ispTag,
 	}
 }
 
@@ -60,20 +60,19 @@ func TestISPBlockEmitsFlClashClassification(t *testing.T) {
 // 这是块模型与旧路径的关键差异：旧路径是无脑 append，没有数据就不加；
 // 块模型必须先判空再拼，否则会产出 `HK²||免费A` 这种双竖线。
 func TestISPBlockOmittedWhenEmpty(t *testing.T) {
-	// 角标必须紧邻国家块才产出，所以这里带上国家块 —— 否则角标本身
-	// 就会被新规则跳过，测不到「ISP 空值不留空段」这个真正目标。
+	// 角标已并入国家块，开启角标后国家块应带角标且 ISP 空值不留空段。
 	ctx := nameBlockISPContext("", []config.NameBlock{
-			ispBlockT(config.NameBlockCountry),
-			ispBlockT(config.NameBlockCountryTag),
-			ispBlockT(config.NameBlockISP),
-			blockWithText(config.NameBlockCustom, "免费A"),
-		})
+		ispBlockT(config.NameBlockCountry),
+		ispBlockT(config.NameBlockISP),
+		blockWithText(config.NameBlockCustom, "免费A"),
+	})
+	ctx.enhancedTag = true
 	got := buildNameFromBlocks(ctx)
 	if strings.Contains(got, "||") {
 		t.Errorf("ISP 为空时不应留下连续分隔符，实际 %q", got)
 	}
-	if got != "🇭🇰 香港|HK²|免费A" {
-		t.Errorf("期望 🇭🇰 香港|HK²|免费A，实际 %q", got)
+	if got != "🇭🇰 香港²|免费A" {
+		t.Errorf("期望 🇭🇰 香港²|免费A，实际 %q", got)
 	}
 }
 

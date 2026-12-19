@@ -166,86 +166,29 @@ func TestNameBlocksEmptyFallsBack(t *testing.T) {
 	}
 }
 
-// 角标块必须紧邻国家块才产出内容（2026-12-13 新增规则）。
-//
-// 背景：角标是 HK² / HK⁰ 这类只含两位国家代码的短标记，单独出现时读者
-// 无从知道它指哪个国家。用户把角标拖离国家后，静默跳过比硬拼出
-// 一个孤立的 HK² 更符合意图。
-func TestCountryTagRequiresAdjacentCountry(t *testing.T) {
-	cases := []struct {
-		name  string
-		blocks []config.NameBlock
-		want  string
-	}{
-		{
-			name:  "紧邻国家块时生效",
-			blocks: []config.NameBlock{block(config.NameBlockCountry), block(config.NameBlockCountryTag)},
-			want:  "🇭🇰 香港|HK²",
-		},
-		{
-			name:  "被别的块隔开时不产出",
-			blocks: []config.NameBlock{block(config.NameBlockCountry), block(config.NameBlockSpeed), block(config.NameBlockCountryTag)},
-			want:  "🇭🇰 香港|2.5MB/s",
-		},
-		{
-			name:  "排在首位且前面没有国家时不产出",
-			blocks: []config.NameBlock{block(config.NameBlockCountryTag), block(config.NameBlockGroupName)},
-			want:  "mtf",
-		},
-		{
-			name:  "角标排在国家之前时不产出",
-			blocks: []config.NameBlock{block(config.NameBlockCountryTag), block(config.NameBlockCountry)},
-			want:  "🇭🇰 香港",
-		},
-		{
-			name:  "只配角标不配国家时整块无效",
-			blocks: []config.NameBlock{block(config.NameBlockCountryTag), block(config.NameBlockCustom, "免费A")},
-			want:  "免费A",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := nameBlockContext{
-				blocks:     tc.blocks,
-				separator:  "|",
-				groupName:  "mtf",
-				country:    "HK",
-				countryTag: "HK²",
-				speed:      2560,
-			}
-			// 国家块与角标之间要用空格连接，这里在测试里按实际产出断言：
-			// country 段本身是「香港」，两个块之间按 separator 拼。
-			got := buildNameFromBlocks(ctx)
-			if got != tc.want {
-				t.Errorf("期望 %q，实际 %q", tc.want, got)
-			}
-		})
-	}
-}
-
-// 角标不得孤立输出：国家块没产出文本时，紧邻的角标也必须失效。
-//
-// 这是上一轮修复的补漏。原实现只看「上一块是否 country 类型」，
-// 而国家块在 res.Country 为空时不产生任何文本，于是右侧角标照常输出，
-// 得到不带国旗的 `HK²` —— 与「角标必须紧邻国家才有效」的规则相反。
-func TestCountryTagRequiresProducedCountry(t *testing.T) {
+// 角标合并到国家块后，旧 countryTag 块被直接忽略，不再单独成段。
+func TestLegacyCountryTagBlockIgnoredInBlockMode(t *testing.T) {
 	ctx := nameBlockContext{
+		separator:  "|",
+		groupName:  "mtf",
+		country:    "HK",
+		countryTag: "HK²",
 		blocks: []config.NameBlock{
 			block(config.NameBlockCountry),
 			block(config.NameBlockCountryTag),
-			blockWithText(config.NameBlockCustom, "免费A"),
+			block(config.NameBlockCustom, "免费A"),
 		},
-		separator:  "|",
-		groupName:  "mtf",
-		country:    "",      // 国家取不到值
-		countryTag: "HK²",   // 但角标有值
 	}
-	got := buildNameFromBlocks(ctx)
-	if strings.Contains(got, "HK²") {
-		t.Errorf("国家为空时角标不应输出，实际 %q", got)
+	if got, want := buildNameFromBlocks(ctx), "🇭🇰 香港|免费A"; got != want {
+		t.Fatalf("旧角标块应被忽略 = %q, want %q", got, want)
 	}
-	if got != "免费A" {
-		t.Errorf("期望只剩自定义块 免费A，实际 %q", got)
+	ctx.enhancedTag = true
+	if got, want := buildNameFromBlocks(ctx), "🇭🇰 香港²|免费A"; got != want {
+		t.Fatalf("开启角标应作用到国家块 = %q, want %q", got, want)
+	}
+	// 国家为空时角标不得孤立输出，也不得留下连续分隔符。
+	ctx.country = ""
+	if got, want := buildNameFromBlocks(ctx), "免费A"; got != want {
+		t.Fatalf("国家为空时角标不应输出 = %q, want %q", got, want)
 	}
 }
