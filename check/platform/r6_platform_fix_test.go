@@ -30,6 +30,58 @@ func TestR6YoutubeContextGLBeatsFullText(t *testing.T) {
 	}
 }
 
+// ---------- 第六轮 7: context gl 的正常值必须回填地区 ----------
+
+// 回归：旧实现只在 gl=="CN" 与 gl=="" 两分支赋值 region，
+// gl=US/HK 等正常值时 region 留空，下游 resolveYoutubeRegion / platformTagsFor
+// 因空地区不产 YT 标签。前段全文 US + context CN 的优先级另见上方第六轮 1。
+func TestR6YoutubeRegionFromContextGL(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+		body string
+		want string
+	}{
+		{
+			name: "context gl=US",
+			path: "/premium",
+			body: `<html><script>ytcfg.set({"INNERTUBE_CONTEXT":{"client":{"gl":"US"}}});</script></html>`,
+			want: "US",
+		},
+		{
+			name: "context gl=HK",
+			path: "/premium",
+			body: `<html><script>ytcfg.set({"INNERTUBE_CONTEXT":{"client":{"gl":"HK"}}});</script></html>`,
+			want: "HK",
+		},
+		{
+			name: "无 context 退回全文 INNERTUBE_CONTEXT_GL",
+			path: "/premium",
+			body: `<html><script>var cfg = {"INNERTUBE_CONTEXT_GL":"US"};</script></html>`,
+			want: "US",
+		},
+		{
+			name: "consent 页无地区结论",
+			path: "/consent",
+			body: `<html><script>ytcfg.set({"INNERTUBE_CONTEXT":{"client":{"gl":"US"}}});</script></html>`,
+			want: "",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, c.body)
+			}))
+			t.Cleanup(srv.Close)
+			withURL(t, &youtubeURL, srv.URL+c.path)
+			got, err := CheckYoutube(context.Background(), newTestClient())
+			if err != nil || got != c.want {
+				t.Fatalf("got=%q want=%q err=%v", got, c.want, err)
+			}
+		})
+	}
+}
+
 // ---------- 第六轮 2: 末次 partial 不得覆盖跨源最佳 ----------
 
 // 同一服务端按到达顺序给不同大小的 partial：首源 127KB、次源 64KB。

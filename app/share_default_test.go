@@ -335,6 +335,69 @@ func TestSyncSharesIgnoresRenameToMissingGroup(t *testing.T) {
 	}
 }
 
+// 目标组已有默认分享时迁移必须显式拒绝：继续迁移会让同一组出现两条默认分享，
+// 而 Ensure 认「已有」不再补齐，重复项只能靠人工清理。
+func TestMigrateGroupNameRejectsTargetWithDefault(t *testing.T) {
+	s := newMemStore(t)
+	_, _ = s.EnsureDefaultShares([]string{"X", "Z"})
+	codes := map[string]string{}
+	for _, sh := range s.List() {
+		if sh.Default {
+			codes[sh.GroupName] = sh.ID
+		}
+	}
+	if codes["X"] == "" || codes["Z"] == "" {
+		t.Fatalf("前置失败：X/Z 的默认分享缺失 (%v)", codes)
+	}
+
+	if _, err := s.MigrateGroupName("Z", "X"); err == nil {
+		t.Fatal("目标组已有默认分享时应返回错误，实际 nil")
+	}
+
+	// 两组的默认分享条数与分享码都必须原样保留。
+	for _, g := range []string{"X", "Z"} {
+		if c := defaultCount(s, g); c != 1 {
+			t.Fatalf("组 %s 应恰好 1 条默认分享，实际 %d 条", g, c)
+		}
+		if sh, ok := s.Get(codes[g]); !ok || sh.GroupName != g {
+			t.Fatalf("组 %s 的默认分享码 %s 不应变化 (ok=%v)", g, codes[g], ok)
+		}
+	}
+}
+
+// 链式改名清单（X→Y, Z→X）不应被当作两条独立改名执行：
+// X 仍在最终配置里，X→Y 命中「旧组仍在配置中」的防劫持判据；
+// Z→X 则因 X 已有默认分享被 MigrateGroupName 拒绝。
+// 这是正确语义：前端已把 A→B→C 收敛成 A→C，后端不应为链式输入放开判据，
+// 否则伪造清单就能劫持别的组的默认分享。本测试锁定「拒绝之后数据无损」。
+func TestSyncSharesRejectsChainedRenamesWithoutDamage(t *testing.T) {
+	s := newMemStore(t)
+	_, _ = s.EnsureDefaultShares([]string{"X", "Z"})
+	codes := map[string]string{}
+	for _, sh := range s.List() {
+		if sh.Default {
+			codes[sh.GroupName] = sh.ID
+		}
+	}
+
+	err := s.SyncSharesWithGroups([]string{"X", "Y"}, []GroupRename{
+		{Old: "X", New: "Y"},
+		{Old: "Z", New: "X"},
+	})
+	if err == nil {
+		t.Fatal("链式改名应被拒绝，实际成功")
+	}
+	// 拒绝之后两组的默认分享必须原样保留：条数不变、分享码不变、归属不变。
+	for _, g := range []string{"X", "Z"} {
+		if c := defaultCount(s, g); c != 1 {
+			t.Fatalf("组 %s 应恰好 1 条默认分享，实际 %d 条", g, c)
+		}
+		if sh, ok := s.Get(codes[g]); !ok || sh.GroupName != g {
+			t.Fatalf("组 %s 的默认分享码 %s 不应变化 (ok=%v)", g, codes[g], ok)
+		}
+	}
+}
+
 // 重启幂等：同一份数据连跑三次 Ensure，码与条数都不变。
 func TestEnsureDefaultSharesStableAcrossRestarts(t *testing.T) {
 	s := newMemStore(t)

@@ -93,8 +93,8 @@ func TestR5YoutubeGLAnchoredToContext(t *testing.T) {
 		`<script>ytcfg.set({"INNERTUBE_CONTEXT":{"client":{"hl":"en","gl":"US"}}});</script></html>`)
 	withURL(t, &youtubeURL, srv.URL+"/premium")
 	got, err := CheckYoutube(context.Background(), newTestClient())
-	if err != nil || got != "" {
-		t.Fatalf("无关 gl:CN 的 US 页应无结论, got=%q err=%v", got, err)
+	if err != nil || got != "US" {
+		t.Fatalf("无关 gl:CN 的 US 页应判 US, got=%q err=%v", got, err)
 	}
 
 	// 正样本：INNERTUBE_CONTEXT 自身 gl=CN 仍须判 CN，锚定不能丢掉真信号。

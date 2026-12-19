@@ -245,3 +245,22 @@ func TestShutdownHookRunsAtMostOnce(t *testing.T) {
 		t.Fatalf("ShutdownHook 应只调用一次，实际 %d 次", got)
 	}
 }
+
+// R7：8 秒兜底强退必须使用非零退出码。
+// 走到兜底说明优雅退出未在预算内完成，写 0 会让 docker/systemd 的
+// restart=on-failure 把它当成正常结束而不重启，卡死的服务永远停着。
+func TestShutdownFallbackExitCodeNonZero(t *testing.T) {
+	exited := resetSignalState(t)
+
+	stop := make(chan struct{})
+	beginShutdown(stop)
+
+	select {
+	case code := <-exited:
+		if code == 0 {
+			t.Fatal("兜底强退不得使用退出码 0（会被 restart=on-failure 当作正常退出而不重启）")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("兜底强退定时器未触发")
+	}
+}

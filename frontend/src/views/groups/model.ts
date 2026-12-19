@@ -104,8 +104,8 @@ export function parsePlatforms(yaml: string): string[] | null {
   let found = false;
   let inBlock = false;
   const out: string[] = [];
-  for (const rawLine of lines) {
-    const line = rawLine.replace(/\r$/, '');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\r$/, '');
     const trimmed = line.trim();
     if (!inBlock) {
       const key = line.match(/^platforms\s*:\s*(.*)$/);
@@ -115,8 +115,14 @@ export function parsePlatforms(yaml: string): string[] | null {
       const inline = key[1].replace(/#.*$/, '').trim();
       if (inline === '[]') return [];
       if (inline.startsWith('[')) {
-        const end = inline.lastIndexOf(']');
-        return inline.slice(1, end > 0 ? end : undefined).split(',').map(clean).filter(Boolean);
+        // 多行 flow 序列：`platforms: [` 的内容在后续行里，只按本行 slice 会得到空串，
+        // 再被当成「显式空列表」把后端默认平台压成零平台。拼到 `]` 出现为止再解析。
+        let buf = inline;
+        while (!buf.includes(']') && i + 1 < lines.length) {
+          buf += ' ' + lines[++i].replace(/\r$/, '').replace(/#.*$/, '').trim();
+        }
+        const end = buf.lastIndexOf(']');
+        return buf.slice(1, end > 0 ? end : undefined).split(',').map(clean).filter(Boolean);
       }
       // YAML 的 null 标量与空块同义：goccy 反序列化 null 时保留字段旧值，
       // 后端仍用默认四平台，前端必须同样返回 null 走继承，而不是当成 '~' 字符串。
@@ -162,6 +168,49 @@ export function getPriority(g: GroupItem): number {
 export function shouldRollback(seqMap: Map<string, number>, liveName: string, seq: number): boolean {
   const cur = seqMap.get(liveName);
   return cur === undefined || cur === seq;
+}
+
+/**
+ * 行内开关失败时应回滚到的值：以服务端最后一次确认为准。
+ *
+ * 不能用 !checked 猜：连点 f/t/f 且首笔成功、后两笔失败时，磁盘停在首笔
+ * 成功后的 false，而 !checked 会把开关写回 true，UI 与磁盘就此相反。
+ * 没有确认值时退回 !checked（与旧行为一致，仅作兜底）。
+ */
+export function rollbackEnabled(ack: boolean | undefined, checked: boolean): boolean {
+  return ack === undefined ? !checked : ack;
+}
+
+/**
+ * 判断一条新改名是否与已记录的改名链共享节点。
+ *
+ * 链以「起点 → 终点」存储，正常延伸（终点等于旧名）会合并成一条。
+ * 但若目标名已是另一条链的起点或终点，两条链就会共用同一个组名：
+ * 保存时前端按「旧名必须已消失」过滤会丢掉一条，后端 MigrateGroupName
+ * 又会把两份默认分享迁到同一组。返回 true 表示冲突，调用方应提示先保存。
+ *
+ * 例外：A→B 之后改回 B→A 是整条撤销，不构成共享。
+ */
+export function renameChainConflict(chains: Map<string, string>, oldName: string, newName: string): boolean {
+  const oldN = oldName.trim();
+  const newN = newName.trim();
+  if (!oldN || !newN || oldN === newN) return false;
+  let extendStart = '';
+  for (const [start, end] of chains) {
+    if (end === oldN) { extendStart = start; break; }
+  }
+  if (!extendStart) {
+    // 起点已被另一条链占用：再记一条会覆盖旧链的迁移记录。
+    if (chains.has(oldN)) return true;
+  } else if (newN === extendStart) {
+    return false;
+  }
+  // 目标名已是任何链的起点或终点：两条链共用节点。
+  if (chains.has(newN)) return true;
+  for (const end of chains.values()) {
+    if (end === newN) return true;
+  }
+  return false;
 }
 
 /** 规则预设读取：三键兜底，缺失或空串回退 acl4ssr（与后端 DefaultRulePreset 一致，r8frontui-7）。 */

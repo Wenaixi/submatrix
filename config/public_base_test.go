@@ -18,6 +18,19 @@ func TestPublicBaseExternalBaseURL(t *testing.T) {
 		{"http://localhost:8199", "", false},
 		{"http://[::1]:8199", "", false},
 		{"https://0.0.0.0", "", false},
+		// 回环的 inet_aton 点分写法与尾点写法：必须与 127.0.0.1 同判，
+		// 否则同一台机器会出现「换个写法就被当公网直链写进产物」。
+		{"http://127.1:8199", "", false},
+		{"http://0177.0.0.1:8199", "", false},
+		{"http://0x7f.1:8199", "", false},
+		{"http://2130706433:8199", "", false},
+		{"http://127.0.0.1.:8199", "", false},
+		{"http://localhost.:8199", "", false},
+		// 会破坏 YAML/URL 拼接的字符：一律按未配置处理。
+		{"http://exa mple.com", "", false},
+		{`http://exa"mple.com`, "", false},
+		// 空主机：Host 非空但 Hostname 为空，拼出的直链指不到任何主机。
+		{"http://:8199", "", false},
 		{"https://sub.example.com/", "https://sub.example.com", true},
 	}
 	for _, tc := range cases {

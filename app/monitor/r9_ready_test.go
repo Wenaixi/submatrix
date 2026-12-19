@@ -6,8 +6,8 @@ package monitor
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -92,17 +92,30 @@ func TestR9StaleReadyFileRejected(t *testing.T) {
 	}
 }
 
-// APPCORE-02：等待路径与注入端同源（readyPathFunc(0)）。
-func TestR9ReadyPathAlignsWithInjection(t *testing.T) {
-	data, err := os.ReadFile("memory.go")
-	if err != nil {
+// APPCORE-02/03：checkMemory 必须删除运行前注入的就绪路径文件（等待端与
+// 注入端同源）。删掉 memory.go 的 os.Remove(readyPathFunc(0)) 即红。
+func TestR9CheckMemoryRemovesReadyPathFile(t *testing.T) {
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "ready")
+	if err := os.WriteFile(ready, []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	src := string(data)
-	for _, want := range []string{"readyPathFunc(0)", "cmd.Process.Kill()", "os.Remove(readyPathFunc(0))"} {
-		if !strings.Contains(src, want) {
-			t.Fatalf("memory.go 应含 %q（APPCORE-02/03 根因点）", want)
-		}
+	oldReady := readyPathFunc
+	oldSelf := selfCommandFn
+	defer func() {
+		readyPathFunc = oldReady
+		selfCommandFn = oldSelf
+	}()
+	readyPathFunc = func(pid int) string { return ready }
+	// 不存在的可执行文件：Start 必失败，checkMemory 返回 true 且不会 os.Exit。
+	selfCommandFn = func() *exec.Cmd {
+		return exec.Command(filepath.Join(dir, "no-such-submatrix.exe"))
+	}
+	if !checkMemory(1) {
+		t.Fatal("重启命令启动失败时应返回 true（本轮已处理，停止轮询）")
+	}
+	if _, err := os.Stat(ready); !os.IsNotExist(err) {
+		t.Fatalf("陈旧就绪文件应被删除，实际 err=%v", err)
 	}
 }
 

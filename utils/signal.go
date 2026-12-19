@@ -132,7 +132,12 @@ func beginShutdown(stop chan struct{}) {
 			if BeforeExitHook != nil {
 				BeforeExitHook() // 调用 app 注册的清理逻辑
 			}
-			exitFunc(0)
+			// 兜底强退用非零码：走到这里说明优雅退出没能在预算内完成，
+			// 进程是被迫结束而不是正常结束。写 0 会让 docker/systemd 的
+			// restart=on-failure 把它当成成功退出而不重启，卡死的服务
+			// 永远停在停机状态。代价是配了 restart=on-failure 时会重启一次
+			//（这正是兜底的目的）；正常退出路径不经过这里，退出码不受影响。
+			exitFunc(1)
 		})
 	}
 	exitTimerMu.Unlock()

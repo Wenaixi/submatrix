@@ -285,6 +285,13 @@ func (s *ShareStore) MigrateGroupName(oldName, newName string) (bool, error) {
 			changed = append(changed, sh)
 		}
 	}
+	// 目标组已有默认分享时显式拒绝：继续迁移会让同一组出现两条默认分享，
+	// 而 Ensure 又认「已有」不再补齐，重复项只能靠人工清理。
+	// 正常链路不会走到这里（前端已拒绝共享节点的改名链），这是纵深防御。
+	if len(changed) > 0 && s.hasDefaultFor(newName) {
+		slog.Warn("拒绝把默认分享迁移到已有默认分享的组", "旧组", oldName, "新组", newName)
+		return false, fmt.Errorf("目标组 %q 已有默认分享，拒绝迁移", newName)
+	}
 	for _, sh := range changed {
 		sh.GroupName = newName
 		slog.Info("默认分享跟随组改名", "id", maskShareCode(sh.ID), "旧组", oldName, "新组", newName)

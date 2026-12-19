@@ -162,12 +162,12 @@ func CheckYoutube(ctx context.Context, httpClient *http.Client) (string, error) 
 	// 提取地区码：INNERTUBE_CONTEXT 段内的结构化 gl 是真值，优先于全文正则。
 	// 旧实现先跑全文正则：正文前段出现无关的 INNERTUBE_CONTEXT_GL:"US" 时
 	// region 已非空，后段 context 里的真 CN 被整段跳过。
-	region := ""
 	gl := innertubeGL(bodyStr)
-	if gl == "CN" {
+	if strings.EqualFold(gl, "CN") {
 		return "CN", nil
 	}
-	if gl == "" {
+	region := gl
+	if region == "" {
 		// 无 context 段时才退回全文正则（结构缺失的页面只能靠它）。
 		if m := reYoutubeGL.FindStringSubmatch(bodyStr); len(m) > 1 {
 			region = m[1]

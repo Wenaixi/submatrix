@@ -543,16 +543,54 @@ func deferRecoverCheck(app *App, released *bool, r any, stack []byte) {
 	}
 }
 
+// checkingCASForTest 仅测试替换：在 checking 的 CAS 成功之后、复查
+// shuttingDown 之前调用，用来构造「两步之间 Shutdown 置位」的窗口。
+// 生产恒为 nil（与 startupProbeForTest 等同一约定）。
+var checkingCASForTest func()
+
+// errAppShuttingDown 是关闭窗口内拒绝启动检测的统一错误。
+var errAppShuttingDown = errors.New("应用正在关闭，无法启动检测")
+
+// claimChecking 是 triggerCheck / claimGroupCheck 共用的 checking 抢占。
+//
+// 单独的先读 shuttingDown 再 CompareAndSwap 不是原子的：Shutdown 可能恰好
+// 落在两步之间（先读到 false，随后 Shutdown 置 true，再 CAS 成功），于是关闭
+// 流程已经启动、检测却抢到了 checking，与 Run 的 defer 清理并发，ForceClose
+// 也会被新一轮检测清零。因此 CAS 成功后必须再复查一次 shuttingDown，
+// 为真则立刻回滚 checking 并报告「正在关闭」，由调用方按自己的错误语义返回。
+//
+// 返回 (claimed, shuttingDown)：
+//   - (true, false)：抢占成功；
+//   - (false, false)：已有检测在跑；
+//   - (false, true)：CAS 之后才发现正在关闭，checking 已回滚。
+func (app *App) claimChecking() (claimed bool, shuttingDown bool) {
+	if !app.checking.CompareAndSwap(false, true) {
+		return false, false
+	}
+	if checkingCASForTest != nil {
+		checkingCASForTest()
+	}
+	if app.shuttingDown.Load() {
+		app.checking.Store(false)
+		return false, true
+	}
+	return true, false
+}
+
 // triggerCheck 内部检测方法
 func (app *App) triggerCheck() {
-	// 关闭流程中不得再起检测：与 claimGroupCheck 同一互斥口径，
-	// shuttingDown 判断必须先于 CAS。否则停机收尾窗口里仍能抢占 checking，
-	// 与 Run 的 defer 清理并发，ForceClose 也会被新一轮检测清零。
+	// 关闭流程中不得再起检测：与 claimGroupCheck 同一互斥口径。
+	// 前置判断只是快速路径；它与 CAS 之间的窗口由 claimChecking 在
+	// CAS 成功后复查 shuttingDown 兜住（R7）。
 	if app.shuttingDown.Load() {
 		return
 	}
 	// 如果已经在检测中，直接返回
-	if !app.checking.CompareAndSwap(false, true) {
+	claimed, shuttingDown := app.claimChecking()
+	if shuttingDown {
+		return
+	}
+	if !claimed {
 		slog.Warn("已有检测正在进行，跳过本次检测")
 		return
 	}
@@ -639,9 +677,13 @@ func (app *App) triggerCheck() {
 // CAS 失败只写日志」会向客户端报假成功。
 func (app *App) claimGroupCheck(onlyGroup string) (bool, error) {
 	if app.shuttingDown.Load() {
-		return false, errors.New("应用正在关闭，无法启动检测")
+		return false, errAppShuttingDown
 	}
-	if !app.checking.CompareAndSwap(false, true) {
+	claimed, shuttingDown := app.claimChecking()
+	if shuttingDown {
+		return false, errAppShuttingDown
+	}
+	if !claimed {
 		slog.Warn("已有检测正在进行，跳过单组触发", "组", onlyGroup)
 		return false, nil
 	}
@@ -1031,8 +1073,8 @@ func (app *App) shutdownOnceBody() error {
 			lastErr = errors.Join(lastErr, errors.New("关闭 HTTP 服务器失败: "+err.Error()))
 			slog.Error("关闭 HTTP 服务器失败", "err", err)
 		} else {
-			listenPort := strings.TrimPrefix(config.GlobalConfig.ListenPort, ":")
-			slog.Info("HTTP 服务器关闭", "port", listenPort)
+			// R7：与启动日志同一口径，host:port 写法下只展示纯端口号。
+			slog.Info("HTTP 服务器关闭", "port", config.ListenPortNumber(config.GlobalConfig.ListenPort))
 		}
 	}
 

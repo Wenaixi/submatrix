@@ -25,6 +25,8 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const tipRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<any>(null);
+  // 关闭时把焦点送回触发钮会再触发一次 focus：不压住就会立刻重开浮层。
+  const suppressFocusShow = useRef(false);
   const reactId = React.useId();
 
   const TIP_WIDTH = 270;
@@ -93,6 +95,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   // 所以只在 Android 上坏）。因此只在键盘聚焦（:focus-visible）时展开，
   // 指针聚焦交给 click 决定。
   const focusShow = () => {
+    if (suppressFocusShow.current) return;
     const el = triggerRef.current;
     let focusVisible = true;
     try {
@@ -113,6 +116,14 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
     if (e.relatedTarget && tipRef.current?.contains(e.relatedTarget as Node)) return;
     setVisible(false);
   };
+  // 浮层自己的 focusout（React 的 onBlur 会冒泡）：Tab 从浮层离开时焦点既不在
+  // 浮层也不在触发钮，必须收起——否则浮层留着，Esc 又因焦点已离开而失效。
+  const tipBlurHide = (e: React.FocusEvent) => {
+    clearTimeout(timerRef.current);
+    const next = e.relatedTarget as Node | null;
+    if (next && (tipRef.current?.contains(next) || triggerRef.current?.contains(next))) return;
+    setVisible(false);
+  };
 
   // 浮层的 id 用于按钮的 aria-describedby，让读屏在聚焦时能把说明读出来。
   // 用 React.useId 稳定生成：此前每次渲染随机拼新 id，aria-describedby 与浮层 id 对不齐。
@@ -121,8 +132,11 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   // 关闭浮层并把焦点送回触发钮。卸载路径只清定时器、不回焦（回焦会抢别的焦点）。
   const closeAndRefocus = () => {
     clearTimeout(timerRef.current);
+    suppressFocusShow.current = true;
     setVisible(false);
     triggerRef.current?.focus();
+    // focus 事件同步派发，下一拍即可解除抑制；定时器兜住「本来就没失焦」的情形。
+    setTimeout(() => { suppressFocusShow.current = false; }, 0);
   };
 
   // 卸载时清掉未触发的显隐定时器，避免卸载后 setState。
@@ -139,7 +153,13 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
       const active = document.activeElement as Node | null;
       const inTrigger = !!triggerRef.current && (!!target && triggerRef.current.contains(target) || !!active && triggerRef.current.contains(active));
       const inTip = !!tipRef.current && (!!target && tipRef.current.contains(target) || !!active && tipRef.current.contains(active));
-      if (!inTrigger && !inTip) return;
+      if (!inTrigger && !inTip) {
+        // 焦点已不在浮层里（如 Tab 离开后）：仍要能收起，但不拦截事件、不回焦，
+        // 这一下 Esc 可能属于别处（抽屉/对话框），本组件只顺手关掉自己的浮层。
+        clearTimeout(timerRef.current);
+        setVisible(false);
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       closeAndRefocus();
@@ -211,6 +231,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
           // 表现为「点一下说明就消失」。按下阶段拦住默认行为，焦点留在原处。
           onPointerDown={(e) => e.preventDefault()}
           onMouseDown={(e) => e.preventDefault()}
+          onBlur={tipBlurHide}
           onMouseEnter={() => clearTimeout(timerRef.current)}
           onMouseLeave={hideTooltip}
           style={{

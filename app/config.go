@@ -405,6 +405,16 @@ func (app *App) reloadByModTimeInner(force bool) (bool, time.Time) {
 	// 变更为「等检测空闲后再应用」，若超时未空闲则记入 pending 由下一轮 tick 重试。
 	if !force && app.checking.Load() && !app.waitForIdle(10*time.Second) {
 		slog.Info("检测仍在进行，配置变更将在本轮检测结束后应用")
+		// R7：等空闲超时同样要回滚 lastConfigMod（与下方 onConfigChange 失败分支同口径）。
+		// 本轮没有应用任何变更，却已把 mtime 记成「已处理」：若本轮检测随后 panic，
+		// triggerCheck 的收尾被 recover 跳过、applyPendingReload 不会执行，而轮询见
+		// mtime 未前进也不再重试，pending 只能等下一轮收尾消费 —— 持续 panic 时
+		// 变更无限期不生效。回滚后下个 tick 会拿同一变更自然重试。
+		app.configModMu.Lock()
+		if app.lastConfigMod.Equal(modTime) {
+			app.lastConfigMod = prevMod
+		}
+		app.configModMu.Unlock()
 		app.pendingReload.Store(true)
 		return false, time.Time{}
 	}

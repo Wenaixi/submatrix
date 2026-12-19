@@ -1,18 +1,35 @@
 package parse
 
 import (
+	"context"
+	"errors"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 )
+
+// forbidDNS 注入恒失败的解析器并返回解析调用计数（与 utils 包回归同口径）。
+// EnsureScheme 是纯文本判定，计数必须保持 0；用「耗时 < 2s」会在解析器缓存命中时假绿。
+func forbidDNS(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	old := net.DefaultResolver
+	var calls atomic.Int32
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			calls.Add(1)
+			return nil, errors.New("测试注入：禁止 DNS")
+		},
+	}
+	t.Cleanup(func() { net.DefaultResolver = old })
+	return &calls
+}
 
 // TestEnsureSchemeNoDNS 回归 PROXY-2：公网 .invalid 主机判定零 DNS，补 scheme 结果不变。
 func TestEnsureSchemeNoDNS(t *testing.T) {
-	start := time.Now()
+	calls := forbidDNS(t)
 	got := EnsureScheme("no-such-host.invalid/sub")
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("EnsureScheme 耗时过长（疑似仍走 DNS）: %v", elapsed)
-	}
 	if got != "http://no-such-host.invalid/sub" {
 		t.Errorf("EnsureScheme 结果不符: %q", got)
 	}
@@ -39,5 +56,8 @@ func TestEnsureSchemeNoDNS(t *testing.T) {
 		if loopbackHostLiteral(raw) {
 			t.Errorf("公网地址不应判为回环，输入 %q", raw)
 		}
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("EnsureScheme 不得触发 DNS，实际解析 %d 次", n)
 	}
 }

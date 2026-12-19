@@ -89,7 +89,12 @@ func TestR4CheckXPostBearer(t *testing.T) {
 	if ok || err != nil {
 		t.Fatalf("403 应 (false,nil)，实际 ok=%v err=%v", ok, err)
 	}
-	if !errors.Is(err, error(nil)) {
-		t.Fatal("unreachable")
+	// 非 403 的可重试失败必须返回具体错误，而不是恒 nil（原断言恒真，删掉也无感）。
+	srv3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }))
+	defer srv3.Close()
+	withURL(t, &xProbeURL, srv3.URL)
+	ok, err = CheckX(context.Background(), newTestClient())
+	if ok || err == nil || !errors.Is(err, ErrRetryableStatus) {
+		t.Fatalf("500 应 (false, ErrRetryableStatus)，实际 ok=%v err=%v", ok, err)
 	}
 }

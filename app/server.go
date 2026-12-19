@@ -293,13 +293,14 @@ func (app *App) initHTTPServer() error {
 		}
 	}()
 
-	webUIURL := "http://localhost:" + strings.TrimPrefix(listenAddr, ":") + AdminPath
+	displayHost, displayPort := displayHostPort(listenAddr)
+	webUIURL := "http://" + net.JoinHostPort(displayHost, displayPort) + AdminPath
 
 	if config.GlobalConfig.EnableWebUI {
 		slog.Info("启用Web管理界面", "path", webUIURL, "api-key", maskSecret(config.GlobalConfig.APIKey))
 		slog.Info("远程Web管理就绪", "info", "公网域名访问建议使用Cloudflare隧道映射")
 	} else {
-		slog.Info("HTTP 服务器启动", "port", strings.TrimPrefix(listenAddr, ":"))
+		slog.Info("HTTP 服务器启动", "port", displayPort)
 	}
 	return nil
 }
@@ -922,6 +923,25 @@ func normalizeListenAddr(s string) string {
 	}
 	// 多冒号等无法识别的形态，维持原有默认监听地址。
 	return DefaultPort
+}
+
+// displayHostPort 把监听地址拆成适合展示的「主机、端口」两段。
+//
+// listenAddr 可能带主机（127.0.0.1:8199、0.0.0.0:8199、[::]:8199）。
+// 直接 strings.TrimPrefix(addr, ":") 再拼 "http://localhost:" 会得到
+// http://localhost:127.0.0.1:8199 这种非法地址。这里统一拆分：
+// 绑定通配地址（空主机 / 0.0.0.0 / ::）时展示 localhost（本机访问的真实入口），
+// 其余保留真实主机 —— 只监听回环时把它改写成 localhost 反而掩盖了绑定范围。
+func displayHostPort(addr string) (host, port string) {
+	host, port, err := net.SplitHostPort(normalizeListenAddr(addr))
+	if err != nil {
+		return "localhost", config.ListenPortNumber(addr)
+	}
+	switch host {
+	case "", "0.0.0.0", "::":
+		host = "localhost"
+	}
+	return host, port
 }
 
 // API 处理方法

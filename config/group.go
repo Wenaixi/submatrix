@@ -61,25 +61,60 @@ func IsLoopbackBaseURL(raw string) bool {
 		return false
 	}
 	host := s
-	if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+	if u, err := url.Parse(s); err == nil && u.Host != "" {
+		if u.Hostname() == "" {
+			// 形如 http://:8199：有 authority 但主机为空。
+			// 空主机在拨号语义下就是本机，与回环同判。
+			return true
+		}
 		host = u.Hostname()
 	} else if h, _, err := net.SplitHostPort(s); err == nil {
 		host = h
 	}
-	host = strings.Trim(host, "[]")
-	switch strings.ToLower(host) {
-	case "localhost", "127.0.0.1", "::1", "0.0.0.0":
-		return true
+	// 去方括号后交给全仓唯一实现：兼容 inet_aton 点分写法
+	// （127.1、0177.0.0.1、0x7f.1、2130706433）与尾点写法。
+	return IsLoopbackHostLiteral(strings.Trim(host, "[]"))
+}
+
+// ValidPublicBaseURL 判断 public-url 能否作为对外分发的基准地址：
+// http(s) 绝对地址、host 非空、无 userinfo，且不含空白、引号、#、?、反斜杠
+// 等会破坏 YAML/URL 拼接的字符。
+//
+// 这是全仓唯一口径：ExternalBaseURL 用它把关，save 层拼 provider 直链与
+// 网关/导出/分享/组间引用都经 ExternalBaseURL 收敛，不再各写一份。
+func ValidPublicBaseURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback() || ip.IsUnspecified()
+	for _, r := range s {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '"' || r == '\'' || r == '#' || r == '?' || r == '\\' {
+			return false
+		}
 	}
-	return false
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	// 必须看 Hostname 而不是 Host：http://:8199 的 Host 是 ":8199"（非空），
+	// 但主机名其实是空的，拼出的直链指不到任何主机。
+	if u.Hostname() == "" {
+		return false
+	}
+	// userinfo 会让直链变成带凭据的 URL，且 provider 拉取时无人填写，拒掉更安全
+	if u.User != nil {
+		return false
+	}
+	return true
 }
 
 // ExternalBaseURL 返回可对外分发的基准地址（无尾部斜杠）。
 //
-// ok=false 表示「没有可用的外部地址」：未配置、或显式配置成回环/本机字面量。
+// ok=false 表示「没有可用的外部地址」：未配置、显式配置成回环/本机字面量，
+// 或字符集/scheme/host 不合规（含引号、空格、空 host 等会破坏客户端 YAML 的写法）。
 // 显式回环刻意等同未配置，而不是更糟的拒绝：调用方应回退 LocalBaseURL
 // 或按请求推导，让「想配公网却填了 127.0.0.1」的误配仍能自拉跑通并有警告。
 func ExternalBaseURL() (string, bool) {
@@ -87,7 +122,7 @@ func ExternalBaseURL() (string, bool) {
 		return "", false
 	}
 	raw := strings.TrimSpace(GlobalConfig.PublicURL)
-	if raw == "" || IsLoopbackBaseURL(raw) {
+	if !ValidPublicBaseURL(raw) || IsLoopbackBaseURL(raw) {
 		return "", false
 	}
 	return strings.TrimRight(raw, "/"), true

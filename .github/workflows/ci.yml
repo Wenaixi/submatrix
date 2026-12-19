@@ -146,3 +146,32 @@ jobs:
           test -s webui/static/dist/app.css
           git diff --exit-code -- webui/static/dist
           test -z "$(git status --porcelain -- webui/static/dist)"
+
+  # docs-site 的 TS 错误此前无人拦截：没有任何 job 跑它的 typecheck。
+  # 仓库已有 pnpm-lock.yaml，故用 pnpm 并按锁安装，保证可复现。
+  docs-site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: docs-site/pnpm-lock.yaml
+
+      - name: Install docs-site dependencies
+        working-directory: docs-site
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck docs-site
+        working-directory: docs-site
+        run: pnpm run typecheck

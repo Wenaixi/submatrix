@@ -9,7 +9,7 @@ import { GroupSharesPanel } from './GroupSharesPanel';
 import { ExportDialog } from './ExportDialog';
 import {
   patchGroup, getGroupName, getGroupUrls, hasLocalContent, newGroupTemplate, validateGroupName,
-  parsePlatforms, shouldRollback,
+  parsePlatforms, shouldRollback, isGroupEnabled, rollbackEnabled, renameChainConflict,
 } from './model';
 import { parseGlobalNaming, type NamingGlobalConfig } from './namingPreview';
 
@@ -153,27 +153,48 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   const toggleSeqRef = useRef(0);
   // 在途 toggle 请求集合：保存前先等它们全部落定，避免保存发出半新半旧状态。
   const pendingTogglesRef = useRef<Set<Promise<void>>>(new Set());
+  // 每组在途 toggle 计数：为 0 时 UI 值就是磁盘值，可据此刷新回滚基线。
+  const inflightToggles = useRef<Map<string, number>>(new Map());
+  // 每组最后一次服务端确认的启用状态。失败回滚以它为准，而不是 !checked 猜：
+  // 连点 f/t/f 且首笔成功、后两笔失败时，!checked 得到 true，
+  // 而磁盘停在首笔成功后的 false，开关会与磁盘相反。
+  const ackEnabledByGroup = useRef<Map<string, boolean>>(new Map());
 
   // 改名时把在途 toggle 的序号沿链挂到新名下：回滚身份判定读的是「当前名」，
   // 序号留在旧名会让它既找不到新名下的更新请求，也认不出自己。
   const rehangToggleSeq = (oldName: string, newName: string) => {
     const m = toggleSeqByGroup.current;
     const seq = m.get(oldName);
-    if (seq === undefined) return;
-    m.delete(oldName);
-    m.set(newName, Math.max(m.get(newName) ?? 0, seq));
+    if (seq !== undefined) {
+      m.delete(oldName);
+      m.set(newName, Math.max(m.get(newName) ?? 0, seq));
+    }
+    // 在途计数与已确认值同样沿链改名：结算时按当前名读，留在旧名下会读不到。
+    const inflight = inflightToggles.current.get(oldName);
+    if (inflight !== undefined) {
+      inflightToggles.current.delete(oldName);
+      inflightToggles.current.set(newName, Math.max(inflightToggles.current.get(newName) ?? 0, inflight));
+    }
+    const ack = ackEnabledByGroup.current.get(oldName);
+    if (ack !== undefined) {
+      ackEnabledByGroup.current.delete(oldName);
+      ackEnabledByGroup.current.set(newName, ack);
+    }
   };
 
   // 记录一次改名（含链式收敛与「改一圈回原点即整条撤销」）。
-  const recordRename = (oldName: string, newName: string) => {
+  // 返回 false 表示这条改名会与已有链共享节点：调用方必须提示先保存，
+  // 否则保存时前端过滤会丢一条，后端把两份默认分享迁到同一组。
+  const recordRename = (oldName: string, newName: string): boolean => {
     const oldN = oldName.trim();
     const newN = newName.trim();
-    if (!oldN || !newN) return;
+    if (!oldN || !newN) return true;
     if (oldN === newN) {
       // 原地改名（名字没变）：撤销从这个名字出发的任何记录。
       pendingRenames.current.delete(oldN);
-      return;
+      return true;
     }
+    if (renameChainConflict(pendingRenames.current, oldN, newN)) return false;
     rehangToggleSeq(oldN, newN);
     // 链式改名 A→B→C：找到终点是 oldN 的那条，把它续成 newN。
     // 若续上之后起点恰好等于 newN（A→B→A，绕了一圈回到原点），
@@ -185,14 +206,17 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         } else {
           pendingRenames.current.set(start, newN);
         }
-        return;
+        return true;
       }
     }
     pendingRenames.current.set(oldN, newN);
+    return true;
   };
 
   // 把旧组名沿改名链解析成当前名。toggle 在途期间组可能被改名，
   // 失败回滚若按旧名匹配会找不到那一组，开关就停在错误状态。
+  // recordRename 保证各链互不相交（共享节点的改名被拒绝），
+  // 因此不同起点不会解析到同一个终点。
   // 深度上限防链成环（异常数据下也不会死循环）。
   const resolveLiveName = (name: string) => {
     let cur = name;
@@ -213,6 +237,11 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     const name = getGroupName(g);
     const seq = ++toggleSeqRef.current;
     toggleSeqByGroup.current.set(name, seq);
+    // 本组没有在途请求时，当前 UI 值就是磁盘值，把它记为回滚基线；
+    // 有在途请求时沿用已确认值，不能被乐观中间态覆盖。
+    const inflight = inflightToggles.current.get(name) ?? 0;
+    if (inflight === 0) ackEnabledByGroup.current.set(name, isGroupEnabled(g));
+    inflightToggles.current.set(name, inflight + 1);
     const isLatest = () => toggleSeqByGroup.current.get(name) === seq;
     applyGroups((prev) => prev.map((gg) => (
       getGroupName(gg) === name ? patchGroup([gg], 0, { enabled: checked })[0] : gg
@@ -226,6 +255,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     task = (async () => {
       try {
         await toggleGroup(name, checked);
+        // 服务端已确认这个值：无论是否最新请求都要记下，它才是失败回滚的基线。
+        ackEnabledByGroup.current.set(resolveLiveName(name), checked);
         settleDirty();
         if (!isLatest()) return;
     } catch (err) {
@@ -239,11 +270,29 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       // 失败回滚：不扣掉这笔 dirty 并递增 gen，防止刷新/loadData 把回滚后的 UI 冲掉；
       // 下次保存再以回滚后的状态与磁盘对齐。按组名回滚，避免下标移位误伤相邻组。
       dirtyGenRef.current++;
+      const ack = ackEnabledByGroup.current.get(liveName);
       applyGroups((prev) => prev.map((g) => (
-          getGroupName(g) === liveName ? patchGroup([g], 0, { enabled: !checked })[0] : g
+          getGroupName(g) === liveName ? patchGroup([g], 0, { enabled: rollbackEnabled(ack, checked) })[0] : g
         )));
         showToast(`切换失败: ${err instanceof Error ? err.message : String(err)}`, true);
       } finally {
+        const liveName = resolveLiveName(name);
+        const left = Math.max(0, (inflightToggles.current.get(liveName) ?? 1) - 1);
+        if (left > 0) {
+          inflightToggles.current.set(liveName, left);
+        } else {
+          inflightToggles.current.delete(liveName);
+          // 全部落定后对齐到最后确认值：乱序完成时（旧请求成功晚于新请求失败）
+          // 单次回滚会停在旧值上，此刻已无更新的乐观值需要保护。
+          const ack = ackEnabledByGroup.current.get(liveName);
+          if (ack !== undefined && groupsRef.current.some(
+            (g) => getGroupName(g) === liveName && isGroupEnabled(g) !== ack,
+          )) {
+            applyGroups((prev) => prev.map((g) => (
+              getGroupName(g) === liveName ? patchGroup([g], 0, { enabled: ack })[0] : g
+            )));
+          }
+        }
         if (task) pendingTogglesRef.current.delete(task);
       }
     })();
@@ -355,7 +404,12 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       showToast('该分组已不存在，草稿已丢弃', true);
       return;
     }
-    if (prevName !== nextName) recordRename(prevName, nextName);
+    if (prevName !== nextName && !recordRename(prevName, nextName)) {
+      // 目标名已被另一条未保存的改名占用：两条链共用节点会让保存时丢一条，
+      // 后端把两份默认分享迁到同一组。要求先保存，保证链互不相交。
+      showToast(`「${nextName}」已被另一条未保存的改名占用，请先保存当前改名`, true);
+      return;
+    }
     applyGroups((prev) => {
       // 用组名二次定位：这里拿到的 prev 可能已不是渲染时那个数组
       const i = prev.findIndex((g) => getGroupName(g) === prevName);
@@ -499,8 +553,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <button className="btn-ghost" onClick={() => { applyGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: true })[0])); markDirty(); }}>全部启用</button>
-          <button className="btn-ghost" onClick={() => { applyGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: false })[0])); markDirty(); }}>全部停用</button>
+          <button className="btn-ghost" onClick={() => { ackEnabledByGroup.current.clear(); applyGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: true })[0])); markDirty(); }}>全部启用</button>
+          <button className="btn-ghost" onClick={() => { ackEnabledByGroup.current.clear(); applyGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: false })[0])); markDirty(); }}>全部停用</button>
           <button onClick={handleAdd}><Plus size={14} aria-hidden="true" /> 新增分组</button>
           <button onClick={handleSave} className="btn-primary" disabled={saving || !!groupsError}>
             <Save size={14} aria-hidden="true" /> {saving ? '正在保存...' : '保存配置'}

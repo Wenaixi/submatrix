@@ -165,7 +165,8 @@ await check('front-ui-06', '运行日志轮询有在途标记且并行取数', a
 // ---------- front-ui-08：行内开关失败回滚 ----------
 await check('front-ui-08', '行内开关失败按组名回滚', async () => {
   const src = read('src/views/groups/GroupsView.tsx');
-  assert(/getGroupName\(g\) === liveName \? patchGroup\(\[g\], 0, \{ enabled: !checked \}\)\[0\] : g/.test(src), '回滚未按当前组名匹配');
+  assert(/getGroupName\(g\) === liveName \? patchGroup\(\[g\], 0, \{ enabled: rollbackEnabled\(ack, checked\) \}\)\[0\] : g/.test(src), '回滚未按当前组名匹配');
+  assert(!/enabled: !checked/.test(src.replace(/\/\/.*$/gm, '')), '回滚仍在用 !checked 猜测服务端状态');
   assert(!/setGroups\(\(prev\) => patchGroup\(prev, idx, \{ enabled: !checked \}\)\)/.test(src), '仍按下标回滚');
 });
 
@@ -453,14 +454,16 @@ await check('r2-F5-quickcheck-lock', 'quickCheck 同步锁防重入（无死序�
   assert(/finally \{\s*\n\s*quickCheckStartingRef\.current = false;/.test(fn), 'finally 未释放锁');
 });
 
-await check('r2-F6-tooltip-esc-scope', 'Esc 仅焦点在 trigger/tip 内处理并拦截传播', async () => {
+await check('r2-F6-tooltip-esc-scope', 'Esc 在 trigger/tip 内拦截；焦点在外面时只关闭不拦截', async () => {
   const src = read('src/components/InfoTooltip.tsx');
   const fn = src.slice(src.indexOf('const handleKeyDown'), src.indexOf('const handleOutsideClick'));
   assert(/e\.preventDefault\(\);/.test(fn), 'Esc 未 preventDefault');
   assert(/e\.stopPropagation\(\);/.test(fn), 'Esc 未 stopPropagation');
   assert(/triggerRef\.current\.contains/.test(fn), '未判 target/activeElement 在 trigger 内');
   assert(/tipRef\.current\.contains/.test(fn), '未判 target/activeElement 在 tip 内');
-  assert(/if \(!inTrigger && !inTip\) return;/.test(fn), '焦点在他处仍处理 Esc');
+  const outside = fn.slice(fn.indexOf('if (!inTrigger && !inTip)'), fn.indexOf('e.preventDefault'));
+  assert(/setVisible\(false\)/.test(outside), '焦点在外面时 Esc 未关闭浮层');
+  assert(!/preventDefault|stopPropagation/.test(outside), '焦点在外面时 Esc 不应被拦截');
 });
 
 await check('r2-F7-config-mutual-exclusion', 'load/save 互斥且 dirty 只经派生 effect 上报', async () => {
@@ -740,9 +743,9 @@ await check('r4-F3-tooltip-touch', '触屏 focus→click 首点净打开（focus
     let visible = false;
     const triggerRef = { current: { matches: (sel) => (sel === ':focus-visible' ? focusVisible : false) } };
     const focusShow = new Function(
-      'triggerRef', 'timerRef', 'clearTimeout', 'updatePosition', 'setVisible',
+      'triggerRef', 'timerRef', 'clearTimeout', 'updatePosition', 'setVisible', 'suppressFocusShow',
       'return (' + arrow + ');',
-    )(triggerRef, { current: null }, () => {}, () => {}, (v) => { visible = v; });
+    )(triggerRef, { current: null }, () => {}, () => {}, (v) => { visible = v; }, { current: false });
     focusShow();
     const afterFocus = visible;
     visible = !visible; // 紧随其后的 click：setVisible(prev => !prev)
@@ -885,6 +888,10 @@ await check('r6-2-platforms-parse', '块内注释不截断、无缩进序列可�
     '  - { type: country }',
   ].join('\n');
   assert(JSON.stringify(impl(yaml)) === JSON.stringify(['openai', 'youtube', 'x']), '注释/无缩进序列解析错误: ' + JSON.stringify(impl(yaml)));
+  // 多行 flow：`platforms: [` 的内容在后续行里，不能被当成显式空列表。
+  const flow = ['platforms: [', "  'openai', # 注释", "  'youtube',", ']', 'name-blocks: []'].join('\n');
+  assert(JSON.stringify(impl(flow)) === JSON.stringify(['openai', 'youtube']), '多行 flow 解析错误: ' + JSON.stringify(impl(flow)));
+  assert(JSON.stringify(impl('platforms: [\n]\n')) === '[]', '多行显式空 flow 应为 []');
   assert(JSON.stringify(impl('platforms: []\n')) === '[]', '显式空列表被当成缺失');
   assert(impl('platforms:\n  # 只有注释\n') === null, '空块应继承默认（null）');
   assert(impl('platforms: ~\n') === null, 'null 波浪号应继承默认（null）');
@@ -938,6 +945,85 @@ await check('r5-10-worldmap-tooltip-clamp', 'tooltip 坐标按容器宽高夹取
   assert(corner.left === 800 && corner.top === 356, '右下越界未夹到容器内');
   const tiny = impl(10, 10, 100, 20, 160, 24);
   assert(tiny.left === 0 && tiny.top === 0, '容器小于提示框时应以 0 兜底');
+});
+
+// ---------- 第七轮：开关确认值回滚 / 改名链互斥 / 浮层失焦 ----------
+await check('r7-1-toggle-ack-rollback', '连点 f/t/f 首笔成功、后两笔失败后开关值等于磁盘值', async () => {
+  const model = read('src/views/groups/model.ts');
+  const grab = (name) => {
+    const start = model.indexOf('export function ' + name);
+    assert(start >= 0, '缺少 ' + name);
+    const fn = model.slice(start, model.indexOf('\n}', start) + 2);
+    return fn.slice(fn.indexOf('{') + 1, fn.lastIndexOf('}'));
+  };
+  const rollback = new Function('ack', 'checked', grab('rollbackEnabled'));
+  const shouldRollback = new Function('seqMap', 'liveName', 'seq', grab('shouldRollback'));
+
+  // 与 GroupsView 同一状态机：点击先乐观改 UI，落定按成败结算。
+  const run = (values, oks) => {
+    let disk = true;
+    let ui = true;
+    let ack = true;
+    const seqMap = new Map();
+    let seq = 0;
+    const reqs = values.map((v) => { seq++; seqMap.set('g', seq); ui = v; return { seq, v }; });
+    reqs.forEach((r, i) => {
+      if (oks[i]) { disk = r.v; ack = r.v; return; }
+      if (!shouldRollback(seqMap, 'g', r.seq)) return;
+      ui = rollback(ack, r.v);
+    });
+    return { ui, disk };
+  };
+
+  // mock toggle 依次 resolve/reject/reject：首笔落盘 false，后两笔失败。
+  const r = run([false, true, false], [true, false, false]);
+  assert(r.ui === r.disk, '开关 ' + r.ui + ' 与磁盘 ' + r.disk + ' 不一致');
+  assert(r.ui === false, '终态应为磁盘值 false');
+  // 旧写法 !checked 在最后一笔得到 true，与磁盘相反：证明这条断言真能红。
+  assert(!false === true && true !== r.disk, '旧写法应得出与磁盘相反的值');
+  // 全部失败时回滚到初始确认值，而不是相邻一次的相反值。
+  const allFail = run([false, true], [false, false]);
+  assert(allFail.ui === allFail.disk && allFail.ui === true, '全部失败应回滚到初始值 true');
+});
+
+await check('r7-2-rename-chain-conflict', '共享节点的改名链被拒绝，链保持互不相交', async () => {
+  const model = read('src/views/groups/model.ts');
+  const start = model.indexOf('export function renameChainConflict');
+  assert(start >= 0, '缺少 renameChainConflict');
+  const fn = model.slice(start, model.indexOf('\n}', start) + 2);
+  const conflict = new Function('chains', 'oldName', 'newName', fn.slice(fn.indexOf('{') + 1, fn.lastIndexOf('}')));
+
+  assert(conflict(new Map([['X', 'Y']]), 'Z', 'X') === true, '目标名是另一链起点时应拒绝');
+  assert(conflict(new Map([['A', 'X']]), 'Z', 'X') === true, '目标名是另一链终点时应拒绝');
+  assert(conflict(new Map([['X', 'Y']]), 'X', 'Z') === true, '旧名已是链起点时应拒绝');
+  assert(conflict(new Map([['X', 'Y']]), 'Y', 'Z') === false, '正常延伸不应拒绝');
+  assert(conflict(new Map([['X', 'Y']]), 'Y', 'X') === false, '绕回原点（撤销）不应拒绝');
+  assert(conflict(new Map(), 'A', 'B') === false, '空链不应拒绝');
+
+  // 拒绝后链仍一致：X→Y 保留，Z 解析回自己，不会两条链共用一个节点。
+  const gv = read('src/views/groups/GroupsView.tsx');
+  const rs = gv.indexOf('const resolveLiveName');
+  const arrow = gv.slice(rs + 'const resolveLiveName = '.length, gv.indexOf('\n  };', rs) + 4);
+  const resolve = new Function('name', 'pendingRenames', 'return (' + arrow.replace('(name: string)', '(name)') + ')(name);');
+  const chains = new Map([['X', 'Y']]);
+  assert(resolve('X', { current: chains }) === 'Y', 'X 应解析到 Y');
+  assert(resolve('Z', { current: chains }) === 'Z', 'Z 不应被卷入别的链');
+});
+
+await check('r7-4-tooltip-focusout', '浮层失焦即收起、外部焦点下 Esc 也能关且不重开', async () => {
+  const src = read('src/components/InfoTooltip.tsx');
+  assert(/const tipBlurHide = \(e: React\.FocusEvent\)/.test(src), '浮层缺少 focusout 处理');
+  const tbStart = src.indexOf('const tipBlurHide');
+  const tb = src.slice(tbStart, src.indexOf('\n  };', tbStart) + 5);
+  assert(/tipRef\.current\?\.contains\(next\)/.test(tb), '未判断焦点留在浮层内');
+  assert(/triggerRef\.current\?\.contains\(next\)/.test(tb), '未判断焦点回到触发钮');
+  assert(/onBlur=\{tipBlurHide\}/.test(src), '浮层未挂 onBlur');
+  assert(/suppressFocusShow/.test(src), '缺少回焦抑制标志');
+  const fs = src.slice(src.indexOf('const focusShow'), src.indexOf('const blurHide'));
+  assert(/if \(suppressFocusShow\.current\) return;/.test(fs), 'focusShow 未检查抑制标志');
+  const cr = src.slice(src.indexOf('const closeAndRefocus'), src.indexOf('// 卸载时'));
+  assert(/suppressFocusShow\.current = true/.test(cr), '关闭回焦未置抑制标志');
+  assert(/setTimeout\(\(\) => \{ suppressFocusShow\.current = false; \}, 0\)/.test(cr), '抑制标志未解除');
 });
 
 console.log('');

@@ -895,37 +895,16 @@ func stripProviderTokens(content string) (string, bool) {
 }
 
 // groupProviderURL 计算组 mihomo.yaml 中 proxy-providers 指向的本组产物地址。
-func validPublicBase(raw string) bool {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '"' || r == '\'' || r == '#' || r == '?' || r == '\\' {
-			return false
-		}
-	}
-	u, err := url.Parse(s)
-	if err != nil {
-		return false
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return false
-	}
-	if u.Host == "" {
-		return false
-	}
-	// userinfo 会让直链变成带凭据的 URL，且 provider 拉取时无人填写，拒掉更安全
-	if u.User != nil {
-		return false
-	}
-	return true
-}
-
 func groupProviderURL(grp config.ResolvedGroupConfig) string {
 	baseRaw := strings.TrimSpace(config.GlobalConfig.PublicURL)
 	base, external := config.ExternalBaseURL()
 	if !external {
+		if baseRaw != "" && !config.IsLoopbackBaseURL(baseRaw) {
+			// 非回环但未通过校验（字符集/scheme/host 非法）：保持既有 fail-fast，
+			// 让模板渲染期拒绝落盘，绝不把坏基址写进客户端 YAML。
+			slog.Warn("public-url 不合规，拒绝拼 provider 直链", "组", grp.Name, "public-url", baseRaw)
+			return ""
+		}
 		if baseRaw != "" {
 			// 显式回环等同未配置：保留本机自拉回退，只警告，
 			// 不把回环地址当公网直链写进产物。
@@ -936,9 +915,6 @@ func groupProviderURL(grp config.ResolvedGroupConfig) string {
 		// 盘上的回环直链是既定的本地自拉语义：客户端经 /group 下载时，
 		// 网关 renderMihomoForClient 会把本机基址替换成请求基址再下发。
 		base = config.LocalBaseURL()
-	} else if !validPublicBase(base) {
-		slog.Warn("public-url 不合规，拒绝拼 provider 直链", "组", grp.Name, "public-url", baseRaw)
-		return ""
 	}
 	// 凭据只在网关下载期注入（app/gateway.go rewriteOwnProviderTokens），
 	// 落盘直链永不含凭据：这是「产物绝不内嵌凭据」取舍与客户端可刷新的唯一

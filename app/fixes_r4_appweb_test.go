@@ -17,6 +17,7 @@ import (
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/webui"
 	"github.com/gin-gonic/gin"
+	"github.com/goccy/go-yaml"
 )
 
 func shareThrottleTestRouter(t *testing.T, app *App, dir string) *gin.Engine {
@@ -138,5 +139,21 @@ func TestSaveGroupsTrimsNameAndToggleTrims(t *testing.T) {
 	if w2.Code != http.StatusOK {
 		t.Fatalf("toggle 带空格名应命中已修剪组，实际 %d body=%s", w2.Code, w2.Body.String())
 	}
+	// 只断 200 会假绿：删掉 server.go 里 toggle 的落盘赋值仍然返回 200。必须读盘确认。
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Groups []config.GroupConfig `yaml:"groups"`
+	}
+	if err := yaml.Unmarshal(after, &saved); err != nil {
+		t.Fatalf("落盘配置应可解析: %v\n%s", err, after)
+	}
+	if len(saved.Groups) != 1 || saved.Groups[0].Name != "mtf" {
+		t.Fatalf("落盘应只有 mtf 一组，实际=%+v", saved.Groups)
+	}
+	if saved.Groups[0].Enabled == nil || *saved.Groups[0].Enabled {
+		t.Fatalf("toggle 后 mtf 的 enabled:false 必须落盘，实际=%v", saved.Groups[0].Enabled)
+	}
 }
-
