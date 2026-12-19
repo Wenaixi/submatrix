@@ -1258,11 +1258,11 @@ func hasAnyLegacyNameKey(content string) bool {
 	return false
 }
 
-// nameBlocksForLegacy 把四个旧命名字段换算成一个有序块列表。
+// nameBlocksForLegacy 把旧命名字段换算成一个有序块列表。
 //
 // 换算规则（与旧 switch 的优先级语义保持一致）：
 //   - unify-name: true  → groupName + index（旧行为就是「基础名 + 自动补序号」）
-//   - enhanced-tag: true → country + countryTag（旧的国旗 + 角标）
+//   - enhanced-tag: true → country（角标已并入国家块，由保留的 enhanced-tag 决定是否显示）
 //   - node-prefix 非空   → 前置 custom 块（旧行为是加在名字最前面）
 //   - suffix 非空        → 末尾 custom 块（旧行为是追加在标签末尾）
 //
@@ -1283,10 +1283,10 @@ func nameBlocksForLegacy(unifyName, enhancedTag bool, nodePrefix, suffix string)
 			config.NameBlock{Type: config.NameBlockIndex},
 		)
 	case enhancedTag:
-		// 国旗 + 角标，序号同样由 index 块承担（旧实现靠 Rename 的 _N 计数器）
+		// 旧增强角标只产出国旗 + 角标；现在国家角标已并入 country 块，
+		// 所以只写一个 country 块，由启用的 enhanced-tag 决定是否带角标。
 		blocks = append(blocks,
 			config.NameBlock{Type: config.NameBlockCountry},
-			config.NameBlock{Type: config.NameBlockCountryTag},
 		)
 	default:
 		// 两者都没开：保持机场原始名，块列表里用 rawName 表达
@@ -1302,7 +1302,11 @@ func nameBlocksForLegacy(unifyName, enhancedTag bool, nodePrefix, suffix string)
 
 // legacyNameKeys 是本次迁移要清理的旧键。
 // 顺序无关，全部删掉——名字形态已经完全由 name-blocks 表达。
-var legacyNameKeys = []string{"enhanced-tag", "unify-name", "node-prefix", "suffix"}
+//
+// enhanced-tag 不在此列：角标已并入 country 块，它现在是决定国家块是否带角标的
+// 活开关（组级/全局均可配），迁移必须保留它，否则旧配置的角标会静默消失。
+// 迁移生成块时仍会读取同作用域的 enhanced-tag 值来决定是否放 country 块。
+var legacyNameKeys = []string{"unify-name", "node-prefix", "suffix"}
 
 // migrateLegacyNameFields 把配置文件里的旧命名字段改写为 name-blocks 块列表。
 //
@@ -1310,17 +1314,12 @@ var legacyNameKeys = []string{"enhanced-tag", "unify-name", "node-prefix", "suff
 // 保留 CRLF：所有行级改写都带行尾 \r，与 config_migrate.go 全程口径一致。
 //
 // 结构处理方式：
-//   - 顶格（缩进 0）的四个旧键属于全局配置
+//   - 顶格（缩进 0）的旧键属于全局配置
 //   - 更深缩进的旧键属于某个组，写在该组自己的缩进层级下
 //
 // 返回改写后的全文与是否发生变化。
 func migrateLegacyNameFields(content string) (string, bool) {
 	lines := strings.Split(content, "\n")
-
-	type blockScope struct {
-		start  int // 第一个旧键所在行
-		indent string
-	}
 
 	// 第一遍：收集每个块的旧字段值，并标记要删除的旧键行。
 	// 用「缩进相同且连续」来界定块，而不是靠缩进深浅猜层级——
@@ -1350,8 +1349,34 @@ func migrateLegacyNameFields(content string) (string, bool) {
 		}
 		indent := body[:len(body)-len(strings.TrimLeft(body, " \t"))]
 
-		// 从当前位置向后扫描同缩进的连续字段，收集四个值
-		unify, enhanced := false, false
+		// 读取同作用域的 enhanced-tag（活字段，不删除）。旧键可能排在它前面或后面，
+		// 因此向前后两个方向扫到缩进变浅为止；只看同缩进行，嵌套子内容跳过。
+		enhanced := false
+		for step := -1; step <= 1; step += 2 {
+			for j := i + step; j >= 0 && j < len(lines); j += step {
+				jb := strings.TrimSuffix(lines[j], "\r")
+				jt := strings.TrimSpace(jb)
+				if jt == "" || strings.HasPrefix(jt, "#") {
+					continue
+				}
+				jIndent := jb[:len(jb)-len(strings.TrimLeft(jb, " \t"))]
+				if len(jIndent) < len(indent) {
+					break
+				}
+				if len(jIndent) > len(indent) {
+					continue
+				}
+				k, v, ok := splitYAMLKeyValue(strings.TrimPrefix(jt, "- "))
+				if ok && k == "enhanced-tag" {
+					enhanced = parseYAMLBool(v)
+					step = 2 // 找到即跳出两个方向
+					break
+				}
+			}
+		}
+
+		// 从当前位置向后扫描同缩进的连续字段，收集旧键的值
+		unify := false
 		prefix, suffix := "", ""
 		last := i
 		for j := i; j < len(lines); j++ {
@@ -1376,8 +1401,6 @@ func migrateLegacyNameFields(content string) (string, bool) {
 				continue
 			}
 			switch k {
-			case "enhanced-tag":
-				enhanced = parseYAMLBool(v)
 			case "unify-name":
 				unify = parseYAMLBool(v)
 			case "node-prefix":

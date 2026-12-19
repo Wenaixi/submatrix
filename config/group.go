@@ -357,26 +357,57 @@ const (
 // 序号（index）也不例外——这正是旧实现把序号补在整串标签之后、
 // 产出 mtf|免费A-1 而不是 mtf-1|免费A 的根因。
 const (
-	NameBlockCountry    = "country"    // 国旗 + 国家中文名，如 🇭🇰 香港
-	NameBlockCountryTag = "countryTag" // 位置角标，如 HK² / HK¹⁺
-	NameBlockGroupName  = "groupName"  // 组名（grp.Name）
-	NameBlockRawName    = "rawName"    // 机场原始名（raw_name）
-	NameBlockSpeed      = "speed"      // 测速结果，如 1.2MB/s
-	NameBlockPlatform   = "platform"   // 平台标签，如 YT / NF / GPT⁺
-	NameBlockISP        = "isp"        // 出口 ISP 类型，如 家宽 / 机房
-	NameBlockIndex      = "index"      // 去重序号，由 save 层按块位置填入
-	NameBlockCustom     = "custom"     // 用户自定义文本（Text 字段）
+	NameBlockCountry = "country" // 国旗 + 国家中文名，如 🇭🇰 香港
+	// NameBlockCountryTag 是旧版独立角标块（如 HK² / HK¹⁺）。
+	// 现在角标并入 country 块：遇到该类型时归一为 EnhancedTag=true 并移除本块，
+	// 保留常量只为兼容读取旧配置与校验入口。
+	NameBlockCountryTag = "countryTag"
+	NameBlockGroupName  = "groupName" // 组名（grp.Name）
+	NameBlockRawName    = "rawName"   // 机场原始名（raw_name）
+	NameBlockSpeed      = "speed"     // 测速结果，如 1.2MB/s
+	// NameBlockPlatform 是旧版聚合平台块：按全局 platforms 清单在一个位置输出全部标签。
+	// 与厂商块（platform-<厂商>）同时出现时会被归一移除，仅剩聚合块时保持旧语义。
+	NameBlockPlatform = "platform"
+	NameBlockISP      = "isp"    // 出口 ISP 类型，如 家宽 / 机房
+	NameBlockIndex    = "index"  // 去重序号，由 save 层按块位置填入
+	NameBlockCustom   = "custom" // 用户自定义文本（Text 字段）
 )
 
 // DefaultNameSeparator 是块之间的默认分隔符。
 const DefaultNameSeparator = "|"
 
+// platformBlockPrefix 是厂商独立平台块类型的前缀：platform-<厂商>。
+const platformBlockPrefix = "platform-"
+
+// PlatformNameBlockType 返回某检测厂商对应的独立块类型（如 platform-openai）。
+// 每个厂商块同时承担两件事：在名字的该位置输出该厂商标签，并让该组只检测块内列出的厂商。
+func PlatformNameBlockType(platform string) string {
+	return platformBlockPrefix + strings.ToLower(strings.TrimSpace(platform))
+}
+
+// NameBlockPlatformVendor 判断块类型是否为某厂商的独立平台块，并返回厂商名。
+func NameBlockPlatformVendor(blockType string) (string, bool) {
+	t := strings.TrimSpace(blockType)
+	if !strings.HasPrefix(t, platformBlockPrefix) {
+		return "", false
+	}
+	vendor := strings.TrimPrefix(t, platformBlockPrefix)
+	if !IsKnownPlatform(vendor) {
+		return "", false
+	}
+	return vendor, true
+}
+
 // KnownNameBlockTypes 返回合法块类型全集。
 func KnownNameBlockTypes() []string {
-	return []string{
+	out := []string{
 		NameBlockCountry, NameBlockCountryTag, NameBlockGroupName, NameBlockRawName,
 		NameBlockSpeed, NameBlockPlatform, NameBlockISP, NameBlockIndex, NameBlockCustom,
 	}
+	for _, p := range KnownPlatforms() {
+		out = append(out, PlatformNameBlockType(p))
+	}
+	return out
 }
 
 // IsKnownNameBlockType 判断块类型是否合法。
@@ -387,6 +418,56 @@ func IsKnownNameBlockType(t string) bool {
 		}
 	}
 	return false
+}
+
+// NormalizeNameBlocks 把块列表归一为当前语义：
+//   - 旧 countryTag 块移除，并报告 legacyCountryTag=true（调用方据此启用 EnhancedTag）；
+//   - 未知类型丢弃；
+//   - 同一厂商块重复出现时只保留第一个；
+//   - 只要存在厂商独立块，就移除旧聚合 platform 块，并把 vendors 按首次出现顺序返回；
+//   - 只有旧聚合块时保留它，vendors 为空（继续使用全局 platforms 清单）。
+//
+// nil 输入保持 nil、显式空切片保持非 nil 空切片：三态（未配/显式空/有块）不能抹平。
+func NormalizeNameBlocks(blocks []NameBlock) (out []NameBlock, vendors []string, legacyCountryTag bool) {
+	if blocks == nil {
+		return nil, nil, false
+	}
+	out = make([]NameBlock, 0, len(blocks))
+	seenVendor := make(map[string]bool)
+	hasVendor := false
+	for _, b := range blocks {
+		if b.Type == NameBlockCountryTag {
+			legacyCountryTag = true
+			continue
+		}
+		if vendor, ok := NameBlockPlatformVendor(b.Type); ok {
+			hasVendor = true
+			if seenVendor[vendor] {
+				continue
+			}
+			seenVendor[vendor] = true
+			vendors = append(vendors, vendor)
+			out = append(out, b)
+			continue
+		}
+		if !IsKnownNameBlockType(b.Type) {
+			continue
+		}
+		out = append(out, b)
+	}
+	if !hasVendor {
+		return out, nil, legacyCountryTag
+	}
+	// 有厂商独立块时，旧聚合块只会在同一位置重复输出全部平台标签，必须去掉。
+	filtered := out[:0]
+	for _, b := range out {
+		if b.Type == NameBlockPlatform {
+			continue
+		}
+		filtered = append(filtered, b)
+	}
+	out = filtered
+	return out, vendors, legacyCountryTag
 }
 
 // NameIndexPlaceholder 是 index 块在拼装阶段的占位符。
@@ -489,9 +570,10 @@ func (r ResolvedGroupConfig) EffectiveNameBlocks() []NameBlock {
 	// 全未知时返回 nil（走旧命名规则）：返回空非 nil 切片会让块模式写空名。
 	valid := make([]NameBlock, 0, len(r.NameBlocks))
 	for _, b := range r.NameBlocks {
-		switch b.Type {
-		case NameBlockCountry, NameBlockCountryTag, NameBlockGroupName, NameBlockRawName,
-			NameBlockSpeed, NameBlockPlatform, NameBlockISP, NameBlockIndex, NameBlockCustom:
+		if b.Type == NameBlockCountryTag {
+			continue
+		}
+		if IsKnownNameBlockType(b.Type) {
 			valid = append(valid, b)
 		}
 	}
@@ -499,6 +581,27 @@ func (r ResolvedGroupConfig) EffectiveNameBlocks() []NameBlock {
 		return nil
 	}
 	return valid
+}
+
+// applyNameBlockSemantics 对已合并全局/组级覆盖的解析结果做块语义归一：
+//   - 旧 countryTag 块 → EnhancedTag=true 并移除该块（角标作用到国家块）；
+//   - 出现厂商独立块 → 检测平台清单 Platforms 收敛为块内厂商（按出现顺序）；
+//     没有厂商块时保留继承来的 Platforms（旧聚合块或旧命名分支继续生效）。
+//
+// 调用点只允许两处解析出口：ResolveGroup 与 ResolveAllGroups 的默认组分支，
+// 保证检测层拿到的 Platforms 与命名层实际会输出的厂商块始终是同一份清单。
+func applyNameBlockSemantics(res *ResolvedGroupConfig) {
+	if res.NameBlocks == nil {
+		return
+	}
+	out, vendors, legacyCountryTag := NormalizeNameBlocks(res.NameBlocks)
+	if legacyCountryTag {
+		res.EnhancedTag = true
+	}
+	if len(vendors) > 0 {
+		res.Platforms = vendors
+	}
+	res.NameBlocks = out
 }
 
 // EffectiveSeparator 返回生效的块分隔符。
@@ -838,6 +941,9 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 		res.CheckSpeed = false
 	}
 
+	// 块语义归一放在所有组级覆盖之后，确保它看到的是最终生效的 EnhancedTag / 块列表。
+	applyNameBlockSemantics(&res)
+
 	return res.CloneResolved()
 }
 
@@ -881,6 +987,7 @@ func ResolveAllGroups(global Config) []ResolvedGroupConfig {
 			NameBlocks:   global.NameBlocks,
 			Separator:    global.Separator,
 		}
+		applyNameBlockSemantics(&def)
 		return []ResolvedGroupConfig{def.CloneResolved()}
 	}
 

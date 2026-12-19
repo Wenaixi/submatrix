@@ -24,12 +24,11 @@ func TestNameBlocksForLegacy(t *testing.T) {
 		want     []config.NameBlock
 	}{
 		{
-			desc: "增强角标 + 前缀 + 后缀",
+			desc:     "增强角标 + 前缀 + 后缀",
 			enhanced: true, prefix: "专线|", suffix: "免费A",
 			want: []config.NameBlock{
 				{Type: config.NameBlockCustom, Text: "专线|"},
 				{Type: config.NameBlockCountry},
-				{Type: config.NameBlockCountryTag},
 				{Type: config.NameBlockCustom, Text: "免费A"},
 			},
 		},
@@ -46,7 +45,7 @@ func TestNameBlocksForLegacy(t *testing.T) {
 			want: []config.NameBlock{{Type: config.NameBlockRawName}},
 		},
 		{
-			desc: "只有后缀",
+			desc:   "只有后缀",
 			suffix: "来源B",
 			want: []config.NameBlock{
 				{Type: config.NameBlockRawName},
@@ -89,27 +88,33 @@ func TestMigrateLegacyNameFieldsRewritesBothScopes(t *testing.T) {
 	if !changed {
 		t.Fatal("应检测到变化")
 	}
-	if strings.Contains(out, "unify-name:") || strings.Contains(out, "enhanced-tag:") ||
+	if strings.Contains(out, "unify-name:") ||
 		strings.Contains(out, "node-prefix:") || strings.Contains(out, "suffix:") {
 		t.Errorf("旧键应全部删除，实际:\n%s", out)
+	}
+	if !strings.Contains(out, "enhanced-tag: true") {
+		t.Errorf("enhanced-tag 是活开关，迁移不应删除它，实际:\n%s", out)
 	}
 	if !strings.Contains(out, "name-blocks:") {
 		t.Errorf("应生成 name-blocks 段，实际:\n%s", out)
 	}
 
-	// 全局块：前缀 custom → country → countryTag
+	// 全局块：前缀 custom → country（角标由保留的 enhanced-tag 作用到 country 块）
 	var cfg config.Config
 	if err := yaml.Unmarshal([]byte(out), &cfg); err != nil {
 		t.Fatalf("迁移后 YAML 解析失败: %v\n%s", err, out)
 	}
-	if len(cfg.NameBlocks) != 3 {
-		t.Fatalf("全局应有 3 个块，实际 %+v", cfg.NameBlocks)
+	if len(cfg.NameBlocks) != 2 {
+		t.Fatalf("全局应有 2 个块，实际 %+v", cfg.NameBlocks)
 	}
 	if cfg.NameBlocks[0].Type != config.NameBlockCustom || cfg.NameBlocks[0].Text != "Pro|" {
 		t.Errorf("全局首块应是前缀 custom，实际 %+v", cfg.NameBlocks[0])
 	}
 	if cfg.NameBlocks[1].Type != config.NameBlockCountry {
 		t.Errorf("全局第二块应是 country，实际 %+v", cfg.NameBlocks[1])
+	}
+	if !cfg.EnhancedTag {
+		t.Error("enhanced-tag: true 应在迁移后保留并生效")
 	}
 
 	// 组块：groupName → index → custom(免费A)
@@ -209,8 +214,11 @@ func TestHasAnyLegacyNameKey(t *testing.T) {
 	if hasAnyLegacyNameKey(already) {
 		t.Error("已迁移的配置不应被判为有旧键")
 	}
-	legacy := "enhanced-tag: true\n"
+	legacy := "suffix: 残留\n"
 	if !hasAnyLegacyNameKey(legacy) {
 		t.Error("应识别出旧键")
+	}
+	if hasAnyLegacyNameKey("enhanced-tag: true\n") {
+		t.Error("enhanced-tag 现在是活字段，不应被判为需要清理的旧键")
 	}
 }

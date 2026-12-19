@@ -14,7 +14,6 @@ import (
 func TestResolveGroupNameBlocksInheritance(t *testing.T) {
 	globalBlocks := []NameBlock{
 		{Type: NameBlockCountry},
-		{Type: NameBlockCountryTag},
 		{Type: NameBlockIndex},
 	}
 
@@ -71,13 +70,13 @@ func TestResolveGroupSeparator(t *testing.T) {
 
 func TestOriginDefaultNameBlocks(t *testing.T) {
 	want := []string{
-		NameBlockCountry, NameBlockCountryTag, NameBlockIndex,
-		NameBlockSpeed, NameBlockPlatform, NameBlockISP, NameBlockCustom,
+		NameBlockCountry, NameBlockIndex, NameBlockSpeed,
+		NameBlockPlatform, NameBlockISP, NameBlockCustom,
 	}
 	got := ResolveGroup(GroupConfig{Name: "g"}, *OriginDefaultConfig)
 	eff := got.EffectiveNameBlocks()
 	if len(eff) != len(want) {
-		t.Fatalf("未配块应继承默认七块，实际 %+v", eff)
+		t.Fatalf("未配块应继承默认六块，实际 %+v", eff)
 	}
 	for i, w := range want {
 		if eff[i].Type != w {
@@ -87,7 +86,7 @@ func TestOriginDefaultNameBlocks(t *testing.T) {
 	// 组级显式 [] 仍覆盖为 nil（旧规则）
 	empty := []NameBlock{}
 	if got := ResolveGroup(GroupConfig{Name: "g", NameBlocks: empty}, *OriginDefaultConfig); got.EffectiveNameBlocks() != nil {
-		t.Error("显式空列表应覆盖默认七块为 nil")
+		t.Error("显式空列表应覆盖默认块为 nil")
 	}
 	// 自定义 YAML 覆盖默认，不追加叠加
 	cfgCopy := *OriginDefaultConfig

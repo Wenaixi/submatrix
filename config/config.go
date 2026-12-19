@@ -338,7 +338,6 @@ var OriginDefaultConfig = &Config{
 
 	NameBlocks: []NameBlock{
 		{Type: NameBlockCountry},
-		{Type: NameBlockCountryTag},
 		{Type: NameBlockIndex},
 		{Type: NameBlockSpeed},
 		{Type: NameBlockPlatform},
