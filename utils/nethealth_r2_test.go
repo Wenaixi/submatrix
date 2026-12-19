@@ -382,3 +382,139 @@ func TestNetGuardWaitSettledCleanupRespectsGeneration(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// waitGateCond 轮询闸门内部状态直到条件成立，避免用固定睡眠猜时序。
+func waitGateCond(t *testing.T, g *gate, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		g.mu.Lock()
+		ok := cond()
+		g.mu.Unlock()
+		if ok {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("等待闸门状态超时")
+}
+
+// 换代后旧等待者即使 ctx 永不取消也必须退出：
+// reset 关闭旧等待信号，acquire 按入队代际判定为「未获证」。
+func TestNetGuardAcquireStaleWaiterExitsOnNewGeneration(t *testing.T) {
+	g := &gate{}
+	g.reset(1, 1, 1)
+	if !g.acquire(context.Background()) {
+		t.Fatal("旧代持有者应获许可")
+	}
+	blocked := make(chan bool, 1)
+	go func() { blocked <- g.acquire(context.Background()) }()
+	waitGateCond(t, g, func() bool { return len(g.waiters) == 1 })
+
+	g.reset(1, 1, 2) // 新代接管，旧等待队列整体作废
+	select {
+	case ok := <-blocked:
+		if ok {
+			t.Fatal("换代后旧等待者不得获证")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("永不取消的旧等待者在换代后未退出")
+	}
+}
+
+// 时序回归：旧代 waiter 挂起 → 新代接管 → 取消旧 ctx。
+// 旧代的取消路径不得扣新代 inflight，也不得放行新代等待者。
+func TestNetGuardStaleWaiterCancelDoesNotGrantNewGen(t *testing.T) {
+	g := &gate{}
+	g.reset(1, 1, 1)
+	if !g.acquire(context.Background()) {
+		t.Fatal("旧代持有者应获许可")
+	}
+	oldCtx, oldCancel := context.WithCancel(context.Background())
+	oldDone := make(chan bool, 1)
+	go func() { oldDone <- g.acquire(oldCtx) }()
+	waitGateCond(t, g, func() bool { return len(g.waiters) == 1 })
+
+	g.reset(1, 1, 2) // 新代接管
+	if !g.acquire(context.Background()) {
+		t.Fatal("新代持有者应获许可")
+	}
+	newCtx, newCancel := context.WithCancel(context.Background())
+	defer newCancel()
+	newDone := make(chan bool, 1)
+	go func() { newDone <- g.acquire(newCtx) }()
+	waitGateCond(t, g, func() bool { return len(g.waiters) == 1 })
+
+	oldCancel()
+	select {
+	case ok := <-oldDone:
+		if ok {
+			t.Fatal("旧代取消等待者不得获证")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("旧代等待者取消后未退出")
+	}
+
+	g.mu.Lock()
+	inflight, waiters := g.inflight, len(g.waiters)
+	g.mu.Unlock()
+	if inflight != 1 || waiters != 1 {
+		t.Fatalf("旧代取消污染新代：inflight=%d（期望 1）waiters=%d（期望 1）", inflight, waiters)
+	}
+	select {
+	case ok := <-newDone:
+		t.Fatalf("新代等待者不应被旧代取消放行，got %v", ok)
+	default:
+	}
+
+	// 旧代与新代持有者各归还一次（release 无代际令牌，先冲销 stale），
+	// 之后新代等待者应正常获证。
+	g.release() // 旧代持有者
+	g.release() // 新代持有者
+	select {
+	case ok := <-newDone:
+		if !ok {
+			t.Fatal("新代释放后等待者应获证")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("新代等待者未获证")
+	}
+	g.release() // 新代等待者获证后的许可
+}
+
+// 时序回归：旧代获证 → Start 新代 → 旧代 release。
+// 旧代归还不得扣新代 inflight，也不得放行新代等待者；后续 acquire 限额仍正确。
+func TestNetGuardReleaseStaleGenerationDoesNotDecrementNewGen(t *testing.T) {
+	g := &gate{}
+	g.reset(1, 1, 1)
+	if !g.acquire(context.Background()) {
+		t.Fatal("旧代持有者应获许可")
+	}
+
+	g.reset(1, 1, 2) // Start 新代接管
+	if !g.acquire(context.Background()) {
+		t.Fatal("新代持有者应获许可")
+	}
+
+	g.release() // 旧代归还：应只冲销 stale
+	g.mu.Lock()
+	inflight, stale := g.inflight, g.stale
+	g.mu.Unlock()
+	if inflight != 1 || stale != 0 {
+		t.Fatalf("旧代归还不应扣新代 inflight：inflight=%d（期望 1）stale=%d（期望 0）", inflight, stale)
+	}
+
+	// 限额仍为 1：新代第二次 acquire 必须排队超时，不得被超额放行。
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if g.acquire(ctx) {
+		t.Fatal("旧代归还后新代出现超额放行（inflight 被误扣）")
+	}
+
+	// 新代持有者释放后，空位应正常可用。
+	g.release()
+	if !g.acquire(context.Background()) {
+		t.Fatal("新代持有者释放后应能再次获许可")
+	}
+	g.release()
+}

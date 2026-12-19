@@ -138,7 +138,13 @@ type gate struct {
 	limit    int    // 当前允许的在途数，capacity 以内浮动
 	minFloor int
 	inflight int
-	waiters  []chan struct{} // 被授予许可时 channel 被关闭
+	// stale 旧代尚未归还的许可数。reset 把 inflight 转入这里：旧代闸门已作废，
+	// 旧持有者的 release 只冲销它，不扣新代 inflight，也不放行新代等待者。
+	// release 没有代际令牌（NetGuard.Release 只收 GateKind），因此按计数冲销：
+	// 旧代许可必然先于新代获证，任意一次 release 先核销旧代，聚合结果等价于
+	// 「旧代归还直接丢弃」，代价是旧持有者未归还前新代空位可能延迟放行。
+	stale   int
+	waiters []chan struct{} // 被授予许可时 channel 被关闭
 }
 
 func (g *gate) reset(capacity, minFloor int, gen uint64) {
@@ -147,7 +153,16 @@ func (g *gate) reset(capacity, minFloor int, gen uint64) {
 	g.capacity = max(capacity, 0)
 	g.limit = g.capacity
 	g.minFloor = minFloor
+	// 旧代已获证的持有者仍可能晚些归还：把它们转入 stale，
+	// 由 release 冲销，避免旧代 release 扣掉新代 inflight。
+	g.stale += g.inflight
 	g.inflight = 0
+	// 旧代等待队列整体作废：关闭各自的信号通道唤醒等待者。
+	// acquire 收到信号后会核对入队代际，旧代一律按「未获证」返回，
+	// 既不扣新代 inflight，也不放行新代等待者。
+	for _, ch := range g.waiters {
+		close(ch)
+	}
 	g.waiters = nil
 	g.mu.Unlock()
 }
@@ -175,15 +190,26 @@ func (g *gate) acquire(ctx context.Context) bool {
 		g.mu.Unlock()
 		return true
 	}
+	gen := g.gen
 	ch := make(chan struct{})
 	g.waiters = append(g.waiters, ch)
 	g.mu.Unlock()
 
 	select {
 	case <-ch:
-		return true
+		// 信号可能来自「授予许可」或「换代作废」。旧代许可已随 reset 归零，
+		// 不能再当作新代许可返回，否则调用方 release 会扣掉新代的在途数。
+		g.mu.Lock()
+		stale := g.gen != gen
+		g.mu.Unlock()
+		return !stale
 	case <-ctx.Done():
 		g.mu.Lock()
+		// 换代后旧等待者一律直接退出：不碰新代 inflight，也不放行新代等待者。
+		if g.gen != gen {
+			g.mu.Unlock()
+			return false
+		}
 		for i, w := range g.waiters {
 			if w == ch {
 				g.waiters = append(g.waiters[:i], g.waiters[i+1:]...)
@@ -204,6 +230,13 @@ func (g *gate) acquire(ctx context.Context) bool {
 // release 归还一个在途许可。与成功的 acquire 一一对应。
 func (g *gate) release() {
 	g.mu.Lock()
+	if g.stale > 0 {
+		// 旧代许可归还：旧代闸门已随 reset 作废，只冲销 stale。
+		// 不扣新代 inflight，也不 grantLocked（旧代许可不构成新代容量）。
+		g.stale--
+		g.mu.Unlock()
+		return
+	}
 	if g.capacity != 0 {
 		if g.inflight > 0 {
 			g.inflight--

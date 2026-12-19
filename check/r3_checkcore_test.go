@@ -8,22 +8,27 @@ import (
 	"github.com/Wenaixi/submatrix/check/platform"
 )
 
-// TestR3MediaGateBudgetCoversSerialDoubleRequests 锁定双请求平台的排队预算：
-// openai（CheckCookies + CheckClient）与 copilot（home + api）单次 withRetry
-// 尝试内串行两次请求，每次最坏 mediaTimeout，最坏持有 = 2*t*MaxRetries +
-// (MaxRetries-1)*60s。预算若退回单请求公式，本测必红。
-func TestR3MediaGateBudgetCoversSerialDoubleRequests(t *testing.T) {
-	const serialRequests = 2 // openai / copilot 单次尝试串行请求数
+// TestR3MediaGateBudgetCoversSerialRequests 锁定全平台最坏串行口径：
+// serialRequestsPerAttempt 取各平台最大值（来源核算见 check.go 常量注释），
+// 最坏持有 = t×MaxRetries×serial + (MaxRetries-1)×60s。
+// 旧公式写死 2，低于 iprisk 整条许可的 7 段，本测的下限断言会红。
+func TestR3MediaGateBudgetCoversSerialRequests(t *testing.T) {
+	// disney 单次尝试串行三段（devices→token→graphql）是常量下限。
+	if serialRequestsPerAttempt < 3 {
+		t.Fatalf("serialRequestsPerAttempt=%d 低于 disney 单次尝试的 3 段串行", serialRequestsPerAttempt)
+	}
 	for _, tm := range []int{1, 10, 30} {
-		want := time.Duration(tm)*time.Second*serialRequests*time.Duration(MediaCheckMaxRetries) +
+		want := time.Duration(tm)*time.Second*time.Duration(serialRequestsPerAttempt)*time.Duration(MediaCheckMaxRetries) +
 			time.Duration(MediaCheckMaxRetries-1)*60*time.Second
 		got := mediaGateBudget(tm)
 		if got != want {
-			t.Fatalf("mediaGateBudget(%d)=%v，双请求最坏占用应为 %v", tm, got, want)
+			t.Fatalf("mediaGateBudget(%d)=%v，最坏占用应为 %v", tm, got, want)
 		}
-		if got < 120*time.Second+time.Duration(tm)*time.Second*6 {
-			t.Fatalf("mediaGateBudget(%d)=%v 未覆盖 6t+120s", tm, got)
-		}
+	}
+	// iprisk 整条许可最坏 4（GetProxyCountry）+3（CheckIPRisk 重试）=7 段。
+	const ipriskSerialWorst = 7
+	if got := mediaGateBudget(10); got < 120*time.Second+ipriskSerialWorst*10*time.Second {
+		t.Fatalf("mediaGateBudget(10)=%v 未覆盖 iprisk 最坏 %d 段", got, ipriskSerialWorst)
 	}
 	if b0, b10 := mediaGateBudget(0), mediaGateBudget(10); b0 != b10 {
 		t.Fatalf("0 应回退 10s 兜底：%v vs %v", b0, b10)

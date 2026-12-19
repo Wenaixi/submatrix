@@ -99,6 +99,24 @@ var (
 
 const MediaCheckMaxRetries = 3
 
+// serialRequestsPerAttempt 是单次 withRetry 尝试内最坏的串行请求数，取全平台最大值。
+// 每个请求最坏耗时即 mediaTimeout，因此许可持有者最坏占用为
+// mediaTimeout×MediaCheckMaxRetries×serialRequestsPerAttempt +
+// (MediaCheckMaxRetries-1)×60s（重试间的 Retry-After 等待）。
+//
+// 来源核算（任一平台串行数变大都必须同步上调本常量）：
+//   - disney（check/platform/disney.go:40、:86、:152）：CheckDisney 串行
+//     devices→token→graphql 三段，单次尝试 3 请求，整条重试链 3×3=9 段。
+//   - iprisk（check/check.go:1917 与 :1929）：许可内先调 GetProxyCountry，
+//     proxy/info.go:141 按 max(1,sub-urls-retry) 默认重试 3 轮、再加主客户端
+//     1 轮，共 4 段；随后 withRetry 包裹 CheckIPRisk（check/platform/iprisk.go:26
+//     每次 1 请求）最多 3 轮，共 3 段。整条许可最坏 4+3=7 段，按
+//     MediaCheckMaxRetries=3 摊平为 ceil(7/3)=3。
+//
+// 两者取最大为 3。旧公式写死 2（只覆盖 openai/copilot 的双请求），
+// 低于 iprisk 的 7 段，排队者会被饿死。
+const serialRequestsPerAttempt = 3
+
 // Result 存储节点检测结果
 type Result struct {
 	Proxy          map[string]any
@@ -177,10 +195,10 @@ type ProxyJob struct {
 
 	doneOnce sync.Once
 
-	aliveMarked    atomic.Bool
-	speedMarked    atomic.Bool
-	mediaMarked    atomic.Bool
-	countedAvail   atomic.Bool
+	aliveMarked  atomic.Bool
+	speedMarked  atomic.Bool
+	mediaMarked  atomic.Bool
+	countedAvail atomic.Bool
 	// aliveCounted 记录本 job 是否已 CountAlive(true)（与 countedAvail 同生同灭）；
 	// abandon/rollback 凭此旗配对回滚活计数，防重复增减导致分母漂移。
 	aliveCounted   atomic.Bool
@@ -1597,13 +1615,13 @@ func needsCF(platforms []string) bool {
 }
 
 // mediaGateBudget 按最坏占用核算排队预算：
-// timeout×2×MaxRetries（每次尝试最坏耗时 × 串行请求数 2） +
+// timeout×MaxRetries×serialRequestsPerAttempt（每次尝试最坏耗时 × 串行请求数） +
 // (MaxRetries-1)×60s（重试间等待，Retry-After 每段封顶 60s，MaxRetries=3
 // 时两段即 120s）。
-// openai / copilot 分支在单次 withRetry 内串行发两次请求（如 CheckOpenAI
-// 的 CheckCookies + CheckClient），单次尝试最坏 2×timeout，整条重试链最坏
-// 6t+120s。许可持有者可能占满这一总时长，预算须覆盖它，否则排队者被饿死；
-// 子 ctx 与父 ctx 交集，等待受父取消与本预算双重约束。
+// 串行数取全平台最大值而不是固定 2：disney 单次尝试串行 3 段，iprisk 整条
+// 许可最坏 7 段（核算见 serialRequestsPerAttempt 的注释）。许可持有者可能
+// 占满这一总时长，预算须覆盖它，否则排队者被饿死；子 ctx 与父 ctx 交集，
+// 等待受父取消与本预算双重约束。
 func mediaGateBudget(mediaTimeoutSec int) time.Duration {
 	if mediaTimeoutSec <= 0 {
 		mediaTimeoutSec = 10
@@ -1612,7 +1630,7 @@ func mediaGateBudget(mediaTimeoutSec int) time.Duration {
 	if waits < 0 {
 		waits = 0
 	}
-	return time.Duration(mediaTimeoutSec)*time.Second*time.Duration(MediaCheckMaxRetries)*2 +
+	return time.Duration(mediaTimeoutSec)*time.Second*time.Duration(MediaCheckMaxRetries)*time.Duration(serialRequestsPerAttempt) +
 		time.Duration(waits)*60*time.Second
 }
 
@@ -1724,8 +1742,9 @@ func (pc *ProxyChecker) mediaCheck(job *ProxyJob, db *maxminddb.Reader, ctx cont
 					slog.Error("platform worker panic，已恢复", "platform", plat, "panic", fmt.Sprint(r))
 				}
 			}()
-			// 媒体闸门多波排队：见 acquireMediaGate（per-attempt 预算 6t+120s，
-			// 父 ctx 未取消循环重 Acquire，仅取消记 skip）。持许可期 Retry-After 等待不变。
+			// 媒体闸门多波排队：见 acquireMediaGate（per-attempt 预算由
+			// mediaGateBudget 按全平台最大串行数核算，父 ctx 未取消循环重
+			// Acquire，仅取消记 skip）。持许可期 Retry-After 等待不变。
 			if !pc.acquireMediaGate(ctx, plat, mediaTimeout) {
 				return
 			}
