@@ -118,19 +118,16 @@ func TestMigrateLegacyNameFieldsRewritesBothScopes(t *testing.T) {
 		t.Error("enhanced-tag: true 应在迁移后保留并生效")
 	}
 
-	// 组块：groupName → index → custom(免费A)
+	// 组块：groupName → index（旧链路统一命名时跳过 suffix）。
 	if len(cfg.Groups) != 1 {
 		t.Fatalf("应有 1 个组，实际 %d", len(cfg.Groups))
 	}
 	g := cfg.Groups[0]
-	if len(g.NameBlocks) != 3 {
-		t.Fatalf("组应有 3 个块，实际 %+v", g.NameBlocks)
+	if len(g.NameBlocks) != 2 {
+		t.Fatalf("组应有 2 个块（unify 时跳过 suffix），实际 %+v", g.NameBlocks)
 	}
 	if g.NameBlocks[0].Type != config.NameBlockGroupName || g.NameBlocks[1].Type != config.NameBlockIndex {
 		t.Errorf("组前两块应是 groupName+index，实际 %+v", g.NameBlocks[:2])
-	}
-	if g.NameBlocks[2].Type != config.NameBlockCustom || g.NameBlocks[2].Text != "免费A" {
-		t.Errorf("组末块应是 custom(免费A)，实际 %+v", g.NameBlocks[2])
 	}
 }
 
@@ -270,5 +267,61 @@ func TestMigrateLegacyNameFieldsInheritsGlobalEnhancedTag(t *testing.T) {
 	}
 	if got, want := typesOf(cfg.Groups[2].NameBlocks), []string{config.NameBlockRawName, config.NameBlockCustom}; !reflect.DeepEqual(got, want) {
 		t.Errorf("override-false 块 = %v, want %v（显式 false 不应继承）", got, want)
+	}
+}
+
+// 其余旧命名字段（unify-name / node-prefix / suffix）也要按「组级显式 > 全局」继承，
+// 并保留三态：组里显式空串覆盖全局前缀；统一命名时不追加 suffix（旧 switch 口径）。
+func TestMigrateLegacyNameFieldsInheritsOtherGlobalFields(t *testing.T) {
+	content := strings.Join([]string{
+		"unify-name: true",
+		"node-prefix: 'G|'",
+		"suffix: ''",
+		"enhanced-tag: false",
+		"groups:",
+		"  - name: inherit-all",
+		"    urls: [https://example.com/a.yaml]",
+		"    suffix: 测试",
+		"  - name: override-off",
+		"    urls: [https://example.com/b.yaml]",
+		"    unify-name: false",
+		"    enhanced-tag: true",
+		"    suffix: 备用",
+		"  - name: override-prefix-empty",
+		"    urls: [https://example.com/c.yaml]",
+		"    unify-name: false",
+		"    node-prefix: ''",
+		"    suffix: 尾巴",
+		"",
+	}, "\n")
+	out, changed := migrateLegacyNameFields(content)
+	if !changed {
+		t.Fatal("应检测到旧字段迁移")
+	}
+	var cfg config.Config
+	if err := yaml.Unmarshal([]byte(out), &cfg); err != nil {
+		t.Fatalf("迁移后解析失败: %v\n%s", err, out)
+	}
+	types := func(blocks []config.NameBlock) []string {
+		res := make([]string, 0, len(blocks))
+		for _, b := range blocks {
+			res = append(res, b.Type)
+		}
+		return res
+	}
+	if got, want := types(cfg.NameBlocks), []string{config.NameBlockCustom, config.NameBlockGroupName, config.NameBlockIndex}; !reflect.DeepEqual(got, want) {
+		t.Errorf("global blocks = %v, want %v", got, want)
+	}
+	// inherit-all：继承全局 unify=true 与 prefix=G|；unify 优先级最高且跳过 suffix。
+	if got, want := types(cfg.Groups[0].NameBlocks), []string{config.NameBlockCustom, config.NameBlockGroupName, config.NameBlockIndex}; !reflect.DeepEqual(got, want) {
+		t.Errorf("inherit-all blocks = %v, want %v", got, want)
+	}
+	// override-off：组级 unify=false 覆盖全局；继承全局 prefix；显式 enhanced=true。
+	if got, want := types(cfg.Groups[1].NameBlocks), []string{config.NameBlockCustom, config.NameBlockCountry, config.NameBlockCustom}; !reflect.DeepEqual(got, want) {
+		t.Errorf("override-off blocks = %v, want %v", got, want)
+	}
+	// override-prefix-empty：组级空串覆盖全局前缀 G|，不继承前缀块。
+	if got, want := types(cfg.Groups[2].NameBlocks), []string{config.NameBlockRawName, config.NameBlockCustom}; !reflect.DeepEqual(got, want) {
+		t.Errorf("override-prefix-empty blocks = %v, want %v", got, want)
 	}
 }

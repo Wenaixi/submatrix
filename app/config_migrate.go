@@ -1293,11 +1293,29 @@ func nameBlocksForLegacy(unifyName, enhancedTag bool, nodePrefix, suffix string)
 		blocks = append(blocks, config.NameBlock{Type: config.NameBlockRawName})
 	}
 
-	// 后缀在标签末尾
-	if s := strings.TrimSpace(suffix); s != "" {
-		blocks = append(blocks, config.NameBlock{Type: config.NameBlockCustom, Text: s})
+	// 后缀在标签末尾；旧命名链路在统一命名时跳过 suffix，迁移保持一致。
+	if !unifyName {
+		if s := strings.TrimSpace(suffix); s != "" {
+			blocks = append(blocks, config.NameBlock{Type: config.NameBlockCustom, Text: s})
+		}
 	}
 	return blocks
+}
+
+// legacyNameValues 是旧命名字段在某个作用域解析后的生效值。
+type legacyNameValues struct {
+	unify, enhanced bool
+	prefix, suffix  string
+}
+
+// parseYAMLNullableString 解析可能为 null/~/空的字符串键：null/~/空 视为未设（继承），
+// 带引号的空串 "" / ” 算显式空串覆盖。
+func parseYAMLNullableString(raw string) (val string, set bool) {
+	t := strings.TrimSpace(raw)
+	if t == "" || t == "~" || strings.EqualFold(t, "null") {
+		return "", false
+	}
+	return unquoteYAML(t), true
 }
 
 // legacyNameKeys 是本次迁移要清理的旧键。
@@ -1334,19 +1352,36 @@ func migrateLegacyNameFields(content string) (string, bool) {
 	drop := make([]bool, len(lines))
 	changed := false
 
-	// 全局 enhanced-tag 的生效值：组级值为 null/缺省时继承它（与 ResolveGroup 同口径）。
-	// 不先解析的话，像「全局 true + 组里只有 suffix」的旧配置会生成 rawName+suffix 块，
-	// 丢掉 country 与角标，升级后节点名悄悄变样。
-	globalEnhanced := false
+	// 全局旧命名字段的生效值：组级值为 null/缺省时继承它（与 ResolveGroup 同口径）。
+	// 不先解析的话，像「全局 enhanced-tag/unify-name true + 组里只有 suffix」的旧配置
+	// 会生成 rawName+suffix 块，丢掉角标或统一命名，升级后节点名悄悄变样。
+	globalLegacy := legacyNameValues{}
 	for _, line := range lines {
 		body := strings.TrimSuffix(line, "\r")
 		trimmed := strings.TrimSpace(body)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(body, " ") || strings.HasPrefix(body, "\t") {
 			continue
 		}
-		if k, v, ok := splitYAMLKeyValue(trimmed); ok && k == "enhanced-tag" {
+		k, v, ok := splitYAMLKeyValue(trimmed)
+		if !ok {
+			continue
+		}
+		switch k {
+		case "enhanced-tag":
 			if val, set := parseYAMLBoolTri(v); set {
-				globalEnhanced = val
+				globalLegacy.enhanced = val
+			}
+		case "unify-name":
+			if val, set := parseYAMLBoolTri(v); set {
+				globalLegacy.unify = val
+			}
+		case "node-prefix":
+			if val, set := parseYAMLNullableString(v); set {
+				globalLegacy.prefix = val
+			}
+		case "suffix":
+			if val, set := parseYAMLNullableString(v); set {
+				globalLegacy.suffix = val
 			}
 		}
 	}
@@ -1396,13 +1431,11 @@ func migrateLegacyNameFields(content string) (string, bool) {
 				}
 			}
 		}
-		if !enhancedSet {
-			enhanced = globalEnhanced
-		}
-
 		// 从当前位置向后扫描同缩进的连续字段，收集旧键的值
 		unify := false
+		unifySet := false
 		prefix, suffix := "", ""
+		prefixSet, suffixSet := false, false
 		last := i
 		for j := i; j < len(lines); j++ {
 			jb := strings.TrimSuffix(lines[j], "\r")
@@ -1427,11 +1460,20 @@ func migrateLegacyNameFields(content string) (string, bool) {
 			}
 			switch k {
 			case "unify-name":
-				unify = parseYAMLBool(v)
+				if val, set := parseYAMLBoolTri(v); set {
+					unify = val
+					unifySet = true
+				}
 			case "node-prefix":
-				prefix = unquoteYAML(v)
+				if val, set := parseYAMLNullableString(v); set {
+					prefix = val
+					prefixSet = true
+				}
 			case "suffix":
-				suffix = unquoteYAML(v)
+				if val, set := parseYAMLNullableString(v); set {
+					suffix = val
+					suffixSet = true
+				}
 			}
 			drop[j] = true
 			changed = true
@@ -1441,10 +1483,25 @@ func migrateLegacyNameFields(content string) (string, bool) {
 		// 该块已有 name-blocks 就只删旧键，不重复生成
 		hasBlocks := hasKeyAtIndent(lines, i, "name-blocks", len(indent))
 		if !hasBlocks {
+			// 组级未显式设置（null/缺省/显式空）时继承全局生效值；显式 false 或
+			// 带引号空串覆盖全局。
+			eff := globalLegacy
+			if unifySet {
+				eff.unify = unify
+			}
+			if enhancedSet {
+				eff.enhanced = enhanced
+			}
+			if prefixSet {
+				eff.prefix = prefix
+			}
+			if suffixSet {
+				eff.suffix = suffix
+			}
 			writes = append(writes, pendingWrite{
 				at:     i,
 				indent: indent,
-				blocks: nameBlocksForLegacy(unify, enhanced, prefix, suffix),
+				blocks: nameBlocksForLegacy(eff.unify, eff.enhanced, eff.prefix, eff.suffix),
 			})
 		}
 		i = last

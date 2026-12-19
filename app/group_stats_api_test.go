@@ -82,7 +82,7 @@ func TestGroupStatsAggregatesSources(t *testing.T) {
 			{"name": "b", "type": "vless", "state": "alive", "source": "https://example.com/sub"},
 			{"name": "c", "type": "ss", "state": "skipped", "source": "https://example.com/sub"},
 			{"name": "d", "type": "trojan", "state": "slow", "source": relKey},
-			{"name": "e", "type": "hysteria2", "state": "alive", "source": "https://extra.example.com/other"},
+			{"name": "e", "type": "hysteria2", "state": "alive", "source": "https://extra.example.com/other?token=leakme"},
 		},
 	}
 	b1, _ := json.Marshal(g1)
@@ -120,7 +120,7 @@ func TestGroupStatsAggregatesSources(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", w.Code, w.Body.String())
 	}
-	if strings.Contains(w.Body.String(), "supersecret") || strings.Contains(w.Body.String(), "?token=") {
+	if strings.Contains(w.Body.String(), "supersecret") || strings.Contains(w.Body.String(), "leakme") || strings.Contains(w.Body.String(), "?token=") {
 		t.Fatalf("响应不应包含配置里的查询串 token: %s", w.Body.String())
 	}
 	var resp statsResp

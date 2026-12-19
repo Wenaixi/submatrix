@@ -295,3 +295,27 @@ func TestNodesViewCarriesCleanSource(t *testing.T) {
 		t.Errorf("无 sub_url 时 source 应为空，实际 %q", legacy.Nodes[0].Source)
 	}
 }
+
+// TestNodesViewSanitizesDirtySubURL 防旧 history.yaml 里带凭据的 sub_url
+// 经节点明细/统计接口原样外泄：Source 必须走 stripQuery 同口径脱敏。
+func TestNodesViewSanitizesDirtySubURL(t *testing.T) {
+	nodes := []map[string]any{{
+		"name":    "node-dirty",
+		"type":    "vless",
+		"server":  "example.com",
+		"port":    443,
+		"_state":  "alive",
+		"sub_url": "https://user:secretpass@sub.example.com/link?token=tok123#tag",
+	}}
+	payload := buildNodeViewPayload("g", nodes, []int{0})
+	want := "https://sub.example.com/link#tag"
+	if payload.Nodes[0].Source != want {
+		t.Fatalf("Source = %q, want %q（必须脱敏）", payload.Nodes[0].Source, want)
+	}
+	raw, _ := json.Marshal(payload)
+	for _, leak := range []string{"tok123", "secretpass", "user:"} {
+		if strings.Contains(string(raw), leak) {
+			t.Errorf("Source 泄露敏感片段 %q: %s", leak, string(raw))
+		}
+	}
+}

@@ -105,6 +105,8 @@ func aggregateGroupStat(outputPath string, grp config.GroupConfig) groupStat {
 				if src == "" {
 					continue
 				}
+				// 读取磁盘旧文件时再脱敏一次：兼容旧版写入的带 token/userinfo 来源。
+				src = proxies.CanonicalSourceKey(src)
 				stat.SourcesKnown = true
 				st := agg[src]
 				if st == nil {

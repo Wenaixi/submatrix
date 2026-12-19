@@ -26,6 +26,7 @@ import (
 	"github.com/Wenaixi/submatrix/check"
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/converter/model"
+	proxyutils "github.com/Wenaixi/submatrix/proxy"
 	"github.com/Wenaixi/submatrix/save/method"
 	"github.com/Wenaixi/submatrix/utils"
 )
@@ -1579,7 +1580,9 @@ func buildNodeViewPayload(groupName string, nodes []map[string]any, speeds []int
 			Type:    toStringField(n["type"]),
 			SERVER:  toStringField(n["server"]),
 			Network: toStringField(n["network"]),
-			Source:  toStringField(n["sub_url"]),
+			// 历史池里的旧 sub_url 可能仍带查询串/userinfo（旧版未脱敏），
+			// 出口前统一按当前 stripQuery 口径清洗，绝不把凭据带进 nodes-view。
+			Source: proxyutils.CanonicalSourceKey(toStringField(n["sub_url"])),
 		}
 		item.Port = n["port"]
 		// 速度来自 check 层的 Result.Speed，经独立切片传入。

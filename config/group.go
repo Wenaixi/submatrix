@@ -600,6 +600,20 @@ func applyNameBlockSemantics(res *ResolvedGroupConfig) {
 	}
 	if len(vendors) > 0 {
 		res.Platforms = vendors
+	} else if len(out) > 0 {
+		// 块模式显式列表里既没有厂商块，也没有旧聚合 platform 块（例如用户删光了
+		// 所有平台块）：本轮不检测任何平台。仅当列表为空（legacy 命名分支）或
+		// 仍保留旧聚合块时，才继续使用全局 platforms 清单。
+		hasAggregate := false
+		for _, b := range out {
+			if b.Type == NameBlockPlatform {
+				hasAggregate = true
+				break
+			}
+		}
+		if !hasAggregate {
+			res.Platforms = nil
+		}
 	}
 	res.NameBlocks = out
 }

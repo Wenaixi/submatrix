@@ -19,7 +19,9 @@ func TestResolveGroupDeepCopy(t *testing.T) {
 	}
 	global := Config{
 		Platforms:  []string{"openai", "x"},
-		NameBlocks: []NameBlock{{Type: NameBlockCountry}},
+		// 保留旧聚合 platform 块：块模式无任何平台块时 Platforms 会按语义清空，
+		// 本测试要覆盖的是「继承来的 Platforms 切片出口必须深拷贝」。
+		NameBlocks: []NameBlock{{Type: NameBlockCountry}, {Type: NameBlockPlatform}},
 	}
 	res := ResolveGroup(g, global)
 	res.URLs[0] = "CHANGED"
