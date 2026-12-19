@@ -82,7 +82,7 @@ func TestR5MihomoWriteFailureRollsBackAll(t *testing.T) {
 // 否则调用方按 wrote=true 误判六格式与主产物同代。
 // 这里用同名目录占住 surge.conf：rename 必失败，随后 os.Remove 能删掉空目录，
 // 等价于「失败目标的旧产物不再分发」。
-func TestR5MultiFormatPartialFailureReturnsFalseAndRemovesFailedTarget(t *testing.T) {
+func TestR5MultiFormatFailedTargetRemovedKeepsOtherFive(t *testing.T) {
 	dir := t.TempDir()
 	grp := config.ResolvedGroupConfig{Name: "r5-mf"}
 	node := map[string]any{
@@ -100,11 +100,18 @@ func TestR5MultiFormatPartialFailureReturnsFalseAndRemovesFailedTarget(t *testin
 		t.Fatal(err)
 	}
 
-	if writeGroupMultiFormat(dir, grp, []map[string]any{node}) {
-		t.Fatal("任一目标写入失败时必须整体返回 false")
+	// R6：只有「旧文件可能仍在」才算跨代。这里写入失败但占位目录被删成功，
+	// 因此其余五个新文件必须保留，整体按同代处理。
+	if !writeGroupMultiFormat(dir, grp, []map[string]any{node}) {
+		t.Fatal("失败目标的旧产物已删成功时不应整体返回 false")
 	}
 	if _, err := os.Stat(surgePath); !os.IsNotExist(err) {
-		t.Fatalf("写入失败的目标不得保留旧产物，stat err=%v", err)
+		t.Fatalf("失败目标不得保留旧产物，stat err=%v", err)
+	}
+	for _, f := range []string{"loon.conf", "qx.conf", "singbox.json", "stash.yaml", "egern.yaml"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("其余五个新产物应保留，%s: %v", f, err)
+		}
 	}
 }
 
@@ -180,7 +187,7 @@ func TestR5MultiFormatUndeletableStaleTargetForcesFalse(t *testing.T) {
 
 // R5-07：SaveGroup 层面验证 sixInSync。一个目标写失败时，
 // 其余五个已成功写入的文件也必须被整体判为不同代并删除。
-func TestR5SixFormatsRemovedWhenOneTargetFails(t *testing.T) {
+func TestR5SixFormatsKeptWhenFailedTargetRemovable(t *testing.T) {
 	outDir := saveGroupTestEnv(t)
 	grp := config.ResolvedGroupConfig{Name: "r5-sync", RulePreset: config.RulePresetDirectPure}
 	groupDir := filepath.Join(outDir, "groups", grp.Name)
@@ -196,9 +203,13 @@ func TestR5SixFormatsRemovedWhenOneTargetFails(t *testing.T) {
 
 	SaveGroup(grp, []check.Result{r5Node("new")}, nil)
 
+	// R6：失败目标的旧产物已删成功，其余五个新产物不能被连带删除。
+	if _, err := os.Stat(surgePath); !os.IsNotExist(err) {
+		t.Errorf("失败目标的旧产物应被删除，stat err=%v", err)
+	}
 	for _, f := range []string{"loon.conf", "qx.conf", "singbox.json", "stash.yaml", "egern.yaml"} {
-		if _, err := os.Stat(filepath.Join(groupDir, f)); !os.IsNotExist(err) {
-			t.Errorf("单目标失败时六格式应整体判不同代并删除，%s 仍存在（stat err=%v）", f, err)
+		if _, err := os.Stat(filepath.Join(groupDir, f)); err != nil {
+			t.Errorf("其余五个新产物应保留，%s: %v", f, err)
 		}
 	}
 }

@@ -49,9 +49,8 @@ func TestMultiFormatRealNodes(t *testing.T) {
 		re   *regexp.Regexp
 		min  int
 	}{
-		// Surge / Egern：名称 = 协议, 主机, 端口, 参数...（参数用 ", " 分隔）
+		// Surge：名称 = 协议, 主机, 端口, 参数...（参数用 ", " 分隔）
 		{"surge.conf", regexp.MustCompile(`^.+ = [A-Za-z0-9.+-]+, [^,]+, [0-9]+(, |$)`), 200},
-		{"egern.yaml", regexp.MustCompile(`^.+ = [A-Za-z0-9.+-]+, [^,]+, [0-9]+(, |$)`), 200},
 		// Loon 同源但参数不带空格：名称 = Shadowsocks,主机,端口,...
 		{"loon.conf", regexp.MustCompile(`^.+ = [A-Za-z0-9.]+, ?[^,]+, ?[0-9]+(,|$)`), 200},
 		// QX：协议=主机:端口, 参数..., tag=名称
@@ -89,6 +88,49 @@ func TestMultiFormatRealNodes(t *testing.T) {
 	}
 
 	// 结构化格式：解析顶层键并核对节点数量，而不是只找关键字。
+	// Egern 是 YAML 的 proxies 对象列表（每项以协议名为键），且它支持
+	// hysteria2 的 salamander 混淆，必须保留该节点，不能沿用行式格式的排除断言。
+	var egern struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	egernData, err := os.ReadFile(filepath.Join(dir, "egern.yaml"))
+	if err != nil {
+		t.Errorf("egern.yaml 未生成: %v", err)
+	} else if err := yaml.Unmarshal(egernData, &egern); err != nil {
+		t.Errorf("egern.yaml 解析失败: %v", err)
+	} else {
+		if len(egern.Proxies) < 200 || len(egern.Proxies) > len(doc.Proxies) {
+			t.Errorf("egern.yaml proxies 有 %d 条，应在 [200, %d] 内", len(egern.Proxies), len(doc.Proxies))
+		}
+		salamanderKept := false
+		for i, item := range egern.Proxies {
+			if len(item) != 1 {
+				t.Errorf("egern.yaml 第 %d 项应恰好一个协议键，实际 %d 个", i, len(item))
+				continue
+			}
+			for proto, body := range item {
+				obj, ok := body.(map[string]any)
+				if !ok {
+					t.Errorf("egern.yaml 第 %d 项 %q 的值不是对象: %T", i, proto, body)
+					continue
+				}
+				name, _ := obj["name"].(string)
+				if !strings.Contains(name, "Azarakhsh_Proxy") {
+					continue
+				}
+				obfs, _ := obj["obfs"].(string)
+				pw, _ := obj["obfs_password"].(string)
+				if proto != "hysteria2" || obfs != "salamander" || pw == "" {
+					t.Errorf("salamander 节点在 egern 表达不完整: 协议=%q obfs=%q 有密码=%v", proto, obfs, pw != "")
+				}
+				salamanderKept = true
+			}
+		}
+		if !salamanderKept {
+			t.Errorf("egern.yaml 未保留 hysteria2+salamander 节点，而 Egern 支持该混淆")
+		}
+	}
+
 	var sb struct {
 		Outbounds []map[string]any `json:"outbounds"`
 	}

@@ -1357,10 +1357,20 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	// 反方向同样重要：主产物保留旧代时（全坏 port、旧 all 不可解析、仅有 mihomo），
 	// 六格式必须与主产物同存，不能凭本轮 badPortCount 单方面删掉上一代的六文件。
 	if !sixInSync {
+		removed, failed := 0, 0
 		for _, t := range multiFormatTargets {
-			_ = os.Remove(filepath.Join(groupDir, t.file))
+			if rerr := os.Remove(filepath.Join(groupDir, t.file)); rerr == nil {
+				removed++
+			} else if !os.IsNotExist(rerr) {
+				failed++
+				slog.Warn("旧多格式产物删除失败，仍会继续分发", "组", grp.Name, "文件", t.file, "err", rerr)
+			}
 		}
-		slog.Warn("六格式与主产物跨代，已移除旧多格式产物", "组", grp.Name)
+		if failed > 0 {
+			slog.Warn("六格式与主产物跨代，旧多格式产物未全部移除", "组", grp.Name, "已移除", removed, "未移除", failed)
+		} else {
+			slog.Warn("六格式与主产物跨代，已移除旧多格式产物", "组", grp.Name, "数量", removed)
+		}
 	}
 
 	// 成功日志已在调用 writeGroupYAML 之后打印（据其返回值决定），此处不再重复
@@ -1708,6 +1718,14 @@ func buildGroupYAMLData(grp config.ResolvedGroupConfig, proxiesList []map[string
 // 生产路径永远是 os.ReadFile，没有其它实现。
 var readGroupArtifact = os.ReadFile
 
+// writeGroupArtifact / writeGroupArtifactAtomic 是成对写盘的写入入口。
+// 单独成变量只为了让测试注入「mihomo 写失败」「回滚失败」「重试成功」
+// 这类磁盘上难以构造的半代场景；生产路径永远是下面两个真实实现。
+var (
+	writeGroupArtifact       = writeGroupFile
+	writeGroupArtifactAtomic = writeGroupFileAtomic
+)
+
 // writeGroupYAML 把一组节点写入 groups/<name>/all.yaml 与 mihomo.yaml（按规则预设融合）。
 // 返回是否所有目标文件都写成功：调用方据此决定是否打印「已落盘」，
 // 否则磁盘满/权限不足时日志仍报成功，正是 writeGroupFile 想解决的问题。
@@ -1748,21 +1766,38 @@ func writeGroupYAML(grp config.ResolvedGroupConfig, proxiesList []map[string]any
 		return false
 	}
 	hasOldAll := oldAllErr == nil
-	if !writeGroupFile(allPath, allYamlData) {
+	if !writeGroupArtifact(allPath, allYamlData) {
 		return false
 	}
-	if !writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), mihomoData) {
+	mihomoPath := filepath.Join(groupDir, "mihomo.yaml")
+	if !writeGroupArtifact(mihomoPath, mihomoData) {
 		// 反方向同样必须成对：mihomo 写失败时新 all 已经落盘，
 		// 不回滚就是「新 all + 旧 mihomo」跨代组合（sixInSync 仍为 true，
 		// 六格式也留在旧代）。用写盘前暂存的旧字节原子还原；
 		// 原本没有 all.yaml 时删掉新文件，不留下孤立的 all。
+		rolledBack := false
 		if hasOldAll {
-			if !writeGroupFileAtomic(allPath, oldAll) {
-				slog.Error("mihomo 写失败后回滚 all.yaml 失败，磁盘上可能是跨代组合", "组", grp.Name)
-			}
-		} else if rerr := os.Remove(allPath); rerr != nil && !os.IsNotExist(rerr) {
-			slog.Error("mihomo 写失败且无旧 all 可回滚，删除新 all.yaml 失败", "组", grp.Name, "err", rerr)
+			rolledBack = writeGroupArtifactAtomic(allPath, oldAll)
+		} else {
+			rerr := os.Remove(allPath)
+			rolledBack = rerr == nil || os.IsNotExist(rerr)
 		}
+		if rolledBack {
+			return false
+		}
+		// 回滚失败：磁盘上是「新 all + 旧 mihomo」，而调用方 sixInSync 仍为 true，
+		// 错配会被长期冻结。先重试写 mihomo，成功即两者同为新代，
+		// 按成功返回让六格式跟随新代重写。
+		if writeGroupArtifact(mihomoPath, mihomoData) {
+			return true
+		}
+		// 重试仍失败：删掉新 all。只剩旧 mihomo 时，下一轮会走
+		// 「仅 mihomo」补齐分支从内联节点重建 all，属可自愈状态；
+		// 留着新 all 反而与旧 mihomo / 六格式长期错配。
+		if rerr := os.Remove(allPath); rerr == nil || os.IsNotExist(rerr) {
+			return false
+		}
+		slog.Error("mihomo 写失败且 all.yaml 无法回滚或删除，产物可能跨代错配", "组", grp.Name)
 		return false
 	}
 	return true

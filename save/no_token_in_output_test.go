@@ -42,10 +42,20 @@ func TestStripProviderTokens(t *testing.T) {
 			changed: true,
 		},
 		{
+			// 真实订阅地址是 https 绝对地址或 /group/... 相对地址，两种都能识别。
 			name:    "多行里每一处都剥离",
-			in:      "a: \"x/all.yaml?token=k1\"\nb: \"y/all.yaml?token=k2\"\n",
-			want:    "a: \"x/all.yaml\"\nb: \"y/all.yaml\"\n",
+			in:      "a: \"https://h/x/all.yaml?token=k1\"\nb: \"/group/g/all.yaml?token=k2\"\n",
+			want:    "a: \"https://h/x/all.yaml\"\nb: \"/group/g/all.yaml\"\n",
 			changed: true,
+		},
+		{
+			// 已知降级：既无 scheme 又不以 / 开头的裸相对路径（x/all.yaml?token=）
+			// 与 password 之类的普通值无法区分，utils.StripCredentialQueryParams
+			// 刻意不剥。这里锁定「不剥」这一事实，而不是期待它被剥。
+			name:    "裸相对路径不剥（已知降级）",
+			in:      "password: p/a?token=x\n",
+			want:    "password: p/a?token=x\n",
+			changed: false,
 		},
 		{
 			name:    "不含 token 的文本原样返回",

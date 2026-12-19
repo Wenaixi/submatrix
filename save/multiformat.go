@@ -30,6 +30,10 @@ var multiFormatTargets = []struct {
 	{"egern.yaml", "egern", "Egern"},
 }
 
+// produceForTarget 是 producer.Produce 的测试注入点：生产路径直接调用真实实现，
+// 测试用它构造「某一格式转换失败」的样本，断言其余五个新文件不被连带删除。
+var produceForTarget = producer.Produce
+
 // writeGroupMultiFormat writes one config file per supported client platform
 // into dir (the group's output directory).
 //
@@ -80,16 +84,21 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 	anyFail := false
 	for _, t := range multiFormatTargets {
 		targetPath := filepath.Join(dir, t.file)
-		data, err := producer.Produce(ps, t.target, opts)
+		data, err := produceForTarget(ps, t.target, opts)
 		if err != nil {
-			// 【修复 saveconv-11】与 len(data)==0 分支同口径：转换失败时删除旧文件并 Error 指明格式。
-			// 此前只 Warn 后 continue：旧产物继续分发已死节点，而调用方仍按成功路径处理，
-			// 与零节点分支「删旧文件防陈旧分发」的语义分叉。
-			if rerr := os.Remove(targetPath); rerr != nil && !os.IsNotExist(rerr) {
+			// 转换失败时旧产物继续分发已死节点，必须删掉。
+			// 但只有「旧文件可能仍在」才算跨代：删除成功（或本来就没有）时
+			// 该格式只是缺文件，其余五个新文件必须保留；
+			// 删除失败才置 anyFail，让调用方统一清理。
+			switch rerr := os.Remove(targetPath); {
+			case rerr == nil:
+				slog.Error("生成客户端配置失败，已移除旧产物", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", err)
+			case os.IsNotExist(rerr):
+				slog.Error("生成客户端配置失败，且无旧产物", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", err)
+			default:
 				slog.Warn("生成失败且旧产物删除失败，旧文件仍会继续分发", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", rerr)
+				anyFail = true
 			}
-			slog.Error("生成客户端配置失败，已移除旧产物", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", err)
-			anyFail = true
 			continue
 		}
 		if len(data) == 0 {
@@ -114,11 +123,12 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 		// 用 WriteFileAtomic（失败只记 Warn，因为多格式是增强而非必需）。
 		if !writeGroupFileAtomic(targetPath, data) {
 			// 写失败的目标不能继续分发旧产物：旧文件与主产物不同代。
-			// 删除失败时只告警，但 anyFail 仍会让调用方整体判为不同代。
+			// 与转换失败同一判据：只有删除失败（旧文件可能仍在）才置 anyFail，
+			// 删除成功时该格式只是缺文件，不该让调用方删掉其余五个新文件。
 			if rerr := os.Remove(targetPath); rerr != nil && !os.IsNotExist(rerr) {
 				slog.Warn("写入失败且旧产物无法删除", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", rerr)
+				anyFail = true
 			}
-			anyFail = true
 			continue
 		}
 		wrote = true
