@@ -1,7 +1,7 @@
 // 订阅来源纯函数的真实断言：直接 import sourceUtils.js。
 import {
   stripSourceKey, sourceMatches, findSourceStat, parseSourceImport,
-  aggregateNodeSources, sourceShort,
+  aggregateNodeSources, sourceShort, mergeSourceStats,
 } from '../src/views/groups/sourceUtils.js';
 
 let passed = 0;
@@ -79,6 +79,44 @@ check('导入：站内引用只接受 /group/ 开头',
 const plainBad = parseSourceImport('example.com/sub');
 check('导入：裸域名不是合法订阅链接',
   [plainBad.added.length, plainBad.error !== ''], [0, true]);
+for (const [label, bad] of [
+  ['无主机 https://', 'https://'],
+  ['冒号端口无主机', 'http://:8199/x'],
+  ['回环 127.0.0.1', 'http://127.0.0.1:8199/sub'],
+  ['回环 localhost', 'http://localhost/sub'],
+  ['回环 0.0.0.0', 'http://0.0.0.0/sub'],
+  ['回环 ::1', 'http://[::1]/sub'],
+  ['相对引用禁止 history', '/group/a/history.yaml'],
+  ['相对引用缺组名', '/group//all.yaml'],
+]) {
+  const r = parseSourceImport(bad);
+  check('导入校验拒绝：' + label, [r.added.length, r.error !== ''], [0, true]);
+}
+check('导入校验接受：站内合法产物引用（带查询与片段）',
+  parseSourceImport('/group/a/all-raw.yaml?x=1#tag').added,
+  ['/group/a/all-raw.yaml?x=1#tag']);
+check('sourceMatches：相对引用的 fragment 不同不算同一来源',
+  [
+    sourceMatches('/group/a/all.yaml#one', 'https://sub.example.com/group/a/all.yaml#one'),
+    sourceMatches('/group/a/all.yaml#two', 'https://sub.example.com/group/a/all.yaml#one'),
+    sourceMatches('/group/a/all.yaml?token=x#two', 'https://sub.example.com/group/a/all.yaml#two'),
+    sourceMatches('/group/a/all.yaml', 'https://sub.example.com/group/a/all.yaml#one'),
+  ],
+  [true, false, true, false]);
+check('导入去重：相对引用不同 fragment 不判重复',
+  parseSourceImport('/group/a/all.yaml#one\n/group/a/all.yaml#two', ['/group/a/all.yaml#one']).added,
+  ['/group/a/all.yaml#two']);
+const merged = mergeSourceStats(
+  [{ source: 'https://a.example/sub', total: 2, alive: 1, skipped: 1, slow: 0, protocols: { vless: 2 } }],
+  [
+    { source: 'https://a.example/sub', total: 99, alive: 99, skipped: 0, slow: 0 },
+    { source: 'https://zero.example/sub', total: 0, alive: 0, skipped: 0, slow: 0 },
+  ],
+);
+check('mergeSourceStats：保留节点聚合统计在前，追加未出现的配置来源（含零节点）',
+  merged.map(s => [s.source, s.total, s.alive]),
+  [['https://a.example/sub', 2, 1], ['https://zero.example/sub', 0, 0]]);
+check('mergeSourceStats：无配置来源时等于节点聚合', mergeSourceStats([], aggregateNodeSources([])), []);
 
 const agg = aggregateNodeSources([
   { state: 'alive', type: 'vless', source: 'https://a.example/sub' },

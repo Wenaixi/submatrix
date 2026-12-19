@@ -12,6 +12,12 @@ export interface SourceImportResult {
 export function stripSourceKey(raw: string): string;
 export function sourceMatches(rawUrl: string, sourceKey: string): boolean;
 export function findSourceStat(rawUrl: string, sources?: GroupSourceStat[]): GroupSourceStat | undefined;
+/** 与后端 config.ValidateSubURL 主要判据对齐的前端导入校验。 */
+export function isValidSubUrl(line: string): boolean;
 export function parseSourceImport(text: string, existing?: string[]): SourceImportResult;
 export function aggregateNodeSources(nodes: NodeViewItem[]): GroupSourceStat[];
 export function sourceShort(source: string): string;
+export function mergeSourceStats(
+  primary: GroupSourceStat[],
+  extra: GroupSourceStat[] | undefined,
+): GroupSourceStat[];

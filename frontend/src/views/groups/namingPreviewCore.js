@@ -163,6 +163,9 @@ export function parseGlobalNaming(yaml) {
   let enhancedTag;
   let minSpeed;
   let successLimit;
+  let checkSpeed;
+  let mediaCheck;
+  let ispCheck;
   for (let i = 0; i < lines.length; i++) {
     const top = lines[i].match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
     if (!top) continue;
@@ -189,6 +192,20 @@ export function parseGlobalNaming(yaml) {
         const n = Math.max(0, Math.trunc(v));
         if (key === 'min-speed') minSpeed = n;
         else successLimit = n;
+      }
+      continue;
+    }
+    if (key === 'speed-test-url') {
+      // 全局默认测速开关 = speed-test-url 非空（与后端 CheckSpeed 口径一致）。
+      checkSpeed = yamlScalar(rawVal).trim() !== '';
+      continue;
+    }
+    if (key === 'media-check' || key === 'isp-check') {
+      const v = yamlScalar(rawVal).toLowerCase();
+      if (v === 'true' || v === 'yes' || v === '1' || v === 'on') {
+        if (key === 'media-check') mediaCheck = true; else ispCheck = true;
+      } else if (v === 'false' || v === 'no' || v === '0' || v === 'off') {
+        if (key === 'media-check') mediaCheck = false; else ispCheck = false;
       }
       continue;
     }
@@ -246,7 +263,7 @@ export function parseGlobalNaming(yaml) {
     nameBlocks = blocks.length > 0 ? blocks : undefined;
     i = j - 1;
   }
-  return { nameBlocks, separator, ispMode, enhancedTag, minSpeed, successLimit };
+  return { nameBlocks, separator, ispMode, enhancedTag, minSpeed, successLimit, checkSpeed, mediaCheck, ispCheck };
 }
 
 // 国家代码 → 国旗 emoji。与后端 proxy/rename.go 的 CountryCodeToFlag 对齐。

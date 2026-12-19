@@ -45,6 +45,12 @@ interface GroupDetailDrawerProps {
   globalSuccessLimit?: number;
   /** 当前打开组最近一轮的节点统计（汇总 + 每条订阅链接对照） */
   groupStats?: GroupStat;
+  /** 全局默认测速开关（顶层 speed-test-url 非空）；组值留空时继承 */
+  globalCheckSpeed?: boolean;
+  /** 全局默认流媒体 AI 检测开关；组值留空时继承 */
+  globalMediaCheck?: boolean;
+  /** 全局默认 ISP 类型打标开关；组值留空时继承 */
+  globalIspCheck?: boolean;
 }
 
 const LABEL: React.CSSProperties = {
@@ -199,7 +205,7 @@ const RULE_PRESETS = [
   { id: 'custom', name: '自定义外部直链' },
 ];
 
-export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, openName: openNameProp, onClose, onApply, onDelete, onDirtyChange, platforms = [], sample, globalNameBlocks, globalSeparator, globalIspMode, globalEnhancedTag, globalMinSpeed, globalSuccessLimit, groupStats }) => {
+export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, openName: openNameProp, onClose, onApply, onDelete, onDirtyChange, platforms = [], sample, globalNameBlocks, globalSeparator, globalIspMode, globalEnhancedTag, globalMinSpeed, globalSuccessLimit, groupStats, globalCheckSpeed, globalMediaCheck, globalIspCheck }) => {
   const { showToast } = useToast();
   const [draft, setDraft] = useState<GroupItem>({ Name: '', name: '' });
   // 规则覆盖文本框的原始文本：只在解析时规范化，不回写文本框，
@@ -348,9 +354,20 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const urls = getGroupUrls(draft);
   const preset = getRulePreset(draft);
   const checkAlive = (draft.CheckAlive ?? draft.check_alive ?? draft.checkAlive) !== false;
-  const checkSpeed = (draft.CheckSpeed ?? draft.check_speed ?? draft.checkSpeed) === true;
-  const mediaCheck = (draft.MediaCheck ?? draft.media_check ?? draft.mediaCheck) === true;
-  const ispCheck = (draft.ISPCheck ?? draft.isp_check ?? draft.ispCheck) === true;
+  // 三个探测开关与后端 ResolveGroup 同口径：组级显式 true/false 优先，
+  // null/缺省继承全局默认（全局测速由 speed-test-url 非空决定）。
+  const ownCheckSpeed = draft.CheckSpeed ?? draft.check_speed ?? draft.checkSpeed;
+  const checkSpeed = ownCheckSpeed !== undefined && ownCheckSpeed !== null
+    ? ownCheckSpeed === true
+    : globalCheckSpeed === true;
+  const ownMediaCheck = draft.MediaCheck ?? draft.media_check ?? draft.mediaCheck;
+  const mediaCheck = ownMediaCheck !== undefined && ownMediaCheck !== null
+    ? ownMediaCheck === true
+    : globalMediaCheck === true;
+  const ownIspCheck = draft.ISPCheck ?? draft.isp_check ?? draft.ispCheck;
+  const ispCheck = ownIspCheck !== undefined && ownIspCheck !== null
+    ? ownIspCheck === true
+    : globalIspCheck === true;
   // ISP 模式三态：只有 null/undefined 继承全局；显式空串是组级覆盖，
   // 后端 ISPModeOf("")=auto，因此下拉必须显示 auto 而不是「继承」。
   // local 与 auto 等价，仅 off 关闭。
@@ -489,13 +506,19 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 写块列表：只有用户真的操作过才落配置。
   // 写回的是整份生效列表（含展开后的厂商块），等于把「继承全局」冻结成组级显式覆盖；
   // 这是有意的语义：用户一旦编辑块，就不再随全局配置漂移。
+  // 旧配置的 countryTag 块在写回时必须真正归一：从块列表移除并将 enhanced_tag
+  // 显式写为 true（除非调用方 patch 里显式给了开关值），否则删掉旧块后角标会丢，
+  // 或旧块继续残留导致角标开关永远关不掉。
+  const legacyBadgePatch = (): Partial<GroupItem> => (hasLegacyBadgeBlock ? { enhanced_tag: true } : {});
   const setBlocks = (next: EditorBlock[]) => {
-    set({ name_blocks: next } as any);
+    invalidateProbe();
+    setDraft((d) => patchGroup([{ ...d }], 0, { ...legacyBadgePatch(), name_blocks: next } as any)[0]);
   };
   // 开关与块列表必须同一批写入草稿：分开 set 会让预检/预览看到「块已增删、开关还是旧值」的中间态。
+  // patch 里的显式开关值（如角标开关关闭时写 enhanced_tag: false）优先于 legacyBadgePatch。
   const setBlocksAnd = (next: EditorBlock[], patch: Partial<GroupItem>) => {
     invalidateProbe();
-    setDraft((d) => patchGroup([{ ...d }], 0, { name_blocks: next, ...patch } as any)[0]);
+    setDraft((d) => patchGroup([{ ...d }], 0, { ...legacyBadgePatch(), name_blocks: next, ...patch } as any)[0]);
   };
   const addBlock = (type: NameBlockKind) => {
     // 单例块已在列表里就不重复添加；自定义文本可有多个，每次追加一块新的。
@@ -584,7 +607,11 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
         : (curRO.providers ? curRO : null),
     } as any)[0];
     const texts = { ...numTexts };
+    // 与当前草稿显示值一致的字段视为「用户没改」：不 patch，保留 null 继承态
+    // （尤其 min_speed / success_limit 未配时不能被每次保存固化成显式值）。
+    const baseTexts = numTextsFromDraft(base, globalMinSpeed, globalSuccessLimit);
     (Object.keys(NUM_FIELD_PATCH) as NumKey[]).forEach((k) => {
+      if (numTexts[k] === baseTexts[k]) return;
       const r = parseNumField(k, numTexts[k]);
       texts[k] = r.text;
       next = patchGroup([next], 0, { [NUM_FIELD_PATCH[k]]: r.value } as any)[0];
@@ -961,7 +988,11 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   hint="想区分节点地区/混淆程度时开启；关闭后国家块只显示国旗和国家名。"
                 />}
                 checked={enhancedTag}
-                onChange={(c) => set({ enhanced_tag: c })}
+                onChange={(c) => {
+                  // 同步写回归一后的块列表并显式写开关：这样旧 countryTag 块会被清掉，
+                  // 关闭角标后不会被遗留旧块继续强制启用。
+                  setBlocksAnd(effectiveBlocks, { enhanced_tag: c });
+                }}
               />
 
               {/* 同级添加按钮：开关决定出现哪些类别。

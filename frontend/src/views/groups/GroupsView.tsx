@@ -622,7 +622,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
             <span style={{ fontSize: '13px' }}>节点明细：{nodesName}</span>
             <button className="btn-primary" style={{ padding: '4px 8px' }} onClick={() => setExportGroup(nodesName)}>导出订阅</button>
           </div>
-          <GroupNodesPanel groupName={nodesName} />
+          <GroupNodesPanel groupName={nodesName} stats={nodesName ? groupStats[nodesName] : undefined} />
         </div>
       )}
 
@@ -647,6 +647,9 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         globalMinSpeed={globalNaming.minSpeed}
         globalSuccessLimit={globalNaming.successLimit}
         groupStats={detailGroup ? groupStats[getGroupName(detailGroup)] : undefined}
+        globalCheckSpeed={globalNaming.checkSpeed}
+        globalMediaCheck={globalNaming.mediaCheck}
+        globalIspCheck={globalNaming.ispCheck}
       />
 
       {/* 导出面板同样始终挂载：卸载节点会让 dialog 的 close() 无处调用，

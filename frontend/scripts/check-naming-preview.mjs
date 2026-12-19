@@ -743,6 +743,9 @@ const globalYaml = [
   'enhanced-tag: true',
   'min-speed: 0',
   'success-limit: 50',
+  'speed-test-url: "random"',
+  'media-check: true',
+  'isp-check: false',
 ].join('\n');
 const parsedGlobal = parseGlobalNaming(globalYaml);
 check('全局 name-blocks 两种写法都能解析',
@@ -760,6 +763,13 @@ check('全局 isp-mode 归一小写',
 check('全局 enhanced-tag / min-speed / success-limit 解析',
   [parsedGlobal.enhancedTag, parsedGlobal.minSpeed, parsedGlobal.successLimit],
   [true, 0, 50]);
+check('全局探测开关默认值：speed-test-url / media-check / isp-check',
+  [parsedGlobal.checkSpeed, parsedGlobal.mediaCheck, parsedGlobal.ispCheck],
+  [true, true, false]);
+const globalSwitchOff = parseGlobalNaming("speed-test-url: ''\nmedia-check: false\nisp-check: true\n");
+check('全局探测开关默认值：空 speed-test-url 关闭测速，media/isp 按值解析',
+  [globalSwitchOff.checkSpeed, globalSwitchOff.mediaCheck, globalSwitchOff.ispCheck],
+  [false, false, true]);
 check('全局 enhanced-tag=false 与缺省区分',
   [parseGlobalNaming('enhanced-tag: false\n').enhancedTag, parseGlobalNaming('').enhancedTag],
   [false, undefined]);

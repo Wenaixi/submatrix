@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { getNodesView, NodesViewResponse } from '../../api/client';
+import { getNodesView, GroupStat, NodesViewResponse } from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { SourceStatBadges } from './SourceBlocks';
-import { aggregateNodeSources, sourceShort } from './sourceUtils';
+import { aggregateNodeSources, mergeSourceStats, sourceShort } from './sourceUtils';
 
 // ---------- 组内节点明细面板 ----------
 // 就地展开在组卡片下方，不遮挡上方的组配置——用户改完配置能立刻对比节点变化。
@@ -20,7 +20,7 @@ const sourceCardStyle = (selected: boolean): React.CSSProperties => ({
   background: selected ? 'var(--surface-1)' : 'var(--surface-2)',
 });
 
-export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) => {
+export const GroupNodesPanel: React.FC<{ groupName: string; stats?: GroupStat }> = ({ groupName, stats }) => {
   const { showToast } = useToast();
   const [data, setData] = useState<NodesViewResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -48,7 +48,11 @@ export const GroupNodesPanel: React.FC<{ groupName: string }> = ({ groupName }) 
 
   const nodes = data?.nodes || [];
   // 按来源汇总：每条订阅链接一个对照块，来源顺序为节点中首次出现的顺序。
-  const sourceStats = aggregateNodeSources(nodes);
+  // 配置过但拉到 0 节点/失败的来源在 nodes 里没有归属，从分组统计补进来（仅当来源归属已知，
+  // 旧版 nodes-view 没有 source 字段时仍显示「重新检测」提示而不是一堆零块）。
+  const aggregatedSources = aggregateNodeSources(nodes);
+  const configuredSources = stats && stats.hasData && stats.sourcesKnown ? stats.sources : undefined;
+  const sourceStats = mergeSourceStats(aggregatedSources, configuredSources);
   const filtered = nodes.filter((n) => {
     if (stateFilter !== 'all' && n.state !== stateFilter) return false;
     if (sourceFilter && n.source !== sourceFilter) return false;

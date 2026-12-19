@@ -32,14 +32,25 @@ export function sourceMatches(rawUrl, sourceKey) {
   if (!raw || !key) return false;
   if (key.startsWith('local://')) return raw === key;
   if (raw.startsWith('/')) {
-    const rawPath = raw.split('#')[0].split('?')[0];
+    const hi = raw.indexOf('#');
+    const rawHash = hi >= 0 ? raw.slice(hi) : '';
+    const rawBase = hi >= 0 ? raw.slice(0, hi) : raw;
+    const rawPath = rawBase.split('?')[0];
     let keyPath = '';
+    let keyHash = '';
     try {
-      keyPath = new URL(key).pathname;
+      const u = new URL(key);
+      keyPath = u.pathname;
+      keyHash = u.hash || '';
     } catch {
-      keyPath = key.split('#')[0].split('?')[0];
+      const khi = key.indexOf('#');
+      keyHash = khi >= 0 ? key.slice(khi) : '';
+      const kbase = khi >= 0 ? key.slice(0, khi) : key;
+      keyPath = kbase.split('?')[0];
     }
-    return keyPath === rawPath;
+    // 后端 stripQuery 保留 fragment，因此相对引用也必须比较 fragment；
+    // 查询串（token）仍被忽略。
+    return keyPath === rawPath && keyHash === rawHash;
   }
   return stripSourceKey(raw) === stripSourceKey(key);
 }
@@ -53,8 +64,34 @@ export function findSourceStat(rawUrl, sources) {
   return undefined;
 }
 
-function looksLikeSubUrl(line) {
-  return /^https?:\/\//i.test(line) || /^\/group\//.test(line);
+const GROUP_ARTIFACT_REL_RE = /^\/group\/[A-Za-z0-9_-]+\/(all|all-raw|mihomo)\.yaml([?#].*)?$/;
+const LOOPBACK_HOST_RE = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+function isLoopbackHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/\.$/, '');
+  if (!h) return false;
+  if (h === 'localhost' || h === '0.0.0.0' || h === '::1' || h === '[::1]') return true;
+  return LOOPBACK_HOST_RE.test(h);
+}
+
+// 与后端 config.ValidateSubURL 的主要判据对齐：
+//   - 站内引用只允许 /group/<组名>/(all|all-raw|mihomo).yaml（可带 ?query/#fragment）；
+//   - 远程只允许 http/https，且必须有主机名、不能是回环字面量（localhost/127.*/0.0.0.0/::1）。
+// 提前在前端拒绝明显非法条目，避免「导入成功、保存才 400」。
+export function isValidSubUrl(line) {
+  const s = String(line ?? '').trim();
+  if (!s) return false;
+  if (s.startsWith('/')) return GROUP_ARTIFACT_REL_RE.test(s);
+  if (!/^https?:\/\//i.test(s)) return false;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (!u.hostname) return false;
+    if (isLoopbackHost(u.hostname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // 解析导入区的订阅链接：每行一个，至少一条。
@@ -76,14 +113,14 @@ export function parseSourceImport(text, existing = []) {
   for (let i = 0; i < inputLines.length; i++) {
     const line = inputLines[i].trim();
     if (!line) continue;
-    if (!looksLikeSubUrl(line)) {
+    if (!isValidSubUrl(line)) {
       invalid.push(line);
       result.invalid.push(`第 ${i + 1} 行`);
       continue;
     }
   }
   if (invalid.length > 0) {
-    result.error = `${result.invalid.join('、')} 不是 http(s) 订阅链接或 /group/... 站内引用，未导入任何链接`;
+    result.error = `${result.invalid.join('、')} 不是合法的 http(s) 订阅链接或 /group/<组名>/<all|all-raw|mihomo>.yaml 站内引用，未导入任何链接`;
     return result;
   }
   const kept = [...existingList];
@@ -107,7 +144,8 @@ export function aggregateNodeSources(nodes) {
   const map = new Map();
   const out = [];
   for (const n of (Array.isArray(nodes) ? nodes : [])) {
-    const src = String(n && n.source || '').trim();
+    // 再脱敏一次（净键不含查询串与 userinfo），防止旧接口响应把凭据带进展示/统计。
+    const src = stripSourceKey(n && n.source || '').trim();
     if (!src) continue;
     let st = map.get(src);
     if (!st) {
@@ -136,4 +174,22 @@ export function sourceShort(source) {
   } catch {
     return s;
   }
+}
+
+// 合并来源统计列表：primary（通常是节点聚合统计，与当前表格数据一致）在前，
+// extra（例如 /api/groups/stats 里配置过但拉到 0 个节点/失败的来源）追加其后。
+// 按 source 净键去重，不覆盖 primary 里已有的计数。
+export function mergeSourceStats(primary, extra) {
+  const out = [];
+  const seen = new Set();
+  const add = (list) => {
+    for (const s of (Array.isArray(list) ? list : [])) {
+      if (!s || !s.source || seen.has(s.source)) continue;
+      seen.add(s.source);
+      out.push(s);
+    }
+  };
+  add(primary);
+  add(extra);
+  return out;
 }

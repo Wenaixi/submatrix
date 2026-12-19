@@ -102,6 +102,12 @@ export interface NamingGlobalConfig {
   minSpeed?: number;
   /** 全局单组最大保留节点数（0 表示不限） */
   successLimit?: number;
+  /** 全局默认是否测速（speed-test-url 非空） */
+  checkSpeed?: boolean;
+  /** 全局默认是否开启流媒体 AI 检测 */
+  mediaCheck?: boolean;
+  /** 全局默认是否开启 ISP 类型打标 */
+  ispCheck?: boolean;
 }
 
 /** 解析全局 config.yaml 原文里的命名配置（无全局值时 nameBlocks 为 undefined，预览回默认七块）。 */

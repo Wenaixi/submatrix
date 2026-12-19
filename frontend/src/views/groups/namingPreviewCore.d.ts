@@ -192,9 +192,15 @@ export interface GlobalNamingShape {
   enhancedTag?: boolean;
   minSpeed?: number;
   successLimit?: number;
+  /** 全局默认测速开关（speed-test-url 非空为 true） */
+  checkSpeed?: boolean;
+  /** 全局默认流媒体 AI 检测开关 */
+  mediaCheck?: boolean;
+  /** 全局默认 ISP 类型打标开关 */
+  ispCheck?: boolean;
 }
 
-/** 从 config.yaml 原文解析顶层 name-blocks / separator / isp-mode / enhanced-tag / min-speed / success-limit。 */
+/** 从 config.yaml 原文解析顶层命名、探测默认开关与数值配置。 */
 export function parseGlobalNaming(yaml: string): GlobalNamingShape;
 
 /** 默认块顺序。 */
