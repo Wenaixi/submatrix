@@ -88,10 +88,16 @@ func (g *netGuard) probe(ctx context.Context, gen uint64) bool {
 	pctx, cancel := context.WithTimeout(ctx, ngProbeTimeout)
 	defer cancel()
 
-	ch := make(chan bool, len(ngProbeTargets)) // 带缓冲，提前返回时其余 goroutine 不会阻塞泄漏
-	for _, addr := range ngProbeTargets {
+	// 快照包级可替换点再启动 goroutine：测试在用例结束时恢复
+	// ngDialContext / ngProbeTargets，而这里的探测 goroutine 可能活得更久，
+	// 直接读包级变量会与恢复操作构成数据竞争（-race 实测）。
+	dial := ngDialContext
+	targets := ngProbeTargets
+
+	ch := make(chan bool, len(targets)) // 带缓冲，提前返回时其余 goroutine 不会阻塞泄漏
+	for _, addr := range targets {
 		go func(addr string) {
-			conn, err := ngDialContext(pctx, "tcp", addr)
+			conn, err := dial(pctx, "tcp", addr)
 			if err != nil {
 				ch <- false
 				return
@@ -101,7 +107,7 @@ func (g *netGuard) probe(ctx context.Context, gen uint64) bool {
 		}(addr)
 	}
 
-	for range ngProbeTargets {
+	for range targets {
 		select {
 		case ok := <-ch:
 			if ok {

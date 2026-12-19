@@ -50,6 +50,29 @@ func resetExitFlags() {
 	ShutdownDoneHook = nil
 }
 
+// startInterruptHandler 启动中断处理器，并保证用例结束时它已退出。
+//
+// 为什么必须等它退出：测试通过 resetSignalState 的 Cleanup 恢复 exitFunc、
+// ShutdownHook 等包级变量，handler goroutine 若仍在运行并读取它们，
+// -race 会报数据竞争。close(sigs) 让 range 结束，done 确认已返回。
+// Cleanup 后进先出，本函数的收尾先于 resetSignalState 的恢复执行。
+func startInterruptHandler(t *testing.T, sigs chan os.Signal, stop chan struct{}, forceClose, checking *atomic.Bool) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handleInterrupts(sigs, stop, forceClose, checking)
+	}()
+	t.Cleanup(func() {
+		close(sigs)
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("中断处理器未在预期时间内退出")
+		}
+	})
+}
+
 func waitCond(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -79,7 +102,7 @@ func TestShutdownClosesStopAndArmsTimerBeforeBlockingHook(t *testing.T) {
 	sigs := make(chan os.Signal, 4)
 	stop := make(chan struct{})
 	var forceClose, checking atomic.Bool
-	go handleInterrupts(sigs, stop, &forceClose, &checking)
+	startInterruptHandler(t, sigs, stop, &forceClose, &checking)
 
 	sigs <- syscall.SIGTERM
 
@@ -109,7 +132,7 @@ func TestSigtermExitsEvenWhileChecking(t *testing.T) {
 	stop := make(chan struct{})
 	var forceClose, checking atomic.Bool
 	checking.Store(true)
-	go handleInterrupts(sigs, stop, &forceClose, &checking)
+	startInterruptHandler(t, sigs, stop, &forceClose, &checking)
 
 	sigs <- syscall.SIGTERM
 
@@ -131,7 +154,7 @@ func TestSigintFirstStopsCheckSecondExits(t *testing.T) {
 	stop := make(chan struct{})
 	var forceClose, checking atomic.Bool
 	checking.Store(true)
-	go handleInterrupts(sigs, stop, &forceClose, &checking)
+	startInterruptHandler(t, sigs, stop, &forceClose, &checking)
 
 	sigs <- syscall.SIGINT
 	waitCond(t, "第一次 Ctrl+C 应置强制关闭标志", forceClose.Load)
@@ -162,7 +185,7 @@ func TestCancelExitTimerAfterShutdownDone(t *testing.T) {
 	sigs := make(chan os.Signal, 4)
 	stop := make(chan struct{})
 	var forceClose, checking atomic.Bool
-	go handleInterrupts(sigs, stop, &forceClose, &checking)
+	startInterruptHandler(t, sigs, stop, &forceClose, &checking)
 	sigs <- syscall.SIGTERM
 
 	select {
@@ -196,7 +219,7 @@ func TestCancelExitTimerRearmsNextSignal(t *testing.T) {
 	sigs := make(chan os.Signal, 4)
 	stop := make(chan struct{})
 	var forceClose, checking atomic.Bool
-	go handleInterrupts(sigs, stop, &forceClose, &checking)
+	startInterruptHandler(t, sigs, stop, &forceClose, &checking)
 
 	sigs <- syscall.SIGTERM
 	waitCond(t, "首次信号应武装兜底定时器", func() bool {
@@ -233,7 +256,7 @@ func TestShutdownHookRunsAtMostOnce(t *testing.T) {
 	sigs := make(chan os.Signal, 4)
 	stop := make(chan struct{})
 	var forceClose, checking atomic.Bool
-	go handleInterrupts(sigs, stop, &forceClose, &checking)
+	startInterruptHandler(t, sigs, stop, &forceClose, &checking)
 
 	sigs <- syscall.SIGTERM
 	sigs <- syscall.SIGTERM
