@@ -31,7 +31,7 @@ func credentialWarnings(cfg *config.Config) []string {
 	}
 	if strings.TrimSpace(cfg.SubscriptionKey) == "" {
 		warns = append(warns, "subscription-key 为空，启动时将自动生成独立凭据（永不回退 api-key）")
-	} else if cfg.SubscriptionKey == cfg.APIKey {
+	} else if strings.TrimSpace(cfg.SubscriptionKey) == strings.TrimSpace(cfg.APIKey) {
 		warns = append(warns, "subscription-key 与 api-key 等值，隔离未生效，启动时将自动拆分生成独立凭据")
 	}
 	return warns
@@ -182,10 +182,20 @@ func redactURLForPrint(s string) string {
 	if u, err := url.Parse(s); err == nil {
 		u.RawQuery = ""
 		u.ForceQuery = false
+		// 片段同样可能携带凭据（/bad#token=SECRET），含凭据键时一并清掉。
+		if queryHasCredentialKey(u.Fragment) {
+			u.Fragment = ""
+		}
 		return u.Redacted()
 	}
-	if i := strings.IndexByte(s, '?'); i >= 0 {
-		return s[:i]
+	// 解析失败时 Redacted() 用不了：先截到 ?/#，再手动掩掉 :// 与 @ 之间的 userinfo。
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	if scheme := strings.Index(s, "://"); scheme >= 0 {
+		if at := strings.Index(s[scheme+3:], "@"); at >= 0 {
+			s = s[:scheme+3] + "***@" + s[scheme+3+at+1:]
+		}
 	}
 	return s
 }
@@ -510,9 +520,9 @@ var getCmd = &cli.Command{
 			if err := yaml.Unmarshal(data, &decoded); err != nil {
 				return fmt.Errorf("解析取值失败: %w", err)
 			}
-			// yaml 顶层标量/数组都走同一脱敏：标量时 maskSensitiveValue 已处理单键，
-			// 容器时 redactYAMLValue 递归脱敏；两者叠加无害（标量 string 由 redact 剥 query）。
-			out, err := yamlMarshal(redactYAMLValue(decoded))
+			// 整段路径也要带 URL 字段信息：groups.0.urls.0 这类带下标的标量
+			// 单看值无法判断是 URL 字段，signature 等非凭据键只能靠路径剥 query。
+			out, err := yamlMarshal(redactYAMLValueField(decoded, isURLFieldPath(path)))
 			if err != nil {
 				return err
 			}

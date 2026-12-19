@@ -43,7 +43,7 @@ func newApp() *cli.App {
 	return &cli.App{
 		Name:        "subctl",
 		Usage:       "SubMatrix 无头配置与操作 CLI",
-		Description: "精确读取、校验、修改 SubMatrix 的 config.yaml，并触发组订阅落盘。",
+		Description: "精确读取、校验、修改 SubMatrix 的 config.yaml。",
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:    "config",

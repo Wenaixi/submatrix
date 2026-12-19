@@ -345,7 +345,7 @@ func TestParseListenPort(t *testing.T) {
 // TestValidateSubURLRejectsEmptyHost 回归：http:// 这类无主机地址必须拒绝，
 // 不能只凭 scheme 前缀放行（IsLoopbackLiteralURL 对空 host 会拼出 http://http://）。
 func TestValidateSubURLRejectsEmptyHost(t *testing.T) {
-	for _, u := range []string{"http://", "https://", "http:///path", "https://?x=1"} {
+	for _, u := range []string{"http://", "https://", "http:///path", "https://?x=1", "http://:8199/x"} {
 		if err := ValidateSubURL(u); err == nil {
 			t.Errorf("ValidateSubURL(%q) 应报错", u)
 		}

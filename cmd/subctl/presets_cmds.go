@@ -12,7 +12,7 @@ import (
 // presetCatalog 内置规则集目录：ID → 名称与说明。
 // 模板文件实际从 assets/ 或 output/ 加载，见 save.fetchTemplateByPreset。
 var presetCatalog = map[string][2]string{
-	"pro_full": {"完整规则模板", "43 策略组 + 流媒体/AI 全分流（当前实际 126 组模板）"},
+	"pro_full": {"完整规则模板", "126 策略组 + 流媒体/AI 全分流"},
 	"pro_lite": {"精简规则模板", "PRO-Lite 核心轻量策略组"},
 	"acl4ssr":  {"ACL4SSR 经典", "经典 ACL4SSR 在线全量规则集"},
 	// 键必须与 config.RulePresetDirectPure 完全一致（含 _pure 后缀）。

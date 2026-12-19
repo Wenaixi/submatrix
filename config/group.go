@@ -898,7 +898,9 @@ func ValidateSubURL(raw string) error {
 	lower := strings.ToLower(u)
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 		parsed, err := url.Parse(u)
-		if err != nil || parsed.Host == "" {
+		// Host 非空不代表有主机名：http://:8199/x 的 Host=":8199"、Hostname()=""，
+		// Dial(":8199") 会落到本机。必须以 Hostname() 判空。
+		if err != nil || parsed.Hostname() == "" {
 			return fmt.Errorf("订阅 URL 缺少主机名: %s", u)
 		}
 		if IsLoopbackLiteralURL(u) {
