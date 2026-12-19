@@ -416,7 +416,13 @@ await check('r2-F3-drawer-dirty-gate', '抽屉 dirty 以 open 门控、保存/�
   assert(!/return \(\) => onDirtyChange\?\.\(false\)/.test(eff), '仍有 cleanup 先报 false 闪烁写法');
   assert(/const resetDraftToBaseline = \(\) =>/.test(src), '缺少 resetDraftToBaseline');
   const apply = src.slice(src.indexOf('const apply = '), src.indexOf('const jumpTo'));
-  assert(/resetDraftToBaseline\(\);\s*\n\s*onDirtyChange\?\.\(false\);/.test(apply), '保存关闭时未先复位草稿并上报 false');
+  // FV-01：复位必须发生在父级接受之后。父级可能拒绝（改名链冲突、组已不存在），
+  // 那时抽屉仍开着，草稿与 dirty 一旦被提前复位，未保存徽标与 Esc 拦截会同时失效。
+  const acceptAt = apply.indexOf('if (!onApply(committed)) return;');
+  const resetAt = apply.indexOf('resetDraftToBaseline();');
+  assert(acceptAt >= 0, '缺少「父级拒绝即返回」的守卫');
+  assert(resetAt > acceptAt, '复位只能发生在 onApply 接受之后，拒绝时必须保留草稿');
+  assert(apply.slice(resetAt).includes('onDirtyChange?.(false);'), '接受后未上报干净');
   const giveUp = src.slice(src.indexOf("{dirty ? '放弃改动' : '取消'}") - 1600, src.indexOf("{dirty ? '放弃改动' : '取消'}"));
   assert(/resetDraftToBaseline\(\);/.test(giveUp), '放弃改动时未复位草稿');
   assert(/onDirtyChange\?\.\(false\);/.test(giveUp), '放弃改动时未上报 false');

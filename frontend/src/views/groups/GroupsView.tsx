@@ -423,21 +423,23 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     showToast('分组已移除，点击「保存配置」写入配置');
   };
 
-  const handleApplyDetail = (next: GroupItem) => {
+  // 返回值告诉抽屉「这次提交是否被接受」：false 时抽屉保持打开且保留草稿，
+  // 不能先复位再拒绝，否则未保存徽标与 Esc 拦截一起失效（FV-01）。
+  const handleApplyDetail = (next: GroupItem): boolean => {
     const prevName = openName.current.detail;
-    if (detailIdx === null || !prevName) return;
+    if (detailIdx === null || !prevName) return false;
     const nextName = getGroupName(next);
     // 组已经不在了（外部刷新把它删掉或换掉）：绝不能按下标写到占位的那一组上
     if (findByName(prevName) < 0) {
       setDetailIdx(null);
       showToast('该分组已不存在，草稿已丢弃', true);
-      return;
+      return false;
     }
     if (prevName !== nextName && !recordRename(prevName, nextName)) {
       // 目标名已被另一条未保存的改名占用：两条链共用节点会让保存时丢一条，
       // 后端把两份默认分享迁到同一组。要求先保存，保证链互不相交。
       showToast(`「${nextName}」已被另一条未保存的改名占用，请先保存当前改名`, true);
-      return;
+      return false;
     }
     applyGroups((prev) => {
       // 用组名二次定位：这里拿到的 prev 可能已不是渲染时那个数组
@@ -452,6 +454,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     showToast(prevName !== nextName
       ? `已更新该组，默认分享链接将随改名迁移到 ${nextName}（链接码不变），点击「保存配置」生效`
       : '已更新该组，点击「保存配置」生效');
+    return true;
   };
 
   const handleSave = async () => {

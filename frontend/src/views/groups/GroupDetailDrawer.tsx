@@ -23,7 +23,8 @@ interface GroupDetailDrawerProps {
   /** 本次打开的组名（父组件 GroupsView 的 openName.detail）；用它判初始化而非下标 */
   openName?: string;
   onClose: () => void;
-  onApply: (next: GroupItem) => void;
+  /** 返回父级是否接受：false 表示抽屉必须保持打开且草稿不得复位（如改名链冲突） */
+  onApply: (next: GroupItem) => boolean;
   onDelete: () => void;
   /** 抽屉草稿 dirty 上报父级（并进 App 的 loadData 覆盖门） */
   onDirtyChange?: (dirty: boolean) => void;
@@ -705,11 +706,14 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     }
     setFormErr(null);
     setWarn(false);
-    // 保存成功（父关闭）前先复位草稿回基线并同步上报干净：随后的关闭 effect
-    // 也会以 open 门上报 false，这里先落一拍保证最终态干净、无闪烁。
+    // 先交给父级确认：父级可能拒绝（改名链冲突、组已不存在）。
+    // 被拒绝时抽屉仍开着，草稿与 dirty 必须保留；此前先复位再 onApply，
+    // 导致拒绝后未保存徽标与 Esc 拦截同时失效（FV-01）。
+    if (!onApply(committed)) return;
+    // 父级接受（并关闭抽屉）后才复位：随后的关闭 effect 也会以 open 门上报 false，
+    // 这里先落一拍保证最终态干净、无闪烁。
     resetDraftToBaseline();
     onDirtyChange?.(false);
-    onApply(committed);
   };
 
   const jumpTo = (id: string) => {
