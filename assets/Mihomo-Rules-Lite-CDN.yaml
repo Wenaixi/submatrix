@@ -734,285 +734,285 @@ proxy-groups:
   - icon: https://testingcf.jsdelivr.net/gh/Orz-3/mini@master/Color/Static.png
     include-all: false
     exclude-filter: (?i)Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
-    name: PROXY
+    name: 节点选择
     type: select
     proxies:
-      - 'AUTO'
-      - 'AI'
-      - 'Cloudflare'
-      - 'MANUAL'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
-      - 'US-AUTO'
+      - '自动选择'
+      - 'AI 平台'
+      - 'CF 加速'
+      - '手动选择'
+      - '香港自动'
+      - '日本自动'
+      - '台湾自动'
+      - '新加坡自动'
+      - '美国自动'
       - 'DIRECT'
     max-failed-times: 3
   - icon: https://testingcf.jsdelivr.net/gh/Orz-3/mini@master/Color/Available.png
     include-all: true
     exclude-filter: (?i)Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
-    name: MANUAL
+    name: 手动选择
     type: select
     proxies:
-      - AUTO
+      - 自动选择
   - icon: https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/AI.png
-    name: AI
+    name: AI 平台
     type: fallback
     proxies:
-      - 'AI-AUTO'
-      - 'OpenAI'
-      - 'Claude'
-      - 'Gemini'
-      - 'Copilot'
-      - 'Cloudflare'
-      - 'MANUAL'
+      - 'AI 自动'
+      - '开放智能'
+      - '克劳德'
+      - '双子座'
+      - '副驾驶'
+      - 'CF 加速'
+      - '手动选择'
     max-failed-times: 2
     url: 'https://cp.cloudflare.com/generate_204'
     interval: 300
   - icon: https://testingcf.jsdelivr.net/gh/Orz-3/mini@master/Color/OpenAI.png
-    name: OpenAI
+    name: 开放智能
     type: fallback
     proxies:
-      - 'OpenAI-AUTO'
-      - 'Cloudflare'
-      - 'MANUAL'
+      - '开放智能自动'
+      - 'CF 加速'
+      - '手动选择'
     max-failed-times: 2
     url: 'https://cp.cloudflare.com/generate_204'
     interval: 300
   - icon: https://testingcf.jsdelivr.net/gh/sinspired/proxy-rules@main/ico/Claude.png
-    name: Claude
+    name: 克劳德
     type: select
     proxies:
-      - 'OpenAI-AUTO'
-      - 'Cloudflare'
-      - 'MANUAL'
+      - '开放智能自动'
+      - 'CF 加速'
+      - '手动选择'
     max-failed-times: 2
   - icon: https://testingcf.jsdelivr.net/gh/sinspired/proxy-rules@main/ico/Gemini.png
-    name: Gemini
+    name: 双子座
     type: select
     proxies:
-      - 'Gemini-AUTO'
-      - 'Cloudflare'
-      - 'MANUAL'
+      - '双子座自动'
+      - 'CF 加速'
+      - '手动选择'
     max-failed-times: 2
   - icon: https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Copilot.png
-    name: Copilot
+    name: 副驾驶
     type: fallback
     proxies:
-      - 'Copilot-AUTO'
-      - 'Cloudflare'
-      - 'MANUAL'
+      - '副驾驶自动'
+      - 'CF 加速'
+      - '手动选择'
   - icon: https://testingcf.jsdelivr.net/gh/Orz-3/mini@master/Color/Bing.png
-    name: Bing
+    name: 必应
     type: select
     proxies:
-      - 'Copilot'
+      - '副驾驶'
       - 'DIRECT'
-      - 'PROXY'
+      - '节点选择'
   - icon: https://testingcf.jsdelivr.net/gh/Orz-3/mini@master/Color/Google.png
-    name: Google
+    name: 谷歌服务
     type: fallback
     proxies:
-      - 'PROXY'
-      - 'Gemini'
-      - 'YouTube'
-      - 'AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'US-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
+      - '节点选择'
+      - '双子座'
+      - '油管视频'
+      - '自动选择'
+      - '香港自动'
+      - '日本自动'
+      - '美国自动'
+      - '台湾自动'
+      - '新加坡自动'
     url: https://www.gstatic.com/generate_204
     interval: 300
   - icon: https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/YouTube.png
-    name: YouTube
+    name: 油管视频
     type: fallback
     proxies:
-      - 'YouTube-AUTO'
-      - 'Gemini'
-      - 'AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'US-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
+      - '油管自动'
+      - '双子座'
+      - '自动选择'
+      - '香港自动'
+      - '日本自动'
+      - '美国自动'
+      - '台湾自动'
+      - '新加坡自动'
     url: https://www.gstatic.com/generate_204
     interval: 300
   - icon: https://github.com/shindgewongxj/WHATSINStash/raw/main/icon/x.png
-    name: Twitter
+    name: 推特
     type: fallback
     proxies:
-      - 'Cloudflare'
-      - 'AI'
-      - 'OpenAI'
-      - 'PROXY'
-      - 'MANUAL'
-      - 'AUTO'
+      - 'CF 加速'
+      - 'AI 平台'
+      - '开放智能'
+      - '节点选择'
+      - '手动选择'
+      - '自动选择'
     url: 'https://cp.cloudflare.com/generate_204'
     interval: 300
   - icon: https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Cloudflare.png
-    name: Cloudflare
+    name: CF 加速
     type: fallback
     proxies:
-      - 'CF-AUTO'
-      - 'AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'US-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
-      - 'MANUAL'
+      - 'CF 自动'
+      - '自动选择'
+      - '香港自动'
+      - '日本自动'
+      - '美国自动'
+      - '台湾自动'
+      - '新加坡自动'
+      - '手动选择'
     url: 'https://cp.cloudflare.com/generate_204'
     interval: 300
   - icon: https://testingcf.jsdelivr.net/gh/Orz-3/mini@master/Color/TikTok.png
     include-all: false
     exclude-filter: (?i)Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
-    name: TikTok
+    name: 抖音国际
     type: select
     proxies:
-      - 'AUTO'
-      - 'US-AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
-      - 'MANUAL'
+      - '自动选择'
+      - '美国自动'
+      - '香港自动'
+      - '日本自动'
+      - '台湾自动'
+      - '新加坡自动'
+      - '手动选择'
   - icon: https://testingcf.jsdelivr.net/gh/sinspired/proxy-rules@main/ico/Spotify.png
-    name: Spotify
+    name: 声田音乐
     type: select
     proxies:
-      - 'US-AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
-      - 'PROXY'
-      - 'AUTO'
+      - '美国自动'
+      - '香港自动'
+      - '日本自动'
+      - '台湾自动'
+      - '新加坡自动'
+      - '节点选择'
+      - '自动选择'
       - 'DIRECT'
   - icon: https://testingcf.jsdelivr.net/gh/Orz-3/mini@master/Color/Telegram.png
-    name: Telegram
+    name: 电报消息
     type: fallback
     proxies:
-      - 'PROXY'
-      - 'Cloudflare'
-      - 'AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'US-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
-      - 'MANUAL'
+      - '节点选择'
+      - 'CF 加速'
+      - '自动选择'
+      - '香港自动'
+      - '日本自动'
+      - '美国自动'
+      - '台湾自动'
+      - '新加坡自动'
+      - '手动选择'
   - icon: https://testingcf.jsdelivr.net/gh/Orz-3/mini@master/Color/Netflix.png
-    name: Netflix
+    name: 奈飞视频
     type: select
     proxies:
-      - 'Netflix-AUTO'
-      - 'PROXY'
-      - 'Cloudflare'
-      - 'AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'US-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
-      - 'MANUAL'
+      - '奈飞自动'
+      - '节点选择'
+      - 'CF 加速'
+      - '自动选择'
+      - '香港自动'
+      - '日本自动'
+      - '美国自动'
+      - '台湾自动'
+      - '新加坡自动'
+      - '手动选择'
   - icon: https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Disney.png
-    name: Disney
+    name: 迪士尼+
     type: select
     proxies:
-      - 'Disney-AUTO'
-      - 'PROXY'
-      - 'Cloudflare'
-      - 'AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'US-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
-      - 'MANUAL'
+      - '迪士尼自动'
+      - '节点选择'
+      - 'CF 加速'
+      - '自动选择'
+      - '香港自动'
+      - '日本自动'
+      - '美国自动'
+      - '台湾自动'
+      - '新加坡自动'
+      - '手动选择'
   - icon: https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Apple.png
-    name: Apple
+    name: 苹果服务
     type: select
     proxies:
       - 'DIRECT'
-      - 'PROXY'
-      - 'Cloudflare'
-      - 'AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'US-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
-      - 'MANUAL'
+      - '节点选择'
+      - 'CF 加速'
+      - '自动选择'
+      - '香港自动'
+      - '日本自动'
+      - '美国自动'
+      - '台湾自动'
+      - '新加坡自动'
+      - '手动选择'
   - icon: https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Apple.png
-    name: Apple-Intl
+    name: 苹果国际
     type: select
     proxies:
-      - 'PROXY'
-      - 'Cloudflare'
-      - 'AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'US-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
-      - 'MANUAL'
+      - '节点选择'
+      - 'CF 加速'
+      - '自动选择'
+      - '香港自动'
+      - '日本自动'
+      - '美国自动'
+      - '台湾自动'
+      - '新加坡自动'
+      - '手动选择'
       - 'DIRECT'
   - icon: https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/ForeignMedia.png
-    name: Media-Intl
+    name: 国际媒体
     type: select
     proxies:
-      - 'PROXY'
-      - 'Cloudflare'
-      - 'AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'US-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
-      - 'MANUAL'
+      - '节点选择'
+      - 'CF 加速'
+      - '自动选择'
+      - '香港自动'
+      - '日本自动'
+      - '美国自动'
+      - '台湾自动'
+      - '新加坡自动'
+      - '手动选择'
       - 'DIRECT'
   - icon: https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Heart.png
-    name: Adult
+    name: 成人内容
     type: select
     proxies:
-      - 'PROXY'
-      - 'Cloudflare'
-      - 'AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'US-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
-      - 'MANUAL'
+      - '节点选择'
+      - 'CF 加速'
+      - '自动选择'
+      - '香港自动'
+      - '日本自动'
+      - '美国自动'
+      - '台湾自动'
+      - '新加坡自动'
+      - '手动选择'
       - 'DIRECT'
   - icon: https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/China.png
-    name: CN
+    name: 国内直连
     type: select
     proxies:
       - 'DIRECT'
-      - 'AI'
-      - 'PROXY'
-      - 'MANUAL'
-      - 'AUTO'
+      - 'AI 平台'
+      - '节点选择'
+      - '手动选择'
+      - '自动选择'
   - icon: https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Final.png
-    name: FINAL
+    name: 漏网之鱼
     type: select
     proxies:
-      - 'PROXY'
-      - 'Cloudflare'
-      - 'AUTO'
-      - 'HK-AUTO'
-      - 'JP-AUTO'
-      - 'US-AUTO'
-      - 'TW-AUTO'
-      - 'SG-AUTO'
-      - 'MANUAL'
+      - '节点选择'
+      - 'CF 加速'
+      - '自动选择'
+      - '香港自动'
+      - '日本自动'
+      - '美国自动'
+      - '台湾自动'
+      - '新加坡自动'
+      - '手动选择'
       - 'DIRECT'
   - icon: https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Auto.png
     include-all: true
     exclude-filter: (?i)Traffic|Expire|Premium|⁻|频道|订阅|ISP|流量|到期|重置
-    name: AUTO
+    name: 自动选择
     type: url-test
     interval: 600
     tolerance: 100
@@ -1026,7 +1026,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?i)(?=.*(?:openai|chatgpt|gpt|GPT⁺))(?=.*(?:gemini|GM))
-    name: AI-AUTO
+    name: AI 自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1038,7 +1038,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?i)(?=.*\bOpenai\b|openai|chatgpt|gpt|GPT)
-    name: OpenAI-AUTO
+    name: 开放智能自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1050,7 +1050,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?i)(?=.*\bGemini\b|gemini|GEMINI|\bGM\b)
-    name: Gemini-AUTO
+    name: 双子座自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1062,7 +1062,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?i)(?=.*\bCopilot\b|copilot|\bCP\b)
-    name: Copilot-AUTO
+    name: 副驾驶自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1074,7 +1074,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)Traffic|Expire|Premium|⁻|频道|订阅|ISP|流量|到期|重置
     filter: (?i)(?=.*\bX\b|twitter)
-    name: CF-AUTO
+    name: CF 自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1086,7 +1086,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?i)(?=.*\bYoutube\b|youtube|YT|YouTube|流媒体)
-    name: YouTube-AUTO
+    name: 油管自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1098,7 +1098,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?i)(?=.*\bNetflix\b|netflix|NF)
-    name: Netflix-AUTO
+    name: 奈飞自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1110,7 +1110,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?i)(?=.*\bDisney\b|disney|D+)
-    name: Disney-AUTO
+    name: 迪士尼自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1123,7 +1123,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)GB|Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?<!-)\b(?:HK(?!⁻)|香港|港|Hong\s?Kong)\b
-    name: HK-AUTO
+    name: 香港自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1135,7 +1135,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)GB|Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?<!-)\b(?:US(?!⁻)|美国|美|American)\b
-    name: US-AUTO
+    name: 美国自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1147,7 +1147,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)GB|Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?<!-)\b(?:TW(?!⁻)|台湾|台|tai)\b
-    name: TW-AUTO
+    name: 台湾自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1159,7 +1159,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)GB|Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?<!-)\b(?:SG(?!⁻)|新加坡|新|sin)\b
-    name: SG-AUTO
+    name: 新加坡自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1171,7 +1171,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)GB|Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?<!-)\b(?:JP(?!⁻)|日本|日|JAPAN)\b
-    name: JP-AUTO
+    name: 日本自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1183,7 +1183,7 @@ proxy-groups:
     include-all: true
     exclude-filter: (?i)GB|Traffic|Expire|Premium|频道|订阅|ISP|流量|到期|重置
     filter: (?<!-)\b(?:KR(?!⁻)|韩国|韩|首尔)\b
-    name: KR-AUTO
+    name: 韩国自动
     type: url-test
     interval: 600
     tolerance: 100
@@ -1198,40 +1198,40 @@ rules:
   - 'GEOSITE,private,DIRECT'
   - 'GEOIP,private,DIRECT'
   - 'GEOSITE,category-ads-all,REJECT'
-  - 'RULE-SET,apple-intelligence,Apple-Intl'
-  - 'RULE-SET,apple-tvplus,Apple-Intl'
-  - 'RULE-SET,youku-intl,Media-Intl'
-  - 'RULE-SET,tencent-intl,Media-Intl'
-  - 'RULE-SET,iqiyi-intl,Media-Intl'
-  - 'GEOSITE,biliintl,Media-Intl'
-  - 'GEOSITE,apple-cn,CN'
-  - 'GEOSITE,apple,Apple'
-  - 'RULE-SET,alipay,CN'
-  - 'RULE-SET,extra-direct,CN'
-  - 'RULE-SET,anthropic,Claude'
-  - 'RULE-SET,openai,OpenAI'
-  - 'RULE-SET,google-gemini,Gemini'
-  - 'RULE-SET,copilot,Copilot'
-  - 'RULE-SET,bing,Bing'
-  - 'RULE-SET,twitter,Twitter'
-  - 'GEOSITE,category-ai-!cn,AI'
-  - 'GEOSITE,telegram,Telegram'
-  - 'GEOSITE,spotify,Spotify'
-  - 'GEOSITE,netflix,Netflix'
-  - 'GEOSITE,tiktok,TikTok'
-  - 'GEOSITE,youtube,YouTube'
-  - 'GEOSITE,google,Google'
-  - 'GEOSITE,disney,Disney'
-  - 'GEOSITE,cloudflare,Cloudflare'
-  - 'GEOSITE,github,PROXY'
-  - 'GEOSITE,category-porn,Adult'
+  - 'RULE-SET,apple-intelligence,苹果国际'
+  - 'RULE-SET,apple-tvplus,苹果国际'
+  - 'RULE-SET,youku-intl,国际媒体'
+  - 'RULE-SET,tencent-intl,国际媒体'
+  - 'RULE-SET,iqiyi-intl,国际媒体'
+  - 'GEOSITE,biliintl,国际媒体'
+  - 'GEOSITE,apple-cn,国内直连'
+  - 'GEOSITE,apple,苹果服务'
+  - 'RULE-SET,alipay,国内直连'
+  - 'RULE-SET,extra-direct,国内直连'
+  - 'RULE-SET,anthropic,克劳德'
+  - 'RULE-SET,openai,开放智能'
+  - 'RULE-SET,google-gemini,双子座'
+  - 'RULE-SET,copilot,副驾驶'
+  - 'RULE-SET,bing,必应'
+  - 'RULE-SET,twitter,推特'
+  - 'GEOSITE,category-ai-!cn,AI 平台'
+  - 'GEOSITE,telegram,电报消息'
+  - 'GEOSITE,spotify,声田音乐'
+  - 'GEOSITE,netflix,奈飞视频'
+  - 'GEOSITE,tiktok,抖音国际'
+  - 'GEOSITE,youtube,油管视频'
+  - 'GEOSITE,google,谷歌服务'
+  - 'GEOSITE,disney,迪士尼+'
+  - 'GEOSITE,cloudflare,CF 加速'
+  - 'GEOSITE,github,节点选择'
+  - 'GEOSITE,category-porn,成人内容'
   - 'GEOSITE,cn,DIRECT'
   # IP 规则
-  - 'GEOIP,twitter,Twitter'
-  - 'GEOIP,telegram,Telegram'
-  - 'GEOIP,spotify,Spotify'
-  - 'GEOIP,google,Google'
-  - 'GEOIP,cloudflare,Cloudflare'
+  - 'GEOIP,twitter,推特'
+  - 'GEOIP,telegram,电报消息'
+  - 'GEOIP,spotify,声田音乐'
+  - 'GEOIP,google,谷歌服务'
+  - 'GEOIP,cloudflare,CF 加速'
   - 'GEOIP,cn,DIRECT'
   # 最终兜底
-  - 'MATCH,FINAL'
+  - 'MATCH,漏网之鱼'

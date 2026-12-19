@@ -190,7 +190,7 @@ rules:
   - RULE-SET,spotify,🎬 流媒体
   - RULE-SET,tiktok,🎬 流媒体
   - RULE-SET,openai,🤖 AI服务
-  - RULE-SET,twitter,Proxy
+  - RULE-SET,twitter,节点选择
   - RULE-SET,telegram,📲 电报
   - RULE-SET,microsoft,🪟 微软
   - RULE-SET,onedrive,🪟 微软
@@ -206,4 +206,4 @@ rules:
   - GEOIP,CN,DIRECT
 
   # ---------- 第五段：兜底 ----------
-  - MATCH,Proxy
+  - MATCH,节点选择

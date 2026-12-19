@@ -227,7 +227,7 @@ rules:
   - RULE-SET,sukkA_lan,DIRECT
 
   # ---------- 第四段：兜底走代理（域名类，必须在 IP 之前） ----------
-  - RULE-SET,sukkA_global,Proxy
+  - RULE-SET,sukkA_global,节点选择
 
   # ---------- 第五段：IP 类（严格遵守「IP 规则放最后」） ----------
   - RULE-SET,sukkA_lan_ip,DIRECT,no-resolve
@@ -236,4 +236,4 @@ rules:
   - GEOIP,CN,DIRECT
 
   # ---------- 第六段：兜底 ----------
-  - MATCH,Proxy
+  - MATCH,节点选择

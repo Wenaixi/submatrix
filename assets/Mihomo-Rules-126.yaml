@@ -131,7 +131,7 @@ dns:
 
 
 proxy-groups:
-  - name: Proxy
+  - name: 节点选择
     type: select
     interval: 300
     url: https://gstatic.com/generate_204
@@ -161,7 +161,7 @@ proxy-groups:
       - 🇮🇷 伊朗节点
       - 🇦🇸 亚太节点
     icon: https://cdn.jsdelivr.net/gh/mihomo-party-org/mihomo-party/resources/icon.png
-  - name: Cloudflare
+  - name: CF 加速
     type: select
     interval: 300
     url: https://gstatic.com/generate_204
@@ -169,7 +169,7 @@ proxy-groups:
     timeout: 2000
     max-failed-times: 3
     proxies:
-      - Proxy
+      - 节点选择
       - DIRECT
       - 🇭🇰 香港节点
       - 🇯🇵 日本节点
@@ -191,7 +191,7 @@ proxy-groups:
       - 🇦🇸 亚太节点
       - 其他节点
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/cloudflare.png
-  - name: Bing
+  - name: 必应
     type: select
     interval: 300
     url: https://gstatic.com/generate_204
@@ -200,7 +200,7 @@ proxy-groups:
     max-failed-times: 3
     proxies:
       - DIRECT
-      - Proxy
+      - 节点选择
       - 🇭🇰 香港节点
       - 🇯🇵 日本节点
       - 🇰🇷 韩国节点
@@ -221,7 +221,7 @@ proxy-groups:
       - 🇦🇸 亚太节点
       - 其他节点
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/microsoft-bing.png
-  - name: Github
+  - name: 代码托管
     type: select
     interval: 300
     url: https://github.com
@@ -229,7 +229,7 @@ proxy-groups:
     timeout: 2000
     max-failed-times: 3
     proxies:
-      - Proxy
+      - 节点选择
       - 🇭🇰 香港节点
       - 🇯🇵 日本节点
       - 🇰🇷 韩国节点
@@ -250,7 +250,7 @@ proxy-groups:
       - 🇦🇸 亚太节点
       - 其他节点
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/github.png
-  - name: OpenAI
+  - name: 开放智能
     type: select
     interval: 300
     url: https://openai.com
@@ -258,29 +258,29 @@ proxy-groups:
     timeout: 2000
     max-failed-times: 3
     proxies:
-      - 🙏 自动选择 openai
-      - 💪 手动选择 openai
-      - 🇺🇸 美国节点 openai
-      - 🇭🇰 香港节点 openai
-      - 🇹🇼 台湾节点 openai
-      - 🇯🇵 日本节点 openai
-      - 🇰🇷 韩国节点 openai
-      - 🇸🇬 新加坡节点 openai
-      - 🇬🇧 英国节点 openai
-      - 🇫🇷 法国节点 openai
-      - 🇩🇪 德国节点 openai
-      - 🇨🇦 加拿大节点 openai
-      - 🇦🇺 澳大利亚节点 openai
-      - 🇳🇱 荷兰节点 openai
-      - 🇷🇺 俄罗斯节点 openai
-      - 🇭🇺 匈牙利节点 openai
-      - 🇺🇦 乌克兰节点 openai
-      - 🇵🇱 波兰节点 openai
-      - 🇮🇹 意大利节点 openai
-      - 🇮🇷 伊朗节点 openai
-      - 🇦🇸 亚太节点 openai
+      - 🙏 自动选择 AI
+      - 💪 手动选择 AI
+      - 🇺🇸 美国节点 AI
+      - 🇭🇰 香港节点 AI
+      - 🇹🇼 台湾节点 AI
+      - 🇯🇵 日本节点 AI
+      - 🇰🇷 韩国节点 AI
+      - 🇸🇬 新加坡节点 AI
+      - 🇬🇧 英国节点 AI
+      - 🇫🇷 法国节点 AI
+      - 🇩🇪 德国节点 AI
+      - 🇨🇦 加拿大节点 AI
+      - 🇦🇺 澳大利亚节点 AI
+      - 🇳🇱 荷兰节点 AI
+      - 🇷🇺 俄罗斯节点 AI
+      - 🇭🇺 匈牙利节点 AI
+      - 🇺🇦 乌克兰节点 AI
+      - 🇵🇱 波兰节点 AI
+      - 🇮🇹 意大利节点 AI
+      - 🇮🇷 伊朗节点 AI
+      - 🇦🇸 亚太节点 AI
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/chatgpt.png
-  - name: Netflix
+  - name: 奈飞视频
     type: select
     interval: 300
     url: https://netflix.com
@@ -288,29 +288,29 @@ proxy-groups:
     timeout: 2000
     max-failed-times: 3
     proxies:
-      - 🙏 自动选择 netflix
-      - 💪 手动选择 netflix
-      - 🇺🇸 美国节点 netflix
-      - 🇭🇰 香港节点 netflix
-      - 🇹🇼 台湾节点 netflix
-      - 🇯🇵 日本节点 netflix
-      - 🇰🇷 韩国节点 netflix
-      - 🇸🇬 新加坡节点 netflix
-      - 🇬🇧 英国节点 netflix
-      - 🇫🇷 法国节点 netflix
-      - 🇩🇪 德国节点 netflix
-      - 🇨🇦 加拿大节点 netflix
-      - 🇦🇺 澳大利亚节点 netflix
-      - 🇳🇱 荷兰节点 netflix
-      - 🇷🇺 俄罗斯节点 netflix
-      - 🇭🇺 匈牙利节点 netflix
-      - 🇺🇦 乌克兰节点 netflix
-      - 🇵🇱 波兰节点 netflix
-      - 🇮🇹 意大利节点 netflix
-      - 🇮🇷 伊朗节点 netflix
-      - 🇦🇸 亚太节点 netflix
+      - 🙏 自动选择 奈飞
+      - 💪 手动选择 奈飞
+      - 🇺🇸 美国节点 奈飞
+      - 🇭🇰 香港节点 奈飞
+      - 🇹🇼 台湾节点 奈飞
+      - 🇯🇵 日本节点 奈飞
+      - 🇰🇷 韩国节点 奈飞
+      - 🇸🇬 新加坡节点 奈飞
+      - 🇬🇧 英国节点 奈飞
+      - 🇫🇷 法国节点 奈飞
+      - 🇩🇪 德国节点 奈飞
+      - 🇨🇦 加拿大节点 奈飞
+      - 🇦🇺 澳大利亚节点 奈飞
+      - 🇳🇱 荷兰节点 奈飞
+      - 🇷🇺 俄罗斯节点 奈飞
+      - 🇭🇺 匈牙利节点 奈飞
+      - 🇺🇦 乌克兰节点 奈飞
+      - 🇵🇱 波兰节点 奈飞
+      - 🇮🇹 意大利节点 奈飞
+      - 🇮🇷 伊朗节点 奈飞
+      - 🇦🇸 亚太节点 奈飞
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/netflix.png
-  - name: Disney+
+  - name: 迪士尼+
     type: select
     interval: 300
     url: https://disney.com
@@ -318,29 +318,29 @@ proxy-groups:
     timeout: 2000
     max-failed-times: 3
     proxies:
-      - 🙏 自动选择 disney
-      - 💪 手动选择 disney
-      - 🇺🇸 美国节点 disney
-      - 🇭🇰 香港节点 disney
-      - 🇹🇼 台湾节点 disney
-      - 🇯🇵 日本节点 disney
-      - 🇰🇷 韩国节点 disney
-      - 🇸🇬 新加坡节点 disney
-      - 🇬🇧 英国节点 disney
-      - 🇫🇷 法国节点 disney
-      - 🇩🇪 德国节点 disney
-      - 🇨🇦 加拿大节点 disney
-      - 🇦🇺 澳大利亚节点 disney
-      - 🇳🇱 荷兰节点 disney
-      - 🇷🇺 俄罗斯节点 disney
-      - 🇭🇺 匈牙利节点 disney
-      - 🇺🇦 乌克兰节点 disney
-      - 🇵🇱 波兰节点 disney
-      - 🇮🇹 意大利节点 disney
-      - 🇮🇷 伊朗节点 disney
-      - 🇦🇸 亚太节点 disney
+      - 🙏 自动选择 迪士尼
+      - 💪 手动选择 迪士尼
+      - 🇺🇸 美国节点 迪士尼
+      - 🇭🇰 香港节点 迪士尼
+      - 🇹🇼 台湾节点 迪士尼
+      - 🇯🇵 日本节点 迪士尼
+      - 🇰🇷 韩国节点 迪士尼
+      - 🇸🇬 新加坡节点 迪士尼
+      - 🇬🇧 英国节点 迪士尼
+      - 🇫🇷 法国节点 迪士尼
+      - 🇩🇪 德国节点 迪士尼
+      - 🇨🇦 加拿大节点 迪士尼
+      - 🇦🇺 澳大利亚节点 迪士尼
+      - 🇳🇱 荷兰节点 迪士尼
+      - 🇷🇺 俄罗斯节点 迪士尼
+      - 🇭🇺 匈牙利节点 迪士尼
+      - 🇺🇦 乌克兰节点 迪士尼
+      - 🇵🇱 波兰节点 迪士尼
+      - 🇮🇹 意大利节点 迪士尼
+      - 🇮🇷 伊朗节点 迪士尼
+      - 🇦🇸 亚太节点 迪士尼
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/disney-plus.png
-  - name: YouTube
+  - name: 油管视频
     type: select
     interval: 300
     url: https://youtube.com
@@ -348,32 +348,32 @@ proxy-groups:
     timeout: 2000
     max-failed-times: 3
     proxies:
-      - 🙏 自动选择 youtube
-      - 💪 手动选择 youtube
-      - 🇺🇸 美国节点 youtube
-      - 🇭🇰 香港节点 youtube
-      - 🇹🇼 台湾节点 youtube
-      - 🇯🇵 日本节点 youtube
-      - 🇰🇷 韩国节点 youtube
-      - 🇸🇬 新加坡节点 youtube
-      - 🇬🇧 英国节点 youtube
-      - 🇫🇷 法国节点 youtube
-      - 🇩🇪 德国节点 youtube
-      - 🇨🇦 加拿大节点 youtube
-      - 🇦🇺 澳大利亚节点 youtube
-      - 🇳🇱 荷兰节点 youtube
-      - 🇷🇺 俄罗斯节点 youtube
-      - 🇭🇺 匈牙利节点 youtube
-      - 🇺🇦 乌克兰节点 youtube
-      - 🇵🇱 波兰节点 youtube
-      - 🇮🇹 意大利节点 youtube
-      - 🇮🇷 伊朗节点 youtube
-      - 🇦🇸 亚太节点 youtube
+      - 🙏 自动选择 油管
+      - 💪 手动选择 油管
+      - 🇺🇸 美国节点 油管
+      - 🇭🇰 香港节点 油管
+      - 🇹🇼 台湾节点 油管
+      - 🇯🇵 日本节点 油管
+      - 🇰🇷 韩国节点 油管
+      - 🇸🇬 新加坡节点 油管
+      - 🇬🇧 英国节点 油管
+      - 🇫🇷 法国节点 油管
+      - 🇩🇪 德国节点 油管
+      - 🇨🇦 加拿大节点 油管
+      - 🇦🇺 澳大利亚节点 油管
+      - 🇳🇱 荷兰节点 油管
+      - 🇷🇺 俄罗斯节点 油管
+      - 🇭🇺 匈牙利节点 油管
+      - 🇺🇦 乌克兰节点 油管
+      - 🇵🇱 波兰节点 油管
+      - 🇮🇹 意大利节点 油管
+      - 🇮🇷 伊朗节点 油管
+      - 🇦🇸 亚太节点 油管
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/youtube.png
-  - name: TikTok
+  - name: 抖音国际
     type: select
     proxies:
-      - Proxy
+      - 节点选择
       - 🇭🇰 香港节点
       - 🇯🇵 日本节点
       - 🇰🇷 韩国节点
@@ -394,10 +394,10 @@ proxy-groups:
       - 🇦🇸 亚太节点
       - 其他节点
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/tiktok.png
-  - name: Spotify
+  - name: 声田音乐
     type: select
     proxies:
-      - Proxy
+      - 节点选择
       - 🇭🇰 香港节点
       - 🇯🇵 日本节点
       - 🇰🇷 韩国节点
@@ -418,14 +418,14 @@ proxy-groups:
       - 🇦🇸 亚太节点
       - 其他节点
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/spotify.png
-  - name: Telegram
+  - name: 电报消息
     type: select
     url: https://telegram.org
     interval: 300
     timeout: 2000
     max-failed-times: 3
     proxies:
-      - Proxy
+      - 节点选择
       - 🇭🇰 香港节点
       - 🇯🇵 日本节点
       - 🇰🇷 韩国节点
@@ -446,11 +446,11 @@ proxy-groups:
       - 🇦🇸 亚太节点
       - 其他节点
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/telegram.png
-  - name: Microsoft
+  - name: 微软服务
     type: select
     proxies:
       - DIRECT
-      - Proxy
+      - 节点选择
       - 🇭🇰 香港节点
       - 🇯🇵 日本节点
       - 🇰🇷 韩国节点
@@ -471,11 +471,11 @@ proxy-groups:
       - 🇦🇸 亚太节点
       - 其他节点
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/microsoft.png
-  - name: Onedrive
+  - name: 微软云盘
     type: select
     proxies:
       - DIRECT
-      - Proxy
+      - 节点选择
       - 🇭🇰 香港节点
       - 🇯🇵 日本节点
       - 🇰🇷 韩国节点
@@ -496,11 +496,11 @@ proxy-groups:
       - 🇦🇸 亚太节点
       - 其他节点
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/microsoft-onedrive.png
-  - name: Apple
+  - name: 苹果服务
     type: select
     proxies:
       - DIRECT
-      - Proxy
+      - 节点选择
       - 🇭🇰 香港节点
       - 🇯🇵 日本节点
       - 🇰🇷 韩国节点
@@ -521,18 +521,18 @@ proxy-groups:
       - 🇦🇸 亚太节点
       - 其他节点
     icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/apple.png
-  - name: Gamer
+  - name: 游戏平台
     type: select
     include-all: true
     filter: ^(?=.*((?i)游戏|🎮|(\b(GAME)\b)))(?!.*((?i)回国|校园)).*$
     proxies:
       - DIRECT
-      - Proxy
+      - 节点选择
     icon: https://cdn.jsdelivr.net/gh/Koolson/Qure/IconSet/Color/Game.png
-  - name: GlobalMedia
+  - name: 国外媒体
     type: select
     proxies:
-      - Proxy
+      - 节点选择
       - DIRECT
       - 🇭🇰 香港节点
       - 🇯🇵 日本节点
@@ -569,23 +569,23 @@ proxy-groups:
     max-failed-times: 3
     use:
       - ProviderALL
-  - name: 💪 手动选择 openai
+  - name: 💪 手动选择 AI
     type: select
     use:
       - ProviderOpenai
-  - name: 💪 手动选择 netflix
+  - name: 💪 手动选择 奈飞
     type: select
     use:
       - ProviderNetflix
-  - name: 💪 手动选择 disney
+  - name: 💪 手动选择 迪士尼
     type: select
     use:
       - ProviderDisney
-  - name: 💪 手动选择 youtube
+  - name: 💪 手动选择 油管
     type: select
     use:
       - ProviderYoutube
-  - name: 🙏 自动选择 disney
+  - name: 🙏 自动选择 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -596,7 +596,7 @@ proxy-groups:
     max-failed-times: 3
     use:
       - ProviderDisney  
-  - name: 🙏 自动选择 youtube
+  - name: 🙏 自动选择 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -607,7 +607,7 @@ proxy-groups:
     max-failed-times: 3
     use:
       - ProviderYoutube
-  - name: 🙏 自动选择 netflix
+  - name: 🙏 自动选择 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -618,7 +618,7 @@ proxy-groups:
     max-failed-times: 3
     use:
       - ProviderNetflix
-  - name: 🙏 自动选择 openai
+  - name: 🙏 自动选择 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -881,7 +881,7 @@ proxy-groups:
     filter: ^(?=.*((?i)其他|(\b(OTHER)\b))).*$
     use:
       - ProviderALL
-  - name: 🇭🇰 香港节点 openai
+  - name: 🇭🇰 香港节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -896,7 +896,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇹🇼 台湾节点 openai
+  - name: 🇹🇼 台湾节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -911,7 +911,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇯🇵 日本节点 openai
+  - name: 🇯🇵 日本节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -926,7 +926,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇰🇷 韩国节点 openai
+  - name: 🇰🇷 韩国节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -941,7 +941,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇸🇬 新加坡节点 openai
+  - name: 🇸🇬 新加坡节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -956,7 +956,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇺🇸 美国节点 openai
+  - name: 🇺🇸 美国节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -972,7 +972,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇬🇧 英国节点 openai
+  - name: 🇬🇧 英国节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -987,7 +987,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇫🇷 法国节点 openai
+  - name: 🇫🇷 法国节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -1002,7 +1002,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇩🇪 德国节点 openai
+  - name: 🇩🇪 德国节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -1017,7 +1017,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇨🇦 加拿大节点 openai
+  - name: 🇨🇦 加拿大节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -1032,7 +1032,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇦🇺 澳大利亚节点 openai
+  - name: 🇦🇺 澳大利亚节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -1047,7 +1047,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇳🇱 荷兰节点 openai
+  - name: 🇳🇱 荷兰节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -1062,7 +1062,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇷🇺 俄罗斯节点 openai
+  - name: 🇷🇺 俄罗斯节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -1077,7 +1077,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇭🇺 匈牙利节点 openai
+  - name: 🇭🇺 匈牙利节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -1092,7 +1092,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇺🇦 乌克兰节点 openai
+  - name: 🇺🇦 乌克兰节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -1107,7 +1107,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇵🇱 波兰节点 openai
+  - name: 🇵🇱 波兰节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -1122,7 +1122,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇮🇹 意大利节点 openai
+  - name: 🇮🇹 意大利节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -1137,7 +1137,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇮🇷 伊朗节点 openai
+  - name: 🇮🇷 伊朗节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -1152,7 +1152,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇦🇸 亚太节点 openai
+  - name: 🇦🇸 亚太节点 AI
     type: url-test
     tolerance: 100
     interval: 60
@@ -1167,7 +1167,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇭🇰 香港节点 netflix
+  - name: 🇭🇰 香港节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1182,7 +1182,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇹🇼 台湾节点 netflix
+  - name: 🇹🇼 台湾节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1197,7 +1197,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇯🇵 日本节点 netflix
+  - name: 🇯🇵 日本节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1212,7 +1212,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇰🇷 韩国节点 netflix
+  - name: 🇰🇷 韩国节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1227,7 +1227,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇸🇬 新加坡节点 netflix
+  - name: 🇸🇬 新加坡节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1242,7 +1242,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇺🇸 美国节点 netflix
+  - name: 🇺🇸 美国节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1258,7 +1258,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇬🇧 英国节点 netflix
+  - name: 🇬🇧 英国节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1273,7 +1273,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇫🇷 法国节点 netflix
+  - name: 🇫🇷 法国节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1288,7 +1288,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇩🇪 德国节点 netflix
+  - name: 🇩🇪 德国节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1303,7 +1303,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇨🇦 加拿大节点 netflix
+  - name: 🇨🇦 加拿大节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1318,7 +1318,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇦🇺 澳大利亚节点 netflix
+  - name: 🇦🇺 澳大利亚节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1333,7 +1333,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇳🇱 荷兰节点 netflix
+  - name: 🇳🇱 荷兰节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1348,7 +1348,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇷🇺 俄罗斯节点 netflix
+  - name: 🇷🇺 俄罗斯节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1363,7 +1363,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇭🇺 匈牙利节点 netflix
+  - name: 🇭🇺 匈牙利节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1378,7 +1378,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇺🇦 乌克兰节点 netflix
+  - name: 🇺🇦 乌克兰节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1393,7 +1393,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇵🇱 波兰节点 netflix
+  - name: 🇵🇱 波兰节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1408,7 +1408,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇮🇹 意大利节点 netflix
+  - name: 🇮🇹 意大利节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1423,7 +1423,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇮🇷 伊朗节点 netflix
+  - name: 🇮🇷 伊朗节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1438,7 +1438,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇦🇸 亚太节点 netflix
+  - name: 🇦🇸 亚太节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1453,7 +1453,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 其他节点 netflix
+  - name: 其他节点 奈飞
     type: url-test
     tolerance: 100
     interval: 60
@@ -1468,7 +1468,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇭🇰 香港节点 disney
+  - name: 🇭🇰 香港节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1483,7 +1483,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇹🇼 台湾节点 disney
+  - name: 🇹🇼 台湾节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1498,7 +1498,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇯🇵 日本节点 disney
+  - name: 🇯🇵 日本节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1513,7 +1513,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇰🇷 韩国节点 disney
+  - name: 🇰🇷 韩国节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1528,7 +1528,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇸🇬 新加坡节点 disney
+  - name: 🇸🇬 新加坡节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1543,7 +1543,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇺🇸 美国节点 disney
+  - name: 🇺🇸 美国节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1559,7 +1559,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇬🇧 英国节点 disney
+  - name: 🇬🇧 英国节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1574,7 +1574,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇫🇷 法国节点 disney
+  - name: 🇫🇷 法国节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1589,7 +1589,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇩🇪 德国节点 disney
+  - name: 🇩🇪 德国节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1604,7 +1604,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇨🇦 加拿大节点 disney
+  - name: 🇨🇦 加拿大节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1619,7 +1619,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇦🇺 澳大利亚节点 disney
+  - name: 🇦🇺 澳大利亚节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1634,7 +1634,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇳🇱 荷兰节点 disney
+  - name: 🇳🇱 荷兰节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1649,7 +1649,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇷🇺 俄罗斯节点 disney
+  - name: 🇷🇺 俄罗斯节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1664,7 +1664,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇭🇺 匈牙利节点 disney
+  - name: 🇭🇺 匈牙利节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1679,7 +1679,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇺🇦 乌克兰节点 disney
+  - name: 🇺🇦 乌克兰节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1694,7 +1694,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇵🇱 波兰节点 disney
+  - name: 🇵🇱 波兰节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1709,7 +1709,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇮🇹 意大利节点 disney
+  - name: 🇮🇹 意大利节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1724,7 +1724,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇮🇷 伊朗节点 disney
+  - name: 🇮🇷 伊朗节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1739,7 +1739,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇦🇸 亚太节点 disney
+  - name: 🇦🇸 亚太节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1754,7 +1754,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 其他节点 disney
+  - name: 其他节点 迪士尼
     type: url-test
     tolerance: 100
     interval: 60
@@ -1769,7 +1769,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇭🇰 香港节点 youtube
+  - name: 🇭🇰 香港节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1784,7 +1784,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇹🇼 台湾节点 youtube
+  - name: 🇹🇼 台湾节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1799,7 +1799,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇯🇵 日本节点 youtube
+  - name: 🇯🇵 日本节点 油管
     type: url-test
     tolerance: 50
     interval: 60
@@ -1814,7 +1814,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇰🇷 韩国节点 youtube
+  - name: 🇰🇷 韩国节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1829,7 +1829,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇸🇬 新加坡节点 youtube
+  - name: 🇸🇬 新加坡节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1844,7 +1844,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇺🇸 美国节点 youtube
+  - name: 🇺🇸 美国节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1860,7 +1860,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇬🇧 英国节点 youtube
+  - name: 🇬🇧 英国节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1875,7 +1875,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇫🇷 法国节点 youtube
+  - name: 🇫🇷 法国节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1890,7 +1890,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇩🇪 德国节点 youtube
+  - name: 🇩🇪 德国节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1905,7 +1905,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇨🇦 加拿大节点 youtube
+  - name: 🇨🇦 加拿大节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1920,7 +1920,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇦🇺 澳大利亚节点 youtube
+  - name: 🇦🇺 澳大利亚节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1935,7 +1935,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇳🇱 荷兰节点 youtube
+  - name: 🇳🇱 荷兰节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1950,7 +1950,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇷🇺 俄罗斯节点 youtube
+  - name: 🇷🇺 俄罗斯节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1965,7 +1965,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇭🇺 匈牙利节点 youtube
+  - name: 🇭🇺 匈牙利节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1980,7 +1980,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇺🇦 乌克兰节点 youtube
+  - name: 🇺🇦 乌克兰节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -1995,7 +1995,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇵🇱 波兰节点 youtube
+  - name: 🇵🇱 波兰节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -2010,7 +2010,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇮🇹 意大利节点 youtube
+  - name: 🇮🇹 意大利节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -2025,7 +2025,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇮🇷 伊朗节点 youtube
+  - name: 🇮🇷 伊朗节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -2040,7 +2040,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 🇦🇸 亚太节点 youtube
+  - name: 🇦🇸 亚太节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -2055,7 +2055,7 @@ proxy-groups:
     proxies:
       - REJECT
     hidden: true
-  - name: 其他节点 youtube
+  - name: 其他节点 油管
     type: url-test
     tolerance: 100
     interval: 60
@@ -2291,26 +2291,26 @@ rules:
   - RULE-SET,China,DIRECT
   - RULE-SET,LAN,DIRECT
   - GEOIP,CN,DIRECT
-  - RULE-SET,OpenAI,OpenAI
-  - RULE-SET,Cloudflare,Cloudflare
-  - RULE-SET,Github,Github
-  - RULE-SET,Onedrive,Onedrive
-  - RULE-SET,Bing,Bing
-  - RULE-SET,Apple,Apple
-  - RULE-SET,Spotify,Spotify
-  - RULE-SET,TikTok,TikTok
-  - RULE-SET,Netflix,Netflix
-  - RULE-SET,Disney+,Disney+
-  - RULE-SET,YouTube,YouTube
-  - RULE-SET,Telegram,Telegram
-  - RULE-SET,Nintendo,Gamer
-  - RULE-SET,PlayStation,Gamer
-  - RULE-SET,Epic,Gamer
-  - RULE-SET,Xbox,Gamer
-  - RULE-SET,Microsoft,Microsoft
-  - RULE-SET,GlobalMedia,GlobalMedia
-  - RULE-SET,Proxy,Proxy
-  - MATCH,Proxy
+  - RULE-SET,OpenAI,开放智能
+  - RULE-SET,Cloudflare,CF 加速
+  - RULE-SET,Github,代码托管
+  - RULE-SET,Onedrive,微软云盘
+  - RULE-SET,Bing,必应
+  - RULE-SET,Apple,苹果服务
+  - RULE-SET,Spotify,声田音乐
+  - RULE-SET,TikTok,抖音国际
+  - RULE-SET,Netflix,奈飞视频
+  - RULE-SET,Disney+,迪士尼+
+  - RULE-SET,YouTube,油管视频
+  - RULE-SET,Telegram,电报消息
+  - RULE-SET,Nintendo,游戏平台
+  - RULE-SET,PlayStation,游戏平台
+  - RULE-SET,Epic,游戏平台
+  - RULE-SET,Xbox,游戏平台
+  - RULE-SET,Microsoft,微软服务
+  - RULE-SET,GlobalMedia,国外媒体
+  - RULE-SET,Proxy,节点选择
+  - MATCH,节点选择
 secret: ""
 unified-delay: false
 tcp-concurrent: true

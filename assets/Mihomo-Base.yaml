@@ -110,7 +110,7 @@ dns:
 
 proxy-groups:
   # ---------- 总入口 ----------
-  - name: Proxy
+  - name: 节点选择
     type: select
     proxies:
       - 🙏 自动选择
@@ -338,7 +338,7 @@ proxy-groups:
   - name: 🤖 AI服务
     type: select
     proxies:
-      - Proxy
+      - 节点选择
       - 🇺🇸 美国节点
       - 🇯🇵 日本节点
       - 🇸🇬 新加坡节点
@@ -347,7 +347,7 @@ proxy-groups:
   - name: 🎬 流媒体
     type: select
     proxies:
-      - Proxy
+      - 节点选择
       - 🇭🇰 香港节点
       - 🇹🇼 台湾节点
       - 🇯🇵 日本节点
@@ -358,13 +358,13 @@ proxy-groups:
   - name: 🎮 游戏
     type: select
     proxies:
-      - Proxy
+      - 节点选择
       - DIRECT
 
   - name: 📲 电报
     type: select
     proxies:
-      - Proxy
+      - 节点选择
       - 其他节点
       - DIRECT
 
@@ -372,18 +372,18 @@ proxy-groups:
     type: select
     proxies:
       - DIRECT
-      - Proxy
+      - 节点选择
 
   - name: 🪟 微软
     type: select
     proxies:
-      - Proxy
+      - 节点选择
       - DIRECT
 
   - name: 🔍 谷歌
     type: select
     proxies:
-      - Proxy
+      - 节点选择
       - 🇭🇰 香港节点
       - 🇯🇵 日本节点
       - 🇺🇸 美国节点
@@ -391,5 +391,5 @@ proxy-groups:
   - name: 🐙 代码托管
     type: select
     proxies:
-      - Proxy
+      - 节点选择
       - DIRECT
