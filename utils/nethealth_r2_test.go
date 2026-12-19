@@ -3,6 +3,8 @@ package utils
 import (
 	"context"
 	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -56,6 +58,16 @@ func TestNetGuardWaitSettledCancelledWhileWaitingFast(t *testing.T) {
 	origTargets := ngProbeTargets
 	defer func() { ngProbeTargets = origTargets }()
 
+	// 探针调用计数：证明本用例真的进了等待循环（至少探测一轮），
+	// 而不是在入口早退。否则删掉循环内的 ctx 判定仍可能绿。
+	origDial := ngDialContext
+	defer func() { ngDialContext = origDial }()
+	var probeCalls atomic.Int32
+	ngDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		probeCalls.Add(1)
+		return origDial(ctx, network, addr)
+	}
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Skipf("本机无法监听探针端口: %v", err)
@@ -80,6 +92,9 @@ func TestNetGuardWaitSettledCancelledWhileWaitingFast(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("已取消 ctx 未贯通 WaitSettled select，等待未快返（疑似仍在等满 maxWait 或 500ms 轮询未收敛）")
+	}
+	if probeCalls.Load() < 1 {
+		t.Fatal("探针从未被调用：用例未进入等待循环，删掉循环内 ctx 判定仍会绿")
 	}
 }
 
@@ -517,4 +532,133 @@ func TestNetGuardReleaseStaleGenerationDoesNotDecrementNewGen(t *testing.T) {
 		t.Fatal("新代持有者释放后应能再次获许可")
 	}
 	g.release()
+}
+
+// 时序回归：旧代获证 → close 旧代 → 新代 reset 并占满 + 排队 → 旧代 release。
+// close 必须把 inflight 转入 stale：旧代归还不能扣新代 inflight，
+// 也不能放行新代等待者。
+func TestNetGuardCloseCarriesInflightToStale(t *testing.T) {
+	g := &gate{}
+	g.reset(1, 1, 1)
+	if !g.acquire(context.Background()) {
+		t.Fatal("旧代持有者应获许可")
+	}
+	g.close(1) // 旧代闸门关闭：inflight 必须转入 stale
+
+	g.reset(1, 1, 2) // 新代接管
+	if !g.acquire(context.Background()) {
+		t.Fatal("新代持有者应获许可")
+	}
+	waitCtx, waitCancel := context.WithCancel(context.Background())
+	defer waitCancel()
+	waiterDone := make(chan bool, 1)
+	go func() { waiterDone <- g.acquire(waitCtx) }()
+	waitGateCond(t, g, func() bool { return len(g.waiters) == 1 })
+
+	g.release() // 旧代归还：只冲销 stale
+
+	g.mu.Lock()
+	inflight, stale, waiters := g.inflight, g.stale, len(g.waiters)
+	g.mu.Unlock()
+	if inflight != 1 || stale != 0 || waiters != 1 {
+		t.Fatalf("旧代归还应只冲销 stale：inflight=%d（期望 1）stale=%d（期望 0）waiters=%d（期望 1）", inflight, stale, waiters)
+	}
+	select {
+	case ok := <-waiterDone:
+		t.Fatalf("旧代归还不应放行新代等待者，got %v", ok)
+	default:
+	}
+
+	// 新代持有者释放后，等待者应正常获证。
+	g.release()
+	select {
+	case ok := <-waiterDone:
+		if !ok {
+			t.Fatal("新代释放后等待者应获证")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("新代等待者未获证")
+	}
+	g.release() // 等待者持有的许可
+}
+
+// 组间切换时序：上一组 probeCancel 之后后台 stopGen 是异步的（这里用钩子卡住它），
+// 新一组 Start 必须同步结束旧代并重新限容，不能因 running=true 提前返回；
+// 否则旧 stopGen 稍后会按同一代把新代闸门关成 capacity=0，全部直通。
+func TestNetGuardStartEndsLateStopGen(t *testing.T) {
+	origTargets, origDial := ngProbeTargets, ngDialContext
+	defer func() { ngProbeTargets, ngDialContext = origTargets, origDial }()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("本机无法监听探针端口: %v", err)
+	}
+	defer ln.Close()
+	ngProbeTargets = []string{ln.Addr().String()}
+
+	g := &netGuard{}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	g.Start(ctx1, GateCaps{Media: 1}, 0)
+	g.lifeMu.Lock()
+	gen1 := g.curGen
+	g.lifeMu.Unlock()
+
+	// 卡住旧代后台 stopGen，复现「probeCancel 之后它还活着」的窗口。
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	g.stopHook = func(gen uint64) {
+		if gen != gen1 {
+			return
+		}
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+	cancel1()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("旧代 stopGen 未进入阻塞钩子")
+	}
+
+	// 新一组启动：必须换新代并重新限容。
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	g.Start(ctx2, GateCaps{Media: 1}, 0)
+
+	g.gates[GateMedia].mu.Lock()
+	gen2, cap2 := g.gates[GateMedia].gen, g.gates[GateMedia].capacity
+	g.gates[GateMedia].mu.Unlock()
+	if gen2 == gen1 || cap2 != 1 {
+		t.Fatalf("Start 未同步开启新代：gen=%d（旧 %d）capacity=%d（期望 1）", gen2, gen1, cap2)
+	}
+
+	// 同步复跑一次迟到的旧代停止：代际已变，必须空转。
+	close(release)
+	g.stopGen(gen1)
+	g.gates[GateMedia].mu.Lock()
+	capAfter := g.gates[GateMedia].capacity
+	g.gates[GateMedia].mu.Unlock()
+	if capAfter != 1 {
+		t.Fatalf("迟到 stopGen 关闭了新代闸门：capacity=%d（期望 1）", capAfter)
+	}
+
+	// 行为断言：新代仍限容，第二个 Acquire 必须排队超时。
+	if !g.Acquire(context.Background(), GateMedia) {
+		t.Fatal("新代应能获证")
+	}
+	short, cancelShort := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelShort()
+	if g.Acquire(short, GateMedia) {
+		t.Fatal("新代闸门未限容：旧代 stopGen 之后 Acquire 直通")
+	}
+	g.Release(GateMedia)
+
+	// 收尾：等两代后台探针退出。
+	cancel2()
+	deadline := time.Now().Add(2 * time.Second)
+	for g.running.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 }

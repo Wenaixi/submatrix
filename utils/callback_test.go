@@ -150,9 +150,12 @@ func TestCallbackHasWindowsCmdMeta(t *testing.T) {
 }
 
 func TestCallbackWindowsPathWithCmdMetaRejected(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("仅 Windows 的 cmd 元字符路径校验")
-	}
+	// 把路径解释口径切到 windows，使该分支在 Linux/macOS 上同样被覆盖：
+	// 只测 hasWindowsCmdMeta 纯谓词时，删掉 ExecuteCallback 里的调用点仍会绿。
+	origGOOS := callbackGOOS
+	callbackGOOS = "windows"
+	t.Cleanup(func() { callbackGOOS = origGOOS })
+
 	dir := t.TempDir()
 	t.Chdir(dir)
 	if err := os.MkdirAll("output", 0o755); err != nil {

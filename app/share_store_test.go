@@ -14,7 +14,7 @@ import (
 
 func TestGenShareCodeUnique(t *testing.T) {
 	// 生成多次应全部唯一且长度正确
-	store := NewShareStore()
+	store := newMemStore(t)
 	seen := make(map[string]bool)
 	for i := 0; i < 50; i++ {
 		code, err := store.genShareCode()
@@ -33,7 +33,7 @@ func TestGenShareCodeUnique(t *testing.T) {
 
 func TestGenShareCodeAlphabet(t *testing.T) {
 	// 码只能在 base62 字符集内
-	store := NewShareStore()
+	store := newMemStore(t)
 	code, err := store.genShareCode()
 	if err != nil {
 		t.Fatal(err)
@@ -48,8 +48,25 @@ func TestGenShareCodeAlphabet(t *testing.T) {
 
 // ---------- CRUD ----------
 
+// reloadStore 以同一落盘路径重建并加载 store，用于断言「写盘语义」
+// 而不是只验证进程内 map 状态。
+func reloadStore(t *testing.T, s *ShareStore) *ShareStore {
+	t.Helper()
+	r := &ShareStore{
+		shares:    make(map[string]*Share),
+		stats:     make(map[string]*ShareStats),
+		path:      s.path,
+		statsPath: s.statsPath,
+	}
+	r.load()
+	if r.loadFailed {
+		t.Fatalf("同路径重新加载失败: %s", s.path)
+	}
+	return r
+}
+
 func TestShareStoreCreateAndGet(t *testing.T) {
-	store := NewShareStore()
+	store := newMemStore(t)
 	sh, err := store.Create("free-a", "给朋友", time.Time{}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -61,10 +78,15 @@ func TestShareStoreCreateAndGet(t *testing.T) {
 	if got.GroupName != "free-a" || !got.Enabled {
 		t.Fatalf("字段不一致: %+v", got)
 	}
+	// 落盘语义：同路径新 store 必须能读回刚创建的分享，而不是只活在内存里。
+	reloaded := reloadStore(t, store)
+	if _, ok := reloaded.Get(sh.ID); !ok {
+		t.Fatalf("Create 后同路径新 store 应能 Get 到 %s（未落盘）", sh.ID)
+	}
 }
 
 func TestShareStoreCreateEmptyGroup(t *testing.T) {
-	store := NewShareStore()
+	store := newMemStore(t)
 	_, err := store.Create("", "", time.Time{}, nil)
 	if err == nil {
 		t.Fatalf("空组名应报错")
@@ -72,7 +94,7 @@ func TestShareStoreCreateEmptyGroup(t *testing.T) {
 }
 
 func TestShareStoreToggleAndDelete(t *testing.T) {
-	store := NewShareStore()
+	store := newMemStore(t)
 	sh, _ := store.Create("free-b", "", time.Time{}, nil)
 
 	if ok, _ := store.Toggle(sh.ID, false); !ok {
@@ -98,7 +120,7 @@ func TestShareStoreToggleAndDelete(t *testing.T) {
 // ---------- 统计 ----------
 
 func TestShareStatsRecordHit(t *testing.T) {
-	store := NewShareStore()
+	store := newMemStore(t)
 	sh, _ := store.Create("free-a", "", time.Time{}, nil)
 
 	store.RecordHit(sh.ID, "1.2.3.4", "all.yaml", "Clash/1.0")
@@ -125,7 +147,7 @@ func TestShareStatsRecordHit(t *testing.T) {
 
 func TestShareStatsRingBuffer(t *testing.T) {
 	// 超过 maxIPHistory 应环形截断，只保留最近 500
-	store := NewShareStore()
+	store := newMemStore(t)
 	sh, _ := store.Create("free-a", "", time.Time{}, nil)
 	for i := 0; i < maxIPHistory+50; i++ {
 		store.RecordHit(sh.ID, "1.2.3.4", "all.yaml", "")
@@ -248,7 +270,7 @@ func TestShareAllowedFiles(t *testing.T) {
 // ---------- 过期逻辑（辅助） ----------
 
 func TestShareExpiry(t *testing.T) {
-	store := NewShareStore()
+	store := newMemStore(t)
 	// serveShareFile 内部走 GetShareStore() 全局单例，而这里新建的是独立实例。
 	// 若不把全局指过来，测试实际会去读磁盘上的 output/shares.json
 	// （只要此前有任何测试调用过 GetShareStore，全局单例就已是磁盘 store），

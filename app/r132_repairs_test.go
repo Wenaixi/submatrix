@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +15,35 @@ import (
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/goccy/go-yaml"
 )
+
+// r132FuncDecl 解析 Go 源文件并返回指定顶层函数/方法声明。
+func r132FuncDecl(t *testing.T, filename, name string) *ast.FuncDecl {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, filename, nil, 0)
+	if err != nil {
+		t.Fatalf("解析 %s: %v", filename, err)
+	}
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == name {
+			return fd
+		}
+	}
+	t.Fatalf("%s 中找不到函数 %s", filename, name)
+	return nil
+}
+
+// r132HasCall 判断函数体内是否存在对 want 的真实调用（注释与字符串不算）。
+func r132HasCall(fn *ast.FuncDecl, want string) bool {
+	found := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if ce, ok := n.(*ast.CallExpr); ok && r9ExprString(ce.Fun) == want {
+			found = true
+		}
+		return true
+	})
+	return found
+}
 
 // R1-5：键缺失时 updatePortsInYAMLContent 必须追加端口键而非原样写回。
 func TestUpdatePortsAppendsMissingKeys(t *testing.T) {
@@ -205,8 +237,12 @@ func TestMigrateConfigBacksUpAndTypedProbes(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(src)
-	if !strings.Contains(body, "backupConfigFile(app.configPath)") {
-		t.Fatal("迁移写前必须 backupConfigFile")
+	// 必须是在 migrateConfig 链内的真实调用，
+	// 挪到别的函数或只写在注释里都要红。
+	inChain := r132HasCall(r132FuncDecl(t, "config_migrate.go", "migrateConfigLocked"), "backupConfigFile") ||
+		r132HasCall(r132FuncDecl(t, "config_migrate.go", "migrateConfig"), "backupConfigFile")
+	if !inChain {
+		t.Fatal("迁移写前必须 backupConfigFile（须在 migrateConfig 链内真实调用）")
 	}
 	if !strings.Contains(body, "typed := *config.OriginDefaultConfig") {
 		t.Fatal("迁移探针必须解到 config.Config 副本（typed）")
@@ -264,13 +300,24 @@ func TestTriggerGroupCheckRecoversPanicProductionPath(t *testing.T) {
 }
 
 // U2：Shutdown 完成时取消兜底——app 侧注册 CancelExitTimer 半边。
+// 必须在 Run 的 defer 段真实调用：普通语句、挪到别处或注释提及都要红。
 func TestShutdownCancelsExitTimer(t *testing.T) {
-	src, err := os.ReadFile("app.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := string(src)
-	if !strings.Contains(body, "utils.CancelExitTimer()") {
-		t.Fatal("Shutdown 完成路径必须取消兜底定时器")
+	run := r132FuncDecl(t, "app.go", "Run")
+	found := false
+	ast.Inspect(run.Body, func(n ast.Node) bool {
+		ds, ok := n.(*ast.DeferStmt)
+		if !ok {
+			return true
+		}
+		ast.Inspect(ds.Call, func(m ast.Node) bool {
+			if ce, ok := m.(*ast.CallExpr); ok && r9ExprString(ce.Fun) == "utils.CancelExitTimer" {
+				found = true
+			}
+			return true
+		})
+		return true
+	})
+	if !found {
+		t.Fatal("Run 的 defer 段必须取消兜底定时器")
 	}
 }

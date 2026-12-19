@@ -96,24 +96,67 @@ func TestR9ApplyPendingReloadKeepsNewerPending(t *testing.T) {
 	}
 }
 
-// r8appcore-1 UpdateSubs ctx 须在循环后、调用前新建：源码结构断言（组循环前不得建）。
+// r8appcore-1 UpdateSubs ctx 须在循环后、调用前新建，且调用实参就是同一个 ctx：
+// AST 断言实参 Ident 与 NewUpdateSubsContext 的接收变量同名（字符串顺序可被注释/重命名骗过）。
 func TestR9UpdateSubsCtxCreatedAfterLoop(t *testing.T) {
-	raw, err := os.ReadFile("app.go")
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "app.go", nil, 0)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("解析 app.go: %v", err)
 	}
-	src := string(raw)
-	iCtx := strings.Index(src, "NewUpdateSubsContext()")
-	iLoop := strings.Index(src, "for _, grp := range groups")
-	iCall := strings.Index(src, "UpdateSubsWithContext(")
-	if iCtx < 0 || iLoop < 0 || iCall < 0 {
-		t.Fatalf("缺关键结构 ctx=%d loop=%d call=%d", iCtx, iLoop, iCall)
+	var (
+		ctxName  string
+		ctxPos   token.Pos
+		callArg  string
+		callPos  token.Pos
+		loopPos  token.Pos
+		canceled bool
+	)
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.RangeStmt:
+			if loopPos == token.NoPos && r9ExprString(x.X) == "groups" {
+				loopPos = x.Pos()
+			}
+		case *ast.AssignStmt:
+			if len(x.Rhs) != 1 {
+				return true
+			}
+			ce, ok := x.Rhs[0].(*ast.CallExpr)
+			if !ok || r9ExprString(ce.Fun) != "utils.NewUpdateSubsContext" {
+				return true
+			}
+			ctxPos = x.Pos()
+			if id, ok := x.Lhs[0].(*ast.Ident); ok {
+				ctxName = id.Name
+			}
+		case *ast.CallExpr:
+			switch r9ExprString(x.Fun) {
+			case "utils.UpdateSubsWithContext":
+				if len(x.Args) == 1 {
+					callPos = x.Pos()
+					callArg = r9ExprString(x.Args[0])
+				}
+			case "cancelUpdateSubs":
+				canceled = true
+			}
+		}
+		return true
+	})
+	if ctxName == "" || ctxPos == token.NoPos {
+		t.Fatal("找不到 updateSubsCtx 的创建（utils.NewUpdateSubsContext）")
 	}
-	if iCtx < iLoop {
-		t.Error("NewUpdateSubsContext 必须移到组循环后、调用前（总预算从调用起算）")
+	if callArg != ctxName {
+		t.Fatalf("UpdateSubsWithContext 实参应为 %q，实际 %q（不是同一个 ctx）", ctxName, callArg)
 	}
-	if !(iLoop < iCtx && iCtx < iCall) {
-		t.Errorf("顺序应为 loop<ctx<call，实际 %d %d %d", iLoop, iCtx, iCall)
+	if loopPos != token.NoPos && ctxPos < loopPos {
+		t.Error("NewUpdateSubsContext 必须在组循环之后创建（总预算从调用起算）")
+	}
+	if callPos < ctxPos {
+		t.Error("UpdateSubsWithContext 必须在 ctx 创建之后调用")
+	}
+	if !canceled {
+		t.Error("调用后必须 cancelUpdateSubs() 释放预算定时器")
 	}
 }
 
