@@ -16,6 +16,17 @@
 
 ---
 
+## [0.1.0-beta.9] - 2026-12-20
+
+### Fixed
+
+- **前端产物行尾不一致导致 CI 校验失败**：4 个 HTML 入口在 Windows 检出为 CRLF，
+  本地构建把 CRLF 烤进 `webui/static/dist`，Linux CI 重建为 LF 后产物校验必然失败，
+  beta.8 因此没有产出镜像。新增 `.gitattributes` 强制这几个入口与 dist 产物为 LF，
+  并重新构建入库。
+
+---
+
 ## [0.1.0-beta.8] - 2026-12-20
 
 ### Changed

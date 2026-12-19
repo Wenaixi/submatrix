@@ -1,0 +1,6 @@
+# 前端 HTML 入口与构建产物强制 LF。
+# Windows 检出若按 CRLF 落地，vite 会把 CRLF 烤进 dist，
+# Linux CI 重建出 LF 后 dist 校验必然失败（2026-12-19 beta.8 事故）。
+frontend/index.html text eol=lf
+frontend/auth/*.html text eol=lf
+webui/static/dist/** text eol=lf
