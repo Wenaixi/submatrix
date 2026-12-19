@@ -27,15 +27,22 @@ func (app *App) triggerGroupCheckHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "配置尚未加载"})
 		return
 	}
-	found := false
-	for _, g := range config.GlobalConfig.Groups {
-		if g.Name == name {
-			found = true
+	var grp *config.GroupConfig
+	for i := range config.GlobalConfig.Groups {
+		if config.GlobalConfig.Groups[i].Name == name {
+			grp = &config.GlobalConfig.Groups[i]
 			break
 		}
 	}
-	if !found {
+	if grp == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "分组不存在: " + name})
+		return
+	}
+	// 禁用组不得回 200「已触发」：checkProxies 的组循环会跳过它，实际零检测。
+	// Enabled 是三态指针：nil 表示沿用默认（启用），显式 false 才是禁用。
+	// 判断在 claim 之前，checking 根本不会被置位，更谈不上泄漏。
+	if grp.Enabled != nil && !*grp.Enabled {
+		c.JSON(http.StatusConflict, gin.H{"error": "分组已禁用: " + name})
 		return
 	}
 	started, err := app.claimGroupCheck(name)

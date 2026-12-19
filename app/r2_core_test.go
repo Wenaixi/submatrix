@@ -28,9 +28,9 @@ func TestR2SetPortsRejectsEmpty(t *testing.T) {
 	config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort = ":8199", ":8299"
 	app := New("", "", cfgPath)
 
+	// sub-store-port 已废弃：空串不再是错误（SetPorts("18080","") 见 r4 回归）。
 	for _, tc := range []struct{ http, sub string }{
 		{"", "18299"},
-		{"18080", ""},
 		{"", ""},
 	} {
 		if err := app.SetPorts(tc.http, tc.sub); err == nil {

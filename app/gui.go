@@ -149,14 +149,21 @@ func (app *App) CheckPortConflict() (httpPortAvailable bool, err error) {
 
 // SetPorts 更新端口配置。
 //
-// 空端口（任一为 ""，含全空白或仅冒号）直接拒错：不改内存、不写盘。
-// 此前空值走「跳过键」语义，调用方以为已清空端口，实际旧值原地不动。
+// listen-port 必填：空值（含全空白或仅冒号）直接拒错，不改内存、不写盘。
+// sub-store-port 随 Sub-Store 移除已无运行时行为（config 默认即为空），
+// 空值视为「不涉及」：不报错、不改内存，也不会把废弃键写回配置；
+// 非空时保持原有校验与双端口写盘行为。签名不变，供仓外 GUI 外壳调用。
 func (app *App) SetPorts(httpPort, subStorePort string) error {
-	httpPort = normalizePort(httpPort)
-	subStorePort = normalizePort(subStorePort)
+	var err error
+	if httpPort, err = normalizePort(httpPort); err != nil {
+		return err
+	}
+	if subStorePort, err = normalizePort(subStorePort); err != nil {
+		return err
+	}
 
-	if httpPort == "" || subStorePort == "" {
-		return fmt.Errorf("端口不能为空: listen-port=%q sub-store-port=%q", httpPort, subStorePort)
+	if httpPort == "" {
+		return fmt.Errorf("listen-port 不能为空")
 	}
 
 	oldHTTP := config.GlobalConfig.ListenPort
@@ -176,12 +183,28 @@ func (app *App) SetPorts(httpPort, subStorePort string) error {
 	}
 
 	config.GlobalConfig.ListenPort = httpPort
-	config.GlobalConfig.SubStorePort = subStorePort
+	// 空 sub-store-port 是「不涉及」而非「清空」：内存保持旧值，
+	// 与不写盘同一口径，避免调用方误以为废弃字段被重置。
+	if subStorePort != "" {
+		config.GlobalConfig.SubStorePort = subStorePort
+	}
 	return nil
 }
 
-func normalizePort(port string) string {
-	return strings.TrimPrefix(strings.TrimSpace(port), ":")
+// normalizePort 归一化端口输入：去空白、去前缀冒号，且只接受纯数字。
+//
+// 带主机（127.0.0.1:18080、[::1]:18080）、多冒号或内嵌空格的输入若放行，
+// 写盘时只会替换行内最后一段数字，回读必然不等于期望值（永远回滚）；
+// 缺键追加时更会把 "180 80" 原样写成非法端口。因此在写盘前显式拒错。
+func normalizePort(port string) (string, error) {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(port), ":")
+	if trimmed == "" {
+		return "", nil
+	}
+	if !isAllDigits(trimmed) {
+		return "", fmt.Errorf("端口只接受数字端口号: %q", port)
+	}
+	return trimmed, nil
 }
 
 // savePortsToYAML 将新端口逐行写入 YAML 配置文件，保留所有注释和格式。

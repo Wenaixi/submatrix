@@ -124,17 +124,18 @@ func handleInterrupts(sigs <-chan os.Signal, stop chan struct{}, forceClose, che
 func beginShutdown(stop chan struct{}) {
 	stopOnce.Do(func() { close(stop) })
 
+	// 武装与取消必须互斥：CAS 与赋值若分处锁外，CancelExitTimer 可能
+	// 恰好落在两者之间，复位 exitArmed 后又赋上一个仍在跑的定时器。
+	exitTimerMu.Lock()
 	if exitArmed.CompareAndSwap(false, true) {
-		t := time.AfterFunc(exitTimeout, func() {
+		exitTimer = time.AfterFunc(exitTimeout, func() {
 			if BeforeExitHook != nil {
 				BeforeExitHook() // 调用 app 注册的清理逻辑
 			}
 			exitFunc(0)
 		})
-		exitTimerMu.Lock()
-		exitTimer = t
-		exitTimerMu.Unlock()
 	}
+	exitTimerMu.Unlock()
 
 	shutdownOnce.Do(func() {
 		if ShutdownHook == nil {
@@ -152,11 +153,15 @@ func beginShutdown(stop chan struct{}) {
 // CancelExitTimer 取消已武装的兜底定时器（Shutdown 正常完成时调用）。
 // 幂等：未武装或已触发时无副作用。真挂死时 Shutdown 不返回，
 // 定时器仍会按 exitTimeout 触发强退。
+//
+// 成功取消后必须同时复位 exitArmed 与 exitTimer：只置不复位时，
+// Run 返回后（GUI 外壳仍存活）再收到 SIGTERM/SIGINT 永远无法重新武装，
+// 信号被静默吞掉。已触发（Stop 返回 false）时保持原状，幂等且无副作用。
 func CancelExitTimer() {
 	exitTimerMu.Lock()
-	t := exitTimer
-	exitTimerMu.Unlock()
-	if t != nil {
-		t.Stop()
+	defer exitTimerMu.Unlock()
+	if exitTimer != nil && exitTimer.Stop() {
+		exitArmed.Store(false)
+		exitTimer = nil
 	}
 }

@@ -46,10 +46,11 @@ func TestTriggerGroupCheckBadName(t *testing.T) {
 }
 
 // TestTriggerGroupCheckStartsSingleGroup 正常组应起轮并回显组名；
-// checking 已为真时拒绝重复触发（409）。
+// checking 已为真时拒绝重复触发（409）。禁用组另见
+// TestTriggerGroupCheckDisabledGroup。
 func TestTriggerGroupCheckStartsSingleGroup(t *testing.T) {
 	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{Groups: []config.GroupConfig{{Name: "real-g"}}}
+	config.GlobalConfig = &config.Config{Groups: []config.GroupConfig{{Name: "real-g", Enabled: boolPtr(true)}}}
 	t.Cleanup(func() { config.GlobalConfig = old })
 
 	app := &App{}

@@ -186,6 +186,43 @@ func TestCancelExitTimerIdempotent(t *testing.T) {
 	CancelExitTimer()
 }
 
+// D1：取消兜底后再收到信号必须能重新武装。
+// 旧实现 exitArmed 只置不复位：Run 返回后（GUI 外壳仍存活）的
+// SIGTERM/SIGINT 永远不再武装兜底，进程被静默卡住。
+func TestCancelExitTimerRearmsNextSignal(t *testing.T) {
+	exited := resetSignalState(t)
+	exitTimeout = 500 * time.Millisecond
+
+	sigs := make(chan os.Signal, 4)
+	stop := make(chan struct{})
+	var forceClose, checking atomic.Bool
+	go handleInterrupts(sigs, stop, &forceClose, &checking)
+
+	sigs <- syscall.SIGTERM
+	waitCond(t, "首次信号应武装兜底定时器", func() bool {
+		exitTimerMu.Lock()
+		defer exitTimerMu.Unlock()
+		return exitTimer != nil
+	})
+	// 模拟 Run 的全部 defer 清理完成：取消兜底。
+	CancelExitTimer()
+
+	// 已成功取消：不得到达 exitTimeout 就强退。
+	select {
+	case <-exited:
+		t.Fatal("取消后的兜底定时器仍在窗口内触发")
+	case <-time.After(700 * time.Millisecond):
+	}
+
+	// 第二次信号必须重新武装（旧实现此处永远等不到）。
+	sigs <- syscall.SIGTERM
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("取消后再收到信号未重新武装兜底：后续 SIGTERM/SIGINT 被静默吞掉")
+	}
+}
+
 // 退出路径要幂等：多次中断只调一次 hook（hook 与 app.Run 会并发 shut down）。
 func TestShutdownHookRunsAtMostOnce(t *testing.T) {
 	resetSignalState(t)
