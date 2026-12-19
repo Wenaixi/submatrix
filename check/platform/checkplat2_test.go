@@ -41,7 +41,7 @@ func TestCheckGoogleEndpointRejectsChunkedHijack(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			got, err := checkGoogleEndpoint(newTestClient(), context.Background(), srv.URL, 204)
+			got, err := checkGoogleEndpoint(newTestClient(), context.Background(), srv.URL)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}

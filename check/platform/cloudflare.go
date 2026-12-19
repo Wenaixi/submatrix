@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,7 +63,7 @@ func CheckCloudflareCtx(ctx context.Context, httpClient *http.Client) (cloudflar
 	// http 204 任何在途者都能伪造，不能单独作通过依据。
 	// 无论 204 结果如何，最终仍须 https trace 拿到 loc/ip 才判 true。
 	for i := range retries {
-		ok, err = checkCFEndpoint(ctx, httpClient, cfGenerate204URL, 204)
+		ok, err = checkCFEndpoint(ctx, httpClient, cfGenerate204URL)
 		if ok {
 			break
 		}
@@ -247,14 +248,18 @@ func FetchCFTrace(httpClient *http.Client, ctx context.Context, baseURL string) 
 			ts = strings.TrimPrefix(line, "ts=")
 		}
 	}
-	// 真 trace 恒同时带 fl 与 ts。两条都要求出现：
-	// - ts 须为数字（允许小数时间戳）；
+	// 真 trace 恒同时带 fl 与 ts。两条都要求出现且值合理：
+	// - ts 须为数字（允许小数时间戳）且落在合理纪元区间；
 	// - fl 须非空且合理（含 FPS 或键值/标识符形态），拒绝单 fl 伪 trace。
 	loc = strings.TrimSpace(loc)
 	ip = strings.TrimSpace(ip)
 	flT := strings.TrimSpace(fl)
 	tsT := strings.TrimSpace(ts)
-	if flT == "" || tsT == "" || !isReasonableCFFl(flT) || !reCFNumeric.MatchString(tsT) {
+	if flT == "" || tsT == "" || !isReasonableCFFl(flT) {
+		return "", ""
+	}
+	tsVal, err := strconv.ParseFloat(tsT, 64)
+	if err != nil || !isReasonableCFTimestamp(tsVal) {
 		return "", ""
 	}
 	if !reCFLoc.MatchString(loc) || net.ParseIP(ip) == nil {
@@ -265,12 +270,21 @@ func FetchCFTrace(httpClient *http.Client, ctx context.Context, baseURL string) 
 
 var reCFLoc = regexp.MustCompile(`^[A-Z]{2}$`)
 
-// reCFNumeric 允许整数与小数时间戳（真 trace 的 ts 带小数秒）。
-var reCFNumeric = regexp.MustCompile(`^\d+(\.\d+)?$`)
+// isReasonableCFTimestamp 判断 ts 是否落在合理纪元区间：
+// 下限 1e9（2001-09）排除 0/占位值，上限当前时间 +1 年容忍时钟漂移。
+// NaN/Inf 与两个边界比较均不成立，一并被拒。
+func isReasonableCFTimestamp(ts float64) bool {
+	if ts < 1e9 {
+		return false
+	}
+	return ts <= float64(time.Now().AddDate(1, 0, 0).Unix())
+}
 
 // isReasonableCFFl 判断 fl 值是否像真实 trace 的字段：
 // 含 FPS 标记，或键值形态（k=v / k:v），或至少两位的标识符 token。
 // 单字符/空白/纯符号一律拒绝，避免 fl=x 之类伪 trace 蒙混。
+// 纯字母且不足三位的 token（如 "ab"）也拒绝：真实 fl 是边缘节点的十六进制
+// 标识或长串，两位纯字母只是占位形态。
 func isReasonableCFFl(fl string) bool {
 	if fl == "" {
 		return false
@@ -284,13 +298,19 @@ func isReasonableCFFl(fl string) bool {
 	if len(fl) < 2 {
 		return false
 	}
+	hasDigit := false
 	for _, r := range fl {
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
 		case r == '-', r == '_', r == '.':
 		default:
 			return false
 		}
+	}
+	if !hasDigit && len(fl) < 3 {
+		return false
 	}
 	return true
 }
@@ -299,7 +319,7 @@ func isReasonableCFFl(fl string) bool {
 //
 // ctx 由调用方传入：旧实现自建 context.Background() + 3s，调用方取消后
 // 预检仍会逐个跑满 3 秒，一轮检测的收尾被这条分支拖住。
-func checkCFEndpoint(ctx context.Context, httpClient *http.Client, url string, expectedStatus int) (bool, error) {
+func checkCFEndpoint(ctx context.Context, httpClient *http.Client, url string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
@@ -319,10 +339,9 @@ func checkCFEndpoint(ctx context.Context, httpClient *http.Client, url string, e
 	defer resp.Body.Close()
 
 	// 与 gstatic 同口径：2xx 且响应体为空即视为连通。
-	// 代理常把 204 改写成 200 空体；若只认 expectedStatus(204) 会把这些节点误杀。
+	// 代理常把 204 改写成 200 空体；若只认 204 会把这些节点误杀。
 	// 用 GET 而非 HEAD：Go 对 HEAD 响应恒置 NoBody，读 1KB 永远为 0，
 	// 无法发现 200 劫持/提示页正文；GET 保留前 1KB 空体判定。
-	_ = expectedStatus
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		if readErr != nil && len(body) == 0 {

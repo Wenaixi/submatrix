@@ -9,7 +9,7 @@ import (
 )
 
 func CheckGstatic(httpClient *http.Client, ctx context.Context) (bool, error) {
-	return checkGoogleEndpoint(httpClient, ctx, "https://gstatic.com/generate_204", 204)
+	return checkGoogleEndpoint(httpClient, ctx, "https://gstatic.com/generate_204")
 }
 
 // CheckAliveWithFallback 综合测活：优先 gstatic（海外可达），失败后回退 Cloudflare
@@ -24,7 +24,7 @@ func CheckAliveWithFallback(httpClient *http.Client, ctx context.Context) (bool,
 		return true, nil
 	}
 	// 回退 Cloudflare 端点（cp.cloudflare.com 国内可达）
-	ok2, err2 := checkCFEndpoint(ctx, httpClient, cfGenerate204URL, 204)
+	ok2, err2 := checkCFEndpoint(ctx, httpClient, cfGenerate204URL)
 	if err2 == nil && ok2 {
 		return true, nil
 	}
@@ -59,7 +59,7 @@ func CheckAliveWithFallback(httpClient *http.Client, ctx context.Context) (bool,
 // 对 ContentLength==-1 放行，等于对劫持页无条件放行），改为限量实际读体前 1KB，
 // 字节数为 0 才判空体成功。权衡：只读 1KB，劫持页若先回空窗再灌正文仍能漏过，
 // 但读满再判既费流量又把真空体拖成超时；其余 2xx 改写场景不受影响。
-func checkGoogleEndpoint(httpClient *http.Client, ctx context.Context, url string, statusCode int) (bool, error) {
+func checkGoogleEndpoint(httpClient *http.Client, ctx context.Context, url string) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return false, err
@@ -76,7 +76,6 @@ func checkGoogleEndpoint(httpClient *http.Client, ctx context.Context, url strin
 	}
 	defer resp.Body.Close()
 
-	_ = statusCode
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false, nil
 	}

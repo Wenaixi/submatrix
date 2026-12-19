@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -310,6 +311,11 @@ func speedOnce(ctx context.Context, speedClient http.Client, getNetBytes func() 
 		incomplete = true
 		slog.Debug("测速中途断开，按已读字节计速", "readErr", err, "bytes", copiedBytes)
 	}
+	// 完成态也必须有正文下限：200 空体（copiedBytes==0）时网络层计数只含
+	// 握手与响应头，拿它当分子会把「什么都没下到」吹成高速。此处直接判失败。
+	if copiedBytes <= 0 {
+		return 0, 0, fmt.Errorf("no body bytes read")
+	}
 	// 只有未完成的 partial 才按样本大小区分处理：
 	// - <64KiB 的断流/超时样本直接失败，避免虚高过 min-speed；
 	// - 64KB~128KiB partial 标记后交上层换源，无其他源时保留兜底（兼容 100KB reset）；
@@ -335,8 +341,10 @@ func speedOnce(ctx context.Context, speedClient http.Client, getNetBytes func() 
 	var totalBytes int64
 	useNetBytes := false
 
-	// 尝试使用网络层流量（包含 Header、TLS握手、TCP重传等真实流量）
-	if getNetBytes != nil {
+	// 尝试使用网络层流量（包含 Header、TLS握手、TCP重传等真实流量）。
+	// 仅当正文样本 ≥64KiB 时才允许：小样本下握手与响应头的固定开销
+	// 足以把速度放大一个数量级（空体时更是纯开销），此时只能用正文字节。
+	if getNetBytes != nil && copiedBytes >= int64(minUsablePartialBytes) {
 		curr := getNetBytes()
 		if curr >= startNetBytes {
 			totalBytes = int64(curr - startNetBytes)
@@ -372,14 +380,16 @@ func speedOnce(ctx context.Context, speedClient http.Client, getNetBytes func() 
 	return speed, totalBytes, nil
 }
 
+// reSpeedHTMLPrefix 命中标记语言形态的正文开头：`<` 后可带空白，随后是字母
+// （任意标签）、`!`（doctype/注释）、`/`（闭合标签）或 `?`（XML 声明）。
+// 不枚举标签名，meta refresh/iframe/script/title/<?xml/<!-- 一并命中。
+var reSpeedHTMLPrefix = regexp.MustCompile(`^<\s*[a-z!/?]`)
+
 // speedBodyLooksHTML 判断下载前缀是否像 HTML 劫持页。
 func speedBodyLooksHTML(b []byte) bool {
-	s := strings.ToLower(strings.TrimLeft(string(b), " \t\r\n\x00"))
-	s = strings.TrimPrefix(s, "\xef\xbb\xbf")
-	return strings.Contains(s, "<html") ||
-		strings.Contains(s, "<!doctype html") ||
-		strings.HasPrefix(s, "<head") ||
-		strings.HasPrefix(s, "<body")
+	// U+FEFF 一并作为可裁剪前缀：BOM 与空白可能任意先后出现。
+	s := strings.ToLower(strings.TrimLeft(string(b), " \t\r\n\x00\uFEFF"))
+	return reSpeedHTMLPrefix.MatchString(s)
 }
 
 // speedAggRow 是单条测速 URL 的聚合结果，生成路径与测试共用同一实现。

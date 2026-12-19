@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"html"
 	"io"
 	"net/http"
 	"regexp"
@@ -55,6 +56,42 @@ var netflixGeoBlockMarkers = []string{
 	"お住まいの国ではご利用いただけません",
 	"お住まいの地域では利用できません",
 	"お住まいの地域ではご利用になれません",
+	// 葡萄牙语封锁句
+	"não está disponível no seu país",
+	"não está disponível na sua região",
+	"não está disponível neste país",
+	"indisponível no seu país",
+	"indisponível na sua região",
+	// 意大利语封锁句
+	"non è disponibile nel tuo paese",
+	"non è disponibile nella tua regione",
+	"non è disponibile in questo paese",
+	"non disponibile nel tuo paese",
+	// 韩语封锁句
+	"지역에서는 이용할 수 없습니다",
+	"국가에서는 이용할 수 없습니다",
+	// 荷兰语封锁句
+	"niet beschikbaar in jouw land",
+	"niet beschikbaar in jouw regio",
+	"niet beschikbaar in dit land",
+	"niet beschikbaar in deze regio",
+	// 波兰语封锁句
+	"nie jest dostępny w twoim kraju",
+	"niedostępny w twoim kraju",
+	"nie jest dostępny w tym kraju",
+	// 土耳其语封锁句
+	"bölgenizde kullanılamıyor",
+	"ülkenizde kullanılamıyor",
+	"bu ülkede kullanılamıyor",
+}
+
+// netflixNormalizeText 把可见文本归一成封锁词匹配用的形态：
+// 先解 HTML 实体（&aacute; / &#233; 之类），再把排版用的弯引号折成 ASCII
+// 单引号、NBSP 折成普通空格。机场提示页常带实体与弯引号，不归一就永远
+// 匹配不上 ASCII 封锁句；正向证据仍用原文，归一不放松 fail-closed 口径。
+func netflixNormalizeText(s string) string {
+	s = html.UnescapeString(s)
+	return strings.NewReplacer("\u2019", "'", "\u2018", "'", "\u00a0", " ").Replace(s)
 }
 
 // reNetflixOgTitle 片名页正向证据：og:title meta。
@@ -168,7 +205,9 @@ func CheckNetflix(ctx context.Context, httpClient *http.Client) (bool, error) {
 		return false, nil
 	}
 	visible := netflixVisibleText(body)
-	lower := strings.ToLower(visible)
+	// 封锁词只在归一化文本上匹配：实体解码 + 弯引号/NBSP 折叠。
+	normalized := netflixNormalizeText(visible)
+	lower := strings.ToLower(normalized)
 	for _, marker := range netflixGeoBlockMarkers {
 		if strings.Contains(lower, marker) {
 			return false, nil
@@ -176,7 +215,7 @@ func CheckNetflix(ctx context.Context, httpClient *http.Client) (bool, error) {
 	}
 	// "does not support" 裸词：须与 not available 在同一句内邻近共现才算封锁，
 	// 避免合法页脚注/兼容性说明在远距离各出现一次被误杀。
-	if reNetflixDoesNotSupportBlock.MatchString(visible) {
+	if reNetflixDoesNotSupportBlock.MatchString(normalized) {
 		return false, nil
 	}
 	// 无正向证据 fail-closed：正文非空不算证据，须命中片名页结构

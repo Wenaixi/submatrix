@@ -34,7 +34,7 @@ func TestR3CFEndpoint200EmptyAlive(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
-	ok, err := checkCFEndpoint(context.Background(), newTestClient(), srv.URL+"/generate_204", 204)
+	ok, err := checkCFEndpoint(context.Background(), newTestClient(), srv.URL+"/generate_204")
 	if err != nil || !ok {
 		t.Fatalf("CF 200 空体应 alive: ok=%v err=%v", ok, err)
 	}
@@ -46,7 +46,7 @@ func TestR3CFEndpoint200EmptyAlive(t *testing.T) {
 		_, _ = io.WriteString(w, "<html>hijack</html>")
 	}))
 	defer bodySrv.Close()
-	if ok, err = checkCFEndpoint(context.Background(), newTestClient(), bodySrv.URL+"/generate_204", 204); err != nil || ok {
+	if ok, err = checkCFEndpoint(context.Background(), newTestClient(), bodySrv.URL+"/generate_204"); err != nil || ok {
 		t.Fatalf("真实服务 200 带正文应拒绝: ok=%v err=%v", ok, err)
 	}
 	// CheckAliveWithFallback：gstatic 失败，CF 回退 200 空体。

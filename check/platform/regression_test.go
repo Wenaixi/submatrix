@@ -31,7 +31,7 @@ func cfTraceHandler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	_, _ = io.WriteString(w, "fl=abc\nip=203.0.113.9\nts=1\nloc=HK\n")
+	_, _ = io.WriteString(w, "fl=abc\nip=203.0.113.9\nts=1700000000\nloc=HK\n")
 }
 
 // TestCFTraceWinnerDoesNotCancel 覆盖 check-platform-01。
@@ -125,7 +125,7 @@ func TestCheckCFEndpointHonorsCallerCtx(t *testing.T) {
 	}()
 
 	start := time.Now()
-	ok, err := checkCFEndpoint(ctx, newTestClient(), srv.URL+"/generate_204", 204)
+	ok, err := checkCFEndpoint(ctx, newTestClient(), srv.URL+"/generate_204")
 	elapsed := time.Since(start)
 
 	if ok {
