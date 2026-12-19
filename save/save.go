@@ -924,16 +924,21 @@ func validPublicBase(raw string) bool {
 
 func groupProviderURL(grp config.ResolvedGroupConfig) string {
 	baseRaw := strings.TrimSpace(config.GlobalConfig.PublicURL)
-	base := ""
-	if baseRaw != "" {
-		if !validPublicBase(baseRaw) {
-			slog.Warn("public-url 不合规，拒绝拼 provider 直链", "组", grp.Name, "public-url", baseRaw)
-			return ""
+	base, external := config.ExternalBaseURL()
+	if !external {
+		if baseRaw != "" {
+			// 显式回环等同未配置：保留本机自拉回退，只警告，
+			// 不把回环地址当公网直链写进产物。
+			slog.Warn("public-url 指向本机地址，按未配置处理，provider 直链回退本机自拉",
+				"组", grp.Name, "public-url", baseRaw, "回退", config.LocalBaseURL())
 		}
-		base = strings.TrimRight(baseRaw, "/")
-	} else {
-		// 未配置 public-url 时退回本机（仅用于本地导入场景）
+		// 未配置 public-url 时退回本机（仅用于本地导入场景）。
+		// 盘上的回环直链是既定的本地自拉语义：客户端经 /group 下载时，
+		// 网关 renderMihomoForClient 会把本机基址替换成请求基址再下发。
 		base = config.LocalBaseURL()
+	} else if !validPublicBase(base) {
+		slog.Warn("public-url 不合规，拒绝拼 provider 直链", "组", grp.Name, "public-url", baseRaw)
+		return ""
 	}
 	// 凭据只在网关下载期注入（app/gateway.go rewriteOwnProviderTokens），
 	// 落盘直链永不含凭据：这是「产物绝不内嵌凭据」取舍与客户端可刷新的唯一
