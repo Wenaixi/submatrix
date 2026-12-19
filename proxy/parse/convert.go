@@ -173,9 +173,16 @@ func ConvertSingBoxOutboundsWithCounter(outbounds []any, fc *FailCounter) []map[
 			continue
 		}
 
+		// 端口走严格解析：443.5 这类小数必须整节点丢弃并计失败，
+		// 不能截断成 443 后当成合法端口写进客户端配置。
+		port, portOK := utils.ParsePort(m["server_port"])
+		if !portOK {
+			addLineFail(fc, 1)
+			continue
+		}
 		conv := map[string]any{
 			"server": lo.CoalesceOrEmpty(strVal(m["server"]), strVal(m["server_address"])),
-			"port":   ToIntPort(m["server_port"]),
+			"port":   port,
 			"name":   strVal(m["tag"]),
 		}
 
@@ -652,11 +659,16 @@ func ParseWireGuardURI(link string) map[string]any {
 		return nil
 	}
 
+	port, portOK := utils.ParsePort(u.Port())
+	if !portOK {
+		// 端口非法时整节点丢弃：调用方按 nil 计入失败。
+		return nil
+	}
 	node := map[string]any{
 		"type":        "wireguard",
 		"name":        strings.TrimPrefix(u.Fragment, "#"),
 		"server":      u.Hostname(),
-		"port":        ToIntPort(u.Port()),
+		"port":        port,
 		"private-key": u.User.Username(),
 		"udp":         true,
 	}
@@ -712,10 +724,15 @@ func ParseSSRURI(link string) map[string]any {
 	}
 
 	n := len(fields)
+	port, portOK := utils.ParsePort(fields[n-5])
+	if !portOK {
+		// 端口非法时整节点丢弃：调用方按 nil 计入失败。
+		return nil
+	}
 	node := map[string]any{
 		"type":     "ssr", // 兼容性处理
 		"server":   strings.Join(fields[:n-5], ":"),
-		"port":     ToIntPort(fields[n-5]),
+		"port":     port,
 		"cipher":   fields[n-3],
 		"password": string(TryDecodeBase64([]byte(fields[n-1]))),
 		"protocol": fields[n-4],
@@ -786,10 +803,15 @@ func ConvertGeneralJSONArrayWithCounter(list []any, fc *FailCounter) []map[strin
 		if _, hasPort := m["server_port"]; hasPort {
 			if _, hasMethod := m["method"]; hasMethod {
 				// 这是一个 Shadowsocks 节点
+				port, portOK := utils.ParsePort(m["server_port"])
+				if !portOK {
+					addLineFail(fc, 1)
+					continue
+				}
 				node := map[string]any{
 					"type":     "ss",
 					"server":   m["server"],
-					"port":     ToIntPort(m["server_port"]),
+					"port":     port,
 					"cipher":   m["method"], // method -> cipher
 					"password": m["password"],
 				}
@@ -806,7 +828,7 @@ func ConvertGeneralJSONArrayWithCounter(list []any, fc *FailCounter) []map[strin
 				if name, ok := m["remarks"].(string); ok && name != "" {
 					node["name"] = name
 				} else {
-					node["name"] = fmt.Sprintf("ss-%v:%d", m["server"], ToIntPort(m["server_port"]))
+					node["name"] = fmt.Sprintf("ss-%v:%d", m["server"], port)
 				}
 
 				if NormalizeNode(node) {
@@ -1760,7 +1782,11 @@ func ParseV2RayJSONLinesWithCounter(data []byte, fc *FailCounter) []map[string]a
 		}
 
 		address := fmt.Sprint(serverConf["address"])
-		port := ToIntPort(serverConf["port"])
+		port, portOK := utils.ParsePort(serverConf["port"])
+		if !portOK {
+			addLineFail(fc, 1)
+			continue
+		}
 
 		users, _ := serverConf["users"].([]any)
 		if len(users) == 0 {
@@ -1972,12 +1998,17 @@ func ParseBracketKVProxiesWithCounter(data []byte, fc *FailCounter) []map[string
 		typeStr := strings.ToLower(strings.TrimSpace(args[0]))
 		serverStr := strings.TrimSpace(args[1])
 		portStr := strings.TrimSpace(args[2]) // 修复 port: 0 的核心
+		port, portOK := utils.ParsePort(portStr)
+		if !portOK {
+			addLineFail(fc, 1)
+			continue
+		}
 
 		node := map[string]any{
 			"name":   name,
 			"type":   typeStr,
 			"server": serverStr,
-			"port":   ToIntPort(portStr),
+			"port":   port,
 		}
 
 		// 兼容 Shadowsocks 写法

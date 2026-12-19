@@ -77,14 +77,19 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 	}
 
 	wrote := false
+	anyFail := false
 	for _, t := range multiFormatTargets {
+		targetPath := filepath.Join(dir, t.file)
 		data, err := producer.Produce(ps, t.target, opts)
 		if err != nil {
 			// 【修复 saveconv-11】与 len(data)==0 分支同口径：转换失败时删除旧文件并 Error 指明格式。
 			// 此前只 Warn 后 continue：旧产物继续分发已死节点，而调用方仍按成功路径处理，
 			// 与零节点分支「删旧文件防陈旧分发」的语义分叉。
-			_ = os.Remove(filepath.Join(dir, t.file))
+			if rerr := os.Remove(targetPath); rerr != nil && !os.IsNotExist(rerr) {
+				slog.Warn("生成失败且旧产物删除失败，旧文件仍会继续分发", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", rerr)
+			}
 			slog.Error("生成客户端配置失败，已移除旧产物", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", err)
+			anyFail = true
 			continue
 		}
 		if len(data) == 0 {
@@ -92,18 +97,32 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 			// 原实现只 continue：上一轮的 surge.conf 继续把已淘汰节点分发给客户端，
 			// 而 all.yaml 已是新内容，同一组目录里两套互相矛盾的节点列表。
 			// 删除是更诚实的信号（客户端拿到 404，能看出「该平台本轮没有可用节点」）。
-			_ = os.Remove(filepath.Join(dir, t.file))
-			slog.Warn("本轮无该平台可用的节点，已移除旧产物", "组", grp.Name, "格式", t.desc, "文件", t.file)
+			//
+			// 删除失败时旧产物仍在分发，必须按不同代处理（anyFail），
+			// 不能因为其它格式写成功就让调用方误判六格式整体同代。
+			if rerr := os.Remove(targetPath); rerr != nil && !os.IsNotExist(rerr) {
+				slog.Warn("本轮无该平台可用的节点，且旧产物删除失败", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", rerr)
+				anyFail = true
+			} else {
+				slog.Warn("本轮无该平台可用的节点，已移除旧产物", "组", grp.Name, "格式", t.desc, "文件", t.file)
+			}
 			continue
 		}
 		// 【修复 2026-12-04】改走原子写（DO-03）。
 		// 主产物早就是「临时文件 + rename」，多格式产物却直接 os.WriteFile：
 		// 进程在写 surge.conf 中途被杀时留下半截文件，客户端导入直接解析失败。
 		// 用 WriteFileAtomic（失败只记 Warn，因为多格式是增强而非必需）。
-		if !writeGroupFileAtomic(filepath.Join(dir, t.file), data) {
+		if !writeGroupFileAtomic(targetPath, data) {
+			// 写失败的目标不能继续分发旧产物：旧文件与主产物不同代。
+			// 删除失败时只告警，但 anyFail 仍会让调用方整体判为不同代。
+			if rerr := os.Remove(targetPath); rerr != nil && !os.IsNotExist(rerr) {
+				slog.Warn("写入失败且旧产物无法删除", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", rerr)
+			}
+			anyFail = true
 			continue
 		}
 		wrote = true
 	}
-	return wrote
+	// 任一转出失败即整体判为不同代：调用方据此删旧六格式，避免「部分新 + 部分旧」。
+	return wrote && !anyFail
 }

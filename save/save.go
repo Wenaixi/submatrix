@@ -121,8 +121,9 @@ func scanTemplatePlaceholders(content []byte) error {
 			}
 		}
 	}
-	// 全树递归兜底：provider 值非 map（字符串照样扫）、health-check.url、
-	// proxy-groups[].proxies 以及任意嵌套字段里的占位符残留都不得漏网。
+	// 全树递归兜底：provider 值非 map（字符串照样扫）、health-check.url
+	// 以及任意嵌套字段里的占位符残留都不得漏网。
+	// proxies 键由 findPlaceholderString 跳过（节点数据与引用列表，不是模板残留）。
 	if s, frag, ok := findPlaceholderString(m); ok {
 		return fmt.Errorf("模板占位符残留未替换（全树 %s）: %q", frag, s)
 	}
@@ -545,10 +546,12 @@ func stripIndexPlaceholder(name, seq, separator string) string {
 
 // dropIndexPlaceholder 删除全部 index 占位符，并按占位符的实际位置处理相邻分隔符：
 //   - 占位符在开头：右侧多出的那一个分隔符是块间拼接符，裁掉一个；
-//   - 占位符在结尾：左侧同理；
 //   - 占位符居中且左右各有一个分隔符：合并成一个。
 //
-// 其余位置的分隔符一律不动。
+// 占位符在结尾时左侧分隔符一律保留：check 层把占位符直接贴在上一段尾部
+// （check.go 的 index 块，占位符前不插分隔符），该分隔符属于节点名本身
+// （如 rawName 自带的 "HK|"），裁掉就是改用户的节点名。
+// 其余位置的分隔符同样不动。
 func dropIndexPlaceholder(name, separator string) string {
 	ph := config.NameIndexPlaceholder
 	for {
@@ -564,8 +567,6 @@ func dropIndexPlaceholder(name, separator string) string {
 		switch {
 		case atStart && rightSep:
 			after = strings.TrimPrefix(after, separator)
-		case atEnd && leftSep:
-			before = strings.TrimSuffix(before, separator)
 		case !atStart && !atEnd && leftSep && rightSep:
 			after = strings.TrimPrefix(after, separator)
 		}
@@ -1729,6 +1730,11 @@ func buildGroupYAMLData(grp config.ResolvedGroupConfig, proxiesList []map[string
 	return allYamlData, mihomoData, nil
 }
 
+// readGroupArtifact 是成对写盘读取旧 all 字节的入口。
+// 单独成变量只为了让测试能注入「文件存在但读取失败」（权限错误）：
+// 生产路径永远是 os.ReadFile，没有其它实现。
+var readGroupArtifact = os.ReadFile
+
 // writeGroupYAML 把一组节点写入 groups/<name>/all.yaml 与 mihomo.yaml（按规则预设融合）。
 // 返回是否所有目标文件都写成功：调用方据此决定是否打印「已落盘」，
 // 否则磁盘满/权限不足时日志仍报成功，正是 writeGroupFile 想解决的问题。
@@ -1759,8 +1765,32 @@ func writeGroupYAML(grp config.ResolvedGroupConfig, proxiesList []map[string]any
 	// 成对写盘：all 写失败（磁盘满、Windows 上文件被占导致 rename 失败）时
 	// 绝不写 mihomo，否则磁盘上会是「旧 all + 新 mihomo」跨代组合。
 	// writeGroupFile 失败时不碰目标文件，旧 all 原样保留。
-	if !writeGroupFile(filepath.Join(groupDir, "all.yaml"), allYamlData) {
+	allPath := filepath.Join(groupDir, "all.yaml")
+	oldAll, oldAllErr := readGroupArtifact(allPath)
+	if oldAllErr != nil && !os.IsNotExist(oldAllErr) {
+		// 读失败不等于没有旧文件：此时无法暂存旧字节用于回滚，
+		// 若照常覆盖，mihomo 再失败就只能删掉一份仍可能可用的 all。
+		// 直接放弃本轮成对写盘，all / mihomo 都保持磁盘现状。
+		slog.Error("读取旧 all.yaml 失败，放弃本轮成对写盘", "组", grp.Name, "err", oldAllErr)
 		return false
 	}
-	return writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), mihomoData)
+	hasOldAll := oldAllErr == nil
+	if !writeGroupFile(allPath, allYamlData) {
+		return false
+	}
+	if !writeGroupFile(filepath.Join(groupDir, "mihomo.yaml"), mihomoData) {
+		// 反方向同样必须成对：mihomo 写失败时新 all 已经落盘，
+		// 不回滚就是「新 all + 旧 mihomo」跨代组合（sixInSync 仍为 true，
+		// 六格式也留在旧代）。用写盘前暂存的旧字节原子还原；
+		// 原本没有 all.yaml 时删掉新文件，不留下孤立的 all。
+		if hasOldAll {
+			if !writeGroupFileAtomic(allPath, oldAll) {
+				slog.Error("mihomo 写失败后回滚 all.yaml 失败，磁盘上可能是跨代组合", "组", grp.Name)
+			}
+		} else if rerr := os.Remove(allPath); rerr != nil && !os.IsNotExist(rerr) {
+			slog.Error("mihomo 写失败且无旧 all 可回滚，删除新 all.yaml 失败", "组", grp.Name, "err", rerr)
+		}
+		return false
+	}
+	return true
 }

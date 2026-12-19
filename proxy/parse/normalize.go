@@ -295,6 +295,10 @@ func ToIntPort(v any) int {
 		// 很多 JSON 解析器开启 UseNumber 选项时会产生该类型
 	case json.Number:
 		if p, err := val.Int64(); err == nil {
+			// 与上面的 int64 分支同一判据：32 位平台上裸 int(p) 会回绕。
+			if p < math.MinInt || p > math.MaxInt {
+				return 0
+			}
 			return int(p)
 		}
 		return 0
