@@ -128,28 +128,35 @@ func beginShutdown(stop chan struct{}) {
 	// 恰好落在两者之间，复位 exitArmed 后又赋上一个仍在跑的定时器。
 	exitTimerMu.Lock()
 	if exitArmed.CompareAndSwap(false, true) {
+		// 快照后再进回调：回调可能在很久之后才触发，届时关闭流程或测试
+		// 已恢复这些包级变量，直接读全局会构成数据竞争（-race 实测）。
+		beforeExit := BeforeExitHook
+		exitFn := exitFunc
 		exitTimer = time.AfterFunc(exitTimeout, func() {
-			if BeforeExitHook != nil {
-				BeforeExitHook() // 调用 app 注册的清理逻辑
+			if beforeExit != nil {
+				beforeExit() // 调用 app 注册的清理逻辑
 			}
 			// 兜底强退用非零码：走到这里说明优雅退出没能在预算内完成，
 			// 进程是被迫结束而不是正常结束。写 0 会让 docker/systemd 的
 			// restart=on-failure 把它当成成功退出而不重启，卡死的服务
 			// 永远停在停机状态。代价是配了 restart=on-failure 时会重启一次
 			//（这正是兜底的目的）；正常退出路径不经过这里，退出码不受影响。
-			exitFunc(1)
+			exitFn(1)
 		})
 	}
 	exitTimerMu.Unlock()
 
 	shutdownOnce.Do(func() {
-		if ShutdownHook == nil {
+		// 同理快照：hook goroutine 与用例清理并发时不得读包级变量。
+		hook := ShutdownHook
+		doneHook := ShutdownDoneHook
+		if hook == nil {
 			return
 		}
 		go func() {
-			ShutdownHook()
-			if ShutdownDoneHook != nil {
-				ShutdownDoneHook()
+			hook()
+			if doneHook != nil {
+				doneHook()
 			}
 		}()
 	})

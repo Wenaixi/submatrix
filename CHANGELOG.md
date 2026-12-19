@@ -24,7 +24,9 @@
   - 网络健康探针启动探测 goroutine 后仍读取可替换的包级变量，
     测试恢复这些变量时与其构成竞争；现在探测前先快照为局部值。
   - 信号处理测试的 handler goroutine 在用例结束后仍在运行，
-    与新用例恢复包级退出状态构成竞争；新增统一收尾，关闭信号通道并等待退出。
+    与新用例恢复包级退出状态构成竞争；`beginShutdown` 现在启动回调与 hook
+    goroutine 前先快照这些变量，不再读取全局。
+- **docs-site 类型检查**：`tsconfig.json` 移除了 TypeScript 7 已删除的 `baseUrl` 选项。
 
 ---
 
