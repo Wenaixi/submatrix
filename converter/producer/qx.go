@@ -3,6 +3,7 @@ package producer
 import (
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/converter/model"
@@ -51,6 +52,29 @@ func produceQX(ps []model.Proxy, opts Options) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
+// qxAppendKV 是 QX 行参数的唯一拼装入口：键与值都先经 sanitizeLineValue。
+//
+// QX 用逗号分隔参数、用换行分隔记录，值里出现这两类字符就会改变行结构。
+// 此前 tls-verification / fast-open / udp-relay 用 fmt.Sprint 直接拼接，
+// 一个带换行的值即可注入整条伪造代理行。逐个 append 点自行决定是否清理迟早会漏，
+// 因此统一收敛到这里。
+func qxAppendKV(parts []string, key, value string) []string {
+	return append(parts, sanitizeLineValue(key)+"="+sanitizeLineValue(value))
+}
+
+// qxBoolValue 校验 QX 的布尔参数。
+//
+// QX 的 tls-verification 是布尔，而 mihomo 侧 name-cert-verify 的语义是
+// 证书 DNSName 字符串：非布尔值即使不含换行也是非法配置，一律丢弃并告警，
+// 不降级成 "false"（那会把「不校验证书」伪装成用户的选择）。
+func qxBoolValue(key string, v any) (bool, bool) {
+	b, ok := v.(bool)
+	if !ok {
+		slog.Warn("Quantumult X 参数只接受布尔值，已丢弃", "键", key, "值", fmt.Sprint(v))
+	}
+	return b, ok
+}
+
 // appendQXWS 按 ws / tls 组合补 QX 的 obfs 键。
 //
 // QX 的 vmess 与 vless 一行只能有一个 obfs=：这个键同时承载「传输层」与「TLS 包装」，
@@ -63,20 +87,20 @@ func appendQXWS(parts []string, p model.Proxy) []string {
 		if p.Get("tls") == true {
 			obfs = "wss"
 		}
-		parts = append(parts, "obfs="+obfs)
+		parts = qxAppendKV(parts, "obfs", obfs)
 		if path := pathOf(p); path != "" {
-			parts = append(parts, "obfs-uri="+sanitizeLineValue(path))
+			parts = qxAppendKV(parts, "obfs-uri", path)
 		}
 		if host := hostOf(p); host != "" {
-			parts = append(parts, "obfs-host="+sanitizeLineValue(host))
+			parts = qxAppendKV(parts, "obfs-host", host)
 		}
 	} else if p.Get("tls") == true {
-		parts = append(parts, "obfs=over-tls")
+		parts = qxAppendKV(parts, "obfs", "over-tls")
 	}
 	if p.Get("tls") == true {
 		parts = appendQXTLSVerification(parts, p)
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "tls-host="+sanitizeLineValue(sni))
+			parts = qxAppendKV(parts, "tls-host", sni)
 		}
 	}
 	return parts
@@ -84,27 +108,30 @@ func appendQXWS(parts []string, p model.Proxy) []string {
 
 // appendQXTLSVerification 对应官方 qx.js:103-112：name-cert-verify 优先，
 // 其次输出 skip-cert-verify 的反值；两者都不存在时不输出。
+// 只接受布尔值：字符串值（mihomo 的 name-cert-verify 是证书 DNSName）在 QX 里没有合法表示。
 func appendQXTLSVerification(parts []string, p model.Proxy) []string {
 	if v := p.Get("name-cert-verify"); v != nil {
-		return append(parts, "tls-verification="+fmt.Sprint(v))
+		if b, ok := qxBoolValue("tls-verification", v); ok {
+			return qxAppendKV(parts, "tls-verification", strconv.FormatBool(b))
+		}
+		return parts
 	}
 	if v := p.Get("skip-cert-verify"); v != nil {
-		if b, ok := v.(bool); ok {
-			return append(parts, "tls-verification="+fmt.Sprint(!b))
+		if b, ok := qxBoolValue("tls-verification", v); ok {
+			return qxAppendKV(parts, "tls-verification", strconv.FormatBool(!b))
 		}
-		return append(parts, "tls-verification=false")
 	}
 	return parts
 }
 
 // appendQXNetOpts 对应官方各协议分支共有的 tfo / udp 段：
-// 键存在（值非 nil）即输出，值原样字符串化。
+// 键存在（值非 nil）即输出，值统一经 qxAppendKV 清理。
 func appendQXNetOpts(parts []string, p model.Proxy) []string {
 	if v := p.Get("tfo"); v != nil {
-		parts = append(parts, "fast-open="+fmt.Sprint(v))
+		parts = qxAppendKV(parts, "fast-open", fmt.Sprint(v))
 	}
 	if v := p.Get("udp"); v != nil {
-		parts = append(parts, "udp-relay="+fmt.Sprint(v))
+		parts = qxAppendKV(parts, "udp-relay", fmt.Sprint(v))
 	}
 	return parts
 }
@@ -135,10 +162,10 @@ func qxLine(p model.Proxy) (string, bool) {
 			"method=" + sanitizeLineValue(cipherOf(p)), "password=" + sanitizeLineValue(p.GetString("password"))}
 		// protocol / obfs 来自外部订阅源，同样是行式结构字符的承载者。
 		if proto := p.GetString("protocol"); proto != "" {
-			parts = append(parts, "protocol="+sanitizeLineValue(proto))
+			parts = qxAppendKV(parts, "protocol", proto)
 		}
 		if obfs := p.GetString("obfs"); obfs != "" {
-			parts = append(parts, "obfs="+sanitizeLineValue(obfs))
+			parts = qxAppendKV(parts, "obfs", obfs)
 		}
 		parts = appendQXNetOpts(parts, p)
 
@@ -150,23 +177,23 @@ func qxLine(p model.Proxy) (string, bool) {
 			if p.Get("tls") == true {
 				obfs = "wss"
 			}
-			parts = append(parts, "obfs="+obfs)
+			parts = qxAppendKV(parts, "obfs", obfs)
 			if path := pathOf(p); path != "" {
-				parts = append(parts, "obfs-uri="+sanitizeLineValue(path))
+				parts = qxAppendKV(parts, "obfs-uri", path)
 			}
 			if host := hostOf(p); host != "" {
-				parts = append(parts, "obfs-host="+sanitizeLineValue(host))
+				parts = qxAppendKV(parts, "obfs-host", host)
 			}
 		}
 		// ws 的 TLS 已由 obfs=wss 表达，官方只在非 ws 时才追加 over-tls。
 		if p.Get("tls") == true && networkOf(p) != "ws" {
-			parts = append(parts, "over-tls=true")
+			parts = qxAppendKV(parts, "over-tls", "true")
 		}
 		// 官方 qx.js:328-350：tls-host 与 tls-verification 只在 tls 时输出。
 		if p.Get("tls") == true {
 			parts = appendQXTLSVerification(parts, p)
 			if sni := sniOf(p); sni != "" {
-				parts = append(parts, "tls-host="+sanitizeLineValue(sni))
+				parts = qxAppendKV(parts, "tls-host", sni)
 			}
 		}
 		parts = appendQXNetOpts(parts, p)
@@ -180,19 +207,19 @@ func qxLine(p model.Proxy) (string, bool) {
 		parts = []string{"vless=" + hostPort, "method=none", "password=" + sanitizeLineValue(p.GetString("uuid"))}
 		parts = appendQXWS(parts, p)
 		if flow := p.GetString("flow"); flow != "" {
-			parts = append(parts, "vless-flow="+sanitizeLineValue(flow))
+			parts = qxAppendKV(parts, "vless-flow", flow)
 		}
 		parts = appendQXNetOpts(parts, p)
 
 	case "hysteria2":
 		parts = []string{"hysteria2=" + hostPort, "password=" + sanitizeLineValue(p.GetString("password"))}
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "tls-host="+sanitizeLineValue(sni))
+			parts = qxAppendKV(parts, "tls-host", sni)
 		}
 		// 官方 qx.js:655-658：hysteria2 有 tls-verification 与 udp-relay，无 fast-open。
 		parts = appendQXTLSVerification(parts, p)
 		if v := p.Get("udp"); v != nil {
-			parts = append(parts, "udp-relay="+fmt.Sprint(v))
+			parts = qxAppendKV(parts, "udp-relay", fmt.Sprint(v))
 		}
 
 	case "http", "socks5":
@@ -202,19 +229,19 @@ func qxLine(p model.Proxy) (string, bool) {
 		}
 		parts = []string{typ + "=" + hostPort}
 		if user := p.GetString("username"); user != "" {
-			parts = append(parts, "username="+sanitizeLineValue(user))
+			parts = qxAppendKV(parts, "username", user)
 		}
 		if pass := p.GetString("password"); pass != "" {
-			parts = append(parts, "password="+sanitizeLineValue(pass))
+			parts = qxAppendKV(parts, "password", pass)
 		}
 		// 官方 qx.js：非 ws 且启用 TLS 时补 over-tls 与 tls-host，否则客户端按明文连接。
 		if p.Get("tls") == true {
 			if networkOf(p) != "ws" {
-				parts = append(parts, "over-tls=true")
+				parts = qxAppendKV(parts, "over-tls", "true")
 			}
 			parts = appendQXTLSVerification(parts, p)
 			if sni := sniOf(p); sni != "" {
-				parts = append(parts, "tls-host="+sanitizeLineValue(sni))
+				parts = qxAppendKV(parts, "tls-host", sni)
 			}
 		}
 		parts = appendQXNetOpts(parts, p)
@@ -222,10 +249,10 @@ func qxLine(p model.Proxy) (string, bool) {
 	case "anytls":
 		parts = []string{"anytls=" + hostPort, "password=" + sanitizeLineValue(p.GetString("password"))}
 		// 官方 qx.js：anytls 隐含 TLS，恒写 over-tls=true，与显式 tls 字段无关。
-		parts = append(parts, "over-tls=true")
+		parts = qxAppendKV(parts, "over-tls", "true")
 		parts = appendQXTLSVerification(parts, p)
 		if sni := sniOf(p); sni != "" {
-			parts = append(parts, "tls-host="+sanitizeLineValue(sni))
+			parts = qxAppendKV(parts, "tls-host", sni)
 		}
 		parts = appendQXNetOpts(parts, p)
 
@@ -237,6 +264,6 @@ func qxLine(p model.Proxy) (string, bool) {
 	// 【安全修复 2026-11-30】QX 用 ", " 分隔参数，名称里的逗号会被解析成新参数键。
 	// sanitizeLineName 去掉换行与 =，但**逗号仍需转义**——这里用 PathEscape 处理名称。
 	// 注意 QX 的 tag= 是参数值位置，用 sanitizeLineValue 更贴切（会转义逗号）。
-	parts = append(parts, "tag="+sanitizeLineValue(p.Name()))
+	parts = qxAppendKV(parts, "tag", p.Name())
 	return strings.Join(parts, ", "), true
 }
