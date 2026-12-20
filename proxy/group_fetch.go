@@ -603,6 +603,8 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 		valid := 0
 		invalid := 0
 		rawBefore := rawCount
+		// fetchURL 在本轮循环内不变，脱敏只算一次（stripQuery 走 url.Parse，逐节点算纯属浪费）。
+		subURL := stripQuery(fetchURL)
 		for _, node := range nodes {
 			rawCount++
 			typ, ok := inboundNodeType(node)
@@ -630,7 +632,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			}
 			// 打上归属标记，供下游统计与报告使用
 			// 注意：sub_url 存不含 token 的净地址，避免令牌泄漏到落盘产物
-			node["sub_url"] = stripQuery(fetchURL)
+			node["sub_url"] = subURL
 			all = append(all, node)
 			valid++
 		}

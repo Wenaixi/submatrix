@@ -367,6 +367,40 @@ func TestGuardedDialRebindingFlipRejected(t *testing.T) {
 	}
 }
 
+// TestGuardDialerPublicTargetSkipsWhitelist 锁定 Control 的判定顺序：
+// 公网目标直接放行，不再逐条遍历白名单解析主机名（每次连接都解析纯属浪费）；
+// 内网目标仍必须按白名单放行、非白名单拦截，与原逻辑等价。
+func TestGuardDialerPublicTargetSkipsWhitelist(t *testing.T) {
+	withGlobalOpts(t, config.Config{ListenPort: ":8199"})
+	old := net.DefaultResolver
+	lookups := 0
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			lookups++
+			return nil, fmt.Errorf("测试中不真的解析")
+		},
+	}
+	t.Cleanup(func() { net.DefaultResolver = old })
+
+	d := guardDialer(&net.Dialer{}, dialGuardAllowlist(""))
+	if d.Control == nil {
+		t.Fatal("guardDialer Control 未设置")
+	}
+	if err := d.Control("tcp", "93.184.216.34:8199", nil); err != nil {
+		t.Fatalf("公网目标应放行，得到 %v", err)
+	}
+	if lookups != 0 {
+		t.Fatalf("公网目标不应触发白名单 DNS 解析，实际解析 %d 次", lookups)
+	}
+	if err := d.Control("tcp", "127.0.0.1:8199", nil); err != nil {
+		t.Fatalf("本机监听端口在白名单内应放行，得到 %v", err)
+	}
+	if err := d.Control("tcp", "10.0.0.1:8199", nil); err == nil {
+		t.Fatal("非白名单内网目标应被拒绝")
+	}
+}
+
 // 解析失败不回落（返工弱测1补）：系统与备用 DNS 都失败时直接报错且 inner 替身零调用
 // （不回落域名二次解析）。
 func TestGuardedDialResolveFailureNoFallback(t *testing.T) {
