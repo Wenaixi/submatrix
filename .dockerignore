@@ -51,6 +51,8 @@ artifacts/
 .superpowers/
 .local/
 tmp/
+# Go 构建缓存目录：GOCACHE 可能被指到工作区，目录名带后缀（.gocache-<hash>/），用通配覆盖同类
+.gocache*/
 .claude/
 .omo/
 .omc/

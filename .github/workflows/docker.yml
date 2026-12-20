@@ -6,11 +6,12 @@ permissions:
   contents: read
 
 on:
+  # 单生产者原则：同一个版本号只能有一个镜像生产者。
+  # tag 镜像由 goreleaser（.goreleaser.yaml 的 docker 段）在打 tag 时发布，
+  # 本工作流只负责 master 推送的 latest/sha 标签；两边同时发布会互相覆盖同一 tag。
   push:
     branches:
       - master
-    tags:
-      - 'v*'
   workflow_dispatch:
 
 jobs:

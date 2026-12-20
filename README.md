@@ -50,11 +50,11 @@ docker run -d \
 | 凭据 | 用途 | 存在哪 |
 |---|---|---|
 | 用户名 + 密码 | 只用来登录网页 | `config/auth.json`（权限 0600，已 gitignore） |
-| `api-key` | 只服务订阅下载与程序化 API | `config/config.yaml` |
+| `api-key` | 只服务程序化 API（订阅端点只认 `subscription-key`） | `config/config.yaml` |
 
 `api-key` 登录不了网页。`auth.json` 丢了就删掉它重启，会重新生成随机初始账号。
 
-再有一个可选的 `subscription-key`：填了就把它写进订阅产物、`/group/*` 也只认它；不填时沿用 `api-key`，行为和旧版一致。配了之后 `api-key` 拉不到订阅，这是刻意的边界。
+`subscription-key` 是订阅专用凭据：留空或与 `api-key` 相同时，会自动生成一个独立的 16 位随机值并落盘；订阅端点只认它，`api-key` 拉不到订阅，这是刻意的边界。升级后旧订阅链接需重新分发。
 
 ## 核心概念
 
@@ -202,8 +202,8 @@ subctl presets                          # 查看预设目录
 
 ```yaml
 public-url: ""            # 公网地址，可留空，浏览器端自动识别
-api-key: ""               # 订阅与 API 凭据，留空则自动生成并落盘
-subscription-key: ""      # 可选，订阅专用凭据，填了之后 api-key 拉不到订阅
+api-key: ""               # API 凭据，留空则自动生成并落盘；订阅凭据是自动生成的 subscription-key
+subscription-key: ""      # 订阅专用凭据；留空或与 api-key 相同会自动生成并落盘，订阅端点只认它，升级后旧订阅链接需重新分发
 listen-port: ":8199"
 min-speed: 128            # 全局最低测速门槛 KB/s；组级 min-speed 覆盖它，0 表示不限制
 enhanced-tag: true        # 增强位置角标
