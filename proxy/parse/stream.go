@@ -151,9 +151,12 @@ func parseSubscriptionDataStreamC(
 	// 展开规模可估时才放行整体解析，不能只删掉这里的检查。
 	var generic any
 	var yamlErr error // 整体解析失败的原因，仅在所有解析器都未命中时带出
-	hasAlias := hasYamlAlias(data)
+	// 体积与结构先行短路，别名全量扫描放最后：命中前两条时根本不会做整体解析，
+	// 再扫一遍别名字节纯属浪费（行级入口各自另有别名防护，见 convert.go）。
 	tooLarge := len(data) > fullParseMaxBytes
-	if !looksStructured(data) || hasAlias || tooLarge {
+	structured := looksStructured(data)
+	hasAlias := !tooLarge && structured && hasYamlAlias(data)
+	if tooLarge || !structured || hasAlias {
 		if hasAlias {
 			slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", stripURLForLog(subURL))
 		} else if tooLarge {

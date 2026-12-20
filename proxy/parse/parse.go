@@ -76,12 +76,14 @@ func ParseSubscriptionDataWithCounter(data []byte, subURL string, fc *FailCounte
 	// yamlErr 记住整体解析的错误：所有解析器都未命中时把它附到返回错误里，
 	// 用于区分「不是订阅格式」与「是 YAML 但语法损坏」。只在失败路径使用。
 	var yamlErr error
-	if hasYamlAlias(data) {
-		slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", stripURLForLog(subURL))
-	} else if len(data) > fullParseMaxBytes {
+	// 体积判定放在别名扫描之前：超限数据本来就不会整体解析，
+	// 先扫一遍别名字节没有意义（行级入口各自另有别名防护，见 convert.go）。
+	if len(data) > fullParseMaxBytes {
 		// 与 convert.go / stream.go 同口径：超大正文不做整份 unmarshal，
 		// 否则分块防护之前先来一次 100~150 倍放大。
 		slog.Warn("订阅体积超过整份解析上限，跳过整体解析", "订阅", stripURLForLog(subURL), "size", len(data))
+	} else if hasYamlAlias(data) {
+		slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", stripURLForLog(subURL))
 	} else if err := yaml.Unmarshal(data, &generic); err != nil {
 		yamlErr = err
 	} else {

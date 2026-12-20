@@ -104,19 +104,21 @@ func ParseSingBoxWithMetadataWithCounter(data []byte, fc *FailCounter) []map[str
 
 	// 1. 清洗注释行
 	var cleanBuf bytes.Buffer
+	cleanBuf.Grow(len(data)) // 清洗后体积不超过原文，一次预分配避免反复扩容
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	// 与同包另四处同口径：默认 64KB 上限会让超长行（整段 outbounds 挤一行、
 	// 或超长 base64）导致 Scan 静默提前结束，后续内容全部丢失且零日志。
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
-		line := scanner.Text()
-		trimmed := strings.TrimSpace(line)
+		// scanner.Bytes() 在下次 Scan 前有效；Buffer.Write 会拷贝，无需转 string。
+		line := scanner.Bytes()
+		trimmed := bytes.TrimSpace(line)
 		// 忽略以 # 开头的行 (元数据)
-		if strings.HasPrefix(trimmed, "#") {
+		if len(trimmed) > 0 && trimmed[0] == '#' {
 			continue
 		}
-		cleanBuf.WriteString(line)
-		cleanBuf.WriteString("\n")
+		cleanBuf.Write(line)
+		cleanBuf.WriteByte('\n')
 	}
 	if err := scanner.Err(); err != nil {
 		slog.Warn("解析 Sing-Box 订阅时读取失败", "error", err, "size", len(data))
@@ -1844,7 +1846,9 @@ func parseYamlFlowListImpl(data []byte, fc *FailCounter) ([]map[string]any, []st
 	}
 
 	for scanner.Scan() {
-		rawLine := bytes.Clone(scanner.Bytes())
+		// scanner.Bytes() 的底层切片在下次 Scan 前一直有效；rawLine 只在本轮内用于
+		// isFlowItemStart 判断，pending 续拼也是 append 拷贝，因此不需要再 Clone 一份。
+		rawLine := scanner.Bytes()
 		lineBytes := bytes.TrimSpace(scanner.Bytes())
 
 		// 多行 flow 续拼中：先判是否是新的条目行；是则上一条未闭合先计数再处理新行，
@@ -2168,38 +2172,28 @@ func ParseBracketKVProxiesWithCounter(data []byte, fc *FailCounter) []map[string
 	// 用默认值会让 Scan 直接返回 ErrTooLong、整份内容一个节点都提取不出来。
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
-		lineBytes := scanner.Bytes()               // 使用 Bytes 避免 string 分配
-		line := string(bytes.TrimSpace(lineBytes)) // 必要的分配
+		lineBytes := bytes.TrimSpace(scanner.Bytes())
 
-		if line == "" || line[0] == '#' || (len(line) > 1 && line[:2] == "//") {
+		// 先在 []byte 上做整行判据：空行、注释、JSON、逐行链接到这里就能排除，
+		// 不必为它们分配 string（逐行链接订阅的绝大多数行属于最后一类）。
+		if len(lineBytes) == 0 || lineBytes[0] == '#' ||
+			(len(lineBytes) > 1 && lineBytes[0] == '/' && lineBytes[1] == '/') {
 			continue
 		}
-		// 如果行是以 { 开头，说明是 JSON，跳过（防止误判 V2Ray JSON）
-		if line[0] == '{' {
+		// 以 { 开头的行是 JSON，跳过（防止误判 V2Ray JSON）
+		if lineBytes[0] == '{' {
 			continue
 		}
-
-		// 1. 基础过滤：跳过空行、注释、JSON行
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
-			continue
-		}
-
-		// 必须包含 = 才是 KV 格式
-		if !strings.Contains(line, "=") {
+		// 必须包含 = 才是 KV 格式；vless://…?type=ws 这类链接的 "=" 在查询参数里，
+		// "=" 之前会带着 "://"，同样在字节层排除。
+		eq := bytes.IndexByte(lineBytes, '=')
+		if eq < 0 || bytes.Contains(lineBytes[:eq], []byte("://")) {
 			continue
 		}
 
-		left, right, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-
-		// vless://…?type=ws 这类链接的 "=" 出现在查询参数里，"=" 之前会带着 "://"；
-		// Surge/QuanX 的 "名称 = 类型, 地址, 端口" 其名称部分不会是链接。
-		// 逐行链接订阅会让每一行都走到这里，提前排除可省掉后面的 Split/TrimSpace 分配。
-		if strings.Contains(left, "://") {
-			continue
-		}
+		// 只有确定要按 KV 解析的行才转 string。
+		line := string(lineBytes)
+		left, right, _ := strings.Cut(line, "=")
 
 		left = strings.TrimSpace(left)
 		right = strings.TrimSpace(right)
