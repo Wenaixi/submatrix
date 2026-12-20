@@ -188,7 +188,7 @@ func loonLine(p model.Proxy) (string, bool) {
 					parts = append(parts, "tls-profile="+profile)
 				}
 				if alpn := loonALPN(p); alpn != "" {
-					alpn = strings.NewReplacer("\"", "", "\r", "", "\n", "").Replace(alpn)
+					alpn = loonALPNReplacer.Replace(alpn)
 					parts = append(parts, `alpn="`+alpn+`"`)
 				}
 			}
@@ -248,6 +248,10 @@ func loonTLSProfile(p model.Proxy) string {
 	}
 	return ""
 }
+
+// loonALPNReplacer 清理 alpn 里的双引号与换行（官方 loon.js 输出时同样处理）。
+// strings.Replacer 无状态且并发安全，提到包级只构造一次。
+var loonALPNReplacer = strings.NewReplacer("\"", "", "\r", "", "\n", "")
 
 // loonALPN 对应官方 getLoonAlpn：数组逐项 trim，字符串按逗号拆，
 // 丢弃空项后用逗号连接。

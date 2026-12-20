@@ -112,6 +112,29 @@ func Targets() []string {
 	return names
 }
 
+// lineNameReplacer / lineValueReplacer 是行式格式清理的固定替换表。
+// strings.Replacer 无状态且并发安全，提到包级只构造一次：
+// 原实现每次调用都重建一棵 trie，surge/loon/qx/egern 在每个节点的每个字段上
+// 反复调用，数千节点就是数万次构造。
+var (
+	lineNameReplacer = strings.NewReplacer(
+		"%", "%25", // 与 sanitizeLineValue 同序：先转义 % 本身，避免碰撞
+		"\r\n", " ",
+		"\n", " ",
+		"\r", " ",
+		",", "%2C", // 逗号是参数分隔符，名称里也不能留
+		"=", "＝", // 全角等号：语义等价、不破坏 `名称 = 值` 的切分
+	)
+	lineValueReplacer = strings.NewReplacer(
+		"%", "%25", // 必须放在最前：先转义 % 本身，避免后续替换串被二次解码
+		"\r\n", " ",
+		"\n", " ",
+		"\r", "",
+		",", "%2C",
+		"\t", "%09", // tab 在部分客户端被当作参数分隔符，一并转义
+	)
+)
+
 // sanitizeLineName 清理行式格式里「作为字段名出现」的节点名。
 //
 // 为什么需要：surge / qx / loon / egern 四种格式都是行式的，语法是
@@ -140,15 +163,7 @@ func sanitizeLineName(name string) string {
 		return name
 	}
 	// 换行必须彻底去掉：它在行式格式里是「新起一条记录」的分隔符
-	replacer := strings.NewReplacer(
-		"%", "%25", // 与 sanitizeLineValue 同序：先转义 % 本身，避免碰撞
-		"\r\n", " ",
-		"\n", " ",
-		"\r", " ",
-		",", "%2C", // 逗号是参数分隔符，名称里也不能留
-		"=", "＝", // 全角等号：语义等价、不破坏 `名称 = 值` 的切分
-	)
-	return replacer.Replace(name)
+	return lineNameReplacer.Replace(name)
 }
 
 // sanitizeLineValue 清理行式格式里「作为参数值出现」的字段（密码 / UUID / 路径等）。
@@ -179,15 +194,7 @@ func sanitizeLineValue(v string) string {
 	if v == "" {
 		return v
 	}
-	replacer := strings.NewReplacer(
-		"%", "%25", // 必须放在最前：先转义 % 本身，避免后续替换串被二次解码
-		"\r\n", " ",
-		"\n", " ",
-		"\r", "",
-		",", "%2C",
-		"\t", "%09", // tab 在部分客户端被当作参数分隔符，一并转义
-	)
-	return replacer.Replace(v)
+	return lineValueReplacer.Replace(v)
 }
 
 // hasReality 报告节点是否携带 REALITY 凭证（解析层落成 reality-opts）。
