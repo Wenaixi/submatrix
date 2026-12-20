@@ -108,6 +108,18 @@ func SetupMihomoDNS() {
 		}
 	}
 
+	// mihomo 只在基础列表（ProxyServer）非空时才创建节点专属解析器，
+	// policy 只挂在该解析器上：只配 policy 会被静默丢弃（CC-09）。
+	// 有主 DNS 时用它兜底让 policy 真正生效；否则显式告警，不再假装生效。
+	if len(cfg.ProxyServerPolicy) > 0 && len(cfg.ProxyServer) == 0 {
+		if len(cfg.Main) > 0 {
+			cfg.ProxyServer = cfg.Main
+		} else {
+			slog.Warn("已配置 proxy-server-nameserver-policy 但 proxy-server-nameserver 为空，策略不会生效",
+				"rules", len(cfg.ProxyServerPolicy))
+		}
+	}
+
 	// 实例化并将构造好的 Resolver 注入
 	finalResolvers := dns.NewResolver(cfg)
 
@@ -124,8 +136,14 @@ func SetupMihomoDNS() {
 		resolver.ProxyServerHostResolver = finalResolvers.Resolver
 	}
 
+	// 日志只打印真正生效的 policy 条数：基础列表为空时 policy 不生效，
+	// 旧日志照打条数会让人误以为已配置成功（CC-09）。
+	effectivePolicy := len(cfg.ProxyServerPolicy)
+	if len(cfg.ProxyServer) == 0 {
+		effectivePolicy = 0
+	}
 	slog.Debug("使用自定义 DNS 配置",
 		"dns", len(cfg.Main),
 		"proxy-dns", len(cfg.ProxyServer),
-		"proxy-dns-policy", len(cfg.ProxyServerPolicy))
+		"proxy-dns-policy", effectivePolicy)
 }

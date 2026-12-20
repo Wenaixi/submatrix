@@ -37,17 +37,29 @@ func NewGroupProxyDialer(rawURL string) (*GroupProxyDialer, error) {
 	return &GroupProxyDialer{proxyURL: u}, nil
 }
 
+// completeProxyAddr 补全代理地址的缺省端口。
+// IPv6 字面量（[::1]）本身含冒号，不能用 strings.Contains(addr, ":") 判断
+// 「已有端口」：旧实现对 [::1] 不补端口，DialContext 直接得到
+// missing port in address，整组节点拨号失败（CC-08）。
+func completeProxyAddr(proxyAddr, scheme string) string {
+	host, port, err := net.SplitHostPort(proxyAddr)
+	if err != nil {
+		host, port = strings.Trim(proxyAddr, "[]"), ""
+	}
+	if port == "" {
+		if scheme == "socks5" || scheme == "socks5h" {
+			port = "1080"
+		} else {
+			port = "8080"
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
 // DialContext 通过指定前置代理向目标远程地址发起连接
 func (d *GroupProxyDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	scheme := strings.ToLower(d.proxyURL.Scheme)
-	proxyAddr := d.proxyURL.Host
-	if !strings.Contains(proxyAddr, ":") {
-		if scheme == "socks5" || scheme == "socks5h" {
-			proxyAddr += ":1080"
-		} else {
-			proxyAddr += ":8080"
-		}
-	}
+	proxyAddr := completeProxyAddr(d.proxyURL.Host, scheme)
 
 	var directDialer net.Dialer
 	if scheme == "socks5" || scheme == "socks5h" {
@@ -86,10 +98,24 @@ func (d *GroupProxyDialer) DialContext(ctx context.Context, network, addr string
 	}
 	connectReq += "User-Agent: SubMatrix/1.0\r\n\r\n"
 
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	// 握手 deadline 取 ctx 截止时间与 10 秒上限的较小值：代理不回包时
+	// 不能固定卡满 10 秒（组级默认连接超时只有 8 秒），检测被取消时也要能中断。
+	deadline := time.Now().Add(10 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = conn.SetDeadline(deadline)
+	// ctx 取消时关闭连接，让阻塞中的 Write/ReadResponse 立刻返回；
+	// 握手成功后 stop 撤销回调，连接交还调用方。（CC-06）
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	if _, err := conn.Write([]byte(connectReq)); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("write CONNECT request to proxy %s failed: %w", proxyAddr, err)
+	}
+	if err := ctx.Err(); err != nil {
+		_ = conn.Close()
+		return nil, err
 	}
 
 	br := bufio.NewReader(conn)

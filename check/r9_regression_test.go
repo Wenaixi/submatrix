@@ -323,7 +323,7 @@ func TestRunAliveStageCountsOnCancel(t *testing.T) {
 	}
 }
 
-// 12b) 驱动真实 distributeJobs：skipped 直通 + 取消丢弃，断言计数与结果。
+// 12b) 驱动真实 distributeJobs：skipped 直通 + 取消半边都要断言。
 func TestDistributeJobsSkippedAndCancel(t *testing.T) {
 	if config.GlobalConfig == nil {
 		config.GlobalConfig = &config.Config{}
@@ -338,42 +338,37 @@ func TestDistributeJobsSkippedAndCancel(t *testing.T) {
 	pc.pt = NewProgressTracker(2)
 	pc.resultChan = make(chan Result, 4)
 	pc.historyChan = make(chan map[string]any, 4)
-	go func() {
-		for range pc.historyChan {
-		}
-	}()
+	pc.aliveChan = make(chan *ProxyJob) // 无消费者：第二条必然卡在交棒发送
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// CHECK-01a 后：入站 skipped 一律被剥离，直通只认本程序按协议过滤写入的标记。
 	// 本条构造合法过滤形态（grp.FilterProtocols 命中 vless），由清洗重写入 skipped。
 	proxies := []map[string]any{
 		{"name": "skip-me", "type": "vless", "server": "1.1.1.1", "port": 443, "uuid": "u"},
-		{"name": "will-cancel", "type": "ss", "server": "2.2.2.2", "port": 443, "password": "pw"},
+		{"name": "will-cancel", "type": "ss", "server": "2.2.2.2", "port": 443, "cipher": "aes-128-gcm", "password": "pw"},
 	}
-	// 用真实 distributeJobs，但第二条会因我们随后取消而被回收；先取消再跑可确定性验证。
-	// 这里先验证 skipped 直通路径：用未取消 ctx 跑，skipped 应 CountAlive(true) 并进 resultChan。
+	// 取消发生在第二条卡在 aliveChan 发送时：distributeJobs 必须经 ctx.Done 收尾返回，
+	// 不能永久阻塞。旧测试只断言 skipped 那一半，取消半边零覆盖（CC-16）。
 	go func() {
 		time.Sleep(50 * time.Millisecond)
 		cancel()
 	}()
-	pc.distributeJobs(proxies, ctx)
-	// skipped 节点必须已计数并进入 resultChan。
-	if got := AliveCount.Load(); got < 1 {
-		t.Fatalf("distributeJobs skipped 直通应计 AliveCount>=1，实得 %d", got)
+	done := make(chan struct{})
+	go func() { pc.distributeJobs(proxies, ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("取消后 distributeJobs 应返回，交棒发送不得永久阻塞")
 	}
-	found := false
-	for {
-		select {
-		case r := <-pc.resultChan:
-			if name, _ := r.Proxy["name"].(string); name == "skip-me" {
-				found = true
-			}
-		default:
-			goto done
-		}
+	// 取消半边：第二条不得计成 alive（CreateClient 失败会 CountAlive(false)=1）。
+	if got := AliveCount.Load(); got != 0 {
+		t.Fatalf("取消的节点不应计 AliveCount，实得 %d", got)
 	}
-done:
-	if !found {
-		t.Fatal("skipped 节点必须经真实 distributeJobs 进入 resultChan")
+	// skipped 半边：恰好一条，且是 skip-me。
+	if got := len(pc.resultChan); got != 1 {
+		t.Fatalf("应只有 skipped 节点进入 resultChan，实得 %d 条", got)
+	}
+	if r := <-pc.resultChan; r.Proxy["name"] != "skip-me" {
+		t.Fatalf("resultChan 里应是 skip-me，实得 %v", r.Proxy["name"])
 	}
 }

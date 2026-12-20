@@ -211,6 +211,13 @@ func (pt *ProgressTracker) CountMedia() {
 	pt.refresh()
 }
 
+// switchStage 切换进度阶段并清空 ETA 速率窗口：
+// Progress 会从上一阶段的值换成新阶段的小数字，旧样本必须丢弃（CC-07）。
+func (pt *ProgressTracker) switchStage(stage int32) {
+	pt.currentStage.Store(stage)
+	resetRateSamples()
+}
+
 // FinishAliveStage 在所有存活检测完成后，将追踪器转换到下一阶段。
 func (pt *ProgressTracker) FinishAliveStage() {
 	pt.finishAliveOnce.Do(func() {
@@ -225,13 +232,13 @@ func (pt *ProgressTracker) FinishAliveStage() {
 
 		// 根据配置动态决定下一个阶段
 		if speedON {
-			pt.currentStage.Store(1) // 进入测速阶段
+			pt.switchStage(1) // 进入测速阶段
 		} else if mediaON {
-			pt.currentStage.Store(2) // 跳过测速，直接进入媒体检测阶段
+			pt.switchStage(2) // 跳过测速，直接进入媒体检测阶段
 		}
 
 		if !speedON && !mediaON && pt.renameActive.Load() {
-			pt.currentStage.Store(-1)
+			pt.switchStage(-1)
 		}
 
 		pt.refresh()
@@ -242,7 +249,7 @@ func (pt *ProgressTracker) FinishAliveStage() {
 func (pt *ProgressTracker) FinishSpeedStage() {
 	if !mediaON {
 		if pt.renameActive.Load() {
-			pt.currentStage.Store(-1)
+			pt.switchStage(-1)
 		}
 		pt.refresh()
 		return
@@ -255,7 +262,7 @@ func (pt *ProgressTracker) FinishSpeedStage() {
 
 	// 切换为媒体检测阶段
 	if mediaON {
-		pt.currentStage.Store(2)
+		pt.switchStage(2)
 	} else {
 		pt.Finalize()
 	}

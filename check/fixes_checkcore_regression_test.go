@@ -60,70 +60,72 @@ func TestReconcileCountriesLoopsToZero(t *testing.T) {
 	}
 }
 
-// TestRegionFilterCountsAliveFalse 地区过滤分支 aliveMarked CAS 后 CountAlive(false)。
+// TestRegionFilterCountsAliveFalse 地区过滤分支（runAliveStage 实际调用的
+// handleRegionFiltered）的副作用：计一次非存活，且明细带 skipped 状态与原因。
 func TestRegionFilterCountsAliveFalse(t *testing.T) {
-	prevSpeed, prevMedia := speedON, mediaON
-	speedON, mediaON = false, false
-	defer func() { speedON, mediaON = prevSpeed, prevMedia }()
 	AliveCount.Store(0)
 	Processed.Store(0)
 	pc := NewProxyChecker(1, config.ResolvedGroupConfig{Name: "g"})
+	pc.resultChan = make(chan Result, 4)
 	job := &ProxyJob{Result: Result{Proxy: map[string]any{"name": "n"}}}
-	if job.aliveMarked.CompareAndSwap(false, true) {
-		pc.pt.CountAlive(false)
-	}
+	pc.handleRegionFiltered(job)
 	if got := AliveCount.Load(); got != 1 {
 		t.Fatalf("地区过滤应计 AliveCount=1，实得 %d", got)
 	}
-	if job.aliveMarked.CompareAndSwap(false, true) {
-		pc.pt.CountAlive(false)
+	if got := Processed.Load(); got != 1 {
+		t.Fatalf("地区过滤应计 Processed=1，实得 %d", got)
 	}
-	if got := AliveCount.Load(); got != 1 {
-		t.Fatalf("CAS 后不应二次计数，实得 %d", got)
+	select {
+	case r := <-pc.resultChan:
+		if r.Proxy["_state"] != "skipped" || r.Proxy["_state_reason"] == "" {
+			t.Fatalf("明细应带 skipped 状态与原因，实得 %v", r.Proxy)
+		}
+	default:
+		t.Fatal("地区过滤节点必须进入 resultChan")
 	}
-	_ = prevSpeed
-	_ = prevMedia
 }
 
-// TestDirectPassThroughLimitCountsAvailable 直通发送成功后计数并触发 SuccessLimit 检查。
+// TestDirectPassThroughLimitCountsAvailable 驱动真实 distributeJobs 的免检直通路径：
+// 达到 success-limit 时必须置 Successlimited、取消 ctx，且不再投递。
 func TestDirectPassThroughLimitCountsAvailable(t *testing.T) {
-	Available.Store(0)
+	mustGlobalConfig(t)
+	oldMode := config.GlobalConfig.ProgressMode
+	config.GlobalConfig.ProgressMode = "stage"
 	prevSpeed, prevMedia := speedON, mediaON
 	speedON, mediaON = false, false
-	defer func() { speedON, mediaON = prevSpeed, prevMedia }()
+	prevLimited := Successlimited.Load()
+	prevAvail := Available.Load()
+	defer func() {
+		config.GlobalConfig.ProgressMode = oldMode
+		speedON, mediaON = prevSpeed, prevMedia
+		Successlimited.Store(prevLimited)
+		Available.Store(prevAvail)
+	}()
+	Available.Store(0)
+	grp := config.ResolvedGroupConfig{Name: "g", CheckAlive: false, SuccessLimit: 1}
+	pc := NewProxyChecker(3, grp)
+	pc.resultChan = make(chan Result, 8)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	ctx = context.WithValue(ctx, cancelCtxKey{}, cancel)
-	pc := NewProxyChecker(2, config.ResolvedGroupConfig{Name: "g", CheckAlive: false, SuccessLimit: 2})
-	pc.resultChan = make(chan Result, 4)
-	r := Result{Proxy: map[string]any{"name": "n1"}}
-	pc.scoreAndRecycle(r.Proxy, "success", 0, &r)
-	pc.resultChan <- r
-	pc.incrementAvailable()
-	if pc.grp.SuccessLimit > 0 && pc.available.Load() >= pc.grp.SuccessLimit {
-		Successlimited.Store(true)
-		cancelForDirect(ctx)
+	defer cancel()
+	proxies := []map[string]any{
+		{"name": "n1", "type": "ss", "server": "1.1.1.1", "port": 443, "cipher": "aes-128-gcm", "password": "p1"},
+		{"name": "n2", "type": "ss", "server": "2.2.2.2", "port": 443, "cipher": "aes-128-gcm", "password": "p2"},
+		{"name": "n3", "type": "ss", "server": "3.3.3.3", "port": 443, "cipher": "aes-128-gcm", "password": "p3"},
 	}
-	if pc.available.Load() != 1 || Available.Load() != 1 {
-		t.Fatalf("直通后计数应为 1，实例=%d 包级=%d", pc.available.Load(), Available.Load())
-	}
-	if Successlimited.Load() {
-		t.Fatal("未达限不应置 Successlimited")
-	}
-	pc2 := NewProxyChecker(2, config.ResolvedGroupConfig{Name: "g", CheckAlive: false, SuccessLimit: 1})
-	pc2.resultChan = make(chan Result, 4)
-	r2 := Result{Proxy: map[string]any{"name": "n2"}}
-	pc2.scoreAndRecycle(r2.Proxy, "success", 0, &r2)
-	pc2.resultChan <- r2
-	pc2.incrementAvailable()
-	if pc2.grp.SuccessLimit > 0 && pc2.available.Load() >= pc2.grp.SuccessLimit {
-		Successlimited.Store(true)
-		cancelForDirect(ctx)
-	}
+	pc.distributeJobs(proxies, ctx)
 	if !Successlimited.Load() {
-		t.Fatal("达限应置 Successlimited 并 cancel")
+		t.Fatal("达限必须置 Successlimited（删掉该段本测必红）")
 	}
-	Successlimited.Store(false)
+	if ctx.Err() == nil {
+		t.Fatal("达限必须 cancel ctx")
+	}
+	if got := pc.available.Load(); got != 1 {
+		t.Fatalf("达限后成功名额应为 1，实得 %d", got)
+	}
+	if got := len(pc.resultChan); got != 1 {
+		t.Fatalf("达限后只应投递 1 条结果，实得 %d", got)
+	}
 }
 
 // TestReportThresholdUsesParamsInsteadOfGlobal 报告门槛取入参而非全局配置。

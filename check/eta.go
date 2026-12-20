@@ -25,7 +25,8 @@ var (
 	histRate   float64 // 上次检测速率（节点/秒），冷启动参考
 
 	etaTotalJobs atomic.Int32 // 恒定总任务数，ETA 的分母只读此值
-	etaSuccessLimit atomic.Int64 // 组级生效 SuccessLimit
+	etaSuccessLimit atomic.Int64 // 组级生效 SuccessLimit；-1=显式不限制，0=未设置
+	rateWindowReset atomic.Bool  // 本轮发生过阶段切换：禁用整轮平均兜底（CC-07）
 )
 
 // SetHistoricalRate 在新检测开始前由 app 层注入参考速率
@@ -40,13 +41,30 @@ func ResetETA() {
 	rateHistMu.Lock()
 	rateHist = rateHist[:0]
 	rateHistMu.Unlock()
+	rateWindowReset.Store(false)
 	etaTotalJobs.Store(0)
 	etaSuccessLimit.Store(0)
 }
 
+// resetRateSamples 阶段切换时清空速率窗口。
+// Progress 已被 refreshStage 换成新阶段的小数字，旧样本留在窗口里会让增量变负、
+// 实时速率被判无效，随后退回「done/整轮 elapsed」得到荒谬的 ETA（CC-07）。
+// 置位 rateWindowReset 后不再使用整轮平均兜底，直到下一轮 ResetETA。
+func resetRateSamples() {
+	rateHistMu.Lock()
+	rateHist = rateHist[:0]
+	rateHistMu.Unlock()
+	rateWindowReset.Store(true)
+}
+
 // SetETATotalJobs 记录恒定总数与生效限额。
+// successLimit <= 0 存 -1：0 是「显式不限制」的有效值，不能与「未设置」混用（CC-10）。
 func SetETATotalJobs(total int, successLimit int64) {
 	etaTotalJobs.Store(int32(total))
+	if successLimit <= 0 {
+		etaSuccessLimit.Store(-1)
+		return
+	}
 	etaSuccessLimit.Store(successLimit)
 }
 
@@ -59,7 +77,7 @@ func etaTotal() int64 {
 
 func etaLimit() int64 {
 	if n := etaSuccessLimit.Load(); n != 0 {
-		return n
+		return n // -1 = 显式不限制，调用方按 >0 判定
 	}
 	if config.GlobalConfig != nil {
 		return int64(config.GlobalConfig.SuccessLimit)
@@ -135,7 +153,9 @@ func UpdateETA() {
 	rateHistMu.Unlock()
 
 	// 全局平均兜底（刷新页面后立即可用）
-	if rtRate <= 0 && elapsed > 0 && done > 0 {
+	// 阶段切换后不得再用整轮平均：done 是新阶段的小基数、elapsed 是整轮累计，
+	// 相除得到的速率极小，ETA 会瞬间跳到几小时（CC-07）。
+	if rtRate <= 0 && elapsed > 0 && done > 0 && !rateWindowReset.Load() {
 		rtRate = float64(done) / elapsed
 	}
 

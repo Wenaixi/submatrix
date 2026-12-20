@@ -271,29 +271,37 @@ func NewProxyChecker(proxyCount int, grp config.ResolvedGroupConfig) *ProxyCheck
 	speedConc := 0
 	mediaConc := 0
 
-	// 如果明确设置了正数
-	if cAlive > 0 && cSpeed > 0 && cMedia > 0 {
+	// 逐字段独立判定：显式正数用显式值，为 0 的字段单独回退自动值。
+	// 旧实现要求三者全为正才采用，只填一项时另外两项的 0 会把显式值一并吞掉，
+	// 日志又只打印自动值，用户无从察觉（CC-12）。
+	autoUsed := false
+	if cAlive > 0 {
 		aliveConc = min(cAlive, proxyCount)
+	} else {
+		autoUsed = true
+		aliveConc = min(proxyCount, RoundInt(NewLogDecay(400, 0.005, 400)(float64(threadCount))))
+	}
+	if cSpeed > 0 {
 		speedConc = min(cSpeed, proxyCount)
+	} else {
+		autoUsed = true
+		speedConc = min(calcSpeedConcurrency(proxyCount, grp.MinSpeed), proxyCount)
+	}
+	if cMedia > 0 {
 		mediaConc = min(cMedia, proxyCount)
 	} else {
-		// 自动模式
-		// 使用相对平滑的衰减方案
-		fnAlive := NewLogDecay(400, 0.005, 400)
+		autoUsed = true
 		fnMedia := NewExpDecay(400, 0.001, 100)
 		if !grp.CheckSpeed {
 			fnMedia = NewExpDecay(400, 0.001, 150)
 		}
-
-		aliveConc = min(proxyCount, RoundInt(fnAlive(float64(threadCount))))
-		speedConc = min(calcSpeedConcurrency(proxyCount, grp.MinSpeed), proxyCount)
 		mediaConc = min(proxyCount, RoundInt(fnMedia(float64(threadCount))))
+	}
 
-		// 超大线程数
-		if threadCount > 1000 {
-			slog.Info("除非你的 CPU 和路由器同时允许, 超过 1000 并发可能影响其它上网程序,如确有需求,请在配置文件分别指定测活-测速-媒体检测每个阶段并发数")
-			slog.Info("已限制测活并发数", "并发", aliveConc)
-		}
+	// 超大线程数
+	if autoUsed && threadCount > 1000 {
+		slog.Info("除非你的 CPU 和路由器同时允许, 超过 1000 并发可能影响其它上网程序,如确有需求,请在配置文件分别指定测活-测速-媒体检测每个阶段并发数")
+		slog.Info("已限制测活并发数", "并发", aliveConc)
 	}
 
 	var speedChanLength int
@@ -478,6 +486,21 @@ func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, err
 	results, historyPool, err := checker.run(proxies)
 	checker = nil //nolint:ineffassign
 	return results, historyPool, err
+}
+
+// resultBufferSize 返回 resultChan 的缓冲容量。
+// 容量只需覆盖在途结果（与媒体并发的数量级相当），与 success-limit（保留上限）解耦：
+// 旧实现直接取 success-limit，用户为「不限制」填一个巨大值时会在检测开始前
+// 按 Result 大小预分配数 GB，尚未开始就 OOM（CC-11）。0/负数按自动值处理。
+func resultBufferSize(successLimit int32, mediaConcurrent int) int {
+	n := mediaConcurrent
+	if successLimit > 0 && int(successLimit) < n {
+		n = int(successLimit)
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
 }
 
 // Run 运行检测流程
@@ -690,12 +713,7 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	// pc.resultChan 发送，而它与 runMediaStageAndCollect 是并发启动的。
 	// 若分配器先跑到直通分支而 resultChan 尚未创建，向 nil channel 发送会
 	// 永久阻塞（不 panic、不打日志），整个检测就此挂死。
-	resultLength := pc.mediaConcurrent
-	// 判据必须是 > 0：SuccessLimit 为负数时会 make(chan, 负数) 直接 panic。
-	if pc.grp.SuccessLimit > 0 {
-		resultLength = int(pc.grp.SuccessLimit)
-	}
-	pc.resultChan = make(chan Result, resultLength)
+	pc.resultChan = make(chan Result, resultBufferSize(pc.grp.SuccessLimit, pc.mediaConcurrent))
 
 	// 启动流水线阶段
 	go pc.distributeJobs(proxies, ctx)
@@ -966,6 +984,22 @@ func (pc *ProxyChecker) distributeJobs(proxies []map[string]any, ctx context.Con
 	debug.FreeOSMemory()
 }
 
+// handleRegionFiltered 处理未通过地区过滤的节点（runAliveStage 的地区过滤分支）：
+// 计一次非存活、保留原分数、写 skipped 状态投递明细、关闭资源。
+// 抽成方法是为了让测试断言真实分支的副作用，而不是在测试里重抄一遍生产步骤（CC-16）。
+func (pc *ProxyChecker) handleRegionFiltered(job *ProxyJob) {
+	if job.aliveMarked.CompareAndSwap(false, true) {
+		pc.pt.CountAlive(false)
+	}
+	pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 未通过地区过滤，保留原分数
+	if job.Result.Proxy != nil {
+		job.Result.Proxy["_state"] = "skipped"
+		job.Result.Proxy["_state_reason"] = "地区不在允许列表内"
+		pc.resultChan <- job.Result
+	}
+	job.Close()
+}
+
 // 测活
 func (pc *ProxyChecker) runAliveStage(ctx context.Context, db *maxminddb.Reader) {
 	// 根据是否启用测速，延迟关闭下一个阶段的通道。
@@ -1075,16 +1109,7 @@ func (pc *ProxyChecker) runAliveStage(ctx context.Context, db *maxminddb.Reader)
 
 					// 地区过滤
 					if job.checkJobLocationSafe(pc.grp, db, ctx, nil) == locNotAllowed {
-						if job.aliveMarked.CompareAndSwap(false, true) {
-							pc.pt.CountAlive(false)
-						}
-						pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 未通过地区过滤，保留原分数
-						if job.Result.Proxy != nil {
-							job.Result.Proxy["_state"] = "skipped"
-							job.Result.Proxy["_state_reason"] = "地区不在允许列表内"
-							pc.resultChan <- job.Result
-						}
-						job.Close()
+						pc.handleRegionFiltered(job)
 						return
 					}
 					// 查询失败（locQueryFailed）按存活放行：网络抖动不惩罚真存活节点。
