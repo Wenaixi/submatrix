@@ -1396,6 +1396,7 @@ const maxHistoryPoolSize = 5000
 // stripOptions 控制内部字段剥离口径（S5）。
 type stripOptions struct {
 	keepSubURLAndScore bool // history 保留 sub_url/history_score
+	keepRawName        bool // history 保留 raw_name：读取端靠它把成品名还原成机场原名
 }
 
 // stripInternalState 返回去掉内部标记字段的节点副本（默认 all/all-raw 口径）。
@@ -1403,9 +1404,13 @@ func stripInternalState(n map[string]any) map[string]any {
 	return stripInternalStateOpts(n, stripOptions{})
 }
 
-// stripInternalStateForHistory 是 history 口径：保留 sub_url/history_score，删其余下划线与 group_proxy。
+// stripInternalStateForHistory 是 history 口径：保留 sub_url/history_score/raw_name，删其余下划线与 group_proxy。
+//
+// raw_name 必须保留：history.yaml 的 name 是上一轮成品名，loadGroupHistory 只在
+// raw_name 存在时把 name 覆盖回机场原名。缺它时成品名会被当成原始名喂回命名链，
+// 块模式的 rawName 块与 NodePrefix 分支会在成品名上再拼一次，名字滚雪球。
 func stripInternalStateForHistory(n map[string]any) map[string]any {
-	return stripInternalStateOpts(n, stripOptions{keepSubURLAndScore: true})
+	return stripInternalStateOpts(n, stripOptions{keepSubURLAndScore: true, keepRawName: true})
 }
 
 // stripInternalStateOpts 递归删 _ 前缀键；顶层三元数据键在 all 口径剥除、history 口径保留 sub_url/history_score。
@@ -1436,7 +1441,9 @@ func shouldStripKey(k string, topLevel bool, opts stripOptions) bool {
 				return false
 			}
 			return true
-		case "group_proxy", "raw_name", "skipped":
+		case "raw_name":
+			return !opts.keepRawName
+		case "group_proxy", "skipped":
 			return true
 		}
 	}
