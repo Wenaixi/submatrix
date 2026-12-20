@@ -160,10 +160,9 @@ dockers_v2:
     ids: [submatrix-linux]
     # 使用专用 Dockerfile 文件
     dockerfile: Dockerfile.goreleaser
-    # 同时发布到 GitHub Container Registry 和 Docker Hub
+    # 只发布到 GitHub Container Registry；Docker Hub 由 .github/workflows/docker.yml 发布
     images:
       - 'ghcr.io/{{ .Env.GITHUB_REPOSITORY }}'
-      - '{{ .Env.DOCKERHUB_USERNAME }}/submatrix'
 
     # 自动发布 latest 和 版本号
     tags:

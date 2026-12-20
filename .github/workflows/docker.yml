@@ -6,12 +6,14 @@ permissions:
   contents: read
 
 on:
-  # 单生产者原则：同一个版本号只能有一个镜像生产者。
-  # tag 镜像由 goreleaser（.goreleaser.yaml 的 docker 段）在打 tag 时发布，
-  # 本工作流只负责 master 推送的 latest/sha 标签；两边同时发布会互相覆盖同一 tag。
+  # 单生产者原则：Docker Hub 上的同一个版本号只能有一个镜像生产者。
+  # Docker Hub 由本工作流发布：master 推送出 latest/sha，tag 推送出无 v 前缀的版本标签。
+  # goreleaser 只负责 ghcr.io 与 release 产物，不再推 Docker Hub（见 .goreleaser.yaml）。
   push:
     branches:
       - master
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 jobs:
@@ -104,9 +106,9 @@ jobs:
           tags: |
             # master 推送：打 latest 与 sha 短标签，供日常使用
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/master' }}
-            # 标签推送：只打版本号。预发布版（含连字符）刻意不打 latest，
-            # 避免 0.1.0-beta.N 覆盖掉正式版的 latest
-            type=ref,event=tag
+            # 标签推送：只打版本号（semver 去掉 v 前缀，与 README 文档一致）。
+            # 预发布版（含连字符）刻意不打 latest，避免 0.1.0-beta.N 覆盖正式版
+            type=semver,pattern={{version}}
             type=sha,format=short
 
       - name: Build and push multi-arch image
