@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { AnalysisReportResponse, getAnalysisReport, getNodesView, NodesViewResponse, SubRankingItem } from '../api/client';
 import { RefreshCw, Globe, ShieldCheck, Activity, Award, AlertTriangle, Copy, Clock, Zap, Database } from 'lucide-react';
 import { useToast } from '../components/Toast';
@@ -500,6 +500,8 @@ const NodeDetailSection: React.FC<{
   const [loading, setLoading] = useState(false);
   const [stateFilter, setStateFilter] = useState<'all' | 'alive' | 'skipped' | 'slow'>('all');
   const [keyword, setKeyword] = useState('');
+  // 关键词防抖值：与组内节点面板同口径，上万节点时避免每击键全量过滤。
+  const [debouncedKeyword, setDebouncedKeyword] = useState('');
 
   // 请求序号：快速切换组时先发的慢响应会后到，直接 setData 会造成表头是新组、
   // 内容仍是上一组。序号不匹配的响应（含错误提示与 loading 复位）一律丢弃。
@@ -526,25 +528,34 @@ const NodeDetailSection: React.FC<{
   useEffect(() => {
     // r8frontviews-08（降级）：切组重置筛选，与组内面板对齐。
     setKeyword('');
+    setDebouncedKeyword('');
     setStateFilter('all');
     load(selectedGroup);
   }, [selectedGroup]);
 
-  const nodes = data?.nodes || [];
-  const filtered = nodes.filter((n) => {
-    if (stateFilter !== 'all' && n.state !== stateFilter) return false;
-    if (keyword) {
-      const k = keyword.toLowerCase();
-      // r8frontviews-12：并入 raw_name，与组内面板搜索口径对齐。
-      if (!n.name.toLowerCase().includes(k) && !(n.server || '').toLowerCase().includes(k) && !(n.raw_name || '').toLowerCase().includes(k)) return false;
-    }
-    return true;
-  });
+  useEffect(() => {
+    if (keyword === '') { setDebouncedKeyword(''); return; }
+    const timer = window.setTimeout(() => setDebouncedKeyword(keyword), 200);
+    return () => window.clearTimeout(timer);
+  }, [keyword]);
+
+  const nodes = useMemo(() => data?.nodes || [], [data]);
+  const filtered = useMemo(() => {
+    const k = debouncedKeyword.toLowerCase();
+    return nodes.filter((n) => {
+      if (stateFilter !== 'all' && n.state !== stateFilter) return false;
+      if (k) {
+        // r8frontviews-12：并入 raw_name，与组内面板搜索口径对齐。
+        if (!n.name.toLowerCase().includes(k) && !(n.server || '').toLowerCase().includes(k) && !(n.raw_name || '').toLowerCase().includes(k)) return false;
+      }
+      return true;
+    });
+  }, [nodes, stateFilter, debouncedKeyword]);
 
   // 分页：节点可能上千个，一次渲染全部会卡
   const PAGE = 100;
   const [page, setPage] = useState(0);
-  useEffect(() => { setPage(0); }, [selectedGroup, stateFilter, keyword]);
+  useEffect(() => { setPage(0); }, [selectedGroup, stateFilter, debouncedKeyword]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE));
   // 页码在渲染期夹取：筛选变化的 effect 在渲染之后才跑，
   // 不夹取会先渲染一帧空表并把页码显示成「第 6 / 1 页」。与 GroupNodesPanel 同口径。

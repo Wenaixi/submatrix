@@ -21,6 +21,8 @@ interface GroupsViewProps {
   onDirtyChange?: (dirty: boolean) => void;
   /** 分组列表加载失败时的提示；非空表示列表可能不是磁盘真实状态，禁止保存 */
   groupsError?: string;
+  /** 当前是否是该标签页。非当前页被 display:none 隐藏时 document.hidden 仍为 false，需显式传入。 */
+  active: boolean;
 }
 
 /**
@@ -43,7 +45,7 @@ const DEMO_SAMPLE = {
   },
 } as const;
 
-export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRefresh, onDirtyChange, groupsError }) => {
+export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRefresh, onDirtyChange, groupsError, active }) => {
   const { showToast } = useToast();
   const [saving, setSaving] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
@@ -109,6 +111,9 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   }, []);
 
   useEffect(() => {
+    // 非当前页不轮询：切标签只是 display:none，document.hidden 仍是 false，
+    // 只判断 hidden 会让隐藏页继续每 5 秒请求一次。回到本页时 effect 重启并立即补一次。
+    if (!active) return;
     let cancelled = false;
     let inflight = false;
     const loadStats = async () => {
@@ -132,7 +137,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, []);
+  }, [active]);
 
   // 保存时记下 genAtSave：await 期间的 markDirty（新编辑）或 toggle settle 的配对
   // bumpDirty(-1) 都不得把已保存基数误算。仅 gen 未变才整份清零并 onRefresh；

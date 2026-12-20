@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { GroupItem, GroupStat, ProbeSourceResult, previewGroup } from '../../api/client';
 import { Switch } from '../../components/Switch';
@@ -364,15 +364,21 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 旧聚合 platform 块按 platforms 展开成厂商独立块；旧 countryTag 块被丢弃。
   // 关闭的探测开关对应块不参与展示与保存（继承来的默认块也按开关过滤），
   // 打开时由开关联动函数按默认位置补回。
-  const effectiveBlocks: EditorBlock[] = filterBlocksBySwitches(
-    resolveEffectiveBlocks(draft, globalNameBlocks, platforms),
-    { checkSpeed, mediaCheck, ispCheck },
+  const effectiveBlocks: EditorBlock[] = useMemo(
+    () => filterBlocksBySwitches(
+      resolveEffectiveBlocks(draft, globalNameBlocks, platforms),
+      { checkSpeed, mediaCheck, ispCheck },
+    ),
+    [draft, globalNameBlocks, platforms, checkSpeed, mediaCheck, ispCheck],
   );
   // 角标开关的生效值：旧 countryTag 块强制开（与后端归一一致），
   // 否则组级显式值优先、未配继承全局 enhanced-tag。
-  const rawOwnBlocks = resolveDraftBlocks(draft);
+  const rawOwnBlocks = useMemo(() => resolveDraftBlocks(draft), [draft]);
   const rawBlocksForBadge = rawOwnBlocks !== undefined ? rawOwnBlocks : globalNameBlocks;
-  const hasLegacyBadgeBlock = Array.isArray(rawBlocksForBadge) && rawBlocksForBadge.some((b) => b.type === 'countryTag');
+  const hasLegacyBadgeBlock = useMemo(
+    () => Array.isArray(rawBlocksForBadge) && rawBlocksForBadge.some((b) => b.type === 'countryTag'),
+    [rawBlocksForBadge],
+  );
   const ownEnhanced = draft.EnhancedTag ?? draft.enhanced_tag ?? draft.enhancedTag;
   const inheritedEnhanced = ownEnhanced !== undefined && ownEnhanced !== null
     ? ownEnhanced === true
@@ -399,15 +405,15 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 不是预测某个特定订阅源的某个节点。
   // country 传两字母代码 "HK"：后端 res.Country 就是这个形态，见 namingPreviewCore.js。
   // platforms 来自全局配置（config.yaml 的 platforms 项），组级不可配，故由 props 传入。
-  const previewFields = namingFieldsFromDraft(draft, platforms, {
+  const previewFields = useMemo(() => namingFieldsFromDraft(draft, platforms, {
     nameBlocks: globalNameBlocks,
     separator: globalSeparator,
     ispMode: globalIspMode,
     enhancedTag: globalEnhancedTag,
-  });
+  }), [draft, platforms, globalNameBlocks, globalSeparator, globalIspMode, globalEnhancedTag]);
   // 仅当演示样例显式给出 unlocked 时才透传；缺失即不传 sample，核心按后端零值不产标签。
   const demoSample = sample?.unlocked ? sample : undefined;
-  const previewNodes: string[] = previewNodeNames({
+  const previewNodes: string[] = useMemo(() => previewNodeNames({
     ...previewFields,
     blocks: effectiveBlocks,
     rawName: 'HK-hy2-01',
@@ -415,25 +421,25 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     countryCodeTag: 'HK¹',
     count: 3,
     sample: demoSample,
-  });
+  }), [previewFields, effectiveBlocks, demoSample]);
   // 编辑器形态：块用 [方括号] 标识尚未换成真实数据的位置
-  const editorLine = editorPreview({
+  const editorLine = useMemo(() => editorPreview({
     ...previewFields,
     blocks: effectiveBlocks,
     rawName: 'HK-hy2-01',
     country: 'HK',
     countryCodeTag: 'HK¹',
     sample: demoSample,
-  });
+  }), [previewFields, effectiveBlocks, demoSample]);
   // 标签来源：哪些是探测结果、哪些是配置值。界面据此标注「示意」。
-  const tagInfo = sampleTags({
+  const tagInfo = useMemo(() => sampleTags({
     ...previewFields,
     blocks: effectiveBlocks,
     rawName: 'HK-hy2-01',
     country: 'HK',
     countryCodeTag: 'HK¹',
     sample: demoSample,
-  });
+  }), [previewFields, effectiveBlocks, demoSample]);
 
   // 组名校验：不在键入过程中报错，只在 blur 或提交时暴露。
   // nameErr 表示「当前值是否非法」，用于字段错误提示；按钮始终可点。
@@ -441,9 +447,15 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // dirty 并入数字草稿：未失焦提交的数字文本改动也要算未保存，
   // 数字与打开时基线文本逐项比，任一不同即 dirty（关闭拦截才不会绕过它）。
   const numDirty = (Object.keys(NUM_FIELD_PATCH) as NumKey[]).some((k) => numTexts[k] !== baselineNumTexts[k]);
-  const baselineDraft: GroupItem | null = baseline ? (JSON.parse(baseline) as GroupItem) : null;
+  const baselineDraft: GroupItem | null = useMemo(
+    () => (baseline ? (JSON.parse(baseline) as GroupItem) : null),
+    [baseline],
+  );
   const rulesDirty = baselineDraft ? rulesText !== ((baselineDraft.RuleOverrides?.rules ?? baselineDraft.rule_overrides?.rules ?? []) as string[]).join('\n') : false;
-  const dirty = JSON.stringify(draft) !== baseline || numDirty || rulesDirty;
+  const dirty = useMemo(
+    () => JSON.stringify(draft) !== baseline || numDirty || rulesDirty,
+    [draft, baseline, numDirty, rulesDirty],
+  );
   dirtyRef.current = dirty;
 
   // 抽屉 dirty 上报父级 GroupsView → App 的 loadData 覆盖门：
@@ -708,6 +720,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
         if (e.target === dialogRef.current && !dirty) onClose();
       }}
     >
+      {/* 关闭态不渲染正文：61 字段草稿的全部派生值与控件在不可见时没有意义；
+          dialog 本体必须保留以满足原生模态的生命周期（见上方注释）。 */}
+      {open && (<>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '16px 20px', borderBottom: '1px solid var(--border)' }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1490,6 +1505,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
             </div>
           </div>
         </dialog>
+      </>)}
     </dialog>
   );
 };

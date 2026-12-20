@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import {
   GroupItem,
   TelemetryStatus,
@@ -10,8 +10,6 @@ import {
   setUnauthorizedHandler
 } from './api/client';
 import { GroupsView } from './views/groups';
-import { MonitorView } from './views/MonitorView';
-import { AnalysisView } from './views/AnalysisView';
 import { ConfigView } from './views/ConfigView';
 import { useToast } from './components/Toast';
 import { ThemeSwitch } from './components/ThemeSwitch';
@@ -29,6 +27,17 @@ import {
   BarChart2,
   Settings,
   Play } from 'lucide-react';
+
+// Monitor/Analysis 只在切到对应标签时才需要。AnalysisView 静态引入 WorldMap，
+// WorldMap 又静态引入 world-land.json（65KB），静态导入会让它们全部进首屏 app.js。
+// 用 lazy 拆成按需 chunk；Groups/Config 保持常驻（见下方渲染段的说明）。
+const MonitorView = lazy(() => import('./views/MonitorView').then((m) => ({ default: m.MonitorView })));
+const AnalysisView = lazy(() => import('./views/AnalysisView').then((m) => ({ default: m.AnalysisView })));
+
+// 常驻视图在遥测轮询期间 props 不变：memo 后 3 秒一次的 setTelemetry 不再带着
+// GroupsView（含关闭态抽屉）与 ConfigView 整树重渲染。回调在 App 内用 useCallback 稳定。
+const MemoGroupsView = React.memo(GroupsView);
+const MemoConfigView = React.memo(ConfigView);
 
 /**
  * GitHub 品牌图标。
@@ -111,9 +120,11 @@ export const App: React.FC = () => {
   // 节点分组页是否有未保存的改动。轮询与 visibilitychange 的回调在挂载时闭包住
   // 当时的变量，所以用 ref 保存最新值，供 loadData 判断能不能覆盖 groups。
   const groupsDirtyRef = useRef(false);
-  const handleGroupsDirty = (value: boolean) => { groupsDirtyRef.current = value; };
+  // useCallback 稳定引用：GroupsView/ConfigView 被 memo 包裹，回调每次渲染都换新
+  // 会让 memo 完全失效，遥测轮询照样把常驻视图整树重渲染。
+  const handleGroupsDirty = useCallback((value: boolean) => { groupsDirtyRef.current = value; }, []);
   const configDirtyRef = useRef(false);
-  const handleConfigDirty = (value: boolean) => { configDirtyRef.current = value; };
+  const handleConfigDirty = useCallback((value: boolean) => { configDirtyRef.current = value; }, []);
   // loadData 序号与在途标记：慢的旧响应只准被更新的请求取代，
   // 否则后到的陈旧数据会盖掉先到的新数据；轮询期间新一轮直接跳过。
   const loadSeqRef = useRef(0);
@@ -184,7 +195,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, []);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     // 调用方显式刷新（保存后/切回前台）时递增序号取代在途旧轮，
     // 定时轮询走同一 inflight 守卫、不会与之重叠
     loadSeqRef.current++;
@@ -192,43 +203,37 @@ export const App: React.FC = () => {
     const seq = loadSeqRef.current;
     const isStale = () => seq !== loadSeqRef.current;
     try {
-      const gRes = await getGroups();
+      // 三个接口互不依赖：并行发出，总耗时取最慢的一个而不是三者相加。
+      // 各自 catch 成 null，任一失败只影响自己那块状态，不拖累另外两个。
+      const [gRes, s, r] = await Promise.all([
+        getGroups().catch(() => null),
+        getStatus().catch(() => null),
+        getAnalysisReport().catch(() => null),
+      ]);
       if (isStale()) return;
-      setGroupsError('');
-      // 有未保存的改动时不覆盖：否则用户的编辑被静默回滚、而「有未保存改动」还亮着，
-      // 点保存提交的是磁盘值却收到「已保存」；pendingRenames 也会与列表脱节，
-      // 改名记录的旧组消失后后端会当成「删旧组 + 加新组」，默认分享被剪除。
-      if (!groupsDirtyRef.current) setGroups(gRes.groups || []);
-      if (gRes.listenPort) setListenPort(gRes.listenPort);
-    } catch {
-      if (isStale()) return;
-      // 401 由 client.ts 的全局回调统一跳登录，这里不再单独处理。
-      // 其它失败必须让用户知道列表没加载到，而不是静默渲染成 0 个组。
-      setGroupsError('分组列表加载失败，请刷新页面后重试');
-    }
-
-    try {
-      const s = await getStatus();
-      if (isStale()) return;
-      setTelemetry(s);
-    } catch {
-      // 静默待命
-    }
-
-    // 上次检测的落盘结果。与 telemetry 分开取：前者可能没有产物，
-    // 后者在进程重启后归零，两者互补才能让顶栏既不显示 0 也不显示陈旧值。
-    try {
-      const r = await getAnalysisReport();
-      if (isStale()) return;
-      if (r.report_data) setLastResult(r.report_data);
-    } catch {
-      // 没跑过检测时该接口可能返回空数据，忽略即可
+      if (gRes) {
+        setGroupsError('');
+        // 有未保存的改动时不覆盖：否则用户的编辑被静默回滚、而「有未保存改动」还亮着，
+        // 点保存提交的是磁盘值却收到「已保存」；pendingRenames 也会与列表脱节，
+        // 改名记录的旧组消失后后端会当成「删旧组 + 加新组」，默认分享被剪除。
+        if (!groupsDirtyRef.current) setGroups(gRes.groups || []);
+        if (gRes.listenPort) setListenPort(gRes.listenPort);
+      } else {
+        // 401 由 client.ts 的全局回调统一跳登录，这里不再单独处理。
+        // 其它失败必须让用户知道列表没加载到，而不是静默渲染成 0 个组。
+        setGroupsError('分组列表加载失败，请刷新页面后重试');
+      }
+      if (s) setTelemetry(s);
+      // 上次检测的落盘结果。与 telemetry 分开取：前者可能没有产物，
+      // 后者在进程重启后归零，两者互补才能让顶栏既不显示 0 也不显示陈旧值。
+      // 没跑过检测时该接口可能返回空数据，忽略即可。
+      if (r?.report_data) setLastResult(r.report_data);
     } finally {
       // 只有仍是本轮（seq 未被更新的请求取代）时才清在途标记，
       // 否则会把新 loadData 刚置起的标记误清掉，失去防重叠
       if (!isStale()) loadInflightRef.current = false;
     }
-  };
+  }, []);
 
   // 注册全局 401 处理：会话失效时跳转登录页。
   // 已在登录页或初始化页时不再跳，避免登录失败时反复重定向自己。
@@ -485,18 +490,22 @@ export const App: React.FC = () => {
               YAML 草稿，两处都没有「撤销」入口：改名记录丢失后后端会把「A 消失、B 出现」
               当成删旧组加新组，默认分享被剪除、已发出的直链失效，界面上看不出损失。 */}
           <div style={{ display: activeTab === 'groups' ? 'block' : 'none' }}>
-            <GroupsView
+            <MemoGroupsView
               groups={groups}
               setGroups={setGroups}
               onRefresh={loadData}
               onDirtyChange={handleGroupsDirty}
               groupsError={groupsError}
+              active={activeTab === 'groups'}
             />
           </div>
-          {activeTab === 'monitor' && <MonitorView />}
-          {activeTab === 'analysis' && <AnalysisView />}
+          {/* 懒加载视图只在切到时挂载；chunk 加载期间显示占位，不阻塞常驻视图。 */}
+          <Suspense fallback={<div style={{ padding: '24px 0', fontSize: '13px', color: 'var(--text-secondary)' }}>正在加载视图...</div>}>
+            {activeTab === 'monitor' && <MonitorView />}
+            {activeTab === 'analysis' && <AnalysisView />}
+          </Suspense>
           <div style={{ display: activeTab === 'config' ? 'block' : 'none' }}>
-            <ConfigView onDirtyChange={handleConfigDirty} />
+            <MemoConfigView onDirtyChange={handleConfigDirty} />
           </div>
         </main>
       </div>

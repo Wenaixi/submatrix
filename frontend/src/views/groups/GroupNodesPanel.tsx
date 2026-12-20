@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { getNodesView, GroupStat, NodesViewResponse } from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { SourceStatBadges } from './SourceBlocks';
@@ -26,6 +26,9 @@ export const GroupNodesPanel: React.FC<{ groupName: string; stats?: GroupStat }>
   const [loading, setLoading] = useState(false);
   const [stateFilter, setStateFilter] = useState<'all' | 'alive' | 'skipped' | 'slow'>('all');
   const [keyword, setKeyword] = useState('');
+  // 关键词防抖值：大组上万节点时，每个击键都全量过滤会卡住输入框；
+  // 200ms 内的连续输入只跑最后一次过滤，清空时立即生效。
+  const [debouncedKeyword, setDebouncedKeyword] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
   const [page, setPage] = useState(0);
   const PAGE = 50;
@@ -33,6 +36,7 @@ export const GroupNodesPanel: React.FC<{ groupName: string; stats?: GroupStat }>
   React.useEffect(() => {
     let cancelled = false;
     setKeyword('');
+    setDebouncedKeyword('');
     setStateFilter('all');
     setSourceFilter('');
     setPage(0);
@@ -46,23 +50,31 @@ export const GroupNodesPanel: React.FC<{ groupName: string; stats?: GroupStat }>
     return () => { cancelled = true; };
   }, [groupName]);
 
-  const nodes = data?.nodes || [];
+  React.useEffect(() => {
+    if (keyword === '') { setDebouncedKeyword(''); return; }
+    const timer = window.setTimeout(() => setDebouncedKeyword(keyword), 200);
+    return () => window.clearTimeout(timer);
+  }, [keyword]);
+
+  const nodes = useMemo(() => data?.nodes || [], [data]);
   // 按来源汇总：每条订阅链接一个对照块，来源顺序为节点中首次出现的顺序。
   // 配置过但拉到 0 节点/失败的来源在 nodes 里没有归属，从分组统计补进来（仅当来源归属已知，
   // 旧版 nodes-view 没有 source 字段时仍显示「重新检测」提示而不是一堆零块）。
-  const aggregatedSources = aggregateNodeSources(nodes);
+  const aggregatedSources = useMemo(() => aggregateNodeSources(nodes), [nodes]);
   const configuredSources = stats && stats.hasData && stats.sourcesKnown ? stats.sources : undefined;
-  const sourceStats = mergeSourceStats(aggregatedSources, configuredSources);
-  const filtered = nodes.filter((n) => {
-    if (stateFilter !== 'all' && n.state !== stateFilter) return false;
-    if (sourceFilter && n.source !== sourceFilter) return false;
-    if (keyword) {
-      const k = keyword.toLowerCase();
-      const hit = n.name.toLowerCase().includes(k) || (n.server || '').toLowerCase().includes(k) || (n.raw_name || '').toLowerCase().includes(k);
-      if (!hit) return false;
-    }
-    return true;
-  });
+  const sourceStats = useMemo(() => mergeSourceStats(aggregatedSources, configuredSources), [aggregatedSources, configuredSources]);
+  const filtered = useMemo(() => {
+    const k = debouncedKeyword.toLowerCase();
+    return nodes.filter((n) => {
+      if (stateFilter !== 'all' && n.state !== stateFilter) return false;
+      if (sourceFilter && n.source !== sourceFilter) return false;
+      if (k) {
+        const hit = n.name.toLowerCase().includes(k) || (n.server || '').toLowerCase().includes(k) || (n.raw_name || '').toLowerCase().includes(k);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [nodes, stateFilter, sourceFilter, debouncedKeyword]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE));
   const cur = Math.min(page, pageCount - 1);
   const pageNodes = filtered.slice(cur * PAGE, (cur + 1) * PAGE);

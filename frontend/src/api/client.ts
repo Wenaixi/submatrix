@@ -403,11 +403,40 @@ export const getGroupStats = () => apiRequest<GroupStatsResponse>("/api/groups/s
 export interface ConfigResponse {
   content: string;
 }
-export const getConfig = () => apiRequest<ConfigResponse>("/api/config");
-export const saveConfig = (content: string) => apiRequest("/api/config", {
-  method: "POST",
-  body: JSON.stringify({ content })
-});
+
+// 配置短缓存：启动时 GroupsView 与 ConfigView 会各拉一次整份 config.yaml，
+// 内容完全相同。缓存最近一次结果并合并并发请求，避免重复下载整份配置；
+// 保存成功后立即用新内容覆盖缓存，「重载」按钮传 force 显式绕过。
+const CONFIG_CACHE_TTL_MS = 30_000;
+let configCache: { content: string; at: number } | null = null;
+let configInflight: Promise<ConfigResponse> | null = null;
+
+export async function getConfig(opts: { force?: boolean } = {}): Promise<ConfigResponse> {
+  if (!opts.force && configCache && Date.now() - configCache.at < CONFIG_CACHE_TTL_MS) {
+    return { content: configCache.content };
+  }
+  if (!opts.force && configInflight) return configInflight;
+  const req = apiRequest<ConfigResponse>("/api/config").then((res) => {
+    configCache = { content: res?.content ?? "", at: Date.now() };
+    return res;
+  });
+  configInflight = req;
+  try {
+    return await req;
+  } finally {
+    if (configInflight === req) configInflight = null;
+  }
+}
+
+export async function saveConfig(content: string) {
+  const res = await apiRequest("/api/config", {
+    method: "POST",
+    body: JSON.stringify({ content })
+  });
+  // 保存成功后磁盘就是这份内容，缓存直接对齐，后续 getConfig 不会读到旧值。
+  configCache = { content, at: Date.now() };
+  return res;
+}
 
 // 7. 分享管理
 export interface ShareItem {

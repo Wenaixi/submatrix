@@ -293,25 +293,54 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       landLayerKey = key;
     };
 
-    // 绘制经纬网格线
-    const drawGrid = (isDark: boolean) => {
-      ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)';
-      ctx.lineWidth = 1;
-      ctx.setLineDash([3, 6]);
+    // 绘制经纬网格线。接受目标 ctx：静态网格层画在离屏画布上，主画布每帧只合成。
+    const drawGrid = (c: CanvasRenderingContext2D, isDark: boolean) => {
+      c.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)';
+      c.lineWidth = 1;
+      c.setLineDash([3, 6]);
 
       for (let y = 60; y < H; y += 70) {
-        ctx.beginPath();
-        ctx.moveTo(24, y);
-        ctx.lineTo(W - 24, y);
-        ctx.stroke();
+        c.beginPath();
+        c.moveTo(24, y);
+        c.lineTo(W - 24, y);
+        c.stroke();
       }
       for (let x = 80; x < W; x += 120) {
-        ctx.beginPath();
-        ctx.moveTo(x, 24);
-        ctx.lineTo(x, H - 24);
-        ctx.stroke();
+        c.beginPath();
+        c.moveTo(x, 24);
+        c.lineTo(x, H - 24);
+        c.stroke();
       }
-      ctx.setLineDash([]);
+      c.setLineDash([]);
+    };
+
+    // 静态网格层缓存：经纬线只与尺寸、主题有关，与动画时间无关，
+    // 每帧重画数十条虚线段纯属浪费；尺寸或主题变化时重画一次即可。
+    const gridCanvas = document.createElement('canvas');
+    const gridCtx = gridCanvas.getContext('2d');
+    let gridLayerKey = '';
+    const ensureGridLayer = (isDark: boolean) => {
+      const key = `${W}x${H}x${dpr}-${isDark ? 'dark' : 'light'}`;
+      if (!gridCtx || gridLayerKey === key) return;
+      gridCanvas.width = W * dpr;
+      gridCanvas.height = H * dpr;
+      gridCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawGrid(gridCtx, isDark);
+      gridLayerKey = key;
+    };
+
+    // 字体栈缓存：canvas 的 font 不认 CSS var()，必须量出具体值再拼。
+    // getComputedStyle 会强制样式解析，每帧调用是纯开销；字体栈只随主题变化，按主题缓存。
+    let fontLayerKey = '';
+    let fontValue = '';
+    const ensureFont = (isDark: boolean) => {
+      const key = isDark ? 'dark' : 'light';
+      if (fontLayerKey === key) return fontValue;
+      const mono = getComputedStyle(canvas).getPropertyValue('--font-mono').trim()
+        || 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      fontValue = `10px ${mono}`;
+      fontLayerKey = key;
+      return fontValue;
     };
 
     // 动画主循环（r8frontui-2：抽 draw(t)，resize/主题/动效变化统一走此入口重绘）
@@ -321,19 +350,17 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
       ctx.clearRect(0, 0, W, H);
 
-      // 1. 经纬线
-      drawGrid(isDark);
+      // 1. 经纬线（离屏缓存，每帧只合成）
+      ensureGridLayer(isDark);
+      ctx.drawImage(gridCanvas, 0, 0, W, H);
 
       // 2. 真实地球大陆版图（离屏缓存，每帧只合成一次）
       ensureLandLayer(isDark);
       ctx.drawImage(landCanvas, 0, 0, W, H);
 
       // 3. 动态贝塞尔航线与光点
-      // 国家代码标签的字体：canvas 的 font 不认 CSS var()，须先量出具体字体栈再拼。
-      // 每帧量一次即可，绝不能放进下面的航线循环（每条航线各量一次会每秒数千次）。
-      const mono = getComputedStyle(canvas).getPropertyValue('--font-mono').trim()
-        || 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
-      ctx.font = `10px ${mono}`;
+      // 国家代码标签的字体：缓存后的字体栈，绝不在航线循环里重复量取。
+      ctx.font = ensureFont(isDark);
       for (const arc of arcs) {
         // 航线弧线
         ctx.beginPath();
@@ -404,6 +431,12 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       // rAF 回调执行时本帧已被浏览器消费，守卫按「回调入口先清旗」（见 loop）维护，
       // 同步入口（主题/motion）进来时 rafRunning=true 表示确有 pending 帧，只画帧不双链。
       if (!schedule) return;
+      // 无航线时没有必要持续动画：画完这一帧就停，避免空转 rAF。
+      if (arcs.length === 0) {
+        animId = null;
+        rafRunning = false;
+        return;
+      }
       if (reducedMotion || !inView) {
         animId = null;
         rafRunning = false;
@@ -425,10 +458,8 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
     // 初始尺寸/坐标/首帧：延到此处（computeArcs、draw 均已定义），再按动效偏好续帧。
     resize();
 
-    // 尊重减少动效偏好：命中时只画一帧静态图，不启动持续动画。
-    if (reducedMotion) {
-      draw(0);
-    } else {
+    // 尊重减少动效偏好与空航线：只保留 resize() 已画出的静态帧，不启动持续动画。
+    if (!reducedMotion && arcs.length > 0) {
       rafRunning = true;
       animId = requestAnimationFrame(loop);
     }
@@ -440,7 +471,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
         if (reducedMotion) continue;
         if (!inView) {
           stopRaf();
-        } else if (!rafRunning) {
+        } else if (!rafRunning && arcs.length > 0) {
           rafRunning = true;
           animId = requestAnimationFrame(loop);
         }

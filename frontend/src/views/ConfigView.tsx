@@ -365,14 +365,15 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
   // seq 已不等，必须等 saving 结束才能清 loading——否则保存进行中误清会让重载按钮
   // 提前恢复；保存结束后由 save 的 finally 统一复位（见 handleSave finally）。
   const saveGenRef = useRef(0);
-  const loadConfig = async () => {
+  const loadConfig = async (force = false) => {
     // load/save 互斥：保存进行中拒绝载入，避免慢载入覆盖在途保存的基线。
     if (savingRef.current) return;
     const seq = ++loadSeqRef.current;
     const genAtLoad = saveGenRef.current;
     setLoading(true);
     try {
-      const res = await getConfig();
+      // force 用于「重载」按钮：client.ts 的短期缓存会被显式绕过，保证拿到磁盘最新值。
+      const res = await getConfig(force ? { force: true } : undefined);
       if (seq !== loadSeqRef.current) return;
       // 测速地址缺省由后端 migrateConfig 在启动时补齐（见 ensureSpeedTestURL），
       // 前端不再重复处理，避免页面一打开就显示「未保存」。
@@ -412,7 +413,8 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
     if (dirty && !window.confirm('当前有未保存的改动，重载将丢弃它们。确定继续？')) {
       return;
     }
-    loadConfig();
+    // 显式绕过 client.ts 的配置短缓存：重载就是要看磁盘上的最新内容。
+    loadConfig(true);
   };
 
   // 保存前把在途数字草稿并进待提交内容：点保存时 blur 与 click 同批，
