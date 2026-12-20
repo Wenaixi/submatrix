@@ -53,10 +53,20 @@ func TestDirectCountAliveAfterTryIncrementRealPath(t *testing.T) {
 	}
 }
 
-// TestSkippedCountAliveAfterTryIncrementRealPath 锁定 skipped 直通的同一口径：
-// 协议过滤节点走 skipped 路径，达限后同样不得虚计 aliveDone。
-func TestSkippedCountAliveAfterTryIncrementRealPath(t *testing.T) {
+// TestSkippedDoesNotConsumeSuccessLimit 锁定 skipped 直通的正确口径。
+//
+// 旧断言（aliveDone==SuccessLimit、available==SuccessLimit、只投递 SuccessLimit 条）
+// 固化的是错误语义：skipped 节点的 _state 是 skipped，save 只把 _state=alive 写进
+// all.yaml，analysis_stats 也不把它当 alive。它根本不是 alive，却先占 SuccessLimit
+// 名额并 CountAlive(true)，后果是默认 filter-protocols [http] + success-limit 100 时
+// 真实 alive 被 abandon，超限的 skipped 又进不了 all-raw，与 save「全量保留」的承诺
+// 冲突。
+//
+// 正确语义：skipped 不占名额、不计 alive，只单独计进度；结果全部投递（all-raw 全量）。
+func TestSkippedDoesNotConsumeSuccessLimit(t *testing.T) {
 	Available.Store(0)
+	AliveCount.Store(0)
+	Processed.Store(0)
 	Successlimited.Store(false)
 	defer Successlimited.Store(false)
 	grp := config.ResolvedGroupConfig{Name: "g", CheckAlive: true, SuccessLimit: 2, FilterProtocols: []string{"ss"}}
@@ -79,17 +89,26 @@ func TestSkippedCountAliveAfterTryIncrementRealPath(t *testing.T) {
 	}
 	pc.distributeJobs(proxies, ctx)
 
-	if got := pc.pt.aliveDone.Load(); got != 2 {
-		t.Fatalf("skipped 直通 aliveDone=%d，期望恰 2（SuccessLimit）", got)
+	if got := pc.pt.aliveDone.Load(); got != 0 {
+		t.Fatalf("skipped 不得计 aliveDone，实际 %d", got)
 	}
-	if got := pc.pt.aliveSuccess.Load(); got != 2 {
-		t.Fatalf("skipped 直通 aliveSuccess=%d，期望恰 2（SuccessLimit）", got)
+	if got := pc.pt.aliveSuccess.Load(); got != 0 {
+		t.Fatalf("skipped 不得计 aliveSuccess，实际 %d", got)
 	}
-	if got := pc.available.Load(); got != 2 {
-		t.Fatalf("skipped 直通 available=%d，期望恰 2", got)
+	if got := pc.available.Load(); got != 0 {
+		t.Fatalf("skipped 不得占 SuccessLimit 名额，available=%d", got)
 	}
-	if got := len(pc.resultChan); got != 2 {
-		t.Fatalf("skipped 直通结果数=%d，期望恰 2", got)
+	if got := AliveCount.Load(); got != 0 {
+		t.Fatalf("skipped 不得计入全局 AliveCount，实际 %d", got)
+	}
+	if got := Processed.Load(); got != 0 {
+		t.Fatalf("skipped 不得计入全局 Processed（测活分母），实际 %d", got)
+	}
+	if got := pc.pt.skippedDone.Load(); got != 5 {
+		t.Fatalf("skippedDone=%d，期望 5（独立进度计数）", got)
+	}
+	if got := len(pc.resultChan); got != 5 {
+		t.Fatalf("skipped 结果数=%d，期望 5（全部投递，all-raw 全量保留）", got)
 	}
 }
 

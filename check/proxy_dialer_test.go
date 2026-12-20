@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 )
 
@@ -59,4 +60,21 @@ func TestGroupProxyDialer_HTTP_CONNECT(t *testing.T) {
 		t.Fatalf("failed to dial through proxy: %v", err)
 	}
 	defer conn.Close()
+}
+
+// TestGroupProxyDialerListenPacketFailsClosed 锁定 CC-01：
+// 配了组前置代理时，ListenPacket 绝不能静默建本地 UDP socket 直连节点
+// （hysteria2/tuic 的 QUIC 握手会走这里，直连等于绕过组代理）。
+func TestGroupProxyDialerListenPacketFailsClosed(t *testing.T) {
+	for _, raw := range []string{"http://127.0.0.1:10808", "socks5://127.0.0.1:1080"} {
+		d, err := NewGroupProxyDialer(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		pc, err := d.ListenPacket(context.Background(), "udp", "", netip.MustParseAddrPort("1.1.1.1:443"))
+		if err == nil {
+			_ = pc.Close()
+			t.Fatalf("%s: 配了组代理时 ListenPacket 必须 fail-closed，不得静默直连", raw)
+		}
+	}
 }

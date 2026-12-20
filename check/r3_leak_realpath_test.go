@@ -127,10 +127,12 @@ func TestSpeedStageSlowRealPath(t *testing.T) {
 	}
 }
 
-// TestDirectSkippedPanicASTOnly direct/skipped panic 注入限制说明：直通分支的
-// panic 只能由 scoreAndRecycle / resultChan 畸形数据触发，正常节点不可达注入；
-// 故删手搓 defer 复刻，改 AST 接线断言：distributeJobs 内每处 rollbackCountedJob
-// 都必须位于 defer 内，且 skipped/direct 两个直通闭包各恰好一处。删生产接线即红。
+// TestDirectSkippedPanicASTOnly 锁定直通两路的收尾接线。
+//
+// direct（CheckAlive=false）仍占 SuccessLimit 名额，panic 时必须回滚，且回滚
+// 必须位于 defer 闭包内。skipped 不占名额、不计 alive，因此不应再有回滚接线：
+// 旧断言要求 skipped/direct 各一处回滚，固化的是错误口径——skipped 一旦不计数，
+// 回滚就成了对未占名额的重复递减。skipped 分支只保留独立计数与无条件投递。
 func TestDirectSkippedPanicASTOnly(t *testing.T) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "check.go", nil, 0)
@@ -177,8 +179,8 @@ func TestDirectSkippedPanicASTOnly(t *testing.T) {
 		sites = append(sites, s)
 		return true
 	})
-	if len(sites) != 2 {
-		t.Fatalf("distributeJobs 直通两路（skipped/direct）应各有一处 rollbackCountedJob，实际 %d", len(sites))
+	if len(sites) != 1 {
+		t.Fatalf("skipped 不再占名额后，distributeJobs 应只剩 direct 直通一处 rollbackCountedJob，实际 %d", len(sites))
 	}
 	for _, s := range sites {
 		if !s.inDefer {
@@ -187,9 +189,6 @@ func TestDirectSkippedPanicASTOnly(t *testing.T) {
 		if s.lit == nil {
 			t.Fatal("rollbackCountedJob 必须位于闭包内")
 		}
-	}
-	if sites[0].lit == sites[1].lit {
-		t.Fatal("两处 rollbackCountedJob 必须分属 skipped/direct 两个闭包")
 	}
 
 	var skippedIf, directIf *ast.IfStmt
@@ -230,10 +229,29 @@ func TestDirectSkippedPanicASTOnly(t *testing.T) {
 	inBranch := func(s site, iff *ast.IfStmt) bool {
 		return s.lit.Pos() >= iff.Body.Pos() && s.lit.End() <= iff.Body.End()
 	}
-	// 按源码顺序：skipped 分支在 direct 之前。
-	if !inBranch(sites[0], skippedIf) || !inBranch(sites[1], directIf) {
-		t.Fatal("rollbackCountedJob 必须分别落在 skipped/direct 两个分支的闭包内")
+	if !inBranch(sites[0], directIf) {
+		t.Fatal("rollbackCountedJob 必须落在 direct 分支的闭包内")
 	}
+	// skipped 分支：不占名额就不该有计数或回滚，但必须有独立进度计数。
+	if hasCallIn(skippedIf, "pc.tryIncrementAvailable") || hasCallIn(skippedIf, "pc.tryCountAliveTrue") ||
+		hasCallIn(skippedIf, "pc.rollbackCountedJob") {
+		t.Fatal("skipped 分支不得再占用成功名额或计 alive（不计数就无需回滚）")
+	}
+	if !hasCallIn(skippedIf, "CountSkipped") {
+		t.Fatal("skipped 分支必须有独立进度计数 CountSkipped")
+	}
+}
+
+// hasCallIn 判断节点子树内是否出现指定调用（exprString 口径）。
+func hasCallIn(n ast.Node, want string) bool {
+	hit := false
+	ast.Inspect(n, func(nn ast.Node) bool {
+		if ce, ok := nn.(*ast.CallExpr); ok && exprString(ce) == want {
+			hit = true
+		}
+		return true
+	})
+	return hit
 }
 
 // r3ExprString 是通用表达式转字符串（包内 exprString 只接受 CallExpr）。

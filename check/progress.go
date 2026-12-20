@@ -34,6 +34,10 @@ type ProgressTracker struct {
 	speedDone atomic.Int32
 	mediaDone atomic.Int32
 
+	// skippedDone 是协议过滤直通的节点数：单独计数，不占 SuccessLimit、
+	// 不计 aliveSuccess（它没有真正测活，save 只把它写进 all-raw）。
+	skippedDone atomic.Int32
+
 	// 成功数量（通过计数）
 	aliveSuccess atomic.Int32
 	// aliveSuccessTotal 是测活成功数的单调累计（只增不减），供阶段推进判定。
@@ -185,6 +189,13 @@ func (pt *ProgressTracker) RollbackAliveSuccess() {
 	pt.refresh()
 }
 
+// CountSkipped 记录一个协议过滤直通节点：它不是 alive，不占成功名额，
+// 只计入独立的 skipped 进度（进度条把它当已处理，但不进入测速/媒体分母）。
+func (pt *ProgressTracker) CountSkipped() {
+	pt.skippedDone.Add(1)
+	pt.refresh()
+}
+
 // CountSpeed 标记一个速度测试已完成，并更新进度。
 func (pt *ProgressTracker) CountSpeed(success bool) {
 	pt.speedDone.Add(1)
@@ -293,7 +304,8 @@ func (pt *ProgressTracker) refreshDynamic() {
 		return
 	}
 
-	aliveDone := int(pt.aliveDone.Load())
+	// skipped 直通也算「已处理」，否则大量协议过滤节点会让测活阶段进度永远到不了 100%。
+	aliveDone := int(pt.aliveDone.Load() + pt.skippedDone.Load())
 	speedDone := int(pt.speedDone.Load())
 	mediaDone := int(pt.mediaDone.Load())
 
@@ -378,13 +390,14 @@ func (pt *ProgressTracker) refreshStage() {
 		total := uint32(pt.totalJobs.Load())
 		// 如果在测活阶段就停止了（比如强制停止），修正总数显示
 		if ForceClose.Load() || Successlimited.Load() {
-			done := uint32(pt.aliveDone.Load())
+			done := uint32(pt.aliveDone.Load() + pt.skippedDone.Load())
 			if done > 0 {
 				total = done
 			}
 		}
 
-		done := min(uint32(pt.aliveDone.Load()), total)
+		// skipped 直通同样算已处理，与 refreshDynamic 同一口径。
+		done := min(uint32(pt.aliveDone.Load()+pt.skippedDone.Load()), total)
 
 		ProxyCount.Store(total)
 		pt.setDisplayTotal(int32(total))

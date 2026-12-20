@@ -52,7 +52,8 @@ func TestCountAliveFourPathsTable(t *testing.T) {
 		}
 	})
 
-	// skipped：协议过滤直通同口径。
+	// skipped：协议过滤直通不占成功名额、不计 alive（旧断言期望 2 是错的：
+	// skipped 的 _state 不是 alive，save 只把它写进 all-raw，占名额会挤掉真实 alive）。
 	t.Run("skipped", func(t *testing.T) {
 		grp := config.ResolvedGroupConfig{Name: "g", CheckAlive: true, SuccessLimit: 2, FilterProtocols: []string{"ss"}}
 		pc, done := setupDirect(t, grp)
@@ -60,11 +61,11 @@ func TestCountAliveFourPathsTable(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		pc.distributeJobs(mkProxies(5), ctx)
-		if got := pc.pt.aliveDone.Load(); got != 2 {
-			t.Fatalf("skipped aliveDone=%d，期望 2", got)
+		if got := pc.pt.aliveDone.Load(); got != 0 {
+			t.Fatalf("skipped aliveDone=%d，期望 0（不占名额、不计 alive）", got)
 		}
-		if got := pc.available.Load(); got != 2 {
-			t.Fatalf("skipped available=%d，期望 2", got)
+		if got := pc.available.Load(); got != 0 {
+			t.Fatalf("skipped available=%d，期望 0", got)
 		}
 	})
 

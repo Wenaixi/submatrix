@@ -882,28 +882,17 @@ func (pc *ProxyChecker) distributeJobs(proxies []map[string]any, ctx context.Con
 					mapping["group_proxy"] = pc.grp.Proxy
 				}
 
-				// 协议过滤命中（拉取阶段已打 skipped 标记）：不测活不测速，直接放行落盘
-				// 计数口径：先 tryIncrementAvailable 占名额，成功才 CountAlive ——
-				// 达限不计 aliveDone/Processed，与正常路径（alive 阶段）同一分母语义。
+				// 协议过滤命中（拉取阶段已打 skipped 标记）：不测活不测速，直接放行落盘。
+				// 它不是 alive：不占 SuccessLimit 名额、不计 CountAlive（save 只把
+				// _state=alive 写进 all.yaml，analysis_stats 也不把 skipped 当 alive）。
+				// 旧实现先占名额再计活，会挤掉真实 alive，且超限的 skipped 进不了
+				// all-raw，与 save 的全量保留承诺冲突。现在只在进度里单独计 skipped，
+				// 结果无条件投递。
 				if skipped, _ := mapping["skipped"].(bool); skipped {
 					r := Result{Proxy: mapping}
-					skipJob := &ProxyJob{Result: r}
-					func() {
-						defer func() {
-							if rec := recover(); rec != nil {
-								pc.rollbackCountedJob(skipJob)
-								panic(rec)
-							}
-						}()
-						if !skipJob.countedAvail.CompareAndSwap(false, true) || !pc.tryIncrementAvailable() {
-							skipJob.countedAvail.Store(false)
-							return
-						}
-						pc.tryCountAliveTrue(skipJob)
-						pc.scoreAndRecycle(mapping, "success", 0, &r)
-						skipJob.deliveredAvail.Store(true)
-						pc.resultChan <- r
-					}()
+					pc.pt.CountSkipped()
+					pc.scoreAndRecycle(mapping, "success", 0, &r)
+					pc.resultChan <- r
 					continue
 				}
 
@@ -2422,6 +2411,10 @@ func CreateClient(mapping map[string]any, timeoutMS int) (client *ProxyClient) {
 	// TCP 握手成功即证明端口可达，检测结果里的「存活/超时」本身就是内网扫描输出。
 	//
 	// 在 adapter.ParseProxy 之前拦截，一处覆盖全部协议与两种拨号模式（直连 / 组代理）。
+	//
+	// 注意：这里只是快速失败。预检解析与真正拨号时的解析是两次，之间存在
+	// DNS rebinding 窗口，真正的拦截与「只拨校验过的 IP」在拨号点的
+	// guardedDialer（dialguard.go）里完成。
 	if config.GlobalConfig == nil || !config.GlobalConfig.AllowPrivateTargets {
 		if srv, ok := mapping["server"].(string); ok && strings.TrimSpace(srv) != "" {
 			if isForbiddenDialTarget(srv) {
@@ -2435,16 +2428,22 @@ func CreateClient(mapping map[string]any, timeoutMS int) (client *ProxyClient) {
 
 	var err error
 
-	// 解析代理：如果该节点所属分组配置了专用代理，则注入 GroupProxyDialer 前置代理拨号器
+	// 拨号点守卫：无论是否配置组代理都注入 guardedDialer。
+	// 内层是组前置代理（配了）或普通直连；外层在真正拨号前解析一次并校验，
+	// 随后只拨校验过的 IP（走代理也传 IP，代理不再二次解析），
+	// 堵住「预检解析公网、拨号再解析成私网」的 rebinding 窗口。
+	var innerDialer dialTargetDialer = &directDialer{}
 	if groupProxy, ok := mapping["group_proxy"].(string); ok && strings.TrimSpace(groupProxy) != "" {
-		if dialer, dialErr := NewGroupProxyDialer(groupProxy); dialErr == nil && dialer != nil {
-			pc.mProxy, err = adapter.ParseProxy(mapping, adapter.WithDialerForAPI(dialer))
+		if groupDialer, dialErr := NewGroupProxyDialer(groupProxy); dialErr == nil && groupDialer != nil {
+			innerDialer = groupDialer
 		} else {
-			pc.mProxy, err = adapter.ParseProxy(mapping)
+			slog.Warn("组前置代理地址无效，回退直连（拨号守卫仍然生效）", "proxy", groupProxy, "error", dialErr)
 		}
-	} else {
-		pc.mProxy, err = adapter.ParseProxy(mapping)
 	}
+	pc.mProxy, err = adapter.ParseProxy(mapping, adapter.WithDialerForAPI(&guardedDialer{
+		inner:  innerDialer,
+		lookup: lookupHostAddrs,
+	}))
 
 	if err != nil {
 		slog.Debug("底层mihomo创建代理Client失败", "error", err)

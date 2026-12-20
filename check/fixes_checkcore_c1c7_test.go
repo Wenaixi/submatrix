@@ -241,10 +241,11 @@ func TestRollbackWiringAST(t *testing.T) {
 	if distributeFn == nil {
 		t.Fatal("找不到 distributeJobs")
 	}
-	// skipped 直通与 CheckAlive=false 直通各有一处 recover defer 回滚。
+	// 只有 CheckAlive=false 直通仍占名额，需要 recover defer 回滚；
+	// skipped 不占名额、不计 alive，不再需要回滚（旧断言要求两处是错误口径）。
 	n := recoverDeferHas(distributeFn, "pc.rollbackCountedJob", "pc.rollbackCountedAvail", "pc.decrementAvailable")
-	if n < 2 {
-		t.Fatalf("distributeJobs 直通 recover defer 闭包调用回滚仅 %d 处，期望至少 2 处（skipped + 免检）", n)
+	if n < 1 {
+		t.Fatalf("distributeJobs 免检直通 recover defer 闭包调用回滚 %d 处，期望至少 1 处", n)
 	}
 }
 

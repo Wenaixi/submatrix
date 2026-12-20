@@ -107,11 +107,25 @@ func (d *GroupProxyDialer) DialContext(ctx context.Context, network, addr string
 	return conn, nil
 }
 
-// ListenPacket 实现 C.Dialer 接口
-func (d *GroupProxyDialer) ListenPacket(ctx context.Context, network, addr string, rAddr netip.AddrPort) (net.PacketConn, error) {
+// ListenPacket 实现 C.Dialer 接口。
+//
+// 配了组前置代理时绝不静默直连：hysteria2/tuic 的 QUIC 握手走这里，
+// 直接建本地 UDP socket 等于绕过组代理去连节点（CC-01）。
+// HTTP CONNECT 只能承载 TCP，明确 fail-closed；
+// SOCKS5 的 UDP ASSOCIATE 尚未实现，同样 fail-closed 而不是假装成功。
+func (d *GroupProxyDialer) ListenPacket(ctx context.Context, network, addr string, _ netip.AddrPort) (net.PacketConn, error) {
+	if d != nil && d.proxyURL != nil {
+		scheme := strings.ToLower(d.proxyURL.Scheme)
+		if scheme == "socks5" || scheme == "socks5h" {
+			// TODO: 实现 SOCKS5 UDP ASSOCIATE 后再放开；当前宁可检测失败也不直连。
+			return nil, fmt.Errorf("组代理 %s 暂不支持 UDP 转发（SOCKS5 UDP ASSOCIATE 未实现），拒绝直连", scheme)
+		}
+		return nil, fmt.Errorf("组代理 %s 不支持 UDP 转发（HTTP CONNECT 只能承载 TCP），拒绝直连", scheme)
+	}
 	var lc net.ListenConfig
 	return lc.ListenPacket(ctx, network, addr)
 }
 
 // 接口静态检查
 var _ C.Dialer = (*GroupProxyDialer)(nil)
+var _ C.Dialer = (*guardedDialer)(nil)

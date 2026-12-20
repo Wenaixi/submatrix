@@ -2,7 +2,11 @@ package check
 
 import (
 	"context"
+	"io"
+	"net"
+	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,5 +85,259 @@ func TestCreateClientDialGuardSwitch(t *testing.T) {
 	_, err2 := pc2.baseTransport.DialContext(ctx2, "tcp", "127.0.0.1:443")
 	if err2 != nil && strings.Contains(err2.Error(), "拒绝连接到本机/内网地址") {
 		t.Fatalf("开关 true 时 DialContext 不应拒回环，err=%v", err2)
+	}
+}
+
+// recordingDialer 记录内层拨号器实际收到的地址，用于证明守卫只传校验过的 IP。
+type recordingDialer struct {
+	mu     sync.Mutex
+	addrs  []string
+	listen netip.AddrPort
+}
+
+func (r *recordingDialer) DialContext(_ context.Context, _, address string) (net.Conn, error) {
+	r.mu.Lock()
+	r.addrs = append(r.addrs, address)
+	r.mu.Unlock()
+	return stubConn{}, nil
+}
+
+func (r *recordingDialer) ListenPacket(_ context.Context, _, _ string, rAddrPort netip.AddrPort) (net.PacketConn, error) {
+	r.mu.Lock()
+	r.listen = rAddrPort
+	r.mu.Unlock()
+	return stubPacketConn{}, nil
+}
+
+func (r *recordingDialer) addrsSnapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.addrs...)
+}
+
+// stubConn / stubPacketConn 是最小接口实现，只为让记录型拨号器返回非 nil 值。
+type stubConn struct{}
+
+func (stubConn) Read([]byte) (int, error)         { return 0, io.EOF }
+func (stubConn) Write(b []byte) (int, error)      { return len(b), nil }
+func (stubConn) Close() error                     { return nil }
+func (stubConn) LocalAddr() net.Addr              { return &net.TCPAddr{} }
+func (stubConn) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
+func (stubConn) SetDeadline(time.Time) error      { return nil }
+func (stubConn) SetReadDeadline(time.Time) error  { return nil }
+func (stubConn) SetWriteDeadline(time.Time) error { return nil }
+
+type stubPacketConn struct{}
+
+func (stubPacketConn) ReadFrom([]byte) (int, net.Addr, error)    { return 0, nil, io.EOF }
+func (stubPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) { return len(b), nil }
+func (stubPacketConn) Close() error                              { return nil }
+func (stubPacketConn) LocalAddr() net.Addr                       { return &net.UDPAddr{} }
+func (stubPacketConn) SetDeadline(time.Time) error               { return nil }
+func (stubPacketConn) SetReadDeadline(time.Time) error           { return nil }
+func (stubPacketConn) SetWriteDeadline(time.Time) error          { return nil }
+
+// TestGuardedDialerPinsResolvedIP 锁定「解析一次、只拨校验过的 IP」：
+// 第一次解析给公网、第二次给私网，守卫必须只解析一次并把第一次的 IP 交给内层，
+// 绝不把域名交给代理/内层二次解析（否则两次解析之间就是 rebinding 窗口）。
+func TestGuardedDialerPinsResolvedIP(t *testing.T) {
+	old := config.GlobalConfig
+	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
+	t.Cleanup(func() { config.GlobalConfig = old })
+
+	lookups := 0
+	rec := &recordingDialer{}
+	d := &guardedDialer{
+		inner: rec,
+		lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
+			if host != "node.example" {
+				t.Fatalf("解析的主机名=%q，期望 node.example", host)
+			}
+			lookups++
+			if lookups == 1 {
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			}
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		},
+	}
+	if _, err := d.DialContext(context.Background(), "tcp", "node.example:443"); err != nil {
+		t.Fatalf("公网目标应放行: %v", err)
+	}
+	if lookups != 1 {
+		t.Fatalf("解析次数=%d，期望恰 1", lookups)
+	}
+	if got := rec.addrsSnapshot(); len(got) != 1 || got[0] != "93.184.216.34:443" {
+		t.Fatalf("内层拨号地址=%v，期望只拨校验过的 93.184.216.34:443", got)
+	}
+}
+
+// TestGuardedDialerRejectsPrivateResolution 锁定拨号点的私网拦截：
+// 域名字面上不是 IP，但解析结果是内网，必须拒绝且不触达内层拨号器。
+func TestGuardedDialerRejectsPrivateResolution(t *testing.T) {
+	old := config.GlobalConfig
+	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
+	t.Cleanup(func() { config.GlobalConfig = old })
+
+	rec := &recordingDialer{}
+	d := &guardedDialer{
+		inner: rec,
+		lookup: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		},
+	}
+	if _, err := d.DialContext(context.Background(), "tcp", "rebind.example:443"); err == nil {
+		t.Fatal("解析到回环地址必须拒绝")
+	}
+	if got := rec.addrsSnapshot(); len(got) != 0 {
+		t.Fatalf("拒绝后不得触达内层拨号器，实际拨了 %v", got)
+	}
+}
+
+// TestGuardedDialerRejectsMixedResolution：解析出公网+内网混合时必须整体拒绝（fail-closed）。
+func TestGuardedDialerRejectsMixedResolution(t *testing.T) {
+	old := config.GlobalConfig
+	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
+	t.Cleanup(func() { config.GlobalConfig = old })
+
+	d := &guardedDialer{
+		inner: &recordingDialer{},
+		lookup: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{
+				netip.MustParseAddr("93.184.216.34"),
+				netip.MustParseAddr("10.0.0.5"),
+			}, nil
+		},
+	}
+	if _, err := d.DialContext(context.Background(), "tcp", "mixed.example:443"); err == nil {
+		t.Fatal("解析结果含内网地址时必须整体拒绝")
+	}
+}
+
+// TestGuardedDialerAllowPrivatePassesThrough：显式允许私网时不做改写，
+// 保留「域名交给内层解析」的原语义（内网域名可能只有代理侧能解析）。
+func TestGuardedDialerAllowPrivatePassesThrough(t *testing.T) {
+	old := config.GlobalConfig
+	config.GlobalConfig = &config.Config{AllowPrivateTargets: true}
+	t.Cleanup(func() { config.GlobalConfig = old })
+
+	rec := &recordingDialer{}
+	d := &guardedDialer{
+		inner: rec,
+		lookup: func(context.Context, string) ([]netip.Addr, error) {
+			t.Fatal("allow-private-targets 开启时不应自行解析")
+			return nil, nil
+		},
+	}
+	if _, err := d.DialContext(context.Background(), "tcp", "inner.example:443"); err != nil {
+		t.Fatalf("应放行: %v", err)
+	}
+	if got := rec.addrsSnapshot(); len(got) != 1 || got[0] != "inner.example:443" {
+		t.Fatalf("内层地址=%v，期望原样透传", got)
+	}
+}
+
+// TestGuardedDialerListenPacketValidatesResolvedAddr 锁定 UDP 拨号点：
+// mihomo 已把远端解析成 rAddrPort，守卫直接校验它；私网拒绝、公网放行。
+func TestGuardedDialerListenPacketValidatesResolvedAddr(t *testing.T) {
+	old := config.GlobalConfig
+	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
+	t.Cleanup(func() { config.GlobalConfig = old })
+
+	rec := &recordingDialer{}
+	d := &guardedDialer{inner: rec, lookup: func(context.Context, string) ([]netip.Addr, error) {
+		t.Fatal("ListenPacket 不应再次解析")
+		return nil, nil
+	}}
+	if _, err := d.ListenPacket(context.Background(), "udp", "", netip.MustParseAddrPort("10.0.0.5:443")); err == nil {
+		t.Fatal("私网 rAddrPort 必须拒绝")
+	}
+	if rec.listen.IsValid() {
+		t.Fatal("拒绝后不得触达内层")
+	}
+	want := netip.MustParseAddrPort("93.184.216.34:443")
+	if _, err := d.ListenPacket(context.Background(), "udp", "", want); err != nil {
+		t.Fatalf("公网 rAddrPort 应放行: %v", err)
+	}
+	if rec.listen != want {
+		t.Fatalf("内层收到 rAddrPort=%v，期望 %v", rec.listen, want)
+	}
+}
+
+// TestGuardedDialerListenPacketThroughGroupProxyFailsClosed：
+// 配了组代理时 UDP 没有可用的代理承载，必须报错而不是本地直连（与 CC-01 同一约束）。
+func TestGuardedDialerListenPacketThroughGroupProxyFailsClosed(t *testing.T) {
+	old := config.GlobalConfig
+	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
+	t.Cleanup(func() { config.GlobalConfig = old })
+
+	gd, err := NewGroupProxyDialer("http://127.0.0.1:10808")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &guardedDialer{inner: gd, lookup: lookupHostAddrs}
+	if _, err := d.ListenPacket(context.Background(), "udp", "", netip.MustParseAddrPort("93.184.216.34:443")); err == nil {
+		t.Fatal("组代理下的 UDP 必须 fail-closed")
+	}
+}
+
+// racingDialer：blockAddr 上的拨号阻塞到 ctx 结束（模拟黑洞地址），
+// 其余地址立即成功。用可注入的内层拨号器验证并行竞速，不依赖真实网络。
+type racingDialer struct {
+	blockAddr string
+	mu        sync.Mutex
+	attempted []string
+}
+
+func (r *racingDialer) DialContext(ctx context.Context, _, address string) (net.Conn, error) {
+	r.mu.Lock()
+	r.attempted = append(r.attempted, address)
+	r.mu.Unlock()
+	if address == r.blockAddr {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return stubConn{}, nil
+}
+
+func (r *racingDialer) ListenPacket(context.Context, string, string, netip.AddrPort) (net.PacketConn, error) {
+	return stubPacketConn{}, nil
+}
+
+func (r *racingDialer) attemptedSnapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.attempted...)
+}
+
+// TestGuardedDialerRacesAddresses 锁定多地址并行竞速：
+// 首个解析地址黑洞（阻塞到 ctx 结束）时，第二个地址仍必须在 ctx 截止前成功。
+// 顺序尝试的旧实现会把整个 ctx 耗在第一个地址上，最终超时判失败。
+func TestGuardedDialerRacesAddresses(t *testing.T) {
+	old := config.GlobalConfig
+	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
+	t.Cleanup(func() { config.GlobalConfig = old })
+
+	inner := &racingDialer{blockAddr: "93.184.216.34:443"}
+	d := &guardedDialer{
+		inner: inner,
+		lookup: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{
+				netip.MustParseAddr("93.184.216.34"),
+				netip.MustParseAddr("8.8.8.8"),
+			}, nil
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	conn, err := d.DialContext(ctx, "tcp", "dual.example:443")
+	if err != nil {
+		t.Fatalf("首个地址黑洞时第二个地址应竞速成功，实际失败: %v", err)
+	}
+	conn.Close()
+
+	// 两个地址都必须被尝试过：竞速不是「只拨第一个」。
+	if got := inner.attemptedSnapshot(); len(got) != 2 {
+		t.Fatalf("内层拨号次数=%d（%v），期望两个地址都被尝试", len(got), got)
 	}
 }
