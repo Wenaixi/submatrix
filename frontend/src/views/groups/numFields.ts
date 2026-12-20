@@ -23,33 +23,36 @@ export const NUM_FIELD_PATCH: Record<NumKey, string> = {
 export const DEFAULT_DOWNLOAD_TIMEOUT_SEC = 10;
 export const DEFAULT_MEDIA_TIMEOUT_SEC = 10;
 export const DEFAULT_DOWNLOAD_MB = 0;
-// min-speed / success-limit 是三态（空 = 继承全局），这两个值只作 placeholder
-// 的兜底显示，绝不写进草稿：0 在它们身上是「不过滤 / 不限」的显式语义。
+// min-speed 默认自动填 0（不过滤）；success-limit 仍是三态（空 = 继承全局）。
 export const DEFAULT_MIN_SPEED = 0;
 export const DEFAULT_SUCCESS_LIMIT = 0;
 
-export function numTextsFromDraft(d: GroupItem): NumTexts {
+export function numTextsFromDraft(d: GroupItem, globalMinSpeed: number = DEFAULT_MIN_SPEED): NumTexts {
   const s = (v: number | null | undefined) => (v === null || v === undefined ? '' : String(v));
   return {
     timeout: s(d.Timeout ?? d.timeout ?? 0),
     downloadTimeout: s(d.DownloadTimeout ?? d.download_timeout ?? DEFAULT_DOWNLOAD_TIMEOUT_SEC),
     mediaTimeout: s(d.MediaCheckTimeout ?? d.media_check_timeout ?? DEFAULT_MEDIA_TIMEOUT_SEC),
-    // 三态字段（后端是 *int32，nil = 继承全局）：未配时文本留空，
-    // 由输入框的 placeholder 展示当前生效的全局值。
-    // 不能把全局值填进文本框：那会让「继承」与「显式等于全局」长得一样，
-    // 一次失焦就把继承态钉成显式值。
-    minSpeed: s(d.MinSpeed ?? d.min_speed),
+    // 最低速度门槛默认自动填具体值：组级显式值（含 0）优先，
+    // 未配时显示当前生效的全局值，缺省回落 0，不再留空只靠 placeholder。
+    minSpeed: s(d.MinSpeed ?? d.min_speed ?? globalMinSpeed),
     downloadMb: s(d.DownloadMB ?? d.download_mb ?? DEFAULT_DOWNLOAD_MB),
+    // success-limit 仍是三态（后端是 *int32，nil = 继承全局）：未配时文本留空。
     successLimit: s(d.SuccessLimit ?? d.success_limit),
   };
 }
 
 export function parseNumField(key: NumKey, rawText: string): { value: number | null; text: string } {
   const raw = rawText.trim();
-  // 最低速度门槛与单组最大保留节点数是三态：空文本 = null（继承全局），
-  // 0 是显式值（不过滤 / 不限）。后端 config/group.go 用 *int32 区分两者，
-  // 这里若把空解析成 0，就等于把「继承」改写成「不限」。
-  if (key === 'minSpeed' || key === 'successLimit') {
+  // 最低速度门槛默认 0（不过滤）：清空或非法输入自动回落 0，界面永远有具体值。
+  if (key === 'minSpeed') {
+    if (raw === '') return { value: DEFAULT_MIN_SPEED, text: String(DEFAULT_MIN_SPEED) };
+    const v = parseInt(raw, 10);
+    const next = Number.isFinite(v) ? Math.max(0, v) : DEFAULT_MIN_SPEED;
+    return { value: next, text: String(next) };
+  }
+  // 单组最大保留节点数仍是三态：空文本 = null（继承全局），0 是显式值（不限）。
+  if (key === 'successLimit') {
     if (raw === '') return { value: null, text: '' };
     const v = parseInt(raw, 10);
     // 非法文本按「清空」处理：回到继承态，而不是悄悄写成 0。

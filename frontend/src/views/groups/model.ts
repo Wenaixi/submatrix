@@ -268,7 +268,7 @@ export function newGroupTemplate(name: string): GroupItem {
   //     DownloadMB=0(GroupDefaultDownloadMB), UseHistoryResult=true。
   //   - 全局继承类（ResolveGroup 取 global，OriginDefaultConfig 零值即默认）：
   //     CheckSpeed/MediaCheck/EnhancedTag/UnifyName/ISPCheck=false,
-  //     MinSpeed/SuccessLimit=null(继承全局), ISPMode=null,
+  //     MinSpeed=0(默认不过滤，自动填具体值), SuccessLimit=null(继承全局), ISPMode=null,
   //     NodePrefix/Suffix='' (全局默认空), Separator=null (继承全局，避免被当成显式空分隔符),
   //     NameBlocks=undefined(继承全局, null 与 undefined 在保存 JSON 里
   //     同样省略/变 null, 后端 nil 继承——不写默认七块免得把全局块压死)。
@@ -281,7 +281,7 @@ export function newGroupTemplate(name: string): GroupItem {
     Enabled: true, enabled: true,
     CheckAlive: true, check_alive: true, checkAlive: true,
     CheckSpeed: false, check_speed: false, checkSpeed: false,
-    MinSpeed: null, min_speed: null, minSpeed: undefined,
+    MinSpeed: 0, min_speed: 0, minSpeed: 0,
     MediaCheck: false, media_check: false, mediaCheck: false,
     EnhancedTag: false, enhanced_tag: false, enhancedTag: false,
     NodePrefix: '', node_prefix: '', nodePrefix: '',

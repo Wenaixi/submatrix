@@ -191,10 +191,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [baseline, setBaseline] = useState('');
   // 数字字段文本草稿：逐键只改这里，失焦/保存时才解析写数值 draft（F-11）
-  const [numTexts, setNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }));
+  const [numTexts, setNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }, globalMinSpeed));
   // 数字草稿基线：打开时文本，用于 dirty 对比（未提交的数字改动同样算未保存，
   // 否则只改数字不失焦就关抽屉，Esc/遮罩拦截与「未保存」标记都看不出来）
-  const [baselineNumTexts, setBaselineNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }));
+  const [baselineNumTexts, setBaselineNumTexts] = useState<NumTexts>(numTextsFromDraft({ Name: '', name: '' }, globalMinSpeed));
   // 预检序号：草稿变更即递增作废在途结果（与清结果同口径）
   const probeSeqRef = useRef(0);
   // 表单校验错误与预检错误分开：同一个状态会让预检成功清掉组名错误、
@@ -244,9 +244,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     const init = JSON.parse(JSON.stringify(groupsRef.current[selfIdx] ?? { Name: '', name: '' }));
     setDraft(init);
     setRulesText((init.RuleOverrides?.rules ?? init.rule_overrides?.rules ?? []).join('\n'));
-    setNumTexts(numTextsFromDraft(init as GroupItem));
+    setNumTexts(numTextsFromDraft(init as GroupItem, globalMinSpeed));
     setBaseline(JSON.stringify(init));
-    setBaselineNumTexts(numTextsFromDraft(init as GroupItem));
+    setBaselineNumTexts(numTextsFromDraft(init as GroupItem, globalMinSpeed));
     // 初始化/切换组作废在途预检并复位 probing、清结果。
     invalidateProbe();
     setFormErr(null);
@@ -481,7 +481,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     const init = JSON.parse(baseline) as GroupItem;
     setDraft(init);
     setRulesText((init.RuleOverrides?.rules ?? init.rule_overrides?.rules ?? []).join('\n'));
-    setNumTexts(numTextsFromDraft(init));
+    setNumTexts(numTextsFromDraft(init, globalMinSpeed));
   };
 
   const probeCount = checkAlive
@@ -561,8 +561,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
 
   const commitNum = (key: NumKey) => {
     // 与 buildCommittedDraft 同一判据：文本等于草稿现值就不写。
-    // 三态字段未配时文本是空串，失焦若无条件写回 0 就把「继承」钉成「不限」。
-    const baseTexts = numTextsFromDraft(draft);
+    // success-limit 未配时文本是空串，失焦若无条件写回 0 就把「继承」钉成「不限」。
+    const baseTexts = numTextsFromDraft(draft, globalMinSpeed);
     const r = resolveNumCommit(key, numTexts[key], baseTexts[key]);
     if (!r) return;
     setNumTexts((t) => ({ ...t, [key]: r.text }));
@@ -582,9 +582,9 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     } as any)[0];
     const texts = { ...numTexts };
     // 与当前草稿显示值一致视为「用户没改」：不 patch，保留 null 继承态
-    // （尤其 min_speed / success_limit 未配时不能被每次保存固化成显式值）。
+    // （尤其 success_limit 未配时不能被每次保存固化成显式值）。
     // 判据与 commitNum 共用 resolveNumCommit。
-    const baseTexts = numTextsFromDraft(base);
+    const baseTexts = numTextsFromDraft(base, globalMinSpeed);
     (Object.keys(NUM_FIELD_PATCH) as NumKey[]).forEach((k) => {
       const r = resolveNumCommit(k, numTexts[k], baseTexts[k]);
       if (!r) return;
@@ -915,7 +915,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                     </select>
                   </Field>
                   <Field label="最低下载速度门槛（KB/s，0 表示不过滤）" tip={
-                    <InfoTooltip title="最低下载速度门槛 (Min Speed)" text="测速低于这个值的节点直接淘汰。" hint="填 1024 就是要求至少 1MB/s；填 0 表示不按速度过滤；留空则继承全局设置。" />
+                    <InfoTooltip title="最低下载速度门槛 (Min Speed)" text="测速低于这个值的节点直接淘汰。" hint="默认自动填 0，表示不按速度过滤；填 1024 就是要求至少 1MB/s；清空或输入非法值会自动回落 0。" />
                   }>
                     <input
                       type="text"
