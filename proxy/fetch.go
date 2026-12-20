@@ -744,6 +744,16 @@ var redirectLookupIPAddr ipLookupFunc = func(ctx context.Context, host string) (
 // 本函数保证的是：本端解析结果里只要有任一内网 IP 就拒绝，且跨主机跳转同样逐跳校验；
 // 要完全可控需代理端配合校验，或改走直连模式。
 func checkRedirectTarget(ctx context.Context, u *url.URL) error {
+	return checkProxyTarget(ctx, u, false)
+}
+
+// checkProxyTarget 校验代理模式的目标地址。
+//
+// allowLoopbackForExplicitProxy 仅用于组级显式 fetch-proxy 的初始 URL：
+// 管理员显式配置的订阅域名可能被本机 hosts/DNS 黑洞到回环地址，实际连接由代理端
+// 解析，不能在本地预判回环就拒绝。字面内网 IP 与文本层拦截保持不变；
+// 所有重定向以及继承全局 system-proxy 的请求始终传 false。
+func checkProxyTarget(ctx context.Context, u *url.URL, allowLoopbackForExplicitProxy bool) error {
 	if u == nil {
 		return nil
 	}
@@ -770,6 +780,9 @@ func checkRedirectTarget(ctx context.Context, u *url.URL) error {
 		return fmt.Errorf("拒绝访问：目标域名无法解析 %s", shown)
 	}
 	for _, a := range addrs {
+		if allowLoopbackForExplicitProxy && a.IP.IsLoopback() {
+			continue
+		}
 		if utils.IsInternalIP(a.IP) {
 			return fmt.Errorf("拒绝访问本地/内网地址: %s（解析到 %s）", shown, a.IP.String())
 		}
@@ -1287,7 +1300,8 @@ func fetchOnce(target string, useProxy bool, timeoutSec int, ua string, proxyOve
 	// 字面回环豁免：策略层对回环字面量固定走直连（见 fetchSubsDataWithProxy），
 	// 显式传代理的调用不应因此误伤本机订阅。
 	if proxyKey != "direct" && !isLoopbackLiteral(target) {
-		if err := checkRedirectTarget(ctx, req.URL); err != nil {
+		explicitFetchProxy := strings.TrimSpace(proxyOverride) != ""
+		if err := checkProxyTarget(ctx, req.URL, explicitFetchProxy); err != nil {
 			return nil, &fetchFailure{err: err, class: failPermanent}
 		}
 	}
