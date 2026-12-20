@@ -196,13 +196,14 @@ func TestFlowBadPrefixTrapCountsTwo(t *testing.T) {
 	}
 	// 函数级：同条判定收紧——整行相等算同条；前缀后紧跟逗号边界算同条；前缀后跟普通字母不算。
 	items := [][]string{{"  - {name: bad, type: http}"}}
-	if flowBadSalvageIndex("- {name: bad, type: http}", items) != 0 {
+	idx := newSalvageIdentityIndex(items)
+	if idx.lookup("- {name: bad, type: http}") != 0 {
 		t.Fatal("整行相等应判同条")
 	}
-	if flowBadSalvageIndex("- {name: bad", items) != 0 {
+	if idx.lookup("- {name: bad") != 0 {
 		t.Fatal("前缀后紧跟逗号边界应判同条")
 	}
-	if flowBadSalvageIndex("- {name: badx, type: http}", items) != -1 {
+	if idx.lookup("- {name: badx, type: http}") != -1 {
 		t.Fatal("前缀后跟普通字母不应判同条（误判会少计）")
 	}
 }

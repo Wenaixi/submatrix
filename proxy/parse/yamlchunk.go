@@ -16,6 +16,13 @@ import (
 // 按每 500 个节点一块解析，AST 随块释放，峰值只与块大小有关，与订阅总大小无关。
 const clashChunkItems = 500
 
+// clashChunkBytes 分块解析的字节预算，与 clashChunkItems 共同决定块边界。
+//
+// 只限条目数不够：条目很少、单条很大（或整份 50MB 而条目不超过 500）时，
+// 一整块仍会被直接 Unmarshal，峰值随原文线性放大到 GB 级。
+// 取 2MB（与 fullParseMaxBytes 同量级、更保守）：单块 AST 峰值约 200~300MB。
+const clashChunkBytes = 2 << 20
+
 // looksStructured 快速判断数据是否「有可能」被 YAML/JSON 解析为 map 或 list。
 //
 // 订阅内容大多是 base64 / 逐行链接 / ip:port 列表 / 网页，它们要么被 YAML 当作单个标量字符串，
@@ -98,30 +105,7 @@ func hasYamlAlias(data []byte) bool {
 		}
 		return false
 	}
-	atNodeStart := func(p int) bool {
-		j := p - 1
-		for j >= 0 && (data[j] == ' ' || data[j] == '\t') {
-			j--
-		}
-		if j < 0 {
-			return true
-		}
-		switch data[j] {
-		case '\n', '\r', ':', '-', '[', '{', ',':
-			return true
-		}
-		// 前一个词元以 & 或 ! 开头（锚定/打标签的别名节点）。
-		for j >= 0 {
-			switch data[j] {
-			case ' ', '\t', '\n', '\r', '[', '{', ',', ':', '-':
-				c := data[j+1 : p]
-				c = bytes.TrimSpace(c)
-				return len(c) > 0 && (c[0] == '&' || c[0] == '!')
-			}
-			j--
-		}
-		return false
-	}
+	as := newAliasScan()
 	inDouble, inSingle, inComment := false, false, false
 	for i := 0; i < len(data); i++ {
 		c := data[i]
@@ -175,12 +159,84 @@ func hasYamlAlias(data []byte) bool {
 			case '[', ']', '{', '}', ',', '#', '!', '@', '%', '|':
 				continue
 			}
-			if atNodeStart(i) {
+			if as.atNodeStart(data, i) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// aliasScan 是「是否处于节点起始」判定的前向单遍状态机。
+//
+// 旧实现每个 '*' 都向左回扫到行首，单行长文本整体是 O(n²)。
+// 这里维护以下状态，使每字节只被消费一次：
+//   - lastSep：最近一次出现的分隔符下标；
+//   - lastNonSpaceTab：最近一个非空格/Tab 字节下标（对应旧实现的 j）；
+//   - tokenFirst：当前词元首字符；
+//   - lastNonSpaceTokenFirst / lastNonSpaceHasSep：在 lastNonSpaceTab 被记录的那一刻，
+//     包含它的词元首字符与它之前是否有分隔符（对应旧实现 TrimSpace 后的首字符与回扫结果）。
+//
+// 语义与旧回扫实现逐字节等价，由属性测试对照保证。
+type aliasScan struct {
+	pos                    int  // 已消费到的字节下标
+	lastSep                int  // 最近分隔符下标，-1 表示尚无
+	lastNonSpaceTab        int  // 最近非空格/Tab 字节下标，-1 表示尚无
+	tokenFirst             byte // 当前词元首字符，0 表示尚未出现
+	spaceUntil             int  // 已判定为空白 rune 的结束位置，其续字节不再参与首字符判定
+	lastNonSpaceTokenFirst byte // 包含 lastNonSpaceTab 的词元首字符
+	lastNonSpaceHasSep     bool // lastNonSpaceTab 之前是否已有分隔符
+}
+
+func newAliasScan() *aliasScan {
+	return &aliasScan{lastSep: -1, lastNonSpaceTab: -1}
+}
+
+// step 消费 data[i] 并推进状态。
+func (s *aliasScan) step(data []byte, i int) {
+	c := data[i]
+	switch c {
+	case ' ', '\t', '\n', '\r', '[', '{', ',', ':', '-':
+		s.lastSep = i
+		s.tokenFirst = 0
+		s.spaceUntil = 0
+	default:
+		// 与 bytes.TrimSpace 同口径：首个非空白 rune 才算词元首字符，
+		// 空白 rune 的续字节（如 NBSP 的第二字节）不能抢占首字符。
+		if s.tokenFirst == 0 && i >= s.spaceUntil {
+			r, size := utf8.DecodeRune(data[i:])
+			if unicode.IsSpace(r) {
+				s.spaceUntil = i + size
+			} else {
+				s.tokenFirst = c
+			}
+		}
+	}
+	if c != ' ' && c != '\t' {
+		s.lastNonSpaceTab = i
+		s.lastNonSpaceTokenFirst = s.tokenFirst
+		s.lastNonSpaceHasSep = s.lastSep >= 0
+	}
+}
+
+// atNodeStart 判断 p 处（'*' 位置）是否处于节点起始；p 必须单调不减。
+func (s *aliasScan) atNodeStart(data []byte, p int) bool {
+	for ; s.pos < p; s.pos++ {
+		s.step(data, s.pos)
+	}
+	if s.lastNonSpaceTab < 0 {
+		return true
+	}
+	switch data[s.lastNonSpaceTab] {
+	case '\n', '\r', ':', '-', '[', '{', ',':
+		return true
+	}
+	// 前一个词元以 & 或 ! 开头（锚定/打标签的别名节点）；
+	// 没有任何分隔符时旧实现返回 false（整段就是一个词元）。
+	if !s.lastNonSpaceHasSep {
+		return false
+	}
+	return s.lastNonSpaceTokenFirst == '&' || s.lastNonSpaceTokenFirst == '!'
 }
 
 // indentOf 返回行首空格数；行首出现 Tab 时返回 -1（YAML 不允许 Tab 缩进，交给整体解析去报错/容错）。
@@ -265,10 +321,11 @@ func streamYamlSeq(data []byte, mode yamlSeqMode, yield func(map[string]any) boo
 
 	// ── 第 1 遍：只扫描行边界，定位列表并记录每个列表项的起始偏移（不解析、不拷贝）
 	var (
-		inBlock    = root // 根级列表从文档开头就在「块」内
-		blockEnd   = len(data)
-		itemIndent = -1
-		starts     []int
+		inBlock        = root // 根级列表从文档开头就在「块」内
+		blockEnd       = len(data)
+		lastContentEnd int // 块内最后一条非空非注释行的结束偏移
+		itemIndent     = -1
+		starts         []int
 	)
 
 	for pos := 0; pos < len(data); {
@@ -330,11 +387,19 @@ func streamYamlSeq(data []byte, mode yamlSeqMode, yield func(map[string]any) boo
 		case ind == itemIndent && isItem:
 			starts = append(starts, pos)
 		}
+		if blockEnd == len(data) {
+			lastContentEnd = next
+		}
 		pos = next
 	}
 
 	if !inBlock || len(starts) == 0 {
 		return false
+	}
+	// 末条跨度以条目自身的结束位置为准：尾部空行与注释不属于任何条目，
+	// 若计入最后一条，尾部注释超过字节预算时会把合法末条判成损坏丢弃。
+	if lastContentEnd > 0 {
+		blockEnd = lastContentEnd
 	}
 
 	// ── 第 2 遍：按块解析
@@ -359,6 +424,10 @@ func streamYamlSeq(data []byte, mode yamlSeqMode, yield func(map[string]any) boo
 		to := blockEnd
 		if len(starts) > 1 {
 			to = starts[1]
+		}
+		if to-starts[0] > clashChunkBytes {
+			// 首项超过字节预算：不解析，按不适用退回其它路径（整份解析另有 8MB 上限）。
+			return false
 		}
 		first, ok := parseRange(starts[0], to)
 		if !ok || len(first) != 1 {
@@ -398,12 +467,22 @@ func streamYamlSeq(data []byte, mode yamlSeqMode, yield func(map[string]any) boo
 		}
 	}
 
-	for ci := 0; ci < len(starts) && !stopped; ci += clashChunkItems {
-		cj := min(ci+clashChunkItems, len(starts))
+	ranges := chunkItemRanges(starts, blockEnd, clashChunkItems, clashChunkBytes)
+	for _, rg := range ranges {
+		if stopped {
+			break
+		}
+		ci, cj := rg[0], rg[1]
 		from := starts[ci]
 		to := blockEnd
 		if cj < len(starts) {
 			to = starts[cj]
+		}
+		// 单条目自身超过字节预算：无法安全解析，按损坏计数跳过。
+		if to-from > clashChunkBytes {
+			addFail(failCount, 1)
+			slog.Debug("YAML 分块解析：单条超过字节预算，按损坏丢弃", "bytes", to-from)
+			continue
 		}
 
 		if list, ok := parseRange(from, to); ok {
@@ -429,8 +508,39 @@ func streamYamlSeq(data []byte, mode yamlSeqMode, yield func(map[string]any) boo
 	}
 
 	if total > 0 || stopped {
-		slog.Debug("YAML 分块解析完成", "节点", total, "块数", (len(starts)+clashChunkItems-1)/clashChunkItems)
+		slog.Debug("YAML 分块解析完成", "节点", total, "块数", len(ranges))
 		return true
 	}
 	return false
+}
+
+// chunkItemRanges 把条目下标按「条目数 ∧ 字节预算」切成区间 [i,j)。
+// 区间覆盖全部条目、顺序连续；跨多条目的区间总字节不超过 maxBytes。
+// 单条目自身超过 maxBytes 时独占一个区间，由调用方按损坏计数丢弃
+// （这里不跳过，保住「是否停止由调用方 yield 决定」的语义）。
+func chunkItemRanges(starts []int, blockEnd, maxItems, maxBytes int) [][2]int {
+	itemEnd := func(k int) int {
+		if k+1 < len(starts) {
+			return starts[k+1]
+		}
+		return blockEnd
+	}
+	var ranges [][2]int
+	for i := 0; i < len(starts); {
+		j := i + 1
+		size := itemEnd(i) - starts[i]
+		if size <= maxBytes {
+			for j < len(starts) && j-i < maxItems {
+				sz := itemEnd(j) - starts[j]
+				if size+sz > maxBytes {
+					break
+				}
+				size += sz
+				j++
+			}
+		}
+		ranges = append(ranges, [2]int{i, j})
+		i = j
+	}
+	return ranges
 }

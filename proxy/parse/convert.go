@@ -58,6 +58,10 @@ var (
 // 或把 looksStructured 统一到全部整份入口后再谈收紧上限。
 const fullParseMaxBytes = 8 << 20
 
+// flowPendingMaxBytes 多行 flow 续拼缓冲的字节上限（4MB）：pending 无上限时，
+// 畸形输入可让内存与逐行扫描成本无限增长；超过即按失败丢弃并记录原因，不再续拼。
+const flowPendingMaxBytes = 4 << 20
+
 // ParseSingBoxWithMetadata 解析带注释元数据的 Sing-Box 配置文件
 // 处理形如 #profile-title: ... 开头，主体为 JSON 的文件
 func ParseSingBoxWithMetadata(data []byte) []map[string]any {
@@ -927,43 +931,179 @@ func salvageBlockItems(block []byte, nodes *[]map[string]any) int {
 	return salvageBlockItemsC(block, nodes, nil)
 }
 
-// flowItemBadBySalvageIndex 判断 flow 侧坏行是否对应 salvage 已计条目（败集并入用）。
-// 多行 flow 的 pending 以空格拼接，salvage 条目则按原行保留；双方都先经
-// normalizeFlowIdentity 规范化（折叠引号外空白）后再比较，确保同一条目不会被两种
-// 解析尝试各计一次。返回 -1 表示无法对应（flow 独有条目）。
-func flowBadSalvageIndex(flowText string, salvageItems [][]string) int {
-	t := normalizeFlowIdentity(flowText)
-	if t == "" {
-		return -1
-	}
-	for i, item := range salvageItems {
-		// 先按整条（多行拼接）比较：多行 flow 与 salvage 同条靠这一步命中。
+// salvageIdentityIndex 预生成「规范化身份 → 条目索引」映射，供 flow 败集与 salvage
+// 败集对账。旧实现对每条坏行都遍历全部 salvage 条目并逐条规范化
+// （O(坏行×条目×长度)）；这里切分只做一次、身份只规范化一次，坏行查表为 O(行长)。
+//
+// 与旧 flowBadSalvageIndex 的语义等价（属性测试对照保证）：
+//   - 精确表登记整条（多行拼接）与单行身份；
+//   - 前缀表登记身份的「边界前缀」（边界为 , } ] 且不在引号内），只用于回答
+//     「坏行是否恰好是某个身份的边界前缀」；反方向（身份是坏行的边界前缀）
+//     由坏行枚举自身边界前缀查精确表回答，不能拿前缀表回查（两条互不为前缀
+//     的文本可能共享同一段前缀，会误判同条）。
+//   - 旧实现按条目顺序返回首个命中，故查询取全部候选中的最小下标；
+//     两张表都先到先得，与条目顺序一致。
+// 用前缀树而不是 map[string]int：Go 对字符串键做全串哈希，长行上逐个前缀插入
+// 仍是 O(L²)；前缀树每字节只走一步，建表与查询总代价都是 O(总字节)。
+type salvageTrieNode struct {
+	first  *salvageTrieNode // 首个子节点
+	next   *salvageTrieNode // 同级下一个
+	b      byte
+	exact  int // 整条身份结束于此的条目下标；-1 表示无
+	prefix int // 在此登记过边界前缀的最小条目下标；-1 表示无
+}
+
+type salvageIdentityIndex struct {
+	root salvageTrieNode
+}
+
+func newSalvageIdentityIndex(items [][]string) *salvageIdentityIndex {
+	x := &salvageIdentityIndex{}
+	x.root.exact, x.root.prefix = -1, -1
+	for i, item := range items {
 		joined := make([]string, 0, len(item))
 		for _, ln := range item {
 			if s := strings.TrimSpace(ln); s != "" {
 				joined = append(joined, s)
 			}
 		}
-		if j := normalizeFlowIdentity(strings.Join(joined, " ")); j != "" {
-			if j == t || sameFlowItemByPrefix(j, t) {
-				return i
-			}
-		}
+		x.register(strings.Join(joined, " "), i)
 		for _, ln := range item {
-			s := normalizeFlowIdentity(ln)
-			if s == "" {
-				continue
-			}
-			if s == t {
-				return i
-			}
-			// 前缀命中须紧跟分隔边界（, } ] 或行尾）才算同条：防不同坏行互为前缀误判同条少计。
-			if sameFlowItemByPrefix(s, t) {
-				return i
-			}
+			x.register(ln, i)
 		}
 	}
-	return -1
+	return x
+}
+
+// register 登记一条身份：整条文本登记到终端节点，每个引号外边界前缀登记到路径节点。
+func (x *salvageIdentityIndex) register(raw string, i int) {
+	s := normalizeFlowIdentity(raw)
+	if s == "" {
+		return
+	}
+	n := &x.root
+	var q flowQuoteScan
+	for k := 0; k < len(s); k++ {
+		if q.boundaryAt(s, k) && n.prefix < 0 {
+			n.prefix = i
+		}
+		n = n.child(s[k])
+		q.step(s, k)
+	}
+	if n.exact < 0 {
+		n.exact = i
+	}
+}
+
+// child 返回字节 b 对应的子节点，不存在则创建。
+func (n *salvageTrieNode) child(b byte) *salvageTrieNode {
+	for c := n.first; c != nil; c = c.next {
+		if c.b == b {
+			return c
+		}
+	}
+	c := &salvageTrieNode{b: b, exact: -1, prefix: -1}
+	c.next = n.first
+	n.first = c
+	return c
+}
+
+// find 返回字节 b 对应的子节点，不存在返回 nil。
+func (n *salvageTrieNode) find(b byte) *salvageTrieNode {
+	for c := n.first; c != nil; c = c.next {
+		if c.b == b {
+			return c
+		}
+	}
+	return nil
+}
+
+// lookup 返回坏行对应的 salvage 条目下标；-1 表示无法对应（flow 独有条目）。
+// 候选 = 坏行整条、坏行的边界前缀（查精确表）、坏行本身作为某身份的边界前缀；
+// 取最小下标以复现旧实现的「按条目顺序首个命中」。
+func (x *salvageIdentityIndex) lookup(flowText string) int {
+	t := normalizeFlowIdentity(flowText)
+	if t == "" {
+		return -1
+	}
+	best := -1
+	consider := func(i int) {
+		if i >= 0 && (best < 0 || i < best) {
+			best = i
+		}
+	}
+	n := &x.root
+	var q flowQuoteScan
+	for k := 0; k < len(t); k++ {
+		if n != nil && q.boundaryAt(t, k) {
+			consider(n.exact)
+		}
+		if n != nil {
+			n = n.find(t[k])
+		}
+		q.step(t, k)
+	}
+	if n != nil {
+		consider(n.exact)
+		consider(n.prefix)
+	}
+	return best
+}
+
+// flowQuoteScan 前向维护 flow 文本的引号状态，用于判定边界字节是否在引号外。
+// 与 byteInsideQuote 在边界字符位置上的结论一致（成对单引号按转义处理）；
+// 一次扫描只前进不回头，register/lookup 因此是线性的。
+type flowQuoteScan struct {
+	inSingle, inDouble, esc, skipNext bool
+}
+
+// boundaryAt 报告 s[k] 是否是引号外的 flow 分隔符。
+func (q *flowQuoteScan) boundaryAt(s string, k int) bool {
+	if k == 0 || q.inSingle || q.inDouble {
+		return false
+	}
+	switch s[k] {
+	case ',', '}', ']':
+		return true
+	}
+	return false
+}
+
+// step 消费 s[k]，推进引号状态。
+func (q *flowQuoteScan) step(s string, k int) {
+	c := s[k]
+	if q.esc {
+		q.esc = false
+		return
+	}
+	if q.inDouble {
+		if c == '\\' {
+			q.esc = true
+		} else if c == '"' {
+			q.inDouble = false
+		}
+		return
+	}
+	if q.inSingle {
+		if q.skipNext {
+			q.skipNext = false
+			return
+		}
+		if c == '\'' {
+			if k+1 < len(s) && s[k+1] == '\'' {
+				q.skipNext = true
+			} else {
+				q.inSingle = false
+			}
+		}
+		return
+	}
+	switch c {
+	case '"':
+		q.inDouble = true
+	case '\'':
+		q.inSingle = true
+	}
 }
 
 // normalizeFlowIdentity 规范化 flow 条目文本用于身份比较：折叠引号外的连续空白为
@@ -1227,10 +1367,17 @@ func salvageBlockItemsC(block []byte, nodes *[]map[string]any, fc *FailCounter) 
 // 切分条目按顺序编号，解析失败或 NormalizeNode 失败累计到该条目名下并与 fc 同源累加，
 // 供调用方取「salvage 败集 ∪ flow 败集」并集作最终 failed（同一条目两种尝试只计一次）。
 func salvageBlockItemsWithFails(block []byte, nodes *[]map[string]any, fc *FailCounter) (map[int]int, int) {
+	failedItems, saved, _ := salvageBlockItemsWithItems(block, nodes, fc)
+	return failedItems, saved
+}
+
+// salvageBlockItemsWithItems 同 salvageBlockItemsWithFails，并返回切分后的条目，
+// 供调用方复用同一次切分做败集对账（不再第二次 splitSalvageItems）。
+func salvageBlockItemsWithItems(block []byte, nodes *[]map[string]any, fc *FailCounter) (map[int]int, int, [][]string) {
 	failedItems := map[int]int{}
 	items := splitSalvageItems(block)
 	if len(items) == 0 {
-		return failedItems, 0
+		return failedItems, 0, items
 	}
 	saved := 0
 	for idx, item := range items {
@@ -1255,7 +1402,7 @@ func salvageBlockItemsWithFails(block []byte, nodes *[]map[string]any, fc *FailC
 		}
 	}
 	// flow 形态单条若未被块式切分命中，由调用方走 ParseYamlFlowList 补救。
-	return failedItems, saved
+	return failedItems, saved, items
 }
 
 // ExtractAndParseProxies 提取分散的 proxies: 块并解析
@@ -1325,7 +1472,7 @@ func extractAndParseProxiesC(data []byte, fc *FailCounter) []map[string]any {
 			// 条目文本映射回 salvage 索引，命中即不重复计（同一条目哪怕 salvage 解出多个坏节点也已计入）。
 			beforeSalvage := parseFailSnapshot(fc)
 			savedBefore := len(nodes)
-			salvageFails, salvageSaved := salvageBlockItemsWithFails(block, &nodes, fc)
+			salvageFails, salvageSaved, salvageItems := salvageBlockItemsWithItems(block, &nodes, fc)
 			_ = salvageSaved
 			salvageDropped := len(salvageFails) > 0
 			if salvageDropped {
@@ -1350,12 +1497,11 @@ func extractAndParseProxiesC(data []byte, fc *FailCounter) []map[string]any {
 				// 与 flow 独有败集（salvage 未尝试的 flow 形态坏条目逻辑行数）合并。
 				// fc 当前已含 salvage 失败数；只把并集中 flow 独有部分补进 fc，恒等于
 				// 「被丢弃条目数」——同一条目两种尝试只计一次，不再做启发式减法。
-				salvageItems := splitSalvageItems(block)
+				identityIndex := newSalvageIdentityIndex(salvageItems)
 				flowOnlyFails := 0
 				flowSeenBad := map[string]bool{}
 				for _, badLine := range flowBadLines {
-					idx := flowBadSalvageIndex(badLine, salvageItems)
-					if idx >= 0 {
+					if identityIndex.lookup(badLine) >= 0 {
 						continue // 已被 salvage 尝试/计数（同一条目两种尝试只计一次）
 					}
 					key := normalizeFlowIdentity(badLine)
@@ -1460,6 +1606,10 @@ type flowScanState struct {
 	inDouble bool
 	esc      bool
 	sawClose bool
+	// inComment 跨片段保留「注释已开始且尚未遇到换行」的状态：
+	// 多行 flow 续拼的片段之间没有换行，注释一旦开始就不会结束，
+	// 与整段重扫的结果完全一致。
+	inComment bool
 }
 
 // quoteBoundary 判断位置 i 是否处于词元边界：引号只能在这里开启。
@@ -1483,7 +1633,7 @@ func quoteBoundary(b []byte, i int) bool {
 // 引号外、空白之后的 `#` 起注释，注释到行尾（或本段缓冲末尾），其中的
 // 花括号/引号不参与结构扫描。
 func (s *flowScanState) scan(b []byte) {
-	inComment := false
+	inComment := s.inComment
 	for i := 0; i < len(b); i++ {
 		c := b[i]
 		if inComment {
@@ -1536,6 +1686,7 @@ func (s *flowScanState) scan(b []byte) {
 			s.sawClose = true
 		}
 	}
+	s.inComment = inComment
 }
 
 // scanBlockLine 续扫一行块式文本：只有当前 flow 尚未闭合（depth>0）时才延续引号状态。
@@ -1546,6 +1697,8 @@ func (s *flowScanState) scanBlockLine(b []byte) {
 		s.depth = 0
 		s.inSingle, s.inDouble, s.esc, s.sawClose = false, false, false, false
 	}
+	// 块式行彼此独立：注释到行尾即结束，不跨行延续。
+	s.inComment = false
 	s.scan(b)
 }
 
@@ -1657,10 +1810,15 @@ func parseYamlFlowListImpl(data []byte, fc *FailCounter) ([]map[string]any, []st
 	// 旧逻辑要求单行同时含 {}，两行 flow 项在首行被 continue、次行也不是条目行，
 	// 整条静默丢失且不计数。现在未闭合就续行；拼到新条目行或文件尾仍未闭合则计数+Warn。
 	var pending []byte
+	var pendingState flowScanState // pending 的引号/转义/深度/注释状态，续拼时只扫新片段
 	emitFlow := func(clean []byte) {
 		// 多行 pending 首行仍带行首「- 」，统一剥掉后再拼「- {…}」，避免「- - {…}」。
 		if bytes.HasPrefix(clean, []byte("-")) {
 			clean = bytes.TrimSpace(clean[1:])
+		}
+		// 500 行批同样受字节预算约束：单行上限 2MB 时，500 行最坏可达 1GB。
+		if batchYaml.Len() > 0 && batchYaml.Len()+len(clean)+2 > clashChunkBytes {
+			flush()
 		}
 		offs = append(offs, batchYaml.Len())
 		batchYaml.WriteString("- ")
@@ -1691,9 +1849,25 @@ func parseYamlFlowListImpl(data []byte, fc *FailCounter) ([]map[string]any, []st
 			} else {
 				pending = append(pending, ' ')
 				pending = append(pending, lineBytes...)
-				if depth, closed := flowDepthAndClose(pending); depth <= 0 && closed {
+				// 只扫新追加的片段（空格 + 本行）：引号/转义/深度/注释状态跨行延续，
+				// 与整段重扫等价。旧实现每行都重扫整个 pending，O(L²)。
+				// 空格必须先扫：上一片段以转义符结尾时，它会被当作被转义字符消费掉。
+				pendingState.scan([]byte{' '})
+				pendingState.scan(lineBytes)
+				if len(pending) > flowPendingMaxBytes {
+					// 上限保护：超限即丢弃并计失败，避免无界内存与无界扫描。
+					badLines = append(badLines, string(pending))
+					addLineFail(fc, 1)
+					slog.Warn("多行 flow 条目超过字节上限，丢弃该条目",
+						"errType", "flow-pending-too-large", "limit", flowPendingMaxBytes)
+					pending = nil
+					pendingState = flowScanState{}
+					continue
+				}
+				if pendingState.depth <= 0 && pendingState.sawClose {
 					emitFlow(pending)
 					pending = nil
+					pendingState = flowScanState{}
 				}
 				continue
 			}
@@ -1710,9 +1884,12 @@ func parseYamlFlowListImpl(data []byte, fc *FailCounter) ([]map[string]any, []st
 		if !bytes.Contains(lineBytes, []byte("{")) {
 			continue
 		}
-		if depth, closed := flowDepthAndClose(lineBytes); depth > 0 || !closed {
+		var lineState flowScanState
+		lineState.scan(lineBytes)
+		if lineState.depth > 0 || !lineState.sawClose {
 			if isFlowItemStart(rawLine) {
 				pending = append([]byte(nil), lineBytes...)
+				pendingState = lineState
 				continue
 			}
 			continue
