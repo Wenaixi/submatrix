@@ -52,19 +52,15 @@ func stripCredentialParamsOnce(content string) string {
 	// `name: foo#token=bar` 这类普通 YAML 字段会在 &/# 处被误截断。
 	// 与 inQuery/inFragment 同寿命：空白或引号结束当前 URL 语境即清零。
 	seenScheme := false
-	// tokenStartsWithSlash 记录「当前词（空白/引号/冒号分隔）是否以 '/' 开头」。
-	// '?' 只有在 URL 语境（已见 ://、已在 query/fragment）或词以 '/' 开头时
-	// 才是参数入口：相对 URL /group/a/all.yaml?token=x 没有 scheme，靠前导 '/'
-	// 识别；而 password: p/a?token=x 的词是 'p/a'，并非以 '/' 开头，
-	// '?' 属于 password 值本身，不能据此把后面当 query 剥掉。
-	// 只要求「词里出现过 '/'」会把节点密码从 '?' 处截断。
-	// 已知降级（P3）：没有 scheme 也没有前导 '/' 的形态
-	// （如 example.com?token=x、裸 ?token=x）不再剥，当前订阅来源
-	// 只有 http(s) 绝对地址与 /group/... 相对地址，不产生这种输入；
-	// '#' 同理不开启片段态，#token 在相对地址里保持原样。
-	tokenStartsWithSlash := false
 	// atTokenStart 标记下一个写出的字节是否是当前词的首字节。
 	atTokenStart := true
+	// wordStart 是当前词的首字节下标：配合 atTokenStart 在 ?/# 处取出
+	// 完整词，而不是边扫边猜「词里出现过什么字符」。
+	wordStart := 0
+	// curKey 是当前行最近一个 `key:` 的键名（取末段小写，ws-opts.path → path），
+	// 换行即清空。它给出键上下文：password/path 这类非 URL 键的值里，
+	// '?'、'#' 属于值本身，不是 query/fragment 入口。
+	curKey := ""
 	// flowDepth 记录 YAML flow 结构（{ [）的嵌套深度。值扫描只在 flow 内
 	// 把 , } ] 当结束符：块级标量的逗号是值本身（?token=a,b 整段都是凭据），
 	// flow 内才可能是结构分隔符。
@@ -72,17 +68,24 @@ func stripCredentialParamsOnce(content string) string {
 	for i < len(content) {
 		c := content[i]
 		urlCtx := seenScheme || inQuery || inFragment
+		// 当前词的完整内容；词首尚未写出任何字节时为空（如行首的 '#'）。
+		word := ""
+		if !atTokenStart {
+			word = content[wordStart:i]
+		}
 		isSep := false
 		switch c {
 		case '?':
-			if urlCtx || tokenStartsWithSlash {
+			if urlCtx || entersURL(word, curKey) {
 				isSep = true
 				inQuery = true
 				inFragment = false
 			}
 		case '&', '#':
-			isSep = urlCtx
-			if c == '#' && isSep {
+			if c == '&' {
+				isSep = urlCtx
+			} else if urlCtx || entersURL(word, curKey) {
+				isSep = true
 				inFragment = true
 				inQuery = false
 			}
@@ -91,15 +94,19 @@ func stripCredentialParamsOnce(content string) string {
 		}
 		if !isSep {
 			b.WriteByte(c)
-			if c == ':' && i+2 < len(content) && content[i+1] == '/' && content[i+2] == '/' {
-				seenScheme = true
-			}
-			// 词首的 '/' 才是 URL 路径开头；词中间的 '/'（如密码 p/a）不构成
-			// URL 语境。冒号是 YAML/JSON 键值分隔，也视为词边界。
-			if atTokenStart && c == '/' {
-				tokenStartsWithSlash = true
+			// 词首字节才更新 wordStart；冒号是键值分隔，不算词内容。
+			if atTokenStart && !isSpaceByte(c) && c != ':' {
+				wordStart = i
 			}
 			if c == ':' {
+				switch {
+				case i+2 < len(content) && content[i+1] == '/' && content[i+2] == '/':
+					// scheme 的冒号不是键分隔符。
+					seenScheme = true
+					curKey = ""
+				case isKeyWord(content[wordStart:i]) && colonStartsValue(content, i):
+					curKey = normalizeKey(content[wordStart:i])
+				}
 				atTokenStart = true
 			} else if !isSpaceByte(c) && c != '"' && c != '\'' {
 				atTokenStart = false
@@ -117,10 +124,12 @@ func stripCredentialParamsOnce(content string) string {
 				inQuery = false
 				inFragment = false
 				seenScheme = false
-				tokenStartsWithSlash = false
 				atTokenStart = true
 				droppedFirst = false
 				droppedFirstFragment = false
+				if c == '\n' || c == '\r' {
+					curKey = ""
+				}
 			}
 			i++
 			continue
@@ -218,6 +227,96 @@ func stripCredentialParamsOnce(content string) string {
 		i = k
 	}
 	return b.String()
+}
+
+// entersURL 判断当前 ?/# 是否开启 URL 的 query/fragment 语义。
+// 判据是「整词 + 键上下文」的正向证据，而不是词里是否出现过某个字符：
+//   - URL 类键（url/host/server 等）：值整体按 URL 处理；
+//   - password/path 等非 URL 键：一律豁免，值里的 ?/# 属于值本身；
+//   - 未知键：只认根路径（/group/a/all.yaml），与历史行为一致；
+//   - 无键上下文：非空词按 host 处理（host?token=、example.com#token=）。
+//
+// 已有 scheme 的文本由调用方的 urlCtx 先行命中，不经过本函数。
+func entersURL(word, key string) bool {
+	if key != "" {
+		if nonURLKeys[key] {
+			return false
+		}
+		if isURLKey(key) {
+			return true
+		}
+		return strings.HasPrefix(word, "/")
+	}
+	return word != ""
+}
+
+// nonURLKeys 是「值是普通标量而非 URL」的键名末段（小写）。
+// 命中即豁免：password: /abc?token=x 里的 '?' 是密码字符，不是 query 入口。
+// 只影响无 scheme 的文本；带 https:// 的值仍由 urlCtx 正常剥除。
+//
+// ponytail: 键名启发式只覆盖常见字段；若将来出现新的普通标量键误伤，
+// 正确的升级路径是按 YAML 结构解析而不再扩这张表。
+var nonURLKeys = map[string]bool{
+	"password": true, "passwd": true, "pwd": true, "secret": true,
+	"token": true, "key": true, "uuid": true, "path": true,
+	"name": true, "note": true, "description": true, "remark": true,
+	"user": true, "username": true, "cipher": true, "flow": true,
+	"sni": true, "servername": true, "public-key": true, "short-id": true,
+	"private-key": true, "pre-shared-key": true, "obfs-password": true,
+}
+
+// isURLKey 判断键名末段是否 URL 类字段：*url/*uri 后缀，或 host/server 等。
+func isURLKey(k string) bool {
+	if strings.HasSuffix(k, "url") || strings.HasSuffix(k, "uri") {
+		return true
+	}
+	switch k {
+	case "host", "hostname", "server", "endpoint", "address", "link", "href", "proxy":
+		return true
+	}
+	return false
+}
+
+// normalizeKey 取键名末段并小写：ws-opts.path → path，Proxy-Providers.URL → url。
+func normalizeKey(k string) string {
+	if idx := strings.LastIndexByte(k, '.'); idx >= 0 {
+		k = k[idx+1:]
+	}
+	return strings.ToLower(k)
+}
+
+// isKeyWord 判断冒号前的词是否像 YAML/JSON 键名。
+// 排除 127.0.0.1 这类数字开头的主机与 IPv6 片段，避免把 host:port 当键。
+func isKeyWord(w string) bool {
+	if w == "" {
+		return false
+	}
+	c := w[0]
+	if c != '_' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') {
+		return false
+	}
+	for i := 1; i < len(w); i++ {
+		c = w[i]
+		if c == '_' || c == '-' || c == '.' ||
+			(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// colonStartsValue 判断冒号后是否紧跟值（空白、引号、flow 起始或行尾）。
+// 用于排除 host:port（冒号后是数字）与普通标量内部的冒号。
+func colonStartsValue(s string, i int) bool {
+	if i+1 >= len(s) {
+		return true
+	}
+	switch s[i+1] {
+	case ' ', '\t', '\r', '\n', '"', '\'', '{', '[':
+		return true
+	}
+	return false
 }
 
 func isSpaceByte(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }

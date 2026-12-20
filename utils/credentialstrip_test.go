@@ -76,6 +76,15 @@ func TestCredentialStripEncodedKey(t *testing.T) {
 		{`{url: /group/a/all.yaml?token=x, name: y}`, `{url: /group/a/all.yaml, name: y}`},
 		{`[https://x/a?token=x, y]`, `[https://x/a, y]`},
 		{`u: https://x/a?foo=1&token=abc,def`, `u: https://x/a?foo=1`},
+		// SC-2：键上下文优先于「词首斜杠」。password / ws-opts.path 的值不是 URL，
+		// 其中的 '?'、'#' 属于值本身，即使值以 '/' 开头也必须原样保留。
+		{`password: /abc?token=x`, `password: /abc?token=x`},
+		{`ws-opts.path: /ws?token=abc`, `ws-opts.path: /ws?token=abc`},
+		{`password: /abc#token=x`, `password: /abc#token=x`},
+		// SC-2 反面：无 scheme 的 host 与相对地址片段同样是 URL 语境，必须剥除。
+		{`host?token=x`, `host`},
+		{`example.com?token=x`, `example.com`},
+		{`url: /group/a/all.yaml#token=x`, `url: /group/a/all.yaml`},
 		// 真 URL 语境仍照常剥。
 		{`u: https://x/a?b=1&token=cd`, `u: https://x/a?b=1`},
 		{`u: https://x/a#token=cd`, `u: https://x/a`},
@@ -109,5 +118,21 @@ func TestCredentialStripEncodedKey(t *testing.T) {
 		if !IsCredentialQueryKey(k) {
 			t.Errorf("IsCredentialQueryKey(%q) 应为 true", k)
 		}
+	}
+}
+
+// TestCredentialStripURLKeyWithoutSlash 只覆盖 isURLKey 分支：
+// URL 类键（server）的值既不带 scheme、也不以 '/' 开头。
+// 现有用例覆盖不到它：host?token=x 无键上下文（走「非空词」分支），
+// url: /group/a/all.yaml?token=x 的值以 '/' 开头（走词首斜杠兜底），
+// 删掉 isURLKey 后两者仍然通过。
+func TestCredentialStripURLKeyWithoutSlash(t *testing.T) {
+	const in = `server: example.com?token=x`
+	got, changed := StripCredentialQueryParams(in)
+	if got != `server: example.com` {
+		t.Fatalf("Strip(%q)=%q，期望剥除 token 参数", in, got)
+	}
+	if !changed {
+		t.Fatalf("Strip(%q) 未报告改动", in)
 	}
 }
