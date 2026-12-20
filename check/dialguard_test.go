@@ -341,3 +341,79 @@ func TestGuardedDialerRacesAddresses(t *testing.T) {
 		t.Fatalf("内层拨号次数=%d（%v），期望两个地址都被尝试", len(got), got)
 	}
 }
+
+// trackedConn 是可观测 Close 的连接替身。
+type trackedConn struct {
+	stubConn
+	mu     sync.Mutex
+	closed bool
+}
+
+func (c *trackedConn) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *trackedConn) wasClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+// lateSuccessDialer：blockAddr 上的拨号阻塞到 ctx 结束后仍返回成功连接，
+// 模拟竞速中「迟到的成功」；其余地址立即成功。
+type lateSuccessDialer struct {
+	blockAddr string
+	lateConn  net.Conn
+}
+
+func (d *lateSuccessDialer) DialContext(ctx context.Context, _, address string) (net.Conn, error) {
+	if address == d.blockAddr {
+		<-ctx.Done()
+		return d.lateConn, nil
+	}
+	return stubConn{}, nil
+}
+
+func (d *lateSuccessDialer) ListenPacket(context.Context, string, string, netip.AddrPort) (net.PacketConn, error) {
+	return stubPacketConn{}, nil
+}
+
+// TestGuardedDialerClosesLateSuccess 锁定竞速收尾：
+// 落败地址在 ctx 取消后才返回的成功连接必须被关闭，否则每次双栈竞速都泄漏一个连接。
+// 只断言「两地址都被尝试且成功返回」抓不到这类泄漏。
+func TestGuardedDialerClosesLateSuccess(t *testing.T) {
+	old := config.GlobalConfig
+	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
+	t.Cleanup(func() { config.GlobalConfig = old })
+
+	late := &trackedConn{}
+	inner := &lateSuccessDialer{blockAddr: "93.184.216.34:443", lateConn: late}
+	d := &guardedDialer{
+		inner: inner,
+		lookup: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{
+				netip.MustParseAddr("93.184.216.34"),
+				netip.MustParseAddr("8.8.8.8"),
+			}, nil
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	conn, err := d.DialContext(ctx, "tcp", "dual.example:443")
+	if err != nil {
+		t.Fatalf("首个地址迟到成功前，另一个地址应先竞速成功: %v", err)
+	}
+	if conn == late {
+		t.Fatal("黑洞地址不应竞速获胜")
+	}
+	conn.Close()
+
+	// DialContext 返回前已收齐剩余结果，这里无需等待。
+	if !late.wasClosed() {
+		t.Fatal("迟到的成功连接未被关闭：连接泄漏")
+	}
+}

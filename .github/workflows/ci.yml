@@ -135,6 +135,12 @@ jobs:
       - name: Check source utils
         run: node frontend/scripts/check-source-utils.mjs
 
+      - name: Check numeric fields
+        run: node frontend/scripts/check-num-fields.mjs
+
+      - name: Check front views p3
+        run: node frontend/scripts/check-front-views-p3.mjs
+
       - name: Check prune-orphan-chunks
         run: node frontend/scripts/check-prune-orphan-chunks.mjs
 

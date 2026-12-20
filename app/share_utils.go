@@ -158,13 +158,24 @@ func equalConstantTime(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
+// legacySubAllowedFiles 是旧加密分享目录（output/sub）专用的窄白名单。
+//
+// 不能直接复用 shareAllowedFiles：那里放行 mihomo.yaml 的前提是
+// save 层落盘前无条件剥离 token，而旧目录是旧架构遗留文件，
+// 新流程不会重写它们，其中可能仍内嵌旧 api-key。
+// history.yaml 保留上游订阅 URL（含 token），同样不得下发。
+var legacySubAllowedFiles = map[string]bool{
+	"all.yaml":     true,
+	"all-raw.yaml": true,
+}
+
 // legacySubFileAllowed 判定旧加密分享目录（output/sub）里的文件是否可下发。
 //
 // APPWEB-9：该目录此前只做穿越校验，凭全局分享密码即可下载目录内任意文件。
 // 旧架构产物可能内嵌过旧 api-key，history.yaml 更是保留了上游订阅 URL，
-// 因此这里与 /group、/share 等所有对外出口共用同一份 shareAllowedFiles 白名单。
+// 因此这里只用窄白名单，且列表页与文件下发共用同一判据。
 func legacySubFileAllowed(name string) bool {
-	return shareAllowedFiles[filepath.Base(name)]
+	return legacySubAllowedFiles[filepath.Base(name)]
 }
 
 // publicShareExtensions 是公开分享目录（output/more）允许的扩展名。

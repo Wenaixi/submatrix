@@ -122,13 +122,13 @@ func validateRenderedTemplate(content []byte) error {
 				}
 			}
 			// proxies 列表同样可能悬空：目标允许集 = 策略组 ∪ 节点名 ∪ provider 名
-			// ∪ 内置动作（含 GLOBAL，mihomo 内置总组）。此前只查 use，
-			// 坏引用要等客户端加载才报错。
+			// ∪ 内置动作。GLOBAL 不在此列：它在组解析完之后才创建，
+			// 写进成员列表会被 mihomo 拒绝（见 isBuiltinRuleTarget 注释）。
 			if proxies, ok := gm["proxies"].([]any); ok {
 				for _, pv := range proxies {
 					name := fmt.Sprintf("%v", pv)
 					if !proxyGroups[name] && !proxyNames[name] && !proxyProviders[name] &&
-						!isBuiltinTarget(name) && name != "GLOBAL" {
+						!isBuiltinTarget(name) {
 						return fmt.Errorf("策略组 %v 引用了不存在的节点/策略组/provider: %s", gm["name"], name)
 					}
 				}
@@ -183,7 +183,7 @@ func validateRulesList(raw any, ruleProviders, proxyGroups, proxyNames, subRules
 			if target == "" {
 				continue
 			}
-			if !isBuiltinTarget(target) && !proxyGroups[target] && !proxyNames[target] && !subRules[target] {
+			if !isBuiltinRuleTarget(target) && !proxyGroups[target] && !proxyNames[target] && !subRules[target] {
 				return fmt.Errorf("规则目标策略组不存在: %s（规则: %s）", target, rs)
 			}
 		}
@@ -221,4 +221,15 @@ func isBuiltinTarget(t string) bool {
 		return true
 	}
 	return false
+}
+
+// isBuiltinRuleTarget 判断规则目标是否可用：内置动作之外还有 GLOBAL。
+//
+// GLOBAL 是 mihomo 隐式总组，但它在所有 proxy-groups 解析完之后才创建：
+// 规则在组就绪后解析，所以 MATCH,GLOBAL 合法；策略组的 proxies 成员在
+// ParseProxyGroup 阶段解析，此时 GLOBAL 尚不存在（mihomo v1.19.34 实测报
+// 'GLOBAL' not found），因此成员侧不特判放行。
+// 用户自建同名组仍会经 proxyGroups 集合命中，不受影响。
+func isBuiltinRuleTarget(t string) bool {
+	return isBuiltinTarget(t) || t == "GLOBAL"
 }

@@ -136,9 +136,11 @@ func GetProxyCountryWithMode(httpClient *http.Client, db *maxminddb.Reader, getA
 		}()
 	}
 
-	// 重试次数下限保护为 1：配置写成 0 时 `for range 0` 一次都不执行，
-	// 会直接跳过 MeAPI 分支且 err 保持 nil，上层无法区分「检测失败」和「没检测」。
-	for range max(1, globalConfigOrEmpty().SubUrlsReTry) {
+	// 重试次数与 proxy/fetch.go 同一口径：配置的是「重试次数」，
+	// 总尝试次数 = max(0, n) + 1，0 表示不重试但仍尝试一次。
+	// 此前写成 max(1, ...)，配置 1 时这里只打一轮、下载却打两轮，两处语义分叉。
+	// 负数按 0 处理，避免一轮都不跑时 err 保持 nil、上层无法区分「检测失败」和「没检测」。
+	for range max(0, globalConfigOrEmpty().SubUrlsReTry) + 1 {
 		loc, ip, countryCodeTag, ispTag, err = cliMe.GetAnalyzed(getAnalyzedCtx, cfLoc, cfIP)
 		if err != nil {
 			slog.Debug("MeAPI 获取节点位置失败", "error", err)
