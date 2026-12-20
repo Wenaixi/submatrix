@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -143,22 +144,26 @@ func TestCheckDisneyTokenAndGraphQLMalformed(t *testing.T) {
 	})
 }
 
-// ---------- checkplat-08 / r8checkplat-7：204 只作提示，http 兜底已删 ----------
+// ---------- checkplat-08 / r8checkplat-7：204 只服务测活回退，CDN 判定只认 trace ----------
 
 // TestCF204PrioritizesHTTPS 覆盖 checkplat-08 与 r8checkplat-7：
-// 端点常量优先 https；明文 http 兜底已删，204 仅作提示，
-// 最终仍须 https trace 拿到 loc/ip 才判 true（见 TestCheckCloudflareRequiresTrace）。
+// 端点常量优先 https；明文 http 兜底已删。
+// 该端点只服务 CheckAliveWithFallback 的连通性回退，不参与 CDN 判定：
+// CDN 判定只认 https trace 拿到 loc/ip（见 TestCheckCloudflareRequiresTrace）。
 func TestCF204PrioritizesHTTPS(t *testing.T) {
 	if !strings.HasPrefix(cfGenerate204URL, "https://") {
 		t.Fatalf("204 先验应优先 https，实际端点常量=%q", cfGenerate204URL)
 	}
 }
 
-// TestCheckCloudflareRequiresTrace 覆盖 r8checkplat-7：204 只作提示，
-// 仍须 https trace 拿到 loc/ip 才判 true。
-// trace 端点全失败时即便 204 成功也返回 false（不再凭 204 单独放行）。
+// TestCheckCloudflareRequiresTrace 覆盖 r8checkplat-7 与 204 预检删除后的语义：
+// CDN 判定只认 https trace 拿到的 loc/ip，trace 全失败时必须返回 false。
+// 同时断言 204 端点根本不会被请求：预检已删除，旧实现会先打一次 204，
+// 因此这条断言对旧代码确定性失败，而不是无论实现如何都成立的空断言。
 func TestCheckCloudflareRequiresTrace(t *testing.T) {
+	var hits204 int32
 	srv204 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits204, 1)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv204.Close()
@@ -170,7 +175,10 @@ func TestCheckCloudflareRequiresTrace(t *testing.T) {
 
 	ok, loc, ip := CheckCloudflareCtx(context.Background(), newTestClient())
 	if ok || loc != "" || ip != "" {
-		t.Fatalf("trace 无结果时 204 不得单独放行，实际 ok=%v loc=%q ip=%q", ok, loc, ip)
+		t.Fatalf("trace 无结果时不得放行，实际 ok=%v loc=%q ip=%q", ok, loc, ip)
+	}
+	if n := atomic.LoadInt32(&hits204); n != 0 {
+		t.Fatalf("204 预检已删除，CheckCloudflareCtx 不应请求 %s（实际 %d 次）", cfGenerate204URL, n)
 	}
 }
 

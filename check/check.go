@@ -2199,6 +2199,10 @@ func platformTagsFor(platforms []string, res *Result, baseName string) []string 
 	return tags
 }
 
+// locInfoQuery 是位置查询的间接引用：生产恒为 proxyutils.GetProxyCountryWithMode，
+// 测试可替换它以计数而不发起任何网络请求。
+var locInfoQuery = proxyutils.GetProxyCountryWithMode
+
 // updateProxyName 更新代理名称
 func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, speed int, db *maxminddb.Reader, cfLoc string, cfIP string, jctx context.Context) {
 	// 【修复 2026-12-01】panic 就地隔离。
@@ -2236,25 +2240,47 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	// UnifyName / NodePrefix 纯本地拼串，不需要位置——不查，省一次网络往返。
 	// 注意 EnhancedTag && !UnifyName：UnifyName 优先于 EnhancedTag，
 	// 走到 EnhancedTag 分支时 UnifyName 必为 false。
-	needLocInfo := pc.grp.ISPCheck || pc.grp.MediaCheck ||
-		(pc.grp.EnhancedTag && !pc.grp.UnifyName)
-	if !needLocInfo {
-		for _, b := range pc.grp.EffectiveNameBlocks() {
-			switch b.Type {
-			case config.NameBlockCountry, config.NameBlockCountryTag, config.NameBlockISP:
-				needLocInfo = true
-			}
-			if needLocInfo {
-				break
-			}
+	// 生效块列表只解析一次：EffectiveNameBlocks 每次调用都会新建切片并逐块过滤，
+	// 本函数有两处消费（位置查询触发判断、块模式拼装），不要重复调用。
+	blocks := pc.grp.EffectiveNameBlocks()
+
+	// 块列表只扫一次，同时得出两个结论：是否需要位置信息、
+	// 以及是否存在会消费角标的国家块。
+	hasCountryBlock := false
+	blocksNeedLoc := false
+	for _, b := range blocks {
+		switch b.Type {
+		case config.NameBlockCountry:
+			hasCountryBlock = true
+			blocksNeedLoc = true
+		case config.NameBlockCountryTag, config.NameBlockISP:
+			blocksNeedLoc = true
 		}
 	}
+	needLocInfo := pc.grp.ISPCheck || pc.grp.MediaCheck ||
+		(pc.grp.EnhancedTag && !pc.grp.UnifyName) || blocksNeedLoc
+	// enhancedTagConsumed 表示角标是否真的会出现在最终名字里：
+	//   - 块模式：角标只在 country 块内、且 EnhancedTag 开启时输出；
+	//   - 旧 switch：UnifyName 优先于 EnhancedTag，两者都开时走统一命名，不消费角标。
+	enhancedTagConsumed := pc.grp.EnhancedTag &&
+		((len(blocks) > 0 && hasCountryBlock) || (len(blocks) == 0 && !pc.grp.UnifyName))
 	// 【修复 2026-12-13】原条件 `needLocInfo && res.Country == ""` 会让
 	// 「国家已从上一阶段（位置过滤）拿到、但 ISP 标签还是空」的节点整体跳过查询，
 	// 于是 ISPCheck 开着却始终不出 ISP 标签。
-	// 触发条件改为「国家与 ISP 标签都为空才跳过」：任一缺失都需要再查一次。
-	// 注意只补缺失项：已有国家信息不被新查询的空结果覆盖回去。
-	if needLocInfo && (res.Country == "" || res.ISPTag == "") {
+	// 触发条件改为「国家或 ISP 标签缺失即再查」。
+	//
+	// 【修复 2026-12-20】ISP 标签只在 ISPCheck 开启时才可能被填上：
+	// ISPModeOf(false, ...) 恒为 off，finalizeAnalysis 随即把 ispTag 清空。
+	// 因此 ISP 关闭时不再拿恒为空的 res.ISPTag 当缺失依据，避免白白重查。
+	//
+	// 【修复 2026-12-20 补查】但 finalizeAnalysis 只清 ispTag，不碰角标：
+	// ISP 关闭时它仍会返回 countryCodeTag。所以「角标会被消费」时仍要补查，
+	// 例如配置了 node-loc 的节点在位置过滤阶段只拿到 Country、角标为空，
+	// 而 EnhancedTag 会把角标拼进名字。第三项只在 enhancedTagConsumed 时为真，
+	// ISP 开启时原有的两项触发条件保持不变。
+	if needLocInfo && (res.Country == "" ||
+		(pc.grp.ISPCheck && res.ISPTag == "") ||
+		(enhancedTagConsumed && res.CountryCodeTag == "")) {
 		// 直接用组级生效值（三态解析已在 ResolveGroup 完成）。
 		locTimeout := pc.grp.MediaCheckTimeout
 		if locTimeout <= 0 {
@@ -2265,7 +2291,7 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 			Timeout:   time.Duration(locTimeout) * time.Second,
 		}
 
-		country, _, countryCodeTag, ispTag, _ := proxyutils.GetProxyCountryWithMode(renameClient, db, jctx, cfLoc, cfIP, pc.grp.ISPCheck, pc.grp.ISPMode)
+		country, _, countryCodeTag, ispTag, _ := locInfoQuery(renameClient, db, jctx, cfLoc, cfIP, pc.grp.ISPCheck, pc.grp.ISPMode)
 		// 只补缺失项：本函数进入时可能已从位置过滤阶段拿到了国家/角标，
 		// 用本次结果无条件覆盖会把已知信息抹成空（新查询在超时下可能无返回）。
 		if res.Country == "" {
@@ -2287,7 +2313,7 @@ func (pc *ProxyChecker) updateProxyName(res *Result, httpClient *ProxyClient, sp
 	// 下面那套旧的 switch + 顺序 append 一行都不再执行（也不调 Rename，
 	// 那个函数有全局计数器副作用，块模式下不该被触发）。
 	// 这样「有块」与「无块」是互斥的两种模式，不会互相污染。
-	if blocks := pc.grp.EffectiveNameBlocks(); len(blocks) > 0 {
+	if len(blocks) > 0 {
 		built := buildNameFromBlocks(nameBlockContext{
 			grp:         pc.grp,
 			blocks:      blocks,

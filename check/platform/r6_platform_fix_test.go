@@ -152,35 +152,28 @@ func TestR6NetflixCJKBlockMarkers(t *testing.T) {
 	}
 }
 
-// ---------- 第六轮 5: ctx 取消后 204 预检不得再发一次 ----------
+// ---------- 2026-12-20: CDN 判定不再做 204 预检 ----------
 
-type r6CountingRoundTripper struct {
-	n    int
-	once func()
-}
+type r6CountingRoundTripper struct{ n int }
 
 func (c *r6CountingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	c.n++
-	if c.once != nil {
-		c.once()
-		c.once = nil
-	}
 	return nil, errors.New("r6 test transport error")
 }
 
-func TestR6CloudflareCancelStops204Retry(t *testing.T) {
+// TestCloudflareSkips204Precheck 守住 2026-12-20 的删除：
+// 204 预检的结果只喂给一条 Debug 日志，最终判定完全来自 trace，
+// 不应再为此付出最多 2 个请求（各 3s 超时）的代价。
+func TestCloudflareSkips204Precheck(t *testing.T) {
 	orig204, origAPIs := cfGenerate204URL, CfCdnApis
 	defer func() { cfGenerate204URL, CfCdnApis = orig204, origAPIs }()
 	cfGenerate204URL = "https://precheck.invalid/generate_204"
 	CfCdnApis = nil
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	// 首个请求即取消 ctx：select 的 ctx.Done 分支必须退出整层预检循环。
-	rt := &r6CountingRoundTripper{once: cancel}
-	CheckCloudflareCtx(ctx, &http.Client{Transport: rt})
+	rt := &r6CountingRoundTripper{}
+	CheckCloudflareCtx(context.Background(), &http.Client{Transport: rt})
 
-	if rt.n != 1 {
-		t.Fatalf("ctx 取消后仍多发了 204 预检: 请求 %d 次, want 1", rt.n)
+	if rt.n != 0 {
+		t.Fatalf("CDN 判定不应再发 204 预检: 请求 %d 次, want 0", rt.n)
 	}
 }

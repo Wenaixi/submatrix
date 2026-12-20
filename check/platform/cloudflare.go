@@ -28,9 +28,9 @@ import (
 // CF 边缘），不扩至 6 个未验端点——未验端点抽中即浪费一次竞速名额，
 // 反而稀释已验端点的命中率；待有第二个已验CF边缘源再扩池。
 //
-// 204 先验通路（CheckCloudflareCtx 的 generate_204）只作提示（r8checkplat-7）：
-// 仍须 https trace 拿到 loc/ip 才判 true，明文 http 兜底已删——
-// http 204 任何在途者都能伪造，不再单独作通过依据。
+// Cloudflare 测活端点（cfGenerate204URL）只服务 CheckAliveWithFallback 的连通性回退；
+// CheckCloudflareCtx 的 CDN 判定只认 https trace 拿到的 loc/ip（r8checkplat-7），
+// 不再做 204 预检：204 任何在途者都能伪造，且预检结果曾只喂给一条 Debug 日志。
 var CfCdnApis = []string{
 	"https://www.cloudflare.com",
 	"https://4.ipw.cn",
@@ -51,37 +51,10 @@ func cfCommonHeaders() map[string]string {
 }
 
 // CheckCloudflareCtx 检测当前客户端是否可以访问 Cloudflare CDN，生命周期交给调用方的 ctx：
-// 本轮检测取消时，204 预检与 trace 探测都会立即收敛，不再各自跑满固定超时。
-// 204 只作提示：仍须 https trace 拿到 loc/ip 才判 true（见下方）。
+// 本轮检测取消时 trace 探测立即收敛，不再跑满固定超时。
+// 判定只认 https trace 的 loc/ip；204 预检已删除（其结果只喂过一条 Debug 日志，
+// 且 204 任何在途者都能伪造，不能单独作通过依据）。
 func CheckCloudflareCtx(ctx context.Context, httpClient *http.Client) (cloudflare bool, cfRelayLoc string, cfRelayIP string) {
-	const retries = 2
-	var ok bool
-	var err error
-
-	// 204 先验：仅作提示信号。退避等待受 ctx 控制，父取消立即收敛，
-	// 不再用串行 time.Sleep 跑满时长。明文 http 兜底已删（r8checkplat-7）：
-	// http 204 任何在途者都能伪造，不能单独作通过依据。
-	// 无论 204 结果如何，最终仍须 https trace 拿到 loc/ip 才判 true。
-precheck:
-	for i := range retries {
-		ok, err = checkCFEndpoint(ctx, httpClient, cfGenerate204URL)
-		if ok {
-			break
-		}
-		if err == nil && !ok {
-			break
-		}
-		if i < retries-1 {
-			select {
-			case <-ctx.Done():
-				// 裸 break 只退出 select，循环还会再发一次 204 预检；
-				// ctx 已取消时必须退出整层预检循环。
-				break precheck
-			case <-time.After(time.Duration(i+1) * 300 * time.Millisecond):
-			}
-		}
-	}
-	slog.Debug("Cloudflare 204 连通性预检提示", "error", err, "ok", ok)
 	cfRelayLoc, cfRelayIP = getCFTrace(ctx, httpClient)
 
 	if cfRelayLoc != "" && cfRelayIP != "" {
@@ -92,8 +65,8 @@ precheck:
 	return false, "", ""
 }
 
-// cfGenerate204URL 是 204 连通预检的端点提示（https）：仅作提示，
-// 最终判定仍须 https trace 拿到 loc/ip。http 兜底已删。
+// cfGenerate204URL 是 Cloudflare 连通性回退端点（CheckAliveWithFallback 使用）。
+// 只用于「节点能不能通」的测活，不参与 CDN 判定。http 兜底已删。
 var cfGenerate204URL = "https://cp.cloudflare.com/generate_204"
 
 // cfTraceBudget 单次 CF trace 的总预算。
