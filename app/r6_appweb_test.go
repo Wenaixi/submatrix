@@ -25,7 +25,7 @@ func TestR6RestoreRedactedSecretsByPosition(t *testing.T) {
 		"share-password: 'NEW'\n" +
 		"share-password: '" + redactedPlaceholder + "'\n"
 
-	got := restoreRedactedSecrets(submitted, onDisk)
+	got := mustRestore(t, submitted, onDisk)
 	want := "share-password: 'aa'\nshare-password: 'NEW'\nshare-password: 'cc'\n"
 	if got != want {
 		t.Fatalf("同一敏感键多处时必须按位还原（末处应为 cc）:\n got=%q\nwant=%q", got, want)
@@ -34,11 +34,15 @@ func TestR6RestoreRedactedSecretsByPosition(t *testing.T) {
 
 // TestR6RestoreRedactedSecretsRejectsCountMismatch 锁定条目数不一致时的拒绝：
 // 无法判断占位符对应哪个磁盘值，宁可保留占位符让 YAML 预检拒绝，也不静默错配。
+// 列表键更进一步：占位符带引号是合法 YAML，预检兜不住，必须返回显式错误（NEW-1）。
 func TestR6RestoreRedactedSecretsRejectsCountMismatch(t *testing.T) {
 	onDisk := "share-password: 'aa'\nshare-password: 'bb'\n"
 	submitted := "share-password: '" + redactedPlaceholder + "'\n"
 
-	got := restoreRedactedSecrets(submitted, onDisk)
+	got, err := restoreRedactedSecrets(submitted, onDisk)
+	if err != nil {
+		t.Fatalf("标量键数量不一致保持既有语义（保留占位符），不应报错: %v", err)
+	}
 	if got != submitted {
 		t.Fatalf("条目数不一致时不得猜测配对，应原样保留占位符: got=%q", got)
 	}

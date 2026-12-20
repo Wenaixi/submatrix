@@ -59,7 +59,7 @@ func TestRedactListSecretsMasksItems(t *testing.T) {
 // 变异验证：把 restoreListSecrets 改成只取首值套全部，本测试变红。
 func TestRestoreListSecretsKeepsOrder(t *testing.T) {
 	redacted := redactConfigSecrets(recipientSample)
-	got := restoreRedactedSecrets(redacted, recipientSample)
+	got := mustRestore(t, redacted, recipientSample)
 
 	// 还原后必须与原始值逐项一致（顺序不能错）
 	for _, want := range []string{
@@ -79,7 +79,7 @@ func TestRestoreListSecretsKeepsUserEditedItem(t *testing.T) {
 	// 用户把第一项改成新 topic，其余保持占位符
 	edited := strings.Replace(redacted, "- '"+redactedPlaceholder+"'", "- 'ntfy://new-topic-xyz'", 1)
 
-	got := restoreRedactedSecrets(edited, recipientSample)
+	got := mustRestore(t, edited, recipientSample)
 
 	if !strings.Contains(got, "new-topic-xyz") {
 		t.Fatalf("用户编辑的项被覆盖了:\n%s", got)
@@ -110,7 +110,7 @@ groups:
   - name: b
     share-password: '***REDACTED***'
 `
-	got := restoreRedactedSecrets(submitted, onDisk)
+	got := mustRestore(t, submitted, onDisk)
 
 	// 三处必须各自还原成对应值，且顺序不能串。
 	// 用游标向后搜索：每找到一处就推进游标，保证「pw-b 出现在 pw-a 之后」。
@@ -128,13 +128,54 @@ groups:
 	}
 }
 
+// NEW-1：提交的列表条目数与磁盘不一致时，绝不能按位置硬配。
+//
+// 旧实现的两个后果（都可构造）：
+//  1. 顶部新增一项：[NEW, P, P] 对磁盘 [A, B] → 第二个 P 越界，被原样写回
+//     字面占位符（带引号，是合法 YAML，预检不会拒绝），A 渠道永久丢失；
+//  2. 删掉一项：剩下的占位符被成对到错误的磁盘值。
+//
+// 这条测试先断言「结果里不得残留占位符」，旧实现会失败；
+// 新实现改为返回错误，由 updateConfig 回 400 并点名该键。
+func TestRestoreListSecretsRejectsCountMismatch(t *testing.T) {
+	onDisk := "recipient-url:\n  - 'ntfy://a'\n  - 'tgram://b'\n"
+	for _, submitted := range []string{
+		// 顶部新增一项
+		"recipient-url:\n  - 'ntfy://new'\n  - '" + redactedPlaceholder + "'\n  - '" + redactedPlaceholder + "'\n",
+		// 删掉一项
+		"recipient-url:\n  - '" + redactedPlaceholder + "'\n",
+	} {
+		got, err := restoreRedactedSecrets(submitted, onDisk)
+		if err == nil {
+			t.Fatalf("条目数不一致时必须显式报错。输入:\n%s\n输出:\n%s", submitted, got)
+		}
+		if !strings.Contains(err.Error(), "recipient-url") {
+			t.Fatalf("错误信息应点名该键: %v", err)
+		}
+	}
+}
+
+// 条目数不一致但没有任何占位符（用户把所有项都改成了新值）时不报错：
+// 不存在待还原的凭据，也就不存在错配风险。
+func TestRestoreListSecretsAllowsFullRewrite(t *testing.T) {
+	onDisk := "recipient-url:\n  - 'ntfy://a'\n  - 'tgram://b'\n"
+	submitted := "recipient-url:\n  - 'ntfy://x'\n"
+	got, err := restoreRedactedSecrets(submitted, onDisk)
+	if err != nil {
+		t.Fatalf("全部条目都是用户新值时应放行: %v", err)
+	}
+	if !strings.Contains(got, "ntfy://x") {
+		t.Fatalf("用户新值被覆盖:\n%s", got)
+	}
+}
+
 // 脱敏与还原必须成对：脱敏后的文本经还原应能重新通过 YAML 解析。
 // 这条守的是「前端原样带回整份文本」这条真实链路。
 func TestRedactRestoreListRoundTripsSubmittable(t *testing.T) {
 	redacted := redactConfigSecrets(recipientSample)
 	// 模拟前端把脱敏文本原样提交回来（不做任何编辑）
 	// 再走还原：结果必须等于磁盘原文（逐字节）
-	got := restoreRedactedSecrets(redacted, recipientSample)
+	got := mustRestore(t, redacted, recipientSample)
 	if got != recipientSample {
 		t.Fatalf("脱敏→还原不是恒等变换。\n原文:\n%s\n往返:\n%s", recipientSample, got)
 	}

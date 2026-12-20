@@ -405,6 +405,31 @@ func validateUnderDir(dir, target string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
+// resolveUnderDir 在 validateUnderDir 的词法判界之后再按**真实路径**判一次。
+//
+// APPWEB-7：词法判据只看字面路径，而 Stat / ReadFile / c.File 都会跟随
+// 符号链接。组目录内一个指向目录外的软链（或软链目录）就能把文件读出去，
+// 词法检查完全看不出来。这里对 base 与 target 都做 EvalSymlinks，
+// 再用同一个 Rel 判据比较，并把解析后的路径返回给调用方使用 ——
+// 检查与读写必须是同一个路径，否则又留出 TOCTOU 窗口。
+//
+// ok=false 表示越界或无法解析（目标不存在时也会失败；调用方应已先做过
+// 存在性检查，因此这里一律按拒绝处理）。
+func resolveUnderDir(dir, target string) (string, bool) {
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", false
+	}
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", false
+	}
+	if !validateUnderDir(realDir, realTarget) {
+		return "", false
+	}
+	return realTarget, true
+}
+
 // serveShareFile 校验并返回分享文件：
 // 鉴权链：码校验 → 分享存在 → 启用 → 未过期 → 文件白名单 → 记统计 → 返回
 func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
@@ -454,6 +479,13 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 		c.String(http.StatusForbidden, "分享不存在或已停用")
 		return
 	}
+	// APPWEB-7：词法判界挡不住软链，按真实路径再判一次并使用解析后的路径。
+	realPath, ok := resolveUnderDir(groupDir, absPath)
+	if !ok {
+		c.String(http.StatusForbidden, "非法路径")
+		return
+	}
+	absPath = realPath
 
 	// 记录统计（内存累加，定时落盘）
 	store.RecordHit(code, clientIP, fileName, c.Request.UserAgent())

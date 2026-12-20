@@ -6,7 +6,10 @@ package app
 // 为什么单独成文件：列表项的定位需要按缩进扫描，逻辑与行级正则完全不同，
 // 混在 server.go 里会让两个函数都变难读。
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // listSensitiveKeys 是「列表形态」的敏感键。
 //
@@ -112,10 +115,27 @@ func redactListSecrets(content string) string {
 // 若像标量键那样「取第一处磁盘值套到所有占位符」，第 2 项起的
 // 凭据会被静默替换成第 1 项的值 —— 通知会发到错误的地方，
 // 而 UI 显示保存成功。
-func restoreListSecrets(submitted, onDisk string) string {
+//
+// 条目数不一致（增删了列表项）且提交里仍有占位符时返回错误：
+// 占位符彼此完全一样，无法判断哪个对应哪个磁盘值。此前的做法是按位置
+// 硬配：多出来的占位符越界后被**原样写回**，而 `- '***REDACTED***'`
+// 是合法 YAML，预检不会拒绝，结果是磁盘上留下字面占位符、真实渠道
+// 永久丢失；少一项时则把剩下的占位符配到错误的磁盘值。
+// 宁可让保存失败并点名该键，也不能静默错配。
+func restoreListSecrets(submitted, onDisk string) (string, error) {
 	for _, k := range listSensitiveKeys {
 		diskItems := collectListValues(onDisk, k)
 		if len(diskItems) == 0 {
+			continue
+		}
+		submittedItems := collectListValues(submitted, k)
+		if len(submittedItems) != len(diskItems) {
+			// 没有占位符 = 用户把所有项都改成了新值，不存在待还原的凭据。
+			if containsRedactedPlaceholder(submittedItems) {
+				return submitted, fmt.Errorf(
+					"敏感列表 %q 的条目数与磁盘不一致（提交 %d 项，磁盘 %d 项），无法安全还原脱敏值；请保持条目数不变，或逐项填入真实值后再保存",
+					k, len(submittedItems), len(diskItems))
+			}
 			continue
 		}
 		idx := 0
@@ -123,10 +143,6 @@ func restoreListSecrets(submitted, onDisk string) string {
 			// 无论用户是否编辑了这一项，都要推进 idx —— 位置对齐是按
 			// **条目顺序**而非「占位符出现次序」。用户改了第 1 项，
 			// 第 2 项对应的仍是磁盘第 2 项，idx 必须已经走过第 1 位。
-			if idx >= len(diskItems) {
-				// 提交的项比磁盘多：没有对应磁盘值，原样保留
-				return indent + "- '" + value + "'"
-			}
 			diskVal := diskItems[idx]
 			idx++
 			if value != redactedPlaceholder {
@@ -135,7 +151,17 @@ func restoreListSecrets(submitted, onDisk string) string {
 			return indent + "- '" + diskVal + "'"
 		})
 	}
-	return submitted
+	return submitted, nil
+}
+
+// containsRedactedPlaceholder 判断列表项里是否有待还原的占位符。
+func containsRedactedPlaceholder(values []string) bool {
+	for _, v := range values {
+		if v == redactedPlaceholder {
+			return true
+		}
+	}
+	return false
 }
 
 // collectListValues 按顺序取出某个列表键下所有项的真实值。

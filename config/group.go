@@ -76,39 +76,63 @@ func IsLoopbackBaseURL(raw string) bool {
 	return IsLoopbackHostLiteral(strings.Trim(host, "[]"))
 }
 
-// ValidPublicBaseURL 判断 public-url 能否作为对外分发的基准地址：
-// http(s) 绝对地址、host 非空、无 userinfo，且不含空白、引号、#、?、反斜杠
-// 等会破坏 YAML/URL 拼接的字符。
+// ValidatePublicBaseURL 校验 public-url 配置值，空值合法（表示未配置）。
 //
-// 这是全仓唯一口径：ExternalBaseURL 用它把关，save 层拼 provider 直链与
-// 网关/导出/分享/组间引用都经 ExternalBaseURL 收敛，不再各写一份。
-func ValidPublicBaseURL(raw string) bool {
+// 非空时要求：http(s) 绝对地址、host 非空、无 userinfo、不含空白/引号/#
+// /?/反斜杠等会破坏 YAML/URL 拼接的字符，且**不带路径前缀**。
+//
+// 为什么拒绝 path 前缀（save-converter-07 裁决）：provider 直链、分享与
+// 导出链接、组间引用都由基址拼 /group/... 生成，反代若不剥前缀这些地址
+// 必然 401；剥不剥前缀取决于部署形态，程序不能猜，因此明确不支持前缀，
+// 在保存入口就给出清晰错误，而不是运行期静默失效。
+//
+// 与 ValidPublicBaseURL 的区别只有空值：本函数把空值当「未配置」放行，
+// 供保存入口校验可选字段；ExternalBaseURL 还需要一个可用的地址，
+// 因此仍用布尔版（空值算不可用）。
+func ValidatePublicBaseURL(raw string) error {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return false
+		return nil
 	}
 	for _, r := range s {
 		if r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '"' || r == '\'' || r == '#' || r == '?' || r == '\\' {
-			return false
+			return fmt.Errorf("public-url 含非法字符（空白、引号、#、?、反斜杠）: %s", s)
 		}
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		return false
+		return fmt.Errorf("public-url 不是合法 URL: %s", s)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return false
+		return fmt.Errorf("public-url 必须以 http:// 或 https:// 开头: %s", s)
 	}
 	// 必须看 Hostname 而不是 Host：http://:8199 的 Host 是 ":8199"（非空），
 	// 但主机名其实是空的，拼出的直链指不到任何主机。
 	if u.Hostname() == "" {
-		return false
+		return fmt.Errorf("public-url 缺少主机名: %s", s)
 	}
 	// userinfo 会让直链变成带凭据的 URL，且 provider 拉取时无人填写，拒掉更安全
 	if u.User != nil {
+		return fmt.Errorf("public-url 不能包含用户名或密码: %s", s)
+	}
+	// 根路径（空或单个 /）允许；任何更深路径都拒绝。
+	// 用 EscapedPath 而非 Path：%2F 这类编码路径解码后可能看似根路径。
+	if p := strings.Trim(u.EscapedPath(), "/"); p != "" {
+		return fmt.Errorf("public-url 不支持路径前缀（只能是协议+主机+端口，可带尾部 /）: %s", s)
+	}
+	return nil
+}
+
+// ValidPublicBaseURL 判断 public-url 能否作为对外分发的基准地址：
+// 非空且通过 ValidatePublicBaseURL 的全部检查。
+//
+// 这是全仓唯一口径：ExternalBaseURL 用它把关，save 层拼 provider 直链与
+// 网关/导出/分享/组间引用都经 ExternalBaseURL 收敛，不再各写一份。
+func ValidPublicBaseURL(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
 		return false
 	}
-	return true
+	return ValidatePublicBaseURL(raw) == nil
 }
 
 // ExternalBaseURL 返回可对外分发的基准地址（无尾部斜杠）。

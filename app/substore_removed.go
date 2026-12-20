@@ -28,7 +28,7 @@ func singboxLatestVersion() string {
 	if config.GlobalConfig == nil {
 		return defaultLatestSingboxVer
 	}
-	if v := config.GlobalConfig.SingboxLatest.Version; v != "" {
+	if v := currentConfig().SingboxLatest.Version; v != "" {
 		return v
 	}
 	return defaultLatestSingboxVer
@@ -39,7 +39,7 @@ func singboxExtraVersion() string {
 	if config.GlobalConfig == nil {
 		return defaultExtraSingboxVer
 	}
-	if v := config.GlobalConfig.SingboxExtra.Version; v != "" {
+	if v := currentConfig().SingboxExtra.Version; v != "" {
 		return v
 	}
 	return defaultExtraSingboxVer

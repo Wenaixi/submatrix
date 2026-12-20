@@ -2,12 +2,14 @@ package app
 
 import (
 	"crypto/subtle"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/utils"
@@ -62,6 +64,9 @@ func groupFileAllowed(name string) bool {
 // 【安全修复 2026-11-10】该函数运行时每次请求动态读取配置，
 // 杜绝「中间件闭包捕获初始 key、配置热重载后旧 key 永久有效」的问题。
 func UnifiedAuthMiddleware() gin.HandlerFunc {
+	// APPWEB-16：订阅凭据的错误尝试同样按来源退避。
+	// 每实例一份记录表，与 /api 的同名实现同一套语义、互不共享计数。
+	throttle := &loginThrottle{entries: make(map[string]*loginThrottleEntry)}
 	return func(c *gin.Context) {
 		// appweb-9（收窄）：订阅响应带凭据语义（URL 含 token 时中间缓存会按 URL 缓存），
 		// 禁止共享缓存存副本。只在订阅端点设，不做全站一刀切。
@@ -90,21 +95,31 @@ func UnifiedAuthMiddleware() gin.HandlerFunc {
 			token = extractBearerToken(c.GetHeader("Authorization"))
 		}
 
-		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(currentKey)) != 1 {
-			// appweb-6：凭据类型不区分文案。原先「持 api-key 来拉订阅」
-			// 会得到一句点名管理凭据的提示，等于告诉攻击者「你这把钥是
-			// 真实存在的管理钥，只是用错了端点」——可用来探测凭据类型。
-			// 订阅端与管理端统一回同一句 401（状态码本就同为 401），
-			// 不再区分「没带钥 / 钥错了 / 钥用错端点」。统一的理由见
-			// server.go authMiddleware 同名注释。
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"code":    401,
-				"message": "API密钥无效或未提供，请通过 ?token=xxx、X-API-Key 或 Bearer Token 进行鉴权",
-			})
+		source := getClientIP(c)
+		// 没带凭据不是「猜测」，不计数（与 /api 同口径）。
+		if token != "" && !throttle.allow(source, time.Now()) {
+			rejectAPIKeyThrottled(c)
 			return
 		}
-
-		c.Next()
+		if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(currentKey)) == 1 {
+			throttle.success(source)
+			c.Next()
+			return
+		}
+		if token != "" && !throttle.fail(source, time.Now()) {
+			rejectAPIKeyThrottled(c)
+			return
+		}
+		// appweb-6：凭据类型不区分文案。原先「持 api-key 来拉订阅」
+		// 会得到一句点名管理凭据的提示，等于告诉攻击者「你这把钥是
+		// 真实存在的管理钥，只是用错了端点」——可用来探测凭据类型。
+		// 订阅端与管理端统一回同一句 401（状态码本就同为 401），
+		// 不再区分「没带钥 / 钥错了 / 钥用错端点」。统一的理由见
+		// server.go authMiddleware 同名注释。
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+			"code":    401,
+			"message": "API密钥无效或未提供，请通过 ?token=xxx、X-API-Key 或 Bearer Token 进行鉴权",
+		})
 	}
 }
 
@@ -166,6 +181,13 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 			c.String(http.StatusNotFound, "组订阅文件不存在")
 			return
 		}
+		// APPWEB-7：词法判界挡不住软链，按真实路径再判一次并使用解析后的路径。
+		realFile, ok := resolveUnderDir(groupDir, targetFile)
+		if !ok {
+			c.String(http.StatusBadRequest, "文件路径非法")
+			return
+		}
+		targetFile = realFile
 
 		// 智能自适应网关：若请求的是 mihomo.yaml 完整规则配置，动态将模板中的直链 BaseURL 与 Token 替换为官方公网域名或客户端真实访问源
 		if relPath == "mihomo.yaml" {
@@ -205,7 +227,7 @@ var providerURLPattern = regexp.MustCompile(`https?://[^"'\s]+`)
 // 只改写指向自身 /group/ 的直链，第三方 provider 原样保留；#片段保留。
 func renderMihomoForClient(content string, c *gin.Context) string {
 	baseURL := GetCanonicalBaseURL(c)
-	localBase := "http://127.0.0.1:" + config.ListenPortNumber(config.GlobalConfig.ListenPort)
+	localBase := "http://127.0.0.1:" + config.ListenPortNumber(currentConfig().ListenPort)
 	content = strings.ReplaceAll(content, localBase, baseURL)
 	content = strings.ReplaceAll(content, strings.Replace(localBase, "http://", "https://", 1), baseURL)
 	if token := config.SubscriptionToken(); token != "" {
@@ -374,26 +396,52 @@ func rewriteShareProviderURLs(content, groupName, shareURL string) string {
 	})
 }
 
-// GetCanonicalBaseURL 计算当前请求的权威基准 URL（优先 public-url，次之 X-Forwarded 反代头，兜底 Host）
+// GetCanonicalBaseURL 计算当前请求的权威基准 URL（优先 public-url，次之反代头，兜底 Host）。
+//
+// APPWEB-4：只有**可信代理**转发的 X-Forwarded-Host/Proto 才采信。
+// 此前未配 public-url 时无条件采信这两个头，任何直连客户端都能用伪造的
+// X-Forwarded-Host 把下发/拼出的订阅直链指到自己的域名（token 随链接外流）。
+// 可信代理的判定与来源 IP 解析共用 trusted-proxy-ips（isTrustedProxy）；
+// 未配置白名单时等同于完全不信 XFF 的严格模式，与 getClientIP 同口径。
+// XFH 还要过字符集校验：它会被拼进订阅直链和 YAML，引号/空格/换行会破坏客户端配置。
 func GetCanonicalBaseURL(c *gin.Context) string {
 	if base, ok := config.ExternalBaseURL(); ok {
 		return base
 	}
 	// 未配置 public-url，或显式配成回环/本机：都按「没有外部地址」处理，
 	// 退到请求头推导。显式回环绝不能比不配更糟。
-	// appweb-12（fix-later，部署前提）：未配 public-url 时采信 X-Forwarded-Host/Proto。
-	// 有意取舍：直连/自有反代部署下客户端可伪造 Host 污染拼出的订阅直链
-	// （自伤为主）；配了 public-url 的隧道形态不走此分支。
 	proto := "http"
-	if c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https" {
+	if c.Request.TLS != nil {
 		proto = "https"
 	}
-	host := c.GetHeader("X-Forwarded-Host")
-	if host == "" {
-		host = c.Request.Host
+	host := c.Request.Host
+	if remoteHost, _, err := net.SplitHostPort(c.Request.RemoteAddr); err == nil && isTrustedProxy(remoteHost) {
+		if strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
+			proto = "https"
+		}
+		if xfh := strings.TrimSpace(c.GetHeader("X-Forwarded-Host")); isValidForwardedHost(xfh) {
+			host = xfh
+		}
 	}
 	if host == "" {
 		return config.LocalBaseURL()
 	}
 	return proto + "://" + host
+}
+
+// isValidForwardedHost 校验反代头里的 host[:port] 字符集。
+// 只允许域名/IPv4 字符、端口冒号与 IPv6 方括号；长度上限防超长头。
+func isValidForwardedHost(host string) bool {
+	if host == "" || len(host) > 255 {
+		return false
+	}
+	for _, r := range host {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '-', r == ':', r == '[', r == ']':
+		default:
+			return false
+		}
+	}
+	return true
 }

@@ -381,8 +381,9 @@ func groupNames() []string {
 	if config.GlobalConfig == nil {
 		return nil
 	}
-	out := make([]string, 0, len(config.GlobalConfig.Groups))
-	for _, g := range config.GlobalConfig.Groups {
+	cfg := currentConfig()
+	out := make([]string, 0, len(cfg.Groups))
+	for _, g := range cfg.Groups {
 		if n := strings.TrimSpace(g.Name); n != "" {
 			out = append(out, n)
 		}

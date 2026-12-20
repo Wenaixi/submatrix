@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/goccy/go-yaml"
@@ -104,8 +105,25 @@ func TestNameBlockYAMLRoundTrip(t *testing.T) {
 		{Type: NameBlockCustom, Text: "免费A"},
 		{Type: NameBlockIndex},
 	}
-	// 只断言非 custom 块不写出 text 字段（omitempty），避免配置里多出噪声
-	if blocks[1].Text != "" {
-		t.Error("非 custom 块不应带 text")
+	raw, err := yaml.Marshal(blocks)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	// 非 custom 块不写出 text 字段（omitempty），避免配置里多出噪声
+	if n := strings.Count(string(raw), "text:"); n != 1 {
+		t.Errorf("只有 custom 块应写出 text 字段，实际 %d 处:\n%s", n, raw)
+	}
+	var got []NameBlock
+	if err := yaml.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("往返后块数 = %d, want 2", len(got))
+	}
+	if got[0].Type != NameBlockCustom || got[0].Text != "免费A" {
+		t.Errorf("custom 块往返后 = %+v, want type=custom text=免费A", got[0])
+	}
+	if got[1].Text != "" {
+		t.Errorf("非 custom 块不应带 text，实际 %q", got[1].Text)
 	}
 }

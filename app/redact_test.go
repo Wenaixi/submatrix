@@ -5,6 +5,16 @@ import (
 	"testing"
 )
 
+// mustRestore 是测试里的还原调用：正常输入不应返回错误。
+func mustRestore(t *testing.T, submitted, onDisk string) string {
+	t.Helper()
+	got, err := restoreRedactedSecrets(submitted, onDisk)
+	if err != nil {
+		t.Fatalf("restoreRedactedSecrets 意外失败: %v", err)
+	}
+	return got
+}
+
 // TestRedactRestoreRoundTrip 验证脱敏 → 前端原样提交 → 还原 这条链路，
 // 关键点：占位符不能被当成真实值写进磁盘，用户新填的明文必须生效。
 func TestRedactRestoreRoundTrip(t *testing.T) {
@@ -29,7 +39,7 @@ func TestRedactRestoreRoundTrip(t *testing.T) {
 
 	// 前端只改了 listen-port，其余原样带回
 	submitted := strings.Replace(redacted, "listen-port: \":8199\"", "listen-port: \":8899\"", 1)
-	restored := restoreRedactedSecrets(submitted, onDisk)
+	restored := mustRestore(t, submitted, onDisk)
 
 	if !strings.Contains(restored, "api-key: FAKE-test-key-000000000000") {
 		t.Errorf("api-key 应还原成磁盘真实值，实际:\n%s", restored)
@@ -46,7 +56,7 @@ func TestRedactRestoreRoundTrip(t *testing.T) {
 func TestRestoreKeepsUserEditedSecret(t *testing.T) {
 	onDisk := "api-key: old-key-value\n"
 	submitted := "api-key: brand-new-key\n"
-	got := restoreRedactedSecrets(submitted, onDisk)
+	got := mustRestore(t, submitted, onDisk)
 	if !strings.Contains(got, "brand-new-key") {
 		t.Errorf("用户新填的密钥应生效，实际:\n%s", got)
 	}
@@ -92,7 +102,7 @@ func TestRestoreSubscriptionKey(t *testing.T) {
 	onDisk := "api-key: admin-real\nsubscription-key: sub-real\n"
 	submitted := "api-key: " + redactedPlaceholder + "\nsubscription-key: " + redactedPlaceholder + "\n"
 
-	got := restoreRedactedSecrets(submitted, onDisk)
+	got := mustRestore(t, submitted, onDisk)
 
 	if !strings.Contains(got, "admin-real") {
 		t.Errorf("api-key 应还原，实际:\n%s", got)

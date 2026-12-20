@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Wenaixi/submatrix/config"
 	"github.com/gin-gonic/gin"
 )
 
@@ -159,6 +158,43 @@ func equalConstantTime(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
+// legacySubFileAllowed 判定旧加密分享目录（output/sub）里的文件是否可下发。
+//
+// APPWEB-9：该目录此前只做穿越校验，凭全局分享密码即可下载目录内任意文件。
+// 旧架构产物可能内嵌过旧 api-key，history.yaml 更是保留了上游订阅 URL，
+// 因此这里与 /group、/share 等所有对外出口共用同一份 shareAllowedFiles 白名单。
+func legacySubFileAllowed(name string) bool {
+	return shareAllowedFiles[filepath.Base(name)]
+}
+
+// publicShareExtensions 是公开分享目录（output/more）允许的扩展名。
+//
+// APPWEB-9：该目录匿名可达，此前任意文件都能下载，等同通用匿名文件服务器。
+// 这里只放行订阅文本类文件；脚本、归档、数据库等一律拒绝。
+// 扩展名白名单无法区分同后缀的敏感内容（如某个 .yaml 内部文件），
+// 该目录的内容由管理员主动放入，属其显式公开意图。
+var publicShareExtensions = map[string]bool{
+	".yaml": true, ".yml": true, ".json": true, ".conf": true, ".txt": true,
+}
+
+// publicShareFileAllowed 判定公开分享目录里的文件是否可下发（单文件名 + 扩展名）。
+func publicShareFileAllowed(name string) bool {
+	name = filepath.Base(name)
+	return publicShareExtensions[strings.ToLower(filepath.Ext(name))]
+}
+
+// filterDirFiles 按判定函数过滤列表页条目。
+// 列表页展示与文件下发必须同一判据，否则会出现「列表里有、点了却 403」。
+func filterDirFiles(files []FileEntry, allowed func(string) bool) []FileEntry {
+	out := files[:0]
+	for _, f := range files {
+		if allowed(f.Name) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // readDirFiles 读取目录下所有文件，返回 FileEntry 列表
 func readDirFiles(dirPath string) []FileEntry {
 	entries, _ := os.ReadDir(dirPath)
@@ -235,7 +271,7 @@ func hasValidSubShareCookie(c *gin.Context, password string) bool {
 // 安全性：SameSite=Lax 下跨站 POST 不会携带本站 Cookie，且本端点
 // 只做「校验并种 Cookie」，不执行任何破坏性操作，因此不需要额外 CSRF 令牌。
 func (app *App) handleSubVerify(c *gin.Context) {
-	serverPassword := config.GlobalConfig.SharePassword
+	serverPassword := currentConfig().SharePassword
 	if serverPassword == "" {
 		c.String(http.StatusForbidden, "加密分享功能未开启")
 		return
@@ -306,7 +342,7 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		inputCode := c.Param("code")
 		relPath := c.Param("filepath")
-		serverPassword := config.GlobalConfig.SharePassword
+		serverPassword := currentConfig().SharePassword
 
 		// ① 未配置密码，分享功能关闭
 		if serverPassword == "" {
@@ -416,7 +452,8 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 				Description: template.HTML("以下是可用的订阅文件，订阅直链请勿随意公开。"),
 				BadgeStyle:  "success",
 				BadgeText:   "Verified",
-				Files:       readDirFiles(basePath),
+				// 列表页与文件下发同一判据：只展示真正能下载的白名单文件。
+				Files: filterDirFiles(readDirFiles(basePath), legacySubFileAllowed),
 				FooterText:  "Encrypted Access",
 				ExtraHint:   template.HTML("历次检测可用节点保存在本目录 <code>history.yaml</code>，上次检测结果见 <code>all.yaml</code>。"),
 			})
@@ -448,7 +485,18 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 			})
 			return
 		}
-		serveFileNoCache(c, absPath)
+		// APPWEB-9：白名单必须在读取之前判定（Stat 只说明存在）。
+		if !legacySubFileAllowed(absPath) {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		// APPWEB-7：词法判界后再按真实路径判一次，防目录内软链指向外部。
+		realPath, ok := resolveUnderDir(basePath, absPath)
+		if !ok {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		serveFileNoCache(c, realPath)
 	}
 }
 
@@ -494,6 +542,17 @@ func (app *App) handleFileShare(basePath string, _ bool) gin.HandlerFunc {
 			})
 			return
 		}
-		serveFileNoCache(c, absPath)
+		// APPWEB-9：匿名目录只放行订阅文本类扩展名。
+		if !publicShareFileAllowed(absPath) {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		// APPWEB-7：同上，真实路径判界。
+		realPath, ok := resolveUnderDir(basePath, absPath)
+		if !ok {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		serveFileNoCache(c, realPath)
 	}
 }

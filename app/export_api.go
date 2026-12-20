@@ -92,11 +92,19 @@ func (app *App) handleExportFile(c *gin.Context) {
 		return
 	}
 
-	target := filepath.Join(dir, "groups", groupName, fileName)
+	groupDir := filepath.Join(dir, "groups", groupName)
+	target := filepath.Join(groupDir, fileName)
 	if _, err := os.Stat(target); os.IsNotExist(err) {
 		c.String(http.StatusNotFound, "文件不存在或尚未生成")
 		return
 	}
+	// APPWEB-7：真实路径判界，读写都用解析后的路径。
+	realTarget, ok := resolveUnderDir(groupDir, target)
+	if !ok {
+		c.String(http.StatusForbidden, "非法路径")
+		return
+	}
+	target = realTarget
 
 	// r8appweb-4（取代 appweb-9「收窄」）：全部导出文件统一 no-store。
 	// all.yaml 同样含节点凭据（server/port/password 等），且 mihomo.yaml

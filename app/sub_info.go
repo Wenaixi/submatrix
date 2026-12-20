@@ -5,10 +5,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wenaixi/submatrix/check"
-	"github.com/Wenaixi/submatrix/config"
 	"github.com/gin-gonic/gin"
 	"github.com/goccy/go-yaml"
 )
@@ -36,10 +36,14 @@ func (app *App) registerSubscriptionInfoRoute(router *gin.Engine) {
 	router.GET(SubInfoPath, app.handleSubscriptionInfo)
 }
 
-// handleSubscriptionInfo 公共路由，构建最新订阅信息字符串，写入 subscription-userinfo 响应头，
+// handleSubscriptionInfo 公共路由，构建最新订阅信息字符串，写入 subscription-userinfo 响应头。
+//
+// APPWEB-15：响应含运行元信息（流量、上次/下次检测时间），且随请求时刻变化，
+// 必须 no-store，否则中间缓存或浏览器会留存过期快照。
 func (app *App) handleSubscriptionInfo(c *gin.Context) {
 	info := buildSubscriptionInfo()
 
+	c.Header("Cache-Control", "no-store")
 	c.Header("subscription-userinfo", info)
 	c.Header("Content-Type", "text/plain; charset=utf-8")
 	c.String(http.StatusOK, info)
@@ -151,13 +155,14 @@ func calcNextResetTime(now time.Time) time.Time {
 // calcNextResetTimeAt 用调用方传入的结束时间快照计算下次重置（r8appcore-7）。
 // buildSubscriptionInfo 已取一次快照，此处直接复用，不再裸读全局。
 func calcNextResetTimeAt(now, endTime time.Time) time.Time {
-	if expr := strings.TrimSpace(config.GlobalConfig.CronExpression); expr != "" {
+	cfg := currentConfig()
+	if expr := strings.TrimSpace(cfg.CronExpression); expr != "" {
 		if next, ok := nextCronTime(expr, now); ok {
 			return next
 		}
 	}
 
-	interval := clampCheckInterval(config.GlobalConfig.CheckInterval)
+	interval := clampCheckInterval(cfg.CheckInterval)
 	base := now
 	if !endTime.IsZero() {
 		base = endTime
@@ -198,12 +203,45 @@ func nextCronTime(expr string, from time.Time) (time.Time, bool) {
 	return next, true
 }
 
+// reportFallbackCache 缓存最近一次解析出的报告兜底数据。
+//
+// APPWEB-15：/sub-info 是匿名公共路由；程序刚重启（原子计数器归零）或从未
+// 完成过检测（结束时间为零）时，每个请求都会整份读盘并解析 YAML 报告。
+// 缓存键取「路径 + mtime + size」：报告一更新就失效，读到的永远是最新内容，
+// 不引入固定 TTL 那种「改完要等一会儿才生效」的窗口。
+var reportFallbackCache struct {
+	mu      sync.Mutex
+	path    string
+	modTime time.Time
+	size    int64
+	fb      reportFallback
+}
+
 // loadReportFallback 读取最新分析报告，提取流量与结束时间。
 func loadReportFallback() reportFallback {
 	reportPath, err := AnalysisReportPath()
 	if err != nil {
 		return reportFallback{}
 	}
+	return loadReportFallbackFrom(reportPath)
+}
+
+// loadReportFallbackFrom 是带缓存的解析实现（路径可注入，便于单测）。
+func loadReportFallbackFrom(reportPath string) reportFallback {
+	st, err := os.Stat(reportPath)
+	if err != nil {
+		return reportFallback{}
+	}
+
+	reportFallbackCache.mu.Lock()
+	if reportFallbackCache.path == reportPath &&
+		reportFallbackCache.size == st.Size() &&
+		reportFallbackCache.modTime.Equal(st.ModTime()) {
+		fb := reportFallbackCache.fb
+		reportFallbackCache.mu.Unlock()
+		return fb
+	}
+	reportFallbackCache.mu.Unlock()
 
 	data, err := os.ReadFile(reportPath)
 	if err != nil {
@@ -235,5 +273,14 @@ func loadReportFallback() reportFallback {
 			fb.checkEndTime = t
 		}
 	}
+
+	// 用 Stat 时刻的 mtime/size 入缓存：读与 Stat 之间文件若被改写，
+	// 下次请求 mtime 已变，会重新解析，不会长期返回错配内容。
+	reportFallbackCache.mu.Lock()
+	reportFallbackCache.path = reportPath
+	reportFallbackCache.modTime = st.ModTime()
+	reportFallbackCache.size = st.Size()
+	reportFallbackCache.fb = fb
+	reportFallbackCache.mu.Unlock()
 	return fb
 }

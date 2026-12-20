@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -65,6 +66,7 @@ func LoadAuth(dir string) (*AuthConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	tightenAuthFilePermissions(path)
 	var a AuthConfig
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return nil, fmt.Errorf("auth.json 解析失败: %w", err)
@@ -73,6 +75,38 @@ func LoadAuth(dir string) (*AuthConfig, error) {
 		return nil, errors.New("auth.json 缺少必要字段")
 	}
 	return &a, nil
+}
+
+// authFilePermTooOpen 判断权限位是否允许 group/other 读写。
+// 0600 及更严（如 0400）视为安全。
+func authFilePermTooOpen(mode os.FileMode) bool {
+	return mode.Perm()&0o077 != 0
+}
+
+// tightenAuthFilePermissions 在载入时 best-effort 校正 auth.json 的权限。
+//
+// 文件里同时含 password_hash 与 session_secret：签名密钥一旦可读，
+// 同机用户即可伪造管理员会话，而不只是拿哈希做离线爆破。
+// Save 每次写盘都钉 0600，但旧版本、手工拷贝、备份恢复或外部工具
+// 都可能留下更宽的权限，而载入路径此前只读内容、要等下一次 Save 才自愈。
+//
+// 失败只告警不阻断：权限问题不该让服务起不来，但它必须留痕。
+// Windows 直接跳过：其 ACL 语义与 POSIX mode 不对应，Chmod 只切只读位，
+// 按 mode 判定会在每次启动时误报。
+func tightenAuthFilePermissions(path string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil || !authFilePermTooOpen(info.Mode()) {
+		return
+	}
+	old := info.Mode().Perm()
+	if err := os.Chmod(path, 0o600); err != nil {
+		slog.Warn("auth.json 权限过宽且收紧失败", "path", path, "mode", old, "err", err)
+		return
+	}
+	slog.Warn("auth.json 权限过宽，已收紧为 0600", "path", path, "old_mode", old)
 }
 
 // Save 把凭据写回 dir，权限固定 0600。
@@ -357,7 +391,10 @@ func (app *App) currentAuth() *AuthConfig {
 var setupUsernamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{3,32}$`)
 
 // MinPasswordLength 是最短密码长度。
-const MinPasswordLength = 8
+//
+// APPWEB-16：8 位对可在线尝试的管理入口偏弱，提到 12。
+// 这是纯下限校验，不强制复杂度；上限交给 bcrypt 的 72 字节截断语义。
+const MinPasswordLength = 12
 
 // WithNewCredentials 产出一份应用了「改用户名 + 重设密码 + 置 initialized」的新凭据副本。
 // 密码重设会轮换 session_secret，因此旧会话在替换生效后自然失效。

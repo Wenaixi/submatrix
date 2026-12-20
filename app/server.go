@@ -51,11 +51,6 @@ const (
 	HeaderFromCheck = "X-From-Subs-Check-pro"
 	QueryFromCheck  = "from_subs_check_pro"
 
-	// defaultAPIKeyLiteral 是模板内置 Provider 直链中的 token 占位值。
-	// gateway 判断当前访问 token 是否等于它：等于则不做替换（本就是默认 key）。
-	// 若运行配置的 api-key 仍是这个字面值，替换逻辑自然跳过。
-	defaultAPIKeyLiteral = "wenxi-admin"
-
 	// maxConfigBodyBytes 是 POST /api/config 请求体的上限。
 	// 正常配置文本在 20KB 量级，1MB 已非常宽松；设上限是为了挡住
 	// 「一条请求写入 10MB 垃圾、重启后服务再也起不来」这条瘫痪路径。
@@ -126,7 +121,11 @@ func respondMaxBytesError(c *gin.Context, err error, limit int64) bool {
 	return true
 }
 
-// publicStaticFileList 公共规则文件入口，无需鉴权
+// publicStaticFileList 公共规则文件入口，无需鉴权。
+//
+// 每一项都从 output 目录读取同名文件（见 registerStaticRoutes），
+// 因此只登记「用户确实能拿到并在 output 放置」的文件。/bdg.yaml 曾在列
+// 但全仓（含 assets 与 git 历史）从无该文件，路由恒 404，已删除。
 var publicStaticFileList = []struct {
 	Route string // HTTP 路由路径
 	File  string // 对应文件名
@@ -135,7 +134,6 @@ var publicStaticFileList = []struct {
 	{"/ACL4SSR_Online_Full.yaml", "ACL4SSR_Online_Full.yaml"},
 	{"/Mihomo-Rules-CDN.yaml", "Mihomo-Rules-CDN.yaml"},
 	{"/Mihomo-Rules-Lite-CDN.yaml", "Mihomo-Rules-Lite-CDN.yaml"},
-	{"/bdg.yaml", "bdg.yaml"},
 }
 
 func init() {
@@ -818,11 +816,69 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 //
 // 不再接受 scp_api_key 形式的 api-key Cookie，也不接受查询参数——
 // 那会让"用订阅凭据访问管理接口"成为可能。
+// sameOriginRequest 校验「浏览器发起的写请求」是否来自本站页面。
+//
+// 会话 Cookie 是 SameSite=Lax：跨站 POST 本就不带 Cookie，这层是纵深防御。
+// 它补的是 Lax 不隔离的场景：同一站点的子域（evil.example.com 对
+// panel.example.com 属 same-site）可以发 text/plain 的简单 POST，
+// 而 ShouldBindJSON 并不检查 Content-Type。
+//
+// 判据：Origin 优先，缺失时看 Referer；两者都没有时放行 —— 那是 curl /
+// 脚本等非浏览器客户端，不是 CSRF 载体。host 精确比较且大小写不敏感，
+// scheme 不参与比较。X-Forwarded-Host 也作为可接受目标：反代未改写 Host
+// 时浏览器看到的仍是外部域名，而该头由反代写入，浏览器端无法伪造。
+func sameOriginRequest(c *gin.Context) bool {
+	switch c.Request.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+	default:
+		return true
+	}
+	origin := c.GetHeader("Origin")
+	if origin == "" {
+		origin = c.GetHeader("Referer")
+	}
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		// "null" Origin（沙箱 iframe / data: 页面）没有 host，一律拒绝。
+		return false
+	}
+	candidates := []string{c.Request.Host}
+	if xfh := strings.TrimSpace(c.GetHeader("X-Forwarded-Host")); xfh != "" {
+		candidates = append(candidates, xfh)
+	}
+	for _, h := range candidates {
+		if h != "" && strings.EqualFold(u.Host, h) {
+			return true
+		}
+	}
+	return false
+}
+
+// rejectAPIKeyThrottled 是 api-key/Bearer 猜测退避的统一 429 响应。
+func rejectAPIKeyThrottled(c *gin.Context) {
+	c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
+		"error": "凭据尝试次数过多，请稍后再试",
+	})
+}
+
 func (app *App) authMiddleware() gin.HandlerFunc {
+	// APPWEB-16：错误的 api-key/Bearer 此前可无限在线猜测（无计数、无退避）。
+	// 每个中间件实例一份记录表：随路由注册创建，测试各自建路由器时天然隔离，
+	// 不会像包级变量那样在用例之间累积失败计数。语义复用 loginThrottle
+	// （阈值、窗口、冷却、表满失败关闭）。
+	throttle := &loginThrottle{entries: make(map[string]*loginThrottleEntry)}
 	return func(c *gin.Context) {
 		if a := app.currentAuth(); a != nil {
 			if cookie, err := c.Cookie(SessionCookieName); err == nil {
 				if _, ok := a.VerifySession(cookie); ok {
+					// APPWEB-6：Cookie 鉴权的写请求额外做同源校验。
+					if !sameOriginRequest(c) {
+						c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "跨站请求被拒绝"})
+						return
+					}
 					c.Next()
 					return
 				}
@@ -841,9 +897,22 @@ func (app *App) authMiddleware() gin.HandlerFunc {
 		if key == "" {
 			key = extractBearerToken(c.GetHeader("Authorization"))
 		}
+		source := getClientIP(c)
+		// 没带凭据不是「猜测」：匿名探测不进入退避，否则任何人换着花样发空请求
+		// 就能把某个来源打进封禁（借刀封人）。只有真的提交了凭据才计数。
+		if key != "" && !throttle.allow(source, time.Now()) {
+			rejectAPIKeyThrottled(c)
+			return
+		}
 		if key != "" && apiKey != "" &&
 			subtle.ConstantTimeCompare([]byte(key), []byte(apiKey)) == 1 {
+			throttle.success(source)
 			c.Next()
+			return
+		}
+		if key != "" && !throttle.fail(source, time.Now()) {
+			// 记录表已满且清不出空间：失败关闭，与登录同一策略。
+			rejectAPIKeyThrottled(c)
 			return
 		}
 
@@ -948,11 +1017,28 @@ func displayHostPort(addr string) (host, port string) {
 
 // API 处理方法
 
+// currentConfig 返回当前全局配置；尚未加载时返回零值配置。
+//
+// APPWEB-13：请求路径上多处直接解引用 config.GlobalConfig，配置未加载时
+// 会 panic（gin Recovery 只把它变成 500，且丢掉具体位置）。生产装配先加载
+// 配置再监听，正常请求不会走到零值分支；但测试与早期装配可能遇到 nil。
+// 零值语义就是「没有配置」：空分享密码 → 分享关闭，空组列表 → 空结果，
+// 空监听端口 → 默认端口，全部是安全且可解释的降级。
+// 只读调用点用它；需要区分配置未加载并返回 503 的地方仍显式判 nil。
+func currentConfig() *config.Config {
+	if config.GlobalConfig != nil {
+		return config.GlobalConfig
+	}
+	return &config.Config{}
+}
+
 // getConfig 获取配置
 func (app *App) getConfig(c *gin.Context) {
 	configData, err := os.ReadFile(app.configPath)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取配置文件失败" + err.Error()})
+		// APPWEB-10：对外只回固定文案；路径与系统错误细节只进日志。
+		slog.Error("读取配置文件失败", "path", app.configPath, "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取配置文件失败"})
 		return
 	}
 	// 【安全修复 2026-11-10】响应脱敏：配置内 secrets（api-key/github-token/各类密码）不再明文下发。
@@ -1042,7 +1128,10 @@ func redactConfigSecrets(content string) string {
 // 无论该条是不是占位符都推进位置（用户改写的条目同样占用它的位置）。
 // 若提交值与磁盘值数量不一致（用户增删了条目），无法判断哪个占位符对应
 // 哪个磁盘值，整键放弃还原：占位符留给后续 YAML 预检拒绝，绝不静默错配。
-func restoreRedactedSecrets(submitted, onDisk string) string {
+//
+// 列表键例外：它返回错误（见 restoreListSecrets）而不是静默保留占位符，
+// 因为列表占位符带引号、是合法 YAML，预检兜不住。
+func restoreRedactedSecrets(submitted, onDisk string) (string, error) {
 	out := submitted
 	for _, k := range sensitiveConfigKeys {
 		re := regexp.MustCompile(`(?m)^(\s*` + regexp.QuoteMeta(k) + `\s*:\s*)(.+)$`)
@@ -1086,6 +1175,8 @@ func restoreRedactedSecrets(submitted, onDisk string) string {
 	}
 	return restoreListSecrets(out, onDisk)
 }
+
+
 
 // collectScalarValues 按出现顺序取出某个标量键的所有真实值（去行尾注释）。
 func collectScalarValues(content string, re *regexp.Regexp) []string {
@@ -1163,7 +1254,14 @@ func (app *App) updateConfig(c *gin.Context) {
 			writeErr = fmt.Errorf("读取现有配置失败: %w", readErr)
 			return writeErr
 		}
-		content := restoreRedactedSecrets(req.Content, string(onDisk))
+		content, restoreErr := restoreRedactedSecrets(req.Content, string(onDisk))
+		if restoreErr != nil {
+			// 列表敏感键条目数不一致：占位符带引号是合法 YAML，预检兜不住，
+			// 必须在这里显式拒绝，绝不把字面占位符写进磁盘。
+			writeErr = restoreErr
+			writeIsReject = true
+			return restoreErr
+		}
 
 		// ④ 解析校验。与 loadConfig 用同一套默认值打底，保证「先校验后落盘」，
 		//    不会出现写进去能过、启动时读不出来的情况。
@@ -1204,6 +1302,16 @@ func (app *App) updateConfig(c *gin.Context) {
 			}
 		}
 
+		// ④c public-url 只允许根路径（save-converter-07 裁决）：
+		// provider 直链、分享与导出链接都锚定 /group/，带路径前缀时若反代
+		// 不剥前缀必 401；剥不剥取决于部署形态，显式拒绝比运行期静默失效清晰。
+		// 空值合法（表示未配置、按请求推导），由 ValidatePublicBaseURL 自身放行。
+		if err := config.ValidatePublicBaseURL(probe.PublicURL); err != nil {
+			writeErr = err
+			writeIsReject = true
+			return err
+		}
+
 		// ⑤ 备份 → 原子替换。备份失败不阻断（可能是只读目录），但要留日志。
 		if bakPath, err := backupConfigFile(app.configPath); err != nil {
 			slog.Warn("配置写入前备份失败，继续写入", "err", err)
@@ -1221,15 +1329,19 @@ func (app *App) updateConfig(c *gin.Context) {
 		msg := writeErr.Error()
 		switch {
 		case writeIsYAML:
-			c.JSON(http.StatusBadRequest, gin.H{"error": "YAML格式或解析错误: " + msg})
+			// APPWEB-10：解析器原文只进日志，响应给固定文案。
+			c.JSON(http.StatusBadRequest, gin.H{"error": "YAML 格式或解析错误"})
 			slog.Error("配置更新失败，YAML格式或解析错误", "error", writeErr)
 		case writeIsReject:
+			// 校验类错误（密码强度、URL、规则预设、脱敏条目数）是给用户看的，
+			// 保留具体文案。
 			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 			slog.Warn("配置更新被拒绝", "error", msg)
 		case strings.HasPrefix(msg, "读取现有配置失败"):
-			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取现有配置失败"})
+			slog.Error("配置更新失败，读取现有配置失败", "err", writeErr)
 		default:
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置文件失败: " + msg})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置文件失败"})
 			slog.Error("配置写入失败", "err", writeErr)
 		}
 		return
@@ -1444,7 +1556,7 @@ func (app *App) getNodesView(c *gin.Context) {
 	}
 	var allNodes []any
 	total, alive, skipped, slow := 0, 0, 0, 0
-	for _, g := range config.GlobalConfig.Groups {
+	for _, g := range currentConfig().Groups {
 		payload, ok := readOne(g.Name)
 		if !ok {
 			continue
@@ -1590,7 +1702,7 @@ func loadHistoricalCheckRate() {
 	durSec := float64(report.CheckInfo.CheckDurationRaw)
 	if count > 0 && durSec > 0 {
 		rate := count / durSec
-		if report.CheckInfo.CheckSuccessLimit > 0 && config.GlobalConfig.SuccessLimit == 0 {
+		if report.CheckInfo.CheckSuccessLimit > 0 && currentConfig().SuccessLimit == 0 {
 			rate *= 0.85
 		}
 		check.SetHistoricalRate(rate)
@@ -1626,7 +1738,8 @@ func (app *App) proxyCheckHandler(c *gin.Context) {
 		Proxy string `json:"proxy"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体解析失败: " + err.Error()})
+		// APPWEB-10：不回显解析器内部错误原文。
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体解析失败"})
 		return
 	}
 
@@ -1670,7 +1783,7 @@ func (app *App) notifyTestHandler(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "未传入通知渠道"})
 		return
 	}
-	if config.GlobalConfig.AppriseAPIServer == "" {
+	if currentConfig().AppriseAPIServer == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "未配置 Apprise API 地址"})
 		return
 	}
@@ -1694,9 +1807,9 @@ func (app *App) clearLogsHandler(c *gin.Context) {
 
 	// 清空日志内容
 	if err := os.Truncate(logPath, 0); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "清理失败：" + err.Error(),
-		})
+		// APPWEB-10：固定文案，细节进日志。
+		slog.Error("清理日志失败", "path", logPath, "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "清理日志失败"})
 		return
 	}
 
@@ -1724,7 +1837,8 @@ func (app *App) checkGhProxyHandler(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		// 不能吞掉解析错误：否则非法请求会带着空 Proxy 走到探测逻辑，
 		// 表现为「探测失败」而不是「请求体不合法」，排查时误导方向。
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体解析失败: " + err.Error()})
+		// APPWEB-10：对外固定文案，不回显解析器内部错误原文。
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体解析失败"})
 		return
 	}
 
@@ -1741,9 +1855,10 @@ func (app *App) checkGhProxyHandler(c *gin.Context) {
 
 // getGroupsHandler 获取当前所有分组配置与端口信息
 func (app *App) getGroupsHandler(c *gin.Context) {
+	cfg := currentConfig()
 	c.JSON(http.StatusOK, gin.H{
-		"groups":     config.GlobalConfig.Groups,
-		"listenPort": config.GlobalConfig.ListenPort,
+		"groups":     cfg.Groups,
+		"listenPort": cfg.ListenPort,
 	})
 }
 
@@ -1834,6 +1949,10 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 	// 校验组名唯一性且非空
 	// 【APPWEB-14】带下标迭代并在校验通过后写回修剪值：
 	// 此前副本 range 从不写回，落盘原值、分享联动用修剪值、toggle 精确匹配三处错位。
+	//
+	// 判重按小写归一（与 cmd/subctl validate 同口径）：output/groups/<name>/
+	// 在 Windows 与默认 macOS 上大小写不敏感，A 与 a 会互相覆盖产物，
+	// 字面量比较会放进一对「看起来不同、实际同一目录」的组。
 	seen := make(map[string]bool)
 	for i := range req.Groups {
 		g := &req.Groups[i]
@@ -1845,11 +1964,12 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 			return
 		}
-		if seen[trimmed] {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "组名不能重复: " + trimmed})
+		nameKey := strings.ToLower(trimmed)
+		if seen[nameKey] {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "组名不能重复（大小写不敏感）: " + trimmed})
 			return
 		}
-		seen[trimmed] = true
+		seen[nameKey] = true
 
 		// 完整性守卫：组必须至少一个订阅来源（URL 或本地内容）。
 		// 防「只发部分字段的 payload」把整个 groups 列表覆盖成空壳（渗透确认的高危）。
@@ -1935,22 +2055,23 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 		if _, rerr := app.ApplyConfigAfterSave(); rerr != nil {
 			slog.Error("分组保存失败回滚重载失败", "err", rerr)
 		}
+		// APPWEB-10：对外固定文案，saveErr 的细节只进上面的日志行。
 		switch saveStage {
 		case "read":
 			slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", saveStage, "error", saveErr)
-			saveErrMsg = "读取配置文件失败: " + saveErr.Error()
+			saveErrMsg = "读取配置文件失败"
 		case "precheck":
 			slog.Error("分组保存失败：磁盘配置已损坏，拒绝覆盖", "stage", saveStage, "error", saveErr)
-			saveErrMsg = "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容: " + saveErr.Error()
+			saveErrMsg = "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容"
 		case "marshal":
 			slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", saveStage, "error", saveErr)
-			saveErrMsg = "序列化分组失败: " + saveErr.Error()
+			saveErrMsg = "序列化分组失败"
 		case "verify":
 			slog.Error("分组保存失败：生成的配置无法解析，已回退", "stage", saveStage, "error", saveErr)
-			saveErrMsg = "生成的配置无法解析，已取消保存: " + saveErr.Error()
+			saveErrMsg = "生成的配置无法解析，已取消保存"
 		default:
 			slog.Error("分组保存失败，已回退内存到磁盘状态", "stage", saveStage, "error", saveErr)
-			saveErrMsg = "写回配置文件失败: " + saveErr.Error()
+			saveErrMsg = "写回配置文件失败"
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": saveErrMsg})
 		return
@@ -2016,21 +2137,22 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 	var togStage, togMsg string
 	found := false
 	_ = app.withConfigWrite(func() error {
+		// APPWEB-10：对外固定文案，togErr 的细节只进下方日志。
 		data, err := os.ReadFile(app.configPath)
 		if err != nil {
-			togStage, togErr, togMsg = "read", err, "读取配置文件失败: "+err.Error()
+			togStage, togErr, togMsg = "read", err, "读取配置文件失败"
 			return err
 		}
 		var origProbe map[string]interface{}
 		if perr := yaml.Unmarshal(data, &origProbe); perr != nil {
-			togStage, togErr, togMsg = "precheck", perr, "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容: "+perr.Error()
+			togStage, togErr, togMsg = "precheck", perr, "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容"
 			return perr
 		}
 		var diskCfg struct {
 			Groups []config.GroupConfig `yaml:"groups"`
 		}
 		if perr := yaml.Unmarshal(data, &diskCfg); perr != nil {
-			togStage, togErr, togMsg = "precheck", perr, "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容: "+perr.Error()
+			togStage, togErr, togMsg = "precheck", perr, "配置文件当前无法解析，已拒绝覆盖以免丢失原始内容"
 			return perr
 		}
 		for i := range diskCfg.Groups {
@@ -2047,13 +2169,13 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 		}
 		block, merr := marshalGroupsBlock(diskCfg.Groups)
 		if merr != nil {
-			togStage, togErr, togMsg = "marshal", merr, "序列化分组失败: "+merr.Error()
+			togStage, togErr, togMsg = "marshal", merr, "序列化分组失败"
 			return merr
 		}
 		out := []byte(replaceTopLevelSection(string(data), "groups", block))
 		var probe map[string]interface{}
 		if perr := yaml.Unmarshal(out, &probe); perr != nil {
-			togStage, togErr, togMsg = "verify", perr, "生成的配置无法解析，已取消保存: "+perr.Error()
+			togStage, togErr, togMsg = "verify", perr, "生成的配置无法解析，已取消保存"
 			return perr
 		}
 		if bakPath, berr := backupConfigFile(app.configPath); berr != nil {
@@ -2062,7 +2184,7 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 			slog.Info("配置已备份", "path", bakPath)
 		}
 		if err := writeFileAtomic(app.configPath, out, 0o600); err != nil {
-			togStage, togErr, togMsg = "write", err, "写回配置文件失败: "+err.Error()
+			togStage, togErr, togMsg = "write", err, "写回配置文件失败"
 			return err
 		}
 		return nil
@@ -2184,6 +2306,11 @@ func (app *App) requireSessionMiddleware() gin.HandlerFunc {
 		if _, ok := a.VerifySession(cookie); !ok {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录"})
 			c.Abort()
+			return
+		}
+		// APPWEB-6：本组全部是 Cookie 鉴权的写接口，同源校验一并生效。
+		if !sameOriginRequest(c) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "跨站请求被拒绝"})
 			return
 		}
 		c.Next()
