@@ -78,26 +78,20 @@ update: false
 # 启动时检查更新版本
 update-on-startup: true
 # 定时检查更新（默认每天 0/9/21 点）
-cron-chek-update: "0 0,9,21 * * *"
+cron-check-update: "0 0,9,21 * * *"
 # 使用预发布版本
 prerelease: false
 ```
 
-## 7. 统计订阅链接总数、可用节点、成功率
+## 7. 订阅统计与分析报告
 
-可自动生成剔除无效订阅的 `sub-urls:`，将在 `output/stats/` 生成统计文件：
+每轮检测完成后在 `output/stats/` 生成统计文件：
 
 ```bash
 output/
 └── stats/
-    ├── sub-urls.yaml       # 剔除失效链接并排序后的订阅列表
-    ├── subs-filter.yaml    # 订阅质量统计
-    └── subs-analysis.yaml  # 订阅节点质量分析报告
+    ├── subs-filter.yaml    # 订阅质量统计，含达标/未达标/零成功率三档 sub-urls
+    └── subs-analysis.yaml  # 订阅节点质量分析报告，WebUI 检测报告页同源展示
 ```
 
-设置项：
-
-```yaml
-# 统计订阅链接有效性和成功率
-sub-urls-stats: true
-```
+没有单独的统计开关：检测收尾时自动写入，报告经 `/api/analysis-report` 下发。
