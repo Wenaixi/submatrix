@@ -12,47 +12,6 @@ import (
 	"github.com/goccy/go-yaml"
 )
 
-func TestMergeMihomoTemplateKeepsRules(t *testing.T) {
-	template := []byte("proxy-groups:\n  - name: auto\n    type: select\n    proxies:\n      - DIRECT\nrules:\n  - MATCH,DIRECT\n")
-	proxies := []map[string]any{
-		{
-			"name":   "node-a",
-			"type":   "ss",
-			"server": "1.1.1.1",
-			"port":   443,
-		},
-	}
-
-	data, err := mergeMihomoTemplate(template, proxies)
-	if err != nil {
-		t.Fatalf("mergeMihomoTemplate returned error: %v", err)
-	}
-
-	var parsed map[string]any
-	if err := yaml.Unmarshal(data, &parsed); err != nil {
-		t.Fatalf("failed to parse merged yaml: %v", err)
-	}
-
-	if _, ok := parsed["proxy-groups"]; !ok {
-		t.Fatalf("expected merged yaml to contain proxy-groups")
-	}
-	if _, ok := parsed["rules"]; !ok {
-		t.Fatalf("expected merged yaml to contain rules")
-	}
-}
-
-func TestMergeMihomoTemplateEmptyProxies(t *testing.T) {
-	// 极端：空节点列表合并，不应 panic 且保留模板
-	template := []byte("proxy-groups:\n  - name: auto\nrules:\n  - MATCH,DIRECT\n")
-	data, err := mergeMihomoTemplate(template, nil)
-	if err != nil {
-		t.Fatalf("mergeMihomoTemplate(nil) error: %v", err)
-	}
-	if len(data) == 0 {
-		t.Fatalf("mergeMihomoTemplate(nil) 返回空")
-	}
-}
-
 func TestSaveGroupAllSkipped(t *testing.T) {
 	// 极端：全部节点 skipped=true（被过滤协议），
 	// all-raw.yaml 应保留全部，all.yaml 应为空

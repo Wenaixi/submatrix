@@ -225,7 +225,7 @@ func TestS5NestedStrip(t *testing.T) {
 	if _, ok := hdr["_trace"]; ok {
 		t.Error("深层 _trace 应被剥离")
 	}
-	hist := stripInternalStateForHistory(src)
+	hist := stripInternalStateOpts(src, stripOptions{keepSubURLAndScore: true, keepRawName: true})
 	if hist["sub_url"] == nil || hist["history_score"] == nil {
 		t.Errorf("history 口径应保留 sub_url/history_score，got=%v", hist)
 	}

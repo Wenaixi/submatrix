@@ -50,7 +50,12 @@ func validateRenderedTemplate(content []byte) error {
 	if err := yaml.Unmarshal(content, &m); err != nil {
 		return fmt.Errorf("渲染结果不是合法 YAML: %w", err)
 	}
+	return validateRenderedTemplateMap(m)
+}
 
+// validateRenderedTemplateMap 是 validateRenderedTemplate 的「已解析」形态：
+// 与占位符扫描共用同一次 Unmarshal 结果，避免同一份模板被重复解析。
+func validateRenderedTemplateMap(m map[string]any) error {
 	ruleProviders := setOfKeys(m["rule-providers"])
 	proxyProviders := setOfKeys(m["proxy-providers"])
 	proxyGroups := groupNames(m["proxy-groups"])
@@ -106,32 +111,25 @@ func validateRenderedTemplate(content []byte) error {
 		}
 	}
 
-	// proxy-groups.use 悬空检查 + proxies 列表悬空检查
-	if groups, ok := m["proxy-groups"].([]any); ok {
-		for _, g := range groups {
-			gm, ok := g.(map[string]any)
-			if !ok {
-				continue
+	// proxy-groups.use 悬空检查 + proxies 列表悬空检查。
+	// 列表统一走 mapList / listValues：YAML 反序列化得到 []any，
+	// 生产路径直接写入的 Go 切片是 []map[string]any / []string，
+	// 只认 []any 会让整段校验在另一种形态下静默跳过。
+	for _, gm := range mapList(m["proxy-groups"]) {
+		for _, u := range listValues(gm["use"]) {
+			name := fmt.Sprintf("%v", u)
+			if !proxyProviders[name] {
+				return fmt.Errorf("策略组 %v 引用了不存在的 provider: %s", gm["name"], name)
 			}
-			if uses, ok := gm["use"].([]any); ok {
-				for _, u := range uses {
-					name := fmt.Sprintf("%v", u)
-					if !proxyProviders[name] {
-						return fmt.Errorf("策略组 %v 引用了不存在的 provider: %s", gm["name"], name)
-					}
-				}
-			}
-			// proxies 列表同样可能悬空：目标允许集 = 策略组 ∪ 节点名 ∪ provider 名
-			// ∪ 内置动作。GLOBAL 不在此列：它在组解析完之后才创建，
-			// 写进成员列表会被 mihomo 拒绝（见 isBuiltinRuleTarget 注释）。
-			if proxies, ok := gm["proxies"].([]any); ok {
-				for _, pv := range proxies {
-					name := fmt.Sprintf("%v", pv)
-					if !proxyGroups[name] && !proxyNames[name] && !proxyProviders[name] &&
-						!isBuiltinTarget(name) {
-						return fmt.Errorf("策略组 %v 引用了不存在的节点/策略组/provider: %s", gm["name"], name)
-					}
-				}
+		}
+		// proxies 列表同样可能悬空：目标允许集 = 策略组 ∪ 节点名 ∪ provider 名
+		// ∪ 内置动作。GLOBAL 不在此列：它在组解析完之后才创建，
+		// 写进成员列表会被 mihomo 拒绝（见 isBuiltinRuleTarget 注释）。
+		for _, pv := range listValues(gm["proxies"]) {
+			name := fmt.Sprintf("%v", pv)
+			if !proxyGroups[name] && !proxyNames[name] && !proxyProviders[name] &&
+				!isBuiltinTarget(name) {
+				return fmt.Errorf("策略组 %v 引用了不存在的节点/策略组/provider: %s", gm["name"], name)
 			}
 		}
 	}
@@ -201,18 +199,54 @@ func setOfKeys(v any) map[string]bool {
 	return out
 }
 
+// groupNames 收集列表项的 name 字段。
+// 必须同时接受 []any 与 []map[string]any：前者来自 YAML 反序列化，
+// 后者来自生产路径直接写入的 Go 切片（buildGroupMihomoYAML 的 merged["proxies"]）。
+// 只认 []any 会让生产路径的节点名集合恒为空，规则目标与策略组成员
+// 写节点名时被误判不存在，整份模板校验失败并降级为裸节点列表。
 func groupNames(v any) map[string]bool {
 	out := map[string]bool{}
-	if list, ok := v.([]any); ok {
-		for _, g := range list {
-			if gm, ok := g.(map[string]any); ok {
-				if n, ok := gm["name"].(string); ok {
-					out[strings.TrimSpace(n)] = true
-				}
-			}
+	for _, gm := range mapList(v) {
+		if n, ok := gm["name"].(string); ok {
+			out[strings.TrimSpace(n)] = true
 		}
 	}
 	return out
+}
+
+// mapList 归一化「对象列表」的两种形态：YAML 反序列化得到 []any，
+// 生产路径直接写入的 Go 切片是 []map[string]any（见 groupNames 注释）。
+// 只认一种形态会让另一形态被整段静默跳过，悬空引用检查随之失效。
+func mapList(v any) []map[string]any {
+	switch list := v.(type) {
+	case []any:
+		out := make([]map[string]any, 0, len(list))
+		for _, it := range list {
+			if m, ok := it.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	case []map[string]any:
+		return list
+	}
+	return nil
+}
+
+// listValues 归一化「标量列表」的两种形态：YAML 反序列化得到 []any，
+// Go 侧直接构造的通常是 []string。统一成 []any 供后续格式化。
+func listValues(v any) []any {
+	switch list := v.(type) {
+	case []any:
+		return list
+	case []string:
+		out := make([]any, len(list))
+		for i, s := range list {
+			out[i] = s
+		}
+		return out
+	}
+	return nil
 }
 
 func isBuiltinTarget(t string) bool {

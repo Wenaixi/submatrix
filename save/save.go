@@ -2,6 +2,7 @@
 package save
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/goccy/go-yaml"
@@ -37,21 +39,17 @@ func ReadFileIfExists(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-func mergeMihomoTemplate(templateData []byte, proxies []map[string]any) ([]byte, error) {
+// parseMihomoTemplate 把模板解析成 map；空模板在这里一次性拒绝，
+// 避免后续每一步各自判空。
+func parseMihomoTemplate(templateData []byte) (map[string]any, error) {
 	if len(strings.TrimSpace(string(templateData))) == 0 {
 		return nil, fmt.Errorf("mihomo 覆写模板为空")
 	}
-
 	merged := make(map[string]any)
 	if err := yaml.Unmarshal(templateData, &merged); err != nil {
 		return nil, fmt.Errorf("解析 mihomo 覆写模板失败: %w", err)
 	}
-	templateData = nil
-	merged["proxies"] = proxies
-	result, err := yaml.Marshal(merged)
-	merged = nil
-	proxies = nil
-	return result, err
+	return merged, nil
 }
 
 // scanTemplatePlaceholders 结构化全字段扫 {{}}（S3，override 后）：
@@ -62,6 +60,12 @@ func scanTemplatePlaceholders(content []byte) error {
 	if err := yaml.Unmarshal(content, &m); err != nil {
 		return fmt.Errorf("占位符扫描失败（渲染结果不可解析）: %w", err)
 	}
+	return scanTemplatePlaceholdersMap(m)
+}
+
+// scanTemplatePlaceholdersMap 是 scanTemplatePlaceholders 的「已解析」形态：
+// 与引用校验共用同一次 Unmarshal 结果，不再对同一份大模板重复解析。
+func scanTemplatePlaceholdersMap(m map[string]any) error {
 	hit := func(where string, v any) error {
 		if s, frag, ok := findPlaceholderString(v); ok {
 			return fmt.Errorf("模板占位符残留未替换（%s）: %q", where, frag+":"+s)
@@ -447,12 +451,21 @@ func fetchAny(proxyPrefixURL, directURL string) ([]byte, error) {
 		{"裸直连", directClient, directURL},
 	}
 
-	seen := make(map[string]struct{})
+	// 去重键必须是「URL + client」而不是「URL + label」：
+	// ghproxy 不可用时 WarpURL 原样返回直连地址，GithubProxy 与裸直连
+	// 两次 attempt 的目标与 client 完全相同，仅 label 不同；
+	// 按 label 去重等于没去重，同一模板会被拉两次。
+	type attemptKey struct {
+		url    string
+		client *http.Client
+	}
+	seen := make(map[attemptKey]struct{})
 	for _, a := range attempts {
-		if _, dup := seen[a.url+a.label]; dup {
+		key := attemptKey{url: a.url, client: a.client}
+		if _, dup := seen[key]; dup {
 			continue
 		}
-		seen[a.url+a.label] = struct{}{}
+		seen[key] = struct{}{}
 
 		data, err := fetchURL(a.client, a.url)
 		if err != nil {
@@ -606,15 +619,17 @@ func sanitizeProxyForYAML(raw map[string]any) map[string]any {
 	if raw == nil {
 		return nil
 	}
-	clean := make(map[string]any, len(raw))
-	for k, v := range raw {
-		clean[k] = sanitizeYAMLValue(v)
-	}
-	// 顶层已知的标量键统一转字符串。
-	// 其余字符串键（sni / uuid / ws-opts.path / ws-opts.Host / reality 等）由
-	// sanitizeYAMLValue 递归转成 string，sequence 层靠 yaml.Marshal 的
-	// IsNeedQuoted 自动加引号（含 : 、# 、* 或首字符 - 时都会加），
-	// 因此不需要逐键枚举白名单——枚举法容易漏项，已实测 goccy 能正确转义。
+	clean, _ := sanitizeYAMLValue(raw).(map[string]any)
+	coerceTopLevelScalarKeys(clean)
+	return clean
+}
+
+// coerceTopLevelScalarKeys 把顶层已知的标量键统一转成字符串。
+// 其余字符串键（sni / uuid / ws-opts.path / ws-opts.Host / reality 等）由
+// sanitizeYAMLValue 递归转成 string，sequence 层靠 yaml.Marshal 的
+// IsNeedQuoted 自动加引号（含 : 、# 、* 或首字符 - 时都会加），
+// 因此不需要逐键枚举白名单——枚举法容易漏项，已实测 goccy 能正确转义。
+func coerceTopLevelScalarKeys(clean map[string]any) {
 	for _, stringKey := range []string{"cipher", "password", "server", "name", "raw_name", "type", "network"} {
 		if val, exists := clean[stringKey]; exists && val != nil {
 			if _, isStr := val.(string); !isStr {
@@ -622,7 +637,6 @@ func sanitizeProxyForYAML(raw map[string]any) map[string]any {
 			}
 		}
 	}
-	return clean
 }
 
 // sanitizeYAMLValue 递归清洗任意层级的值：[]byte → string，map 与切片逐层下钻。
@@ -734,9 +748,14 @@ func fetchTemplateByPreset(preset, overwriteURL string) ([]byte, error) {
 // 规则包只应提供 rule-providers 与 rules 两个键；其他键若出现，
 // 会覆盖骨架值 —— 这是刻意的，允许某个规则包按需微调。
 func buildSkeletonTemplate(packData []byte) ([]byte, error) {
-	merged := make(map[string]any)
-	if err := yaml.Unmarshal(assets.EmbeddedMihomoBase, &merged); err != nil {
+	base, err := parseSkeletonBase()
+	if err != nil {
 		return nil, fmt.Errorf("解析 mihomo 骨架失败: %w", err)
+	}
+	// 复制顶层：规则包会覆盖同名键，不能改动缓存里的骨架 map。
+	merged := make(map[string]any, len(base)+2)
+	for k, v := range base {
+		merged[k] = v
 	}
 	if len(strings.TrimSpace(string(packData))) > 0 {
 		var pack map[string]any
@@ -748,6 +767,22 @@ func buildSkeletonTemplate(packData []byte) ([]byte, error) {
 		}
 	}
 	return yaml.Marshal(merged)
+}
+
+// skeletonBaseOnce 缓存公共骨架的解析结果：骨架是编译期固定的嵌入资产，
+// 每次渲染都重新解析纯属浪费。解析失败的结论同样缓存（资产不会中途变化）。
+var (
+	skeletonBaseOnce sync.Once
+	skeletonBase     map[string]any
+	skeletonBaseErr  error
+)
+
+func parseSkeletonBase() (map[string]any, error) {
+	skeletonBaseOnce.Do(func() {
+		skeletonBase = make(map[string]any)
+		skeletonBaseErr = yaml.Unmarshal(assets.EmbeddedMihomoBase, &skeletonBase)
+	})
+	return skeletonBase, skeletonBaseErr
 }
 
 // fetchLocalOrAssetTemplate 优先从 output 读取本地副本，其次从 assets/ 嵌入资产目录读取
@@ -804,14 +839,10 @@ var allowedOverrideProviderFields = map[string]bool{
 	"interval": true, "proxy": true, "path": true, "header": true,
 }
 
-// applyRuleOverrides 把组级规则覆盖应用到渲染结果上。
+// applyRuleOverrides 把组级规则覆盖应用到已解析的渲染结果上。
 // providers 按名与预设条目浅合并（同名字段覆盖、其余保留）；
 // rules 非空整段替换。未知字段报错指名，不静默放行。
-func applyRuleOverrides(content []byte, ov *config.RuleOverrides) ([]byte, error) {
-	var m map[string]any
-	if err := yaml.Unmarshal(content, &m); err != nil {
-		return nil, fmt.Errorf("规则覆盖应用失败（渲染结果不可解析）: %w", err)
-	}
+func applyRuleOverrides(m map[string]any, ov *config.RuleOverrides) error {
 	if len(ov.Providers) > 0 {
 		rps, _ := m["rule-providers"].(map[string]any)
 		if rps == nil {
@@ -825,7 +856,7 @@ func applyRuleOverrides(content []byte, ov *config.RuleOverrides) ([]byte, error
 			}
 			for k, v := range fields {
 				if !allowedOverrideProviderFields[k] {
-					return nil, fmt.Errorf("规则覆盖包含未知 provider 字段 %q（provider %s）", k, name)
+					return fmt.Errorf("规则覆盖包含未知 provider 字段 %q（provider %s）", k, name)
 				}
 				base[k] = v
 			}
@@ -839,7 +870,7 @@ func applyRuleOverrides(content []byte, ov *config.RuleOverrides) ([]byte, error
 		}
 		m["rules"] = rules
 	}
-	return yaml.Marshal(m)
+	return nil
 }
 
 // BuildGroupMihomoYAMLPreview 渲染组 mihomo.yaml 预览（不落盘）。
@@ -875,26 +906,27 @@ func buildGroupMihomoYAML(grp config.ResolvedGroupConfig, proxies []map[string]a
 	if strings.Contains(content, "{{") {
 		return nil, fmt.Errorf("模板占位符残留未替换（检查 {{ProviderURL}} 拼写与 public-url）")
 	}
-	merged, mErr := mergeMihomoTemplate([]byte(content), proxies)
+	merged, mErr := parseMihomoTemplate([]byte(content))
 	if mErr != nil {
 		return nil, mErr
 	}
+	merged["proxies"] = proxies
 	if grp.RuleOverrides != nil {
-		merged, err = applyRuleOverrides(merged, grp.RuleOverrides)
-		if err != nil {
+		if err := applyRuleOverrides(merged, grp.RuleOverrides); err != nil {
 			return nil, err
 		}
 	}
 	// S3：override 后结构化全字段扫占位符（此前检查在 override 之前、validate 只查 type=http 的 url）。
-	if err := scanTemplatePlaceholders(merged); err != nil {
+	// 扫描与引用校验共用上面这一次解析结果，不再对同一份模板重复 Unmarshal。
+	if err := scanTemplatePlaceholdersMap(merged); err != nil {
 		return nil, err
 	}
 	// 引用完整性校验：悬空 RULE-SET / provider 引用在落盘前拦下并指名条目，
 	// 不再把坏模板分发给客户端才暴露（Task 4）。
-	if err := validateRenderedTemplate(merged); err != nil {
+	if err := validateRenderedTemplateMap(merged); err != nil {
 		return nil, err
 	}
-	return merged, nil
+	return yaml.Marshal(merged)
 }
 
 // stripProviderTokens 从待落盘的模板文本中删除所有 token 查询参数。
@@ -945,7 +977,7 @@ func groupProviderURL(grp config.ResolvedGroupConfig) string {
 	providerURL := base + "/group/" + grp.Name + "/all.yaml"
 	// 【历史修复 2026-11-30】直链曾在此拼 token 后 URL 编码；拼进
 	// assets/Mihomo-Rules-126.yaml 的 `url: "{{ProviderURL}}"` 时若 token 含 `"`，
-	// 落盘后的 YAML 直接解析失败 → mergeMihomoTemplate 报错 →
+	// 落盘后的 YAML 直接解析失败 → 模板合并报错 →
 	// 命中降级分支写成纯节点列表，**29 个策略组与全部分流规则静默消失**，
 	// 而日志只有一条 Warn、前端仍显示「检测成功」。
 	// api-key / subscription-key 由用户手填，没有字符集约束，必须在这里兜住。
@@ -1063,8 +1095,7 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	// 注意：_state / _state_reason 是本项目的内部标记，只用于前端展示，
 	// 不能写进 all.yaml / all-raw.yaml——那是给客户端直接加载的配置，
 	// 混入未知字段会污染客户端的节点定义。落盘前统一剥离。
-	proxiesList := make([]map[string]any, 0, len(results)) // 仅 alive，供客户端直用
-	rawList := make([]map[string]any, 0, len(results))     // 全量视图（alive+skipped+slow，含内部标记）
+	rawList := make([]map[string]any, 0, len(results)) // 全量视图（alive+skipped+slow，含内部标记）
 	// 速度与 rawList 一一对应的下标表。
 	//
 	// 为什么不直接写进节点 map：stripInternalState 只剥 _state/_state_reason，
@@ -1099,9 +1130,10 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 		}
 		rawList = append(rawList, clean)
 		rawSpeeds = append(rawSpeeds, r.Speed)
-		// 只有 alive 进 all.yaml；skipped/slow 是软禁用，只出现在视图里
+		// 只有 alive 进 all.yaml；skipped/slow 是软禁用，只出现在视图里。
+		// 这里只记下标不立即剥离：剥离统一放到编号之后做一次（见 1c），
+		// 否则 alive 节点会被 all 与 all-raw 各剥一次。
 		if state == "alive" {
-			proxiesList = append(proxiesList, stripInternalState(clean))
 			proxiesRawIdx = append(proxiesRawIdx, len(rawList)-1)
 		}
 	}
@@ -1120,12 +1152,18 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	// rawList 是全集、proxiesList 是 alive 子集，编号空间不同。当 skipped
 	// 排在 alive 之前时，同一节点在 all.yaml 叫 node、在 nodes-view 里叫 node-1。
 	utils.RenameDuplicateNodes(rawList)
-	for i, rawIdx := range proxiesRawIdx {
-		if rawIdx < len(rawList) {
-			if name, ok := rawList[rawIdx]["name"].(string); ok {
-				proxiesList[i]["name"] = name
-			}
-		}
+	// 1c. 全量剥离内部标记只做一次，all.yaml 与 all-raw.yaml 共用这批副本：
+	// 旧实现 alive 节点被剥两次（all 一次、all-raw 一次）、其余一次，
+	// 现在每个节点恰好一次，all.yaml 按 rawList 下标从同一批副本里取。
+	// 必须放在 RenameDuplicateNodes 之后：先剥后编号会让 all-raw 留下旧名字。
+	strippedRaw := make([]map[string]any, len(rawList))
+	for i, n := range rawList {
+		strippedRaw[i] = stripInternalState(n)
+	}
+	// 仅 alive，供客户端直用。
+	proxiesList := make([]map[string]any, 0, len(proxiesRawIdx))
+	for _, rawIdx := range proxiesRawIdx {
+		proxiesList = append(proxiesList, strippedRaw[rawIdx])
 	}
 
 	// 2. 单组节点上限（仅截取已检测列表，raw 全量保留）
@@ -1283,11 +1321,8 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	// 前端节点明细页继续显示早已不存在的节点，而 all.yaml 却是空的，两套矛盾。
 	// 现在空结果也显式写空列表，三者口径一致。
 	{
-		stripped := make([]map[string]any, 0, len(rawList))
-		for _, n := range rawList {
-			stripped = append(stripped, stripInternalState(n))
-		}
-		if data, err := yaml.Marshal(map[string]any{"proxies": stripped}); err != nil {
+		// 直接复用 1c 已剥离好的全量副本：内容与再剥一次完全相同。
+		if data, err := yaml.Marshal(map[string]any{"proxies": strippedRaw}); err != nil {
 			slog.Error("序列化全量原始节点失败", "组", grp.Name, "err", err)
 		} else {
 			writeGroupFile(filepath.Join(groupDir, "all-raw.yaml"), data)
@@ -1314,7 +1349,11 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 			// 但 history.yaml 是落盘产物，与 all.yaml / all-raw.yaml 同口径，
 			// 不该把内部字段写出去。此前这里只调 sanitizeProxyForYAML，
 			// 而它只清洗类型不删键，_state 就跟着进了文件。
-			pool = append(pool, sanitizeProxyForYAML(stripInternalStateForHistory(p)))
+			// 剥离与类型清洗合成一趟遍历（旧实现串行两次整份深拷贝）。
+			pool = append(pool, stripAndSanitizeProxyForYAML(p, stripOptions{
+				keepSubURLAndScore: true,
+				keepRawName:        true,
+			}))
 		}
 		// S7：按 history_score 降序截断 TopN；上限 5000 与既有「大组数千节点」量级一致（free 组曾数千节点），
 		// 截断保证 history.yaml 体积有界，缺 type/缺分数按 0 分处理不擅自改过期滤判定。
@@ -1403,7 +1442,8 @@ const maxHistoryPoolSize = 5000
 // stripOptions 控制内部字段剥离口径（S5）。
 type stripOptions struct {
 	keepSubURLAndScore bool // history 保留 sub_url/history_score
-	keepRawName        bool // history 保留 raw_name：读取端靠它把成品名还原成机场原名
+	keepRawName        bool // history 保留 raw_name：读取端靠它把成品名还原成机场原名，缺了会在成品名上再拼一次、名字滚雪球
+	sanitizeValues     bool // 同一趟遍历顺便做 sanitizeYAMLValue（history 落盘省一次深拷贝）
 }
 
 // stripInternalState 返回去掉内部标记字段的节点副本（默认 all/all-raw 口径）。
@@ -1411,13 +1451,16 @@ func stripInternalState(n map[string]any) map[string]any {
 	return stripInternalStateOpts(n, stripOptions{})
 }
 
-// stripInternalStateForHistory 是 history 口径：保留 sub_url/history_score/raw_name，删其余下划线与 group_proxy。
-//
-// raw_name 必须保留：history.yaml 的 name 是上一轮成品名，loadGroupHistory 只在
-// raw_name 存在时把 name 覆盖回机场原名。缺它时成品名会被当成原始名喂回命名链，
-// 块模式的 rawName 块与 NodePrefix 分支会在成品名上再拼一次，名字滚雪球。
-func stripInternalStateForHistory(n map[string]any) map[string]any {
-	return stripInternalStateOpts(n, stripOptions{keepSubURLAndScore: true, keepRawName: true})
+// stripAndSanitizeProxyForYAML 一趟遍历同时完成 strip 与 sanitize。
+// 旧实现在 history 落盘前串行调用两次（strip → sanitize），每一步都是整份深拷贝；两步互不依赖，合并后只拷一次。
+func stripAndSanitizeProxyForYAML(n map[string]any, opts stripOptions) map[string]any {
+	if n == nil {
+		return nil
+	}
+	opts.sanitizeValues = true
+	out := stripInternalStateOpts(n, opts)
+	coerceTopLevelScalarKeys(out)
+	return out
 }
 
 // stripInternalStateOpts 递归删 _ 前缀键；顶层三元数据键在 all 口径剥除、history 口径保留 sub_url/history_score。
@@ -1512,6 +1555,9 @@ func stripValue(v any, opts stripOptions) any {
 		}
 		return out
 	default:
+		if opts.sanitizeValues {
+			return sanitizeYAMLValue(v)
+		}
 		return v
 	}
 }
@@ -1525,9 +1571,26 @@ func historyScoreOf(p map[string]any) float64 {
 }
 
 func sortHistoryByScoreDesc(pool []map[string]any) {
-	sort.SliceStable(pool, func(i, j int) bool {
-		return historyScoreOf(pool[i]) > historyScoreOf(pool[j])
+	if len(pool) < 2 {
+		return
+	}
+	// 先算一次分数再排序：比较器里每次重取 history_score 并 ParseFloat，
+	// n=5000 时约 6 万次重复解析，而分数在整个排序过程中不会变。
+	// 用带分数的条目排序、最后写回 pool，保证稳定排序的语义不变。
+	type scoredNode struct {
+		node  map[string]any
+		score float64
+	}
+	items := make([]scoredNode, len(pool))
+	for i, p := range pool {
+		items[i] = scoredNode{node: p, score: historyScoreOf(p)}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].score > items[j].score
 	})
+	for i := range items {
+		pool[i] = items[i].node
+	}
 }
 
 // nodeViewItem 是前端「节点明细」页需要的字段子集。
@@ -1621,6 +1684,11 @@ func toStringField(v any) string {
 	return fmt.Sprint(v)
 }
 
+// linkGroupArtifact 是备份硬链接的入口。
+// 单独成变量只为了让测试能注入「文件系统不支持硬链接」的分支：
+// 生产路径永远是 os.Link，与 readGroupArtifact 的注入模式一致。
+var linkGroupArtifact = os.Link
+
 // writeGroupFile 落盘单个组文件并检查写入结果。
 // 原先一律 `_ = os.WriteFile`，磁盘满/权限不足时静默失败，日志却照打「已落盘」，
 // 对外长期提供陈旧产物且无法定位。返回是否成功，供调用方决定是否打印成功日志。
@@ -1635,16 +1703,30 @@ func toStringField(v any) string {
 // 一个写出半截，另一个 rename 走它，落盘内容可能是两次写入的混合。
 // 固定名还让崩溃残留的 .tmp 被下一次写入直接覆盖，无法区分。
 func writeGroupFile(path string, data []byte) bool {
+	// 先读一次旧内容：既用于判断内容是否真的变化，也作为硬链接不可用时的备份源。
+	// 旧实现无条件「读旧文件 + 写 .prev + 写新文件」，同样的内容被重复落盘时
+	// 白白付出 1 读 2 写 3 rename；这里把读的结果复用起来。
+	old, readErr := os.ReadFile(path)
+	exists := readErr == nil
+	// 内容完全相同时跳过整轮备份与重写。
+	// 例外 nodes-view.json：前端会展示它的 mtime，必须保持每次落盘都刷新。
+	// 注意这不改变 .prev 语义：内容没变就不算新版本，更早的备份反而更有价值。
+	if exists && bytes.Equal(old, data) && filepath.Base(path) != "nodes-view.json" {
+		return true
+	}
 	// 写盘前留最近 2 版备份（.prev / .prev2），与配置文件的 .bak 语义区分；
 	// 备份失败不阻断主写入（产物仍要分发），但留 Warn 不静默。
-	if _, err := os.Stat(path); err == nil {
+	if exists {
 		_ = os.Remove(path + ".prev2")
 		_ = os.Rename(path+".prev", path+".prev2")
-		if bak, rerr := os.ReadFile(path); rerr == nil {
-			// saveconv-14：.prev 同走 tmp+rename 原子写，进程在半截写入被杀
+		// 优先硬链接：.prev 与主产物共享同一 inode，零拷贝且原子。
+		// 随后主产物由 rename 换成新 inode，.prev 仍指向旧内容，备份语义不变。
+		// 不支持硬链接的文件系统（exFAT、部分网络盘、权限受限）回退为整份复制。
+		if lerr := linkGroupArtifact(path, path+".prev"); lerr != nil {
+			// saveconv-14：回退路径同走 tmp+rename 原子写，进程在半截写入被杀
 			// 时旧 .prev 不被截断；失败已 Warn 且不阻断主写（下方继续）。
 			tmpPrev := fmt.Sprintf("%s.prev.tmp.%d", path, rand.Uint64())
-			if werr := os.WriteFile(tmpPrev, bak, 0644); werr != nil {
+			if werr := os.WriteFile(tmpPrev, old, 0644); werr != nil {
 				// r8saveconv-9：WriteFile 失败也可能留下半截 tmp，一并删掉。
 				_ = os.Remove(tmpPrev)
 				slog.Warn("组产物备份失败（继续写入主产物）", "path", path, "err", werr)
@@ -1653,6 +1735,9 @@ func writeGroupFile(path string, data []byte) bool {
 				_ = os.Remove(tmpPrev)
 			}
 		}
+	} else if readErr != nil && !os.IsNotExist(readErr) {
+		// 读失败但不是「文件不存在」：不阻断主写入，留一条线索。
+		slog.Warn("组产物旧内容读取失败，跳过备份", "path", path, "err", readErr)
 	}
 	tmp := fmt.Sprintf("%s.tmp.%d", path, rand.Uint64())
 	if err := os.WriteFile(tmp, data, 0644); err != nil {
