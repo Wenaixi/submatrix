@@ -6,9 +6,11 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // DefaultListenPort 是监听端口缺省值（纯数字，不含冒号），与 config.Config 默认值一致。
@@ -422,21 +424,31 @@ func NameBlockPlatformVendor(blockType string) (string, bool) {
 	return vendor, true
 }
 
-// KnownNameBlockTypes 返回合法块类型全集。
-func KnownNameBlockTypes() []string {
-	out := []string{
+// knownNameBlockTypes 是块类型全集的包级不可变缓存。
+// sync.OnceValue 保证只构建一次且并发安全；返回值只读，任何调用方都不得修改。
+var knownNameBlockTypes = sync.OnceValue(func() []string {
+	platforms := KnownPlatforms()
+	out := make([]string, 0, 9+len(platforms))
+	out = append(out,
 		NameBlockCountry, NameBlockCountryTag, NameBlockGroupName, NameBlockRawName,
 		NameBlockSpeed, NameBlockPlatform, NameBlockISP, NameBlockIndex, NameBlockCustom,
-	}
-	for _, p := range KnownPlatforms() {
+	)
+	for _, p := range platforms {
 		out = append(out, PlatformNameBlockType(p))
 	}
 	return out
+})
+
+// KnownNameBlockTypes 返回合法块类型全集。
+// 每次返回独立副本：调用方可自由修改，不会污染内部缓存。
+func KnownNameBlockTypes() []string {
+	return slices.Clone(knownNameBlockTypes())
 }
 
 // IsKnownNameBlockType 判断块类型是否合法。
+// 这是命名热路径，直接读不可变缓存，不产生分配。
 func IsKnownNameBlockType(t string) bool {
-	for _, k := range KnownNameBlockTypes() {
+	for _, k := range knownNameBlockTypes() {
 		if t == k {
 			return true
 		}
