@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -192,6 +193,14 @@ func TestClassifyTransportError(t *testing.T) {
 	refused := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
 	if f := classifyTransportError(refused); f.class != failPermanent || !f.hostLevel {
 		t.Errorf("拒绝连接应为 permanent+hostLevel, got %+v", f)
+	} else if f.proxyLevel {
+		t.Errorf("目标主机拒绝连接不应记在上游代理上, got %+v", f)
+	}
+	// 连接上游代理本身被拒：必须标 proxyLevel，否则熔断只按「代理+目标主机」各记一份，
+	// 代理整体不可用时代理级熔断（proxyKey|<proxy>）永远不触发（P3-F4）。
+	refusedViaProxy := &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("connect: connection refused")}
+	if f := classifyTransportError(refusedViaProxy); !f.proxyLevel || !f.hostLevel {
+		t.Errorf("连接上游代理被拒应记在代理上, got %+v", f)
 	}
 	if f := classifyTransportError(io.ErrUnexpectedEOF); f.class != failTransient {
 		t.Errorf("EOF 应视为瞬时错误, got %+v", f)
@@ -270,5 +279,26 @@ func TestFetchSubsDataWithProxyEmptyFallsBack(t *testing.T) {
 	}
 	if string(got) != want {
 		t.Fatalf("内容不一致: got %q", string(got))
+	}
+}
+
+// TestFetchSubsDataZeroRetryAttemptsOnce 回归 P3-F5：
+// maxRetries := max(1, sub-urls-retry) 让配置 0 仍重试一轮并 sleep，
+// 同时使「maxRetries == 0」的错误包装分支永远不可达。0 次重试就该只请求一次。
+func TestFetchSubsDataZeroRetryAttemptsOnce(t *testing.T) {
+	ClearCache()
+	var hits atomic.Int32
+	s := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	withGlobalOpts(t, config.Config{SubUrlsTimeout: 10, SubUrlsReTry: 0, SubUrlsRetryInterval: 1})
+
+	_, err := FetchSubsDataWithProxy(s.URL, "")
+	if err == nil {
+		t.Fatal("5xx 应返回失败")
+	}
+	if n := hits.Load(); n != 1 {
+		t.Errorf("sub-urls-retry=0 应只请求 1 次，实际 %d 次", n)
 	}
 }

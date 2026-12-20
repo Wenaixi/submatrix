@@ -244,6 +244,12 @@ func classifyTransportError(err error) *fetchFailure {
 	if strings.Contains(msg, "connection refused") || strings.Contains(msg, "actively refused") ||
 		strings.Contains(msg, "no route to host") || strings.Contains(msg, "network is unreachable") {
 		f.class, f.hostLevel = failPermanent, true
+		// 拒绝的是上游代理本身时同样要标 proxyLevel：此处提前 return，
+		// 若把判定留到函数末尾（超时分支之后）就永远走不到，
+		// 代理整体不可用时熔断只会按「代理+目标主机」各记一份，代理级熔断永不触发。
+		if hasProxyConnectOp(err) {
+			f.proxyLevel = true
+		}
 		return f
 	}
 
@@ -415,7 +421,10 @@ func fetchSubsDataWithProxy(rawURL string, proxyOverride string) ([]byte, error)
 	if conf == nil {
 		conf = &config.Config{}
 	}
-	maxRetries := max(1, conf.SubUrlsReTry)
+	// 重试次数就用配置值：0 表示不重试（attempts = maxRetries + 1 仍会尝试一次）。
+	// 此前写成 max(1, ...)，配置 0 也会多打一轮并 sleep，且让下面 maxRetries == 0
+	// 的错误包装分支成为死代码。负数按 0 处理，避免 attempts <= 0 一轮都不跑。
+	maxRetries := max(0, conf.SubUrlsReTry)
 	timeout := max(10, conf.SubUrlsTimeout)
 
 	candidates, hasPlaceholder := buildCandidateURLs(rawURL)
@@ -1132,9 +1141,14 @@ func getClient(proxyAddr string) *http.Client {
 			if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
 				return fmt.Errorf("拒绝 https→http 降级重定向: %s", stripQuery(req.URL.String()))
 			}
-			// 代理模式下逐跳判内网：此时 DialContext 只拨代理，guardDialer 看不到真实目标，
-			// 这里是唯一能看到「302 要去哪」的校验点（直连模式由 guardDialer 按 IP:port 兜底）。
-			if proxyMode {
+			// 逐跳目标校验：
+			// - 代理模式：DialContext 只拨代理，guardDialer 看不到真实目标，每跳都必须校验；
+			// - 直连模式：guardDialer 按 IP:port 兜底，但白名单显式放行本机监听端口
+			//   （组间自拉需要），第三方 302 到 http://127.0.0.1:<listen-port>/... 仍会被跟随，
+			//   形成盲 SSRF。因此跨主机跳转同样校验；同主机跳转保持原语义，
+			//   回环自拉的合法跳转不受影响。
+			crossHost := len(via) > 0 && !sameRedirectHost(req.URL, via[0].URL)
+			if proxyMode || crossHost {
 				if err := checkRedirectTarget(req.Context(), req.URL); err != nil {
 					return err
 				}
@@ -1587,8 +1601,13 @@ func isLocalRequest(u *url.URL) bool {
 		return false
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	// 空主机名不等于本机：http://:8199/all 只剩端口与路径匹配，
+	// 旧实现放行后会把订阅凭据发给这个不指向任何明确主机的地址。
 	// 只认明确的本机字面量，不做 DNS 解析（理由见上）；含 inet_aton 非标准回环写法。
-	if host != "" && host != "localhost" && !isLoopbackIPLiteral(host) {
+	if host == "" {
+		return false
+	}
+	if host != "localhost" && !isLoopbackIPLiteral(host) {
 		return false
 	}
 	// 端口必须与本机监听端口一致：只有本程序自己起的 HTTP 服务才是「本机产物」。

@@ -240,6 +240,7 @@ func TestDialGuardOriginalHost(t *testing.T) {
 func TestCrossHostRedirectStripsQueryToken(t *testing.T) {
 	ClearCache()
 	t.Cleanup(ClearCache)
+	stubPublicRedirectLookup(t)
 	client := getClient("direct")
 	via := []*http.Request{mustReq(t, "http://127.0.0.1:8199/group/a/all.yaml?token=secret")}
 	req := mustReq(t, "https://third.example/sub?token=secret&api_key=x&keep=1")
@@ -432,6 +433,7 @@ func TestInitMemoryNilConfig(t *testing.T) {
 func TestRedirectHostNormalizeAndStripCredentialParams(t *testing.T) {
 	ClearCache()
 	t.Cleanup(ClearCache)
+	stubPublicRedirectLookup(t)
 	client := getClient("direct")
 	via := []*http.Request{mustReq(t, "http://Example.COM.:8199/group/a/all.yaml?token=secret")}
 

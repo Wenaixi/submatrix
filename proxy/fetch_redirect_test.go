@@ -23,10 +23,24 @@ func mustReq(t *testing.T, raw string) *http.Request {
 	return req
 }
 
+// stubPublicRedirectLookup 把重定向目标解析替身成公网 IP：
+// 跨主机跳转现在也要做目标校验（P3-F7），只验证头/query 处理的测试不应依赖真实 DNS。
+func stubPublicRedirectLookup(t *testing.T) {
+	t.Helper()
+	old := redirectLookupIPAddr
+	redirectLookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+	}
+	t.Cleanup(func() { redirectLookupIPAddr = old })
+}
+
 // TestCrossHostRedirectStripsHeaders 回归 PROXY-1：跨主机跳转必须剥 Referer 与 Authorization。
 func TestCrossHostRedirectStripsHeaders(t *testing.T) {
 	ClearCache()
 	t.Cleanup(ClearCache)
+
+	// 跨主机跳转现在也要做目标校验（P3-F7），这里用解析替身避免真实 DNS 与网络。
+	stubPublicRedirectLookup(t)
 
 	client := getClient("direct")
 	if client.CheckRedirect == nil {
@@ -175,5 +189,35 @@ func TestProxyModeRedirectToPublicAllowed(t *testing.T) {
 	req := mustReq(t, "https://cdn.example/node.yaml")
 	if err := client.CheckRedirect(req, via); err != nil {
 		t.Fatalf("公网目标应放行，得到 %v", err)
+	}
+}
+
+// TestDirectModeCrossHostRedirectToListenPortRejected 回归 P3-F7：
+// 直连模式下 guardDialer 的白名单显式放行 127.0.0.1:<listen-port>（组间自拉需要），
+// 第三方订阅源 302 到本机监听端口时拨号层会放行，形成盲 SSRF。
+// 跨主机跳转必须在所有模式下都做目标校验。
+func TestDirectModeCrossHostRedirectToListenPortRejected(t *testing.T) {
+	ClearCache()
+	t.Cleanup(ClearCache)
+
+	client := getClient("direct")
+	via := []*http.Request{mustReq(t, "http://third.example/sub")}
+	req := mustReq(t, "http://127.0.0.1:8199/group/x/all.yaml")
+	if err := client.CheckRedirect(req, via); err == nil {
+		t.Fatal("直连模式下跨主机跳转到本机监听端口必须被拒")
+	}
+}
+
+// 同主机跳转不受影响：组间自拉（/group/a/all.yaml -> /group/b/all.yaml）
+// 依赖 guardDialer 对本机监听端口的白名单，不能被跨主机校验误伤。
+func TestDirectModeSameHostRedirectToListenPortAllowed(t *testing.T) {
+	ClearCache()
+	t.Cleanup(ClearCache)
+
+	client := getClient("direct")
+	via := []*http.Request{mustReq(t, "http://127.0.0.1:8199/group/a/all.yaml")}
+	req := mustReq(t, "http://127.0.0.1:8199/group/b/all.yaml")
+	if err := client.CheckRedirect(req, via); err != nil {
+		t.Fatalf("同主机跳转应放行，得到 %v", err)
 	}
 }

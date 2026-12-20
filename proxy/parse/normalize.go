@@ -153,6 +153,16 @@ func NormalizeNode(m map[string]any) bool {
 			return false
 		}
 	}
+	// 校验用的是去空白后的值，产物也必须写同一个值：否则 server: " 1.2.3.4"
+	// 能通过校验，却把带空白的 server 原样写进订阅，客户端连接必然失败。
+	if server != "" && server != "<nil>" {
+		m["server"] = server
+	}
+	// name 同理：非字符串（数字、bool 等）原样进产物会让客户端解码失败，
+	// 统一成字符串。
+	if v, ok := m["name"]; ok {
+		m["name"] = strVal(v)
+	}
 
 	return true
 }

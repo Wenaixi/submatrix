@@ -269,8 +269,9 @@ func fetchGroupLocalContentFull(content, subURL string) (nodes []map[string]any,
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
 	// 整份优先：单段内容整份直接成功；多段混写时整份解析只认一种格式，
-	// 会漏掉其余段，因此仅当无空行分段时才整份短路。
-	if !strings.Contains(normalized, "\n\n") {
+	// 会漏掉其余段，因此只有 preferWholeParse 判定「各段仍是同一格式或续行」
+	// 时才整份短路，否则按空行切段逐段解析再合并。
+	if preferWholeParse(normalized) {
 		if whole, wfailed, ferr := fetchGroupSubscriptionWithFail([]byte(normalized), subURL); ferr == nil && len(whole) > 0 {
 			return whole, wfailed, nil, 1, nil
 		}
@@ -303,6 +304,118 @@ func fetchGroupLocalContentFull(content, subURL string) (nodes []map[string]any,
 		return all, failed, segErrs, segOK, err
 	}
 	return all, failed, segErrs, segOK, nil
+}
+
+// preferWholeParse 判断本地内容能否先尝试整份解析。
+//
+// 整份解析只认一种格式：多格式混写时其余段会被静默丢弃。因此只有当所有分段
+// 看起来仍是同一种格式、或只是上一段的续行（YAML 列表项、缩进行）时才整份优先；
+// 一旦出现另一种可识别格式（URI / YAML 键 / Base64），或出现既无格式签名
+// 又不是续行的新段，就按空行切段逐段解析再合并。
+func preferWholeParse(s string) bool {
+	segs := strings.Split(s, "\n\n")
+	first := ""
+	for _, seg := range segs {
+		if strings.TrimSpace(seg) == "" {
+			continue
+		}
+		first = segmentFormat(seg)
+		break
+	}
+	if first == "" {
+		// 首段无法识别：整份试一次，失败自然回落分段。
+		return true
+	}
+	for _, seg := range segs {
+		if strings.TrimSpace(seg) == "" {
+			continue
+		}
+		f := segmentFormat(seg)
+		if f == first || (f == "" && isContinuationSegment(seg)) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// segmentFormat 返回段首有效行呈现的格式签名：uri / yaml / base64；无法识别返回空串。
+func segmentFormat(seg string) string {
+	for raw := range strings.SplitSeq(seg, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		switch {
+		case uriSchemeLine(line):
+			return "uri"
+		case yamlKeyLine(line):
+			return "yaml"
+		case base64Line(line):
+			return "base64"
+		}
+		return ""
+	}
+	return ""
+}
+
+// isContinuationSegment 判断无格式签名的段是否像上一段的续行：
+// YAML 的列表项（"- "）或缩进内容都属同一份文档，不是新格式。
+func isContinuationSegment(seg string) bool {
+	for raw := range strings.SplitSeq(seg, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		return strings.HasPrefix(raw, " ") || strings.HasPrefix(raw, "\t") ||
+			strings.HasPrefix(line, "- ") || line == "-"
+	}
+	return true
+}
+
+// uriSchemeLine 判断是否是订阅 URI 行（scheme://...）。
+func uriSchemeLine(line string) bool {
+	idx := strings.Index(line, "://")
+	if idx <= 0 {
+		return false
+	}
+	for _, r := range line[:idx] {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// yamlKeyLine 判断是否是 YAML 键行（key: 或 key: 值），排除 scheme:// 的冒号。
+func yamlKeyLine(line string) bool {
+	idx := strings.IndexByte(line, ':')
+	if idx <= 0 {
+		return false
+	}
+	if idx+1 < len(line) && line[idx+1] != ' ' && line[idx+1] != '\t' {
+		return false
+	}
+	for _, r := range line[:idx] {
+		if !(r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+// base64Line 判断是否是 Base64 段（足够长的纯 Base64 字符行）。
+func base64Line(line string) bool {
+	s := strings.TrimRight(line, "=")
+	if len(s) < 16 || len(line)-len(s) > 2 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '+' || r == '/') {
+			return false
+		}
+	}
+	return true
 }
 
 // fetchGroupSubscription 解析组订阅：优先走流式解析（避免完整 AST 峰值内存放大，

@@ -144,8 +144,13 @@ func parseSubscriptionDataStreamC(
 	// 385 字节的别名词典可展开出上百万个对象（goccy 的 maxDecodeDepth=10000
 	// 只限制嵌套深度，挡不住横向指数膨胀）。这条退回路径正好把
 	// 「内存可控的分块解析」换成了「内存不可控的整体解析」，方向是反的。
-	// 含别名的 Clash 订阅在实践中罕见，放弃后由上层行级解析兜底，不会丢节点。
+	// 含别名的 Clash 订阅在实践中罕见。注意这不是无损兜底：行级 YAML 入口
+	// （extractAndParseProxiesC / parseYamlFlowListImpl）同样拒绝别名，跨行
+	// 锚点在逐行解析里本来也无法展开，因此含别名的订阅会被整份丢弃。
+	// 这是防别名炸弹的有意安全取舍；若要保留合法 anchor 订阅，必须先在
+	// 展开规模可估时才放行整体解析，不能只删掉这里的检查。
 	var generic any
+	var yamlErr error // 整体解析失败的原因，仅在所有解析器都未命中时带出
 	hasAlias := hasYamlAlias(data)
 	tooLarge := len(data) > fullParseMaxBytes
 	if !looksStructured(data) || hasAlias || tooLarge {
@@ -158,6 +163,7 @@ func parseSubscriptionDataStreamC(
 		generic = nil
 	} else if err := yaml.Unmarshal(data, &generic); err != nil {
 		generic = nil
+		yamlErr = err
 	}
 	if generic != nil {
 		switch val := generic.(type) {
@@ -306,6 +312,10 @@ func parseSubscriptionDataStreamC(
 	}
 	if v2rayFailed && fc.Load() == 0 {
 		addLineFail(fc, 1)
+	}
+	// 整体 YAML 解析失败过时把原因带出，便于区分「不是订阅」与「语法损坏」。
+	if yamlErr != nil {
+		return stats, fmt.Errorf("未知格式: %w", yamlErr)
 	}
 	return stats, fmt.Errorf("未知格式")
 }

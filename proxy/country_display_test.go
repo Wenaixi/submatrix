@@ -23,8 +23,11 @@ func TestCountryDisplayMatchesFrontendPreview(t *testing.T) {
 		{"ZZ", "🇿🇿 ZZ"},
 		// 非两字母码 → 海盗旗
 		{"USA", "🏴‍☠ USA"},
-		// 大洲码 → 海盗旗（与 isContinentCode 一致），但名字仍是原值
+		// 大洲码 → 海盗旗（与 isContinentCode 一致），名字也必须是代码本身：
+		// SA 既是南美洲也是沙特，查中文名表会拼出「🏴‍☠ 沙特」这种自相矛盾的产物。
 		{"AS", "🏴‍☠ AS"},
+		{"SA", "🏴‍☠ SA"},
+		{"EU", "🏴‍☠ EU"},
 		// 空输入不产出
 		{"", ""},
 	}

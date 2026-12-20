@@ -3,8 +3,10 @@ package proxies
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -100,5 +102,44 @@ func TestLookupGeoIPDataWithMMDB(t *testing.T) {
 		if ipData.CountryCode == "" {
 			t.Error("未能获取有效国家代码")
 		}
+	}
+}
+
+// fixedTransport 记录实际发出的请求头并返回固定响应，用来验证 UA 真的被发送。
+type fixedTransport struct {
+	body  string
+	gotUA string
+}
+
+func (f *fixedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	f.gotUA = req.Header.Get("User-Agent")
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(f.body)),
+	}, nil
+}
+
+// TestGetCFProxySendsUserAgent 回归 P3-F3：构造了带 UA 的 req 却调用 httpClient.Get，
+// req 与 UA 实际从未被使用。GetEdgeOneProxy 是同一处缺陷，共用本断言。
+func TestGetCFProxySendsUserAgent(t *testing.T) {
+	rt := &fixedTransport{body: "fl=1\nloc=HK\nip=1.2.3.4\n"}
+	loc, ip := GetCFProxy(&http.Client{Transport: rt})
+	if loc != "HK" || ip != "1.2.3.4" {
+		t.Fatalf("trace 解析结果不符: loc=%q ip=%q", loc, ip)
+	}
+	if rt.gotUA == "" || rt.gotUA == "Go-http-client/1.1" {
+		t.Errorf("UA 未随请求发送，实际 %q", rt.gotUA)
+	}
+}
+
+func TestGetEdgeOneProxySendsUserAgent(t *testing.T) {
+	rt := &fixedTransport{body: `{"eo":{"geo":{"countryCodeAlpha2":"JP"},"clientIp":"5.6.7.8"}}`}
+	loc, ip := GetEdgeOneProxy(&http.Client{Transport: rt})
+	if loc != "JP" || ip != "5.6.7.8" {
+		t.Fatalf("edgeone 解析结果不符: loc=%q ip=%q", loc, ip)
+	}
+	if rt.gotUA == "" || rt.gotUA == "Go-http-client/1.1" {
+		t.Errorf("UA 未随请求发送，实际 %q", rt.gotUA)
 	}
 }

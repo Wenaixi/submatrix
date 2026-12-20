@@ -3,6 +3,8 @@ package proxies
 import (
 	"net/url"
 	"testing"
+
+	"github.com/Wenaixi/submatrix/config"
 )
 
 // TestIsLocalRequestRejectsThirdParty 固化「管理凭据不发给第三方订阅源」这条修复。
@@ -48,6 +50,29 @@ func TestIsLocalRequestAcceptsOwnEndpoint(t *testing.T) {
 		}
 		if !isLocalRequest(u) {
 			t.Errorf("%s 本该识别为本机产物，被误拒（会导致组间引用 401）", raw)
+		}
+	}
+}
+
+// TestIsLocalRequestRejectsEmptyHost 回归 P3-F6：
+// 主机名为空时旧实现直接跳过主机检查，只剩「端口等于监听口 + 路径含 all/history」，
+// 于是 http://:8199/all 会被注入订阅凭据。空主机名不代表本机。
+func TestIsLocalRequestRejectsEmptyHost(t *testing.T) {
+	old := config.GlobalConfig
+	config.GlobalConfig = &config.Config{ListenPort: ":8199"}
+	t.Cleanup(func() { config.GlobalConfig = old })
+
+	for _, raw := range []string{
+		"http://:8199/all",
+		"http://:8199/history",
+		"http://:8199/group/x/all.yaml",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("URL 解析失败 %q: %v", raw, err)
+		}
+		if isLocalRequest(u) {
+			t.Errorf("%s 主机名为空，不得判为本机请求（会注入订阅凭据）", raw)
 		}
 	}
 }

@@ -74,3 +74,33 @@ func TestLocalContentSegmentErrorsSurfaced(t *testing.T) {
 		t.Fatalf("CRLF 整份应成功，got %d err=%v", len(got), err)
 	}
 }
+
+// TestLocalContentSingleFormatYAMLWithBlankLines 回归 P3-F8：
+// 内容含空行即强制分段，后续段缺少顶层 proxies: 上下文，节点会部分丢失。
+// 单格式 YAML 的空行只是排版，不能当成「多格式混写」的证据。
+func TestLocalContentSingleFormatYAMLWithBlankLines(t *testing.T) {
+	content := "proxies:\n" +
+		"  - name: yaml-a\n    type: http\n    server: 1.1.1.1\n    port: 80\n" +
+		"\n" +
+		"  - name: yaml-b\n    type: http\n    server: 1.1.1.2\n    port: 81\n"
+
+	nodes, err := fetchGroupLocalContent(content, "local://yaml-blank")
+	if err != nil {
+		t.Fatalf("单格式 YAML 含空行不应报错: %v", err)
+	}
+	if len(nodes) != 2 {
+		t.Fatalf("应解析出 2 个节点，得到 %d 个: %v", len(nodes), nodes)
+	}
+}
+
+// URI 列表中间的空行只是排版：同格式各段必须仍走整份解析且不丢节点。
+func TestLocalContentURIsWithBlankLines(t *testing.T) {
+	content := "ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388#uri-1\n\nss://YWVzLTI1Ni1nY206cGFzcw@example.com:8389#uri-2\n"
+	nodes, err := fetchGroupLocalContent(content, "local://uri-blank")
+	if err != nil {
+		t.Fatalf("URI 列表含空行不应报错: %v", err)
+	}
+	if len(nodes) != 2 {
+		t.Fatalf("应解析出 2 个节点，得到 %d 个: %v", len(nodes), nodes)
+	}
+}

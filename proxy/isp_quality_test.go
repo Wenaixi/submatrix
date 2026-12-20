@@ -178,8 +178,12 @@ func TestISPParsersMapToClassification(t *testing.T) {
 	})
 }
 
-// TestASNOrgClassification 覆盖本地降级路径的「ASN 组织名 → 分类」映射。
+// TestASNOrgClassification 覆盖 assets.ClassifyOrgByASN 的「ASN 组织名 → 分类」映射。
 // 用构造的组织名，不依赖真实库文件。
+//
+// 注意：resolveISPTag 已删除本地 ASN 降级，该函数当前不在 ISP 生产链路上，
+// 本测试守的是 dormant 能力。保留是为了将来接回本地降级时映射仍然正确；
+// 若随 assets 的 ASN 能力一起移除，本测试应同步删除。
 func TestASNOrgClassification(t *testing.T) {
 	cases := []struct {
 		desc string
@@ -340,9 +344,10 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// TestQueryISPOnlineUsesFirstHostingAnswer 守护竞速路径：某源明确报机房时，
-// 即使其它源全失败也应得到「机房」。
-func TestQueryISPOnlineUsesFirstHostingAnswer(t *testing.T) {
+// TestQueryISPOnlineSingleHostingSource 守护「收齐后统一投票」：
+// 单个源明确报机房、其它源全失败时，机房是唯一有效票，结果应为机房。
+// （实现已不再竞速首胜，而是收齐全部结果后由 classifyISPType 投票。）
+func TestQueryISPOnlineSingleHostingSource(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 只模拟机房信号；其它路径一律 500，验证「一源成功即足够」。
 		if r.URL.Path == "/json/1.2.3.4" {

@@ -12,7 +12,7 @@ type ShuffleConfig struct {
 	Passes     int        // 改善轮数（1~3）
 	MinSpacing int        // 同一 IPv4 /24 的最小间距；<=0 关闭
 	ScanLimit  int        // 冲突向前扫描的最大距离
-	Rand       *rand.Rand // 随机数，为空则使用 time.Now().UnixNano()
+	Rand       *rand.Rand // 随机数源；为空则使用 math/rand/v2 全局源（进程启动时随机播种）
 }
 
 type serverMeta struct {
@@ -87,7 +87,12 @@ func SmartShuffleByServer(items []map[string]any, cfg ShuffleConfig) {
 	}
 
 	// 初次完全打乱 (同时打乱 items 和 metas)
-	rand.Shuffle(n, func(i, j int) {
+	// 传入了随机源就用它：调用方为测试或可复现诊断传种子时必须生效。
+	shuffle := rand.Shuffle
+	if cfg.Rand != nil {
+		shuffle = cfg.Rand.Shuffle
+	}
+	shuffle(n, func(i, j int) {
 		swap(items, metas, i, j)
 	})
 

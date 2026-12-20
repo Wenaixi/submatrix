@@ -69,15 +69,22 @@ func ParseSubscriptionDataWithCounter(data []byte, subURL string, fc *FailCounte
 	// （385 字节的别名词典可展开出上百万个对象），maxDecodeDepth 只限嵌套深度、
 	// 挡不住它。stream.go 的流式主路径已有这道判断，但本函数是非流式兜底路径，
 	// 此前没有——含别名的订阅恰恰会落到这里，等于把「内存可控」换回「内存不可控」。
-	// 与 stream.go:82-87 保持同一口径：命中别名即放弃整体解析，返回 nil 交给上层行级兜底。
+	// 与 stream.go 保持同一口径：命中别名即放弃整体解析。注意行级 YAML 入口
+	// 同样拒绝别名（跨行锚点在逐行解析里无法展开），因此含别名的订阅会被
+	// 整份丢弃——这是防别名炸弹的有意取舍，不是无损兜底。
 	var generic any
+	// yamlErr 记住整体解析的错误：所有解析器都未命中时把它附到返回错误里，
+	// 用于区分「不是订阅格式」与「是 YAML 但语法损坏」。只在失败路径使用。
+	var yamlErr error
 	if hasYamlAlias(data) {
 		slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", stripURLForLog(subURL))
 	} else if len(data) > fullParseMaxBytes {
 		// 与 convert.go / stream.go 同口径：超大正文不做整份 unmarshal，
 		// 否则分块防护之前先来一次 100~150 倍放大。
 		slog.Warn("订阅体积超过整份解析上限，跳过整体解析", "订阅", stripURLForLog(subURL), "size", len(data))
-	} else if err := yaml.Unmarshal(data, &generic); err == nil {
+	} else if err := yaml.Unmarshal(data, &generic); err != nil {
+		yamlErr = err
+	} else {
 		switch val := generic.(type) {
 		case map[string]any:
 			// Clash 格式
@@ -130,6 +137,13 @@ func ParseSubscriptionDataWithCounter(data []byte, subURL string, fc *FailCounte
 	// 统一收集、去重合并，不再短路返回
 	// ---------------------------------------------------------------
 	nodes, err := parseLineBasedFormatsC(data, subURL, fc)
+	// 所有解析器都未命中：把整体 YAML 解析的错误一并带出，便于区分
+	// 「不是订阅」与「是 Clash YAML 但第 N 行语法损坏」。
+	// 仅在失败路径附加，且要求数据确有 YAML 结构，避免 base64 / 纯文本
+	// 这类常见非 YAML 输入被无意义的 YAML 错误污染。
+	if err != nil && yamlErr != nil && looksStructured(data) {
+		return nodes, fc.Load(), fmt.Errorf("未知格式: %w", yamlErr)
+	}
 	return nodes, fc.Load(), err
 }
 

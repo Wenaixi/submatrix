@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"strings"
 )
@@ -126,6 +127,13 @@ func SplitHostPortLoose(hp string) (string, string) {
 	}
 	if host, port, err := net.SplitHostPort(hp); err == nil {
 		return host, port
+	}
+	// 整串本身就是一个 IP（含无方括号的 IPv6）时没有端口可言：IPv6 的冒号
+	// 是地址的一部分，按最后一个冒号切分会把 "2001:db8::1" 拆成
+	// host="2001:db8:" port="1"，进而生成 server 带尾部冒号的伪节点。
+	// 带端口的 IPv6 必须写成 [v6]:port，由上面的 SplitHostPort 处理。
+	if _, err := netip.ParseAddr(hp); err == nil {
+		return hp, ""
 	}
 	lastColon := strings.LastIndexByte(hp, ':')
 	if lastColon > 0 && lastColon < len(hp)-1 {

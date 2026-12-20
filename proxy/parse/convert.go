@@ -211,6 +211,12 @@ func ConvertSingBoxOutboundsWithCounter(outbounds []any, fc *FailCounter) []map[
 			conv["type"] = "hysteria2"
 			conv["password"] = m["password"]
 			if obfs, ok := m["obfs"].(map[string]any); ok {
+				// sing-box 的 obfs 是 {type, password} 对象；mihomo 只在
+				// obfs（类型名）非空时才启用混淆，只写 obfs-password 会被忽略，
+				// 节点按无混淆连接必然握手失败。
+				if typ, ok := obfs["type"].(string); ok && typ != "" {
+					conv["obfs"] = typ
+				}
 				conv["obfs-password"] = obfs["password"]
 			}
 		case "tuic":

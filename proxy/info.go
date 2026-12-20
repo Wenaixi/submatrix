@@ -201,7 +201,7 @@ func GetEdgeOneProxy(httpClient *http.Client) (loc, ip string) {
 		return
 	}
 	req.Header.Set("User-Agent", convert.RandUserAgent())
-	resp, err := httpClient.Get(url)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		slog.Debug("edgeone获取节点位置失败", "error", err)
 		return
@@ -237,7 +237,7 @@ func GetCFProxy(httpClient *http.Client) (loc string, ip string) {
 		return
 	}
 	req.Header.Set("User-Agent", convert.RandUserAgent())
-	resp, err := httpClient.Get(url)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		slog.Debug("cf获取节点位置失败", "error", err)
 		return

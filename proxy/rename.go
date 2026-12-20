@@ -107,8 +107,8 @@ var twoASCIILetters = regexp.MustCompile(`^[A-Za-z]{2}$`)
 // 常见机场落地地区基本都在这里；没登记的地区回退成代码本身，
 // 与 isContinentCode 的「宁可显示未知，也不要显示错误」同一个口径。
 //
-// 大洲码（AS/EU/AF/NA/SA/OC/AN）刻意不收录：它们与真实国家码撞车，
-// 收录会得到「🇦🇸 亚洲」这种自相矛盾的产物。
+// 大洲码（AS/EU/AF/NA/SA/OC/AN）在 CountryDisplay 里先于本表短路：
+// 它们与真实国家码撞车（SA 既是南美洲也是沙特），查表只会得到矛盾的名字。
 var countryNames = map[string]string{
 	"HK": "香港", "TW": "台湾", "MO": "澳门",
 	"JP": "日本", "KR": "韩国", "KP": "朝鲜",
@@ -139,11 +139,15 @@ func CountryDisplay(code string) string {
 	}
 	// 大洲码不能当国家码拼国旗：上游对 CN 节点返回 "AS"（亚洲），
 	// 而 ISO 里 AS 是美属萨摩亚。与 Rename 同一个口径，走海盗旗兜底。
-	flagName := code
+	//
+	// 命中大洲码时直接返回，不再查 countryNames：SA 既是南美洲也是沙特，
+	// 只清国旗再查表会得到「海盗旗 + 沙特」这种自相矛盾的产物
+	// （旗说不认识，名字却断言是沙特）。既然无法区分大洲码与国家码，
+	// 就与 Rename 一致地按「无位置信息」处理，名字保留代码本身。
 	if isContinentCode(strings.ToUpper(code)) {
-		flagName = ""
+		return PirateFlag + " " + strings.ToUpper(code)
 	}
-	flag := CountryCodeToFlag(flagName)
+	flag := CountryCodeToFlag(code)
 	name := countryNames[strings.ToUpper(code)]
 	if name == "" {
 		// 未登记（含大洲码）回退成代码本身，不看中文名表也不猜
