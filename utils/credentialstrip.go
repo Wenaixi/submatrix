@@ -204,7 +204,11 @@ func stripCredentialParamsOnce(content string) string {
 				k += 2
 				continue
 			}
-			if ch == '&' || ch == ';' || ch == '"' || ch == '\'' || ch == '#' || isSpaceByte(ch) {
+			// 值只吃到真正的参数边界：& 分隔参数，引号/空白结束字段，# 进入片段。
+			// ';' 刻意不算边界：它可能只是凭据值的一部分（?token=abc;def），
+			// 在此截断会把凭据尾巴 def 当普通参数留在输出里。宁可过剥后续参数，
+			// 也不输出半个凭据（用户填的凭据可是任意字符串，不保证纯字母数字）。
+			if ch == '&' || ch == '"' || ch == '\'' || ch == '#' || isSpaceByte(ch) {
 				break
 			}
 			// flow 结构内的 , } ] 是结构分隔符而不是值的一部分：

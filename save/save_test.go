@@ -319,3 +319,21 @@ func TestNodesViewSanitizesDirtySubURL(t *testing.T) {
 		}
 	}
 }
+
+// TestValidGroupName 表驱动锁定 save 落盘前的组名校验：
+// 合法字符集、路径穿越、Windows 保留名（不区分大小写）三类。
+// 判据已收敛到 config.ValidateGroupName，本测试防它被重新分散实现。
+func TestValidGroupName(t *testing.T) {
+	good := []string{"mtf", "free-a", "ALL_IN_ONE", "a1", "Group_2-x"}
+	bad := []string{"", "..", "../x", `a\b`, "a/b", "a b", "组名", "CON", "con", "COM1", "LPT9", "nul"}
+	for _, n := range good {
+		if !validGroupName(n) {
+			t.Errorf("合法组名被拒: %q", n)
+		}
+	}
+	for _, n := range bad {
+		if validGroupName(n) {
+			t.Errorf("非法组名被放行: %q", n)
+		}
+	}
+}

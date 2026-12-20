@@ -6,11 +6,11 @@
 // save/multiformat.go 只 import converter/producer，没有调用这里的任何符号。
 // 保留它是为了 2026-11-25 从 Sub-Store 移植时记录「官方脚本算子契约」的实现形态。
 //
-// 若要接入，必须先补两件事，否则会引入新的安全问题：
-//  1. RunString 没有 Interrupt 与超时限制 —— 一个 while(true){} 会永久占满
-//     一个 goroutine 且无法取消。需配 rt.Interrupt() + context.WithTimeout。
-//  2. $http.get（proxyutils.go）发起的是无防护的直连 —— 它不经过
-//     proxy/fetch.go 的 guardDialer，可被用来打内网地址。
+// 若要接入，必须注意：
+//  1. Operator 的两条脚本路径已走 runWithBudget（context + Interrupt，默认 5s）；
+//     裸 RunString 仍无默认超时，仅供测试直接调用，不要在新入口里用它跑用户脚本。
+//  2. ProxyUtils.download 已加拨号期私网守卫；其余下载入口（downloadFile 等）
+//     尚未实现，接线时一并补。
 package script
 
 import (
@@ -212,6 +212,10 @@ func (e *Engine) Runtime() *goja.Runtime {
 	return e.rt
 }
 
-// defaultScriptTimeout 是接线时单脚本默认上限的占位常量（5 秒）。
-// ponytail: 当前 RunString 不默认启用，仅注释与常量预埋，接线时改为 WithTimeout。
+// defaultScriptTimeout 是单脚本执行的时间上限（5 秒）。
+// 只在 Operator 走脚本时生效：goja 没有内建超时，没有 Interrupt 时
+// while(true){} 会永久占住 goroutine。
 const defaultScriptTimeout = 5 * time.Second
+
+// scriptTimeout 可在测试里缩短，生产恒为 defaultScriptTimeout。
+var scriptTimeout = defaultScriptTimeout

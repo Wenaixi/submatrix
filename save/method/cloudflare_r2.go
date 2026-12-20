@@ -149,6 +149,10 @@ func (r *R2Uploader) doUpload(jsonData []byte) error {
 	// 发送请求
 	resp, err := r.client.Do(req)
 	if err != nil {
+		// *url.Error 含完整 URL（?token= 在内），只保留底层原因，避免凭据进重试日志。
+		if ue, ok := err.(*url.Error); ok {
+			return fmt.Errorf("发送请求失败: %w", ue.Err)
+		}
 		return fmt.Errorf("发送请求失败: %w", err)
 	}
 	defer resp.Body.Close()

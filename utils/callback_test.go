@@ -88,6 +88,7 @@ func TestCallbackScriptIsKilledOnTimeout(t *testing.T) {
 
 	origCfg := *config.GlobalConfig
 	t.Cleanup(func() { *config.GlobalConfig = origCfg })
+	config.GlobalConfig.OutputDir = filepath.Join(dir, "output")
 	config.GlobalConfig.CallbackScript = script
 
 	origTimeout := CallbackTimeout
@@ -167,9 +168,33 @@ func TestCallbackWindowsPathWithCmdMetaRejected(t *testing.T) {
 	}
 	orig := *config.GlobalConfig
 	t.Cleanup(func() { *config.GlobalConfig = orig })
+	config.GlobalConfig.OutputDir = filepath.Join(dir, "output")
 	config.GlobalConfig.CallbackScript = script
 	err := ExecuteCallback(1)
 	if err == nil || !strings.Contains(err.Error(), "元字符") {
 		t.Fatalf("含 cmd 元字符的路径应被拒绝，实际 err=%v", err)
+	}
+}
+
+// 白名单根必须跟随真实产物目录，而不是进程启动目录。
+func TestResolveCallbackOutputDir(t *testing.T) {
+	orig := *config.GlobalConfig
+	t.Cleanup(func() { *config.GlobalConfig = orig })
+
+	config.GlobalConfig.OutputDir = ""
+	config.GlobalConfig.ConfigDir = filepath.Join(GetPrivateStorageDir(), "config")
+	if got, want := resolveCallbackOutputDir(), filepath.Join(GetExternalStorageDir(), "output"); got != want {
+		t.Errorf("默认布局应取程序目录下的 output，got %q want %q", got, want)
+	}
+
+	customCfgDir := filepath.Join("D:", "custom", "config")
+	config.GlobalConfig.ConfigDir = customCfgDir
+	if got, want := resolveCallbackOutputDir(), filepath.Join(customCfgDir, "output"); got != want {
+		t.Errorf("-f 指向别处应跟随配置目录，got %q want %q", got, want)
+	}
+
+	config.GlobalConfig.OutputDir = filepath.Join("D:", "explicit-output")
+	if got, want := resolveCallbackOutputDir(), config.GlobalConfig.OutputDir; got != want {
+		t.Errorf("显式 output-dir 应最高优先，got %q want %q", got, want)
 	}
 }

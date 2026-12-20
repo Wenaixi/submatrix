@@ -2,6 +2,7 @@ package producer
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -168,12 +169,13 @@ func vmessToURI(p model.Proxy) (string, error) {
 		obj["tls"] = "tls"
 		obj["sni"] = p.GetString("servername")
 	}
-	raw := fmt.Sprintf(`{"v":%q,"ps":%q,"add":%q,"port":%q,"id":%q,"aid":%q,"net":%q,"type":"none","host":%q,"path":%q}`,
-		"2", obj["ps"], obj["add"], obj["port"], obj["id"], fmt.Sprint(obj["aid"]), obj["net"], obj["host"], obj["path"])
-	if p.Get("tls") == true {
-		raw = strings.TrimSuffix(raw, "}") + fmt.Sprintf(`,"tls":"tls","sni":%q}`, p.GetString("servername"))
+	// 用 json.Marshal 而不是手写 %q：Go 的 %q 对控制字符输出 \xNN，
+	// 而 JSON 只认 \uNNNN，节点名带控制字符时整条 URI 在客户端解析失败。
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return "", fmt.Errorf("vmess URI 载荷序列化失败: %w", err)
 	}
-	encoded := base64.StdEncoding.EncodeToString([]byte(raw))
+	encoded := base64.StdEncoding.EncodeToString(raw)
 	encoded = strings.TrimRight(encoded, "=")
 	return "vmess://" + encoded, nil
 }

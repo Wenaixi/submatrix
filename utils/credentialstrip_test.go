@@ -42,8 +42,13 @@ func TestCredentialStripEncodedKey(t *testing.T) {
 		{`url: "https://x/a.yaml?a=1;token=SECRET"`, `url: "https://x/a.yaml?a=1"`},
 		{`url: "https://x/a.yaml#a=1;token=SECRET"`, `url: "https://x/a.yaml#a=1"`},
 		{`url: "https://x/a.yaml?a=1;token=SECRET&b=2"`, `url: "https://x/a.yaml?a=1&b=2"`},
-		{`url: "https://x/a.yaml?token=SECRET;a=1"`, `url: "https://x/a.yaml?a=1"`},
-		{`url: "https://x/a.yaml#token=SECRET;mtf"`, `url: "https://x/a.yaml#mtf"`},
+		// 分号可能是凭据值的一部分：剥离值不在此截断，宁可连带过剥后续参数，
+		// 也不把凭据尾巴（a=1 / mtf）当普通参数留在输出里。
+		{`url: "https://x/a.yaml?token=SECRET;a=1"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml#token=SECRET;mtf"`, `url: "https://x/a.yaml"`},
+		{`url: "https://x/a.yaml?token=abc;def&b=2"`, `url: "https://x/a.yaml?b=2"`},
+		// # 仍是片段入口：片段本身不是凭据，保留。
+		{`url: "https://x/a.yaml?token=abc#frag"`, `url: "https://x/a.yaml#frag"`},
 		{`url: "https://x/a.yaml?token=SECRET&mtf"`, `url: "https://x/a.yaml?mtf"`},
 		// 非 query/fragment 语境的文本分号不是分隔符，逐字保留
 		{"  - name: n\n    note: a=1;token=keep", "  - name: n\n    note: a=1;token=keep"},

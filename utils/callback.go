@@ -48,10 +48,11 @@ func ExecuteCallback(successCount int) error {
 		return nil
 	}
 
-	// 【安全修复 2026-11-10】回调脚本白名单限制：只允许执行 output/ 目录下的脚本。
+	// 【安全修复 2026-11-10】回调脚本白名单限制：只允许执行输出目录下的脚本。
 	// 修掉「配置写 callback-script 指向任意路径 → 检测完成执行任意脚本」的 RCE 链（CRITICAL）。
-	// 允许根 = <程序运行目录>/output，同时兼容绝对路径下的 output 目录。
-	allowedRoot := filepath.Join("output")
+	// 允许根必须与真实产物目录同源（见 resolveCallbackOutputDir），
+	// 不能硬编码 cwd/output：进程启动目录未必等于程序目录。
+	allowedRoot := resolveCallbackOutputDir()
 	absScript, err := filepath.Abs(callbackScript)
 	if err != nil {
 		slog.Error(fmt.Sprintf("回调脚本路径解析失败: %s", callbackScript))
@@ -243,5 +244,24 @@ func buildCallbackCmd(ctx context.Context, script string) *exec.Cmd {
 
 	default:
 		return exec.CommandContext(ctx, script)
+	}
+}
+
+// resolveCallbackOutputDir 返回回调脚本白名单的允许根，口径与
+// save/method.NewLocalSaver 的产物目录完全一致：
+// output-dir 显式值 > 非默认配置目录下的 <ConfigDir>/output > <exeDir>/output。
+//
+// utils 不能反向 import save/method（后者依赖 utils），所以按同一规则复刻。
+// 改 save/method/local.go 的目录选择逻辑时必须同步这里，否则合法回调脚本
+// 会被白名单拒绝（安全方向，但功能静默失效）。
+func resolveCallbackOutputDir() string {
+	defaultConfigDir := filepath.Join(GetPrivateStorageDir(), "config")
+	switch {
+	case config.GlobalConfig.OutputDir != "":
+		return config.GlobalConfig.OutputDir
+	case config.GlobalConfig.ConfigDir != "" && config.GlobalConfig.ConfigDir != defaultConfigDir:
+		return filepath.Join(config.GlobalConfig.ConfigDir, "output")
+	default:
+		return filepath.Join(GetExternalStorageDir(), "output")
 	}
 }

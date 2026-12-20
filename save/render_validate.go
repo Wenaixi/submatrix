@@ -38,6 +38,8 @@ func ruleTargetOf(parts []string) string {
 //   - 占位符残留由 scanTemplatePlaceholders 在落盘前结构化全字段扫（本函数查 provider url 字段，节点名含 {{x}} 不误拒）
 //   - rules 里 RULE-SET 引用的名字必须在 rule-providers 中存在
 //   - proxy-groups 的 use 引用必须在 proxy-providers 中存在
+//   - proxy-groups 的 proxies 列表名字必须是已定义策略组、节点、provider 或内置动作
+//   - rules 里 SUB-RULE 的子规则名必须在 sub-rules 顶层键中存在
 //   - rules 里策略组目标若不是内置动作，必须是已定义策略组、节点名或 sub-rules 键
 //   - proxy-providers / rule-providers 缺 type 也校验 url（file/inline 无 url 语义除外；其 url 若存在含 {{}} 仍由 S3 拦）
 //
@@ -104,7 +106,7 @@ func validateRenderedTemplate(content []byte) error {
 		}
 	}
 
-	// proxy-groups.use 悬空检查
+	// proxy-groups.use 悬空检查 + proxies 列表悬空检查
 	if groups, ok := m["proxy-groups"].([]any); ok {
 		for _, g := range groups {
 			gm, ok := g.(map[string]any)
@@ -116,6 +118,18 @@ func validateRenderedTemplate(content []byte) error {
 					name := fmt.Sprintf("%v", u)
 					if !proxyProviders[name] {
 						return fmt.Errorf("策略组 %v 引用了不存在的 provider: %s", gm["name"], name)
+					}
+				}
+			}
+			// proxies 列表同样可能悬空：目标允许集 = 策略组 ∪ 节点名 ∪ provider 名
+			// ∪ 内置动作（含 GLOBAL，mihomo 内置总组）。此前只查 use，
+			// 坏引用要等客户端加载才报错。
+			if proxies, ok := gm["proxies"].([]any); ok {
+				for _, pv := range proxies {
+					name := fmt.Sprintf("%v", pv)
+					if !proxyGroups[name] && !proxyNames[name] && !proxyProviders[name] &&
+						!isBuiltinTarget(name) && name != "GLOBAL" {
+						return fmt.Errorf("策略组 %v 引用了不存在的节点/策略组/provider: %s", gm["name"], name)
 					}
 				}
 			}
@@ -155,6 +169,13 @@ func validateRulesList(raw any, ruleProviders, proxyGroups, proxyNames, subRules
 			ref := strings.TrimSpace(parts[1])
 			if !ruleProviders[ref] {
 				return fmt.Errorf("规则引用了不存在的 rule-provider: %s（规则: %s）", ref, rs)
+			}
+		}
+		// SUB-RULE 的第二段是子规则名，必须在 sub-rules 顶层键里存在。
+		if len(parts) >= 2 && parts[0] == "SUB-RULE" {
+			ref := parts[1]
+			if !subRules[ref] {
+				return fmt.Errorf("规则引用了不存在的 sub-rule: %s（规则: %s）", ref, rs)
 			}
 		}
 		if len(parts) >= 2 {

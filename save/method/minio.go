@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"mime"
 	"path/filepath"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -34,7 +35,9 @@ func ValiS3Config() error {
 // UploadToS3 uploads data to a MinIO bucket.
 // The 'filename' parameter will be used as the object name in the bucket.
 func UploadToS3(data []byte, filename string) error {
-	ctx := context.Background()
+	// 上传必须带超时：无超时的 context.Background 在端点失联时会永久挂住调用方。
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	endpoint := config.GlobalConfig.S3Endpoint
 	accessKeyID := config.GlobalConfig.S3AccessID
 	secretAccessKey := config.GlobalConfig.S3SecretKey

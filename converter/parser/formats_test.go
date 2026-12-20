@@ -1,6 +1,7 @@
 package parser_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Wenaixi/submatrix/converter/parser"
@@ -151,5 +152,14 @@ func TestParseMixedSkipsBadLines(t *testing.T) {
 	}
 	if len(ps) != 2 {
 		t.Fatalf("应跳过坏行只留 2 个节点，实际 %d", len(ps))
+	}
+}
+
+// TestParseClashYAMLSizeLimit 超过整份 unmarshal 上限的 YAML 必须被拒绝，
+// 而不是整份读进内存（上限与 proxy/parse 的 fullParseMaxBytes 同口径）。
+func TestParseClashYAMLSizeLimit(t *testing.T) {
+	in := "proxies:\n" + strings.Repeat("# padding\n", (8<<20)/10+1)
+	if _, err := parser.Parse(in); err == nil {
+		t.Fatal("超大 YAML 输入应被拒绝")
 	}
 }

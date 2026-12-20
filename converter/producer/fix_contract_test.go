@@ -2,6 +2,7 @@ package producer
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -515,4 +516,26 @@ func decodeFirstURI(t *testing.T, s string) string {
 		t.Fatalf("解码 vmess URI 失败: %v（原始: %s）", err, s)
 	}
 	return string(b)
+}
+
+// TestVMessURIJSONEscaping 锁定 vmess URI 的 JSON 载荷必须由 json.Marshal 生成。
+// 手写 %q 对控制字符输出 \x01（JSON 非法），上游订阅源可用 YAML 双引号
+// 把控制字符塞进节点名，客户端收到后整条 URI 解析失败。
+func TestVMessURIJSONEscaping(t *testing.T) {
+	p := model.Normalize(map[string]any{
+		"name": "bad\x01name", "type": "vmess", "server": "1.2.3.4", "port": 443,
+		"uuid": "11111111-2222-3333-4444-555555555555",
+	})
+	out, err := Produce([]model.Proxy{p}, "URI", Options{})
+	if err != nil {
+		t.Fatalf("Produce 失败: %v", err)
+	}
+	body := decodeFirstURI(t, string(out))
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(body), &obj); err != nil {
+		t.Fatalf("vmess URI 载荷不是合法 JSON: %v（原文 %q）", err, body)
+	}
+	if obj["ps"] != "bad\x01name" {
+		t.Errorf("ps 应保留原始节点名，实际 %v", obj["ps"])
+	}
 }

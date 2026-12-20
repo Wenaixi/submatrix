@@ -10,9 +10,17 @@ import (
 	"github.com/Wenaixi/submatrix/converter/model"
 )
 
+// maxClashYAMLDocBytes 是整份 YAML 一次性 unmarshal 的体积上限。
+// 与 proxy/parse 的 fullParseMaxBytes 同口径：超过直接拒绝，
+// 不再把整份文档读进内存（订阅文本上限远大于此值，正常订阅不受影响）。
+const maxClashYAMLDocBytes = 8 << 20
+
 // parseClashYAML 解析 Clash / mihomo 风格的 YAML 配置里的 proxies 列表。
 // 也接受单节点的 YAML 对象。
 func parseClashYAML(input string) ([]model.Proxy, error) {
+	if len(input) > maxClashYAMLDocBytes {
+		return nil, fmt.Errorf("YAML 输入超出上限 %d 字节", maxClashYAMLDocBytes)
+	}
 	var doc any
 	if err := yaml.Unmarshal([]byte(input), &doc); err != nil {
 		return nil, fmt.Errorf("YAML 解析失败: %w", err)

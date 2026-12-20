@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -586,13 +587,8 @@ func checkGhProxyAvailable(githubProxy string) (bool, string, float64) {
 
 	testURL := githubProxy + testTarget
 
-	client := &http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{
-			Proxy:           nil,
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: false},
-		},
-	}
+	// 地址来自配置或请求，拨号点必须复核并限制重定向（见 newProbeClient）。
+	client := newProbeClient(nil, true)
 
 	// 1. 手动创建 Request 对象，以便后续修改 Header
 	req, err := http.NewRequest("GET", testURL, nil)
@@ -643,24 +639,101 @@ func checkGhProxyAvailable(githubProxy string) (bool, string, float64) {
 	return true, githubProxy, speedKBps
 }
 
-// isSysProxyAvailable 并发检测代理是否可用
-// 要求 Google 204 和 GitHub Raw 两个检测目标都成功
-func isSysProxyAvailable(ctx context.Context, proxy string) bool {
-	proxyURL, err := url.Parse(proxy)
-	if err != nil {
-		return false
-	}
+// probeMaxRedirects 探测请求允许的最大重定向次数。
+// 探测目标是固定公网地址，正常情况零跳或一跳；超过上限即判探测失败，
+// 防止恶意代理/上游用重定向链拖住探测或把请求引向别处。
+const probeMaxRedirects = 4
 
+// probeDialControl 在连接建立前校验已解析的目标 IP，拒绝私网/回环/链路本地等
+// 不可出站地址。与 proxy/fetch.go 的 guardDialer 同一思路：Control 拿到的是
+// 真正要连的 IP:port，预检查与拨号之间的 DNS rebinding 没有时间窗口。
+// utils 不能反向依赖 proxy，故在此独立实现；内网口径复用 IsInternalIP（全仓唯一实现）。
+func probeDialControl(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("拒绝拨号：无法解析目标地址 %s", address)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("拒绝拨号：无法确认目标地址 %s", address)
+	}
+	if IsInternalIP(ip) {
+		return fmt.Errorf("拒绝连接到本机/内网地址: %s", ip)
+	}
+	return nil
+}
+
+// probeCheckRedirect 限制探测请求的重定向：次数上限 + 不得跨主机。
+// 跨主机跳转是 SSRF 的常见载体（恶意代理 302 到内网地址），
+// 同一主机的跳转（CDN 内部跳转等）仍放行。
+func probeCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= probeMaxRedirects {
+		return fmt.Errorf("重定向次数超过上限 %d", probeMaxRedirects)
+	}
+	if len(via) > 0 && !sameProbeHost(req.URL, via[0].URL) {
+		return fmt.Errorf("拒绝跨主机重定向: %s -> %s", via[0].URL.Hostname(), req.URL.Hostname())
+	}
+	return nil
+}
+
+// sameProbeHost 比较两个 URL 的主机名：大小写不敏感，忽略末尾点与端口。
+func sameProbeHost(a, b *url.URL) bool {
+	norm := func(u *url.URL) string {
+		if u == nil {
+			return ""
+		}
+		return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	}
+	return norm(a) == norm(b)
+}
+
+// newProbeClient 构造探测客户端。
+//
+// guarded 为 true 时（目标地址来自 HTTP 请求的路径，如 /api/proxy/check 与
+// check-github）：拨号点做私网守卫，并限制重定向次数与跨主机。检查时解析过一次
+// DNS 不代表拨号时还是同一结果，守卫必须在真正连接前按最终 IP 复核。
+//
+// guarded 为 false 时保持原有行为，供内部探测使用：系统代理通常就是本机进程
+// （127.0.0.1:7890），一刀切拦截会让系统代理探测永远失败。
+func newProbeClient(proxyURL *url.URL, guarded bool) *http.Client {
 	transport := &http.Transport{
-		Proxy: http.ProxyURL(proxyURL),
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: false, // 探针必须校验证书，防中间人伪造可用代理
-		},
+		// 探针必须校验证书，防中间人伪造可用代理
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: false},
+	}
+	if proxyURL != nil {
+		transport.Proxy = http.ProxyURL(proxyURL)
+	}
+	if guarded {
+		transport.DialContext = (&net.Dialer{
+			Timeout: 10 * time.Second,
+			Control: probeDialControl,
+		}).DialContext
 	}
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   15 * time.Second,
 	}
+	if guarded {
+		client.CheckRedirect = probeCheckRedirect
+	}
+	return client
+}
+
+// isSysProxyAvailable 并发检测代理是否可用
+// 要求 Google 204 和 GitHub Raw 两个检测目标都成功
+func isSysProxyAvailable(ctx context.Context, proxy string) bool {
+	return isSysProxyAvailableWith(ctx, proxy, false)
+}
+
+// isSysProxyAvailableWith 是探测内核。guarded 语义见 newProbeClient：
+// /api/proxy/check 传 true；内部系统代理探测传 false。
+func isSysProxyAvailableWith(ctx context.Context, proxy string, guarded bool) bool {
+	proxyURL, err := url.Parse(proxy)
+	if err != nil {
+		return false
+	}
+
+	client := newProbeClient(proxyURL, guarded)
 
 	// 检测目标列表
 	testURLs := []struct {
@@ -758,6 +831,10 @@ func CheckProxy(proxyAddr string) CheckProxyResult {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
+	// requested 记录地址是否由调用方显式指定：只有这种地址来自外部输入，
+	// 需要拨号守卫；自动探测出的本机代理是程序自己的候选列表。
+	requested := proxyAddr
+
 	// 空值 → 先看启动时是否已探测到，没有则现场探测一次
 	if proxyAddr == "" {
 		detected := config.GlobalConfig.SystemProxy
@@ -787,7 +864,10 @@ func CheckProxy(proxyAddr string) CheckProxyResult {
 	}
 
 	start := time.Now()
-	ok := isSysProxyAvailable(ctx, proxyAddr)
+	// 调用方显式给了代理地址时（HTTP 请求路径）拨号点必须复核私网并限制重定向；
+	// 自动探测出来的本机代理（commonProxies 全是 127.0.0.1）走原有不设防路径，
+	// 否则系统代理探测会永远失败。
+	ok := isSysProxyAvailableWith(ctx, proxyAddr, requested != "")
 	latency := time.Since(start).Milliseconds()
 
 	if ok {

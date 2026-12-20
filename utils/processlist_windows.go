@@ -30,8 +30,11 @@ func listProcessInstances() ([]processInstance, error) {
 	// 单引号转义：镜像名理论上可能带 ' ，拼进 WQL 前必须先转义
 	name := strings.ReplaceAll(filepath.Base(exe), "'", "''")
 
+	// -InputObject 接整个数组：管道形态下单元素数组会被 ConvertTo-Json 压成
+	// 单个 JSON 对象（不是数组），Go 侧按 []struct 反序列化必然失败，
+	// 而单实例启动（最常见路径）恰好只有一个同名进程。
 	script := fmt.Sprintf(
-		"@(Get-CimInstance Win32_Process -Filter \"Name='%s'\" | Select-Object ProcessId,ExecutablePath,CommandLine) | ConvertTo-Json -Compress",
+		"ConvertTo-Json -InputObject @(Get-CimInstance Win32_Process -Filter \"Name='%s'\" | Select-Object ProcessId,ExecutablePath,CommandLine) -Compress",
 		name,
 	)
 

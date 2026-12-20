@@ -48,23 +48,45 @@ function main(config) {
 	}
 }
 
-// 函数式 operator(proxies, targetPlatform, context) 也要能拿到 $options
-func TestFunctionFormOptionsAvailable(t *testing.T) {
-	ps := []model.Proxy{mkNode("HK-01", nil)}
-	ops := []processor.Operator{{
-		Type: "Script Operator",
-		Args: map[string]any{"content": `
+// TestOptionsIsObjectInBothForms 锁定两种脚本形态的 $options 都不是 null。
+//
+// 官方在两种形态都注入 $options。快捷脚本此前传 nil（goja 里即 JS null），
+// 脚本读 $options._req 直接抛 TypeError，被 runQuickForm 吞掉后节点原样保留。
+// 节点处理路径没有真实请求上下文可注入，_req 的具体值只在文件改写模式存在
+// （见 TestFileModeOptionsReq）；这里断言 null 与对象的区别，正是「读属性是否抛错」。
+func TestOptionsIsObjectInBothForms(t *testing.T) {
+	check := func(t *testing.T, got []model.Proxy) {
+		t.Helper()
+		if s, _ := got[0].Get("sawOptions").(string); s != "object" {
+			t.Fatalf("$options 应为对象，实际 %q（null 会让 $options._req 抛错）", s)
+		}
+	}
+	t.Run("快捷脚本", func(t *testing.T) {
+		ps := []model.Proxy{mkNode("HK-01", nil)}
+		ops := []processor.Operator{{
+			Type: "Script Operator",
+			Args: map[string]any{"content": `$server.sawOptions = ($options === null) ? "null" : typeof $options;`},
+		}}
+		got, err := processor.Run(ps, ops)
+		if err != nil {
+			t.Fatalf("执行失败: %v", err)
+		}
+		check(t, got)
+	})
+	t.Run("函数式", func(t *testing.T) {
+		ps := []model.Proxy{mkNode("HK-01", nil)}
+		ops := []processor.Operator{{
+			Type: "Script Operator",
+			Args: map[string]any{"content": `
 function operator(proxies, targetPlatform, context) {
-    proxies[0].sawPath = ($options && $options._req) ? $options._req.path : "none";
+    proxies[0].sawOptions = ($options === null) ? "null" : typeof $options;
     return proxies;
 }`},
-	}}
-
-	got, err := processor.Run(ps, ops)
-	if err != nil {
-		t.Fatalf("执行失败: %v", err)
-	}
-	if s, _ := got[0].Get("sawPath").(string); s == "" {
-		t.Fatalf("$options 在函数式脚本里不可用: %v", got[0].ToMap())
-	}
+		}}
+		got, err := processor.Run(ps, ops)
+		if err != nil {
+			t.Fatalf("执行失败: %v", err)
+		}
+		check(t, got)
+	})
 }

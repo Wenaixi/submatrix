@@ -43,7 +43,10 @@ func selectStaleInstances(cands []processInstance, selfPID int, selfExe, selfCfg
 			continue
 		}
 		candCfg := configPathFromCmdline(c.Cmdline)
-		if candCfg == "" || normalizeInstancePath(candCfg) != wantCfg {
+		// 相对 -f 不可验证：对端进程的 cwd 无从得知，按本进程 cwd 归一只是猜测。
+		// sameInstanceIdentity 同样拒绝它；两处口径必须一致，否则会出现
+		// 「选中了却永远在身份复验处中止」的静默失效。
+		if candCfg == "" || !filepath.IsAbs(candCfg) || normalizeInstancePath(candCfg) != wantCfg {
 			continue
 		}
 		targets = append(targets, c.PID)
@@ -249,9 +252,7 @@ func PurgeStaleInstances(configPath string) {
 	if runtime.GOOS != "windows" {
 		return
 	}
-	if configPath == "" {
-		configPath = filepath.Join("config", "config.yaml")
-	}
+	configPath = resolveInstanceConfigPath(configPath)
 
 	selfExe, err := os.Executable()
 	if err != nil {
@@ -270,4 +271,16 @@ func PurgeStaleInstances(configPath string) {
 		terminateStaleInstance(pid, selfExe, configPath)
 		slog.Info("已终结同一配置的旧实例", "pid", pid, "config", configPath)
 	}
+}
+
+// resolveInstanceConfigPath 返回旧实例身份判定用的配置路径。
+//
+// 不传 -f 时必须用程序真实的配置位置（<exeDir>/config/config.yaml），
+// 而不是 cwd 下的同名相对路径：进程的启动目录与程序目录可以完全不同
+// （快捷方式、服务、计划任务），用 cwd 会让默认部署下的旧实例清理永远匹配不到。
+func resolveInstanceConfigPath(configPath string) string {
+	if configPath != "" {
+		return configPath
+	}
+	return filepath.Join(GetPrivateStorageDir(), "config", "config.yaml")
 }

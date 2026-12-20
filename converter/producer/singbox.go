@@ -243,7 +243,9 @@ func buildSingBoxTLS(p model.Proxy) map[string]any {
 	// 原先一律以 `p.Get("tls") != true` 返回 nil，这三种协议产出的 outbound
 	// 完全没有 tls 对象，sing-box 会拒绝连接——是功能性缺陷而非格式瑕疵。
 	tlsImplied := map[string]bool{"hysteria2": true, "tuic": true, "anytls": true}
-	if p.Get("tls") != true && !tlsImplied[strings.ToLower(p.Type())] {
+	// reality-opts 存在同样隐含 TLS：解析层只在 security == "tls" 时补 tls 字段，
+	// reality 节点常常没有 tls:true。缺 tls 时不能静默降级成明文 outbound。
+	if p.Get("tls") != true && !tlsImplied[strings.ToLower(p.Type())] && !hasReality(p) {
 		return nil
 	}
 	tls := map[string]any{"enabled": true}

@@ -90,6 +90,86 @@ rules:
 	}
 }
 
+// TestValidateRenderedDanglingGroupProxy 策略组 proxies 列表里的悬空名字必须被拦。
+// 此前只查 use，proxies 里的坏引用要等客户端加载才报错。
+func TestValidateRenderedDanglingGroupProxy(t *testing.T) {
+	data := renderYAML(t, `
+proxy-groups:
+  - name: G
+    type: select
+    proxies: [DIRECT, MissingGroup]
+rules:
+  - MATCH,G
+`)
+	err := validateRenderedTemplate(data)
+	if err == nil || !strings.Contains(err.Error(), "MissingGroup") {
+		t.Fatalf("应拦下悬空策略组引用，得到 err=%v", err)
+	}
+}
+
+// TestValidateRenderedGroupProxyTargets 合法目标（组/节点/provider/内置动作）放行。
+func TestValidateRenderedGroupProxyTargets(t *testing.T) {
+	data := renderYAML(t, `
+proxy-providers:
+  ProviderALL:
+    type: http
+    url: https://example.com/all.yaml
+proxy-groups:
+  - name: A
+    type: select
+    proxies: [DIRECT, REJECT, ProviderALL, B]
+  - name: B
+    type: select
+    proxies: [A, node-1]
+proxies:
+  - {name: node-1, type: ss, server: 1.2.3.4, port: 8388, cipher: aes-128-gcm, password: pw}
+rules:
+  - MATCH,A
+`)
+	if err := validateRenderedTemplate(data); err != nil {
+		t.Fatalf("合法目标应放行，得到: %v", err)
+	}
+}
+
+// TestValidateRenderedDanglingSubRule SUB-RULE 引用的子规则名必须存在。
+func TestValidateRenderedDanglingSubRule(t *testing.T) {
+	data := renderYAML(t, `
+proxy-groups:
+  - name: G
+    type: select
+    proxies: [DIRECT]
+sub-rules:
+  Block:
+    rules:
+      - MATCH,DIRECT
+rules:
+  - SUB-RULE,Missing,G
+`)
+	err := validateRenderedTemplate(data)
+	if err == nil || !strings.Contains(err.Error(), "Missing") {
+		t.Fatalf("应拦下悬空的 SUB-RULE 子规则引用，得到 err=%v", err)
+	}
+}
+
+// TestValidateRenderedSubRuleOK 合法 SUB-RULE 引用放行。
+func TestValidateRenderedSubRuleOK(t *testing.T) {
+	data := renderYAML(t, `
+proxy-groups:
+  - name: G
+    type: select
+    proxies: [DIRECT]
+sub-rules:
+  Block:
+    rules:
+      - MATCH,DIRECT
+rules:
+  - SUB-RULE,Block,G
+`)
+	if err := validateRenderedTemplate(data); err != nil {
+		t.Fatalf("合法 SUB-RULE 应放行，得到: %v", err)
+	}
+}
+
 // TestValidateRenderedPlaceholder 占位符残留 → 拒绝（与 Task 1 残留检查同语义）。
 func TestValidateRenderedPlaceholder(t *testing.T) {
 	data := renderYAML(t, `

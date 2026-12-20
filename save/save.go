@@ -14,7 +14,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -344,10 +343,10 @@ func guardedTransport(proxyStr string) (*http.Transport, *http.Client) {
 		Timeout:   20 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {
-				return fmt.Errorf("远程模板重定向次数超限: %s", req.URL.String())
+				return fmt.Errorf("远程模板重定向次数超限: %s", redactURLForLog(req.URL.String()))
 			}
 			if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
-				return fmt.Errorf("拒绝 https→http 降级重定向: %s", req.URL.String())
+				return fmt.Errorf("拒绝 https→http 降级重定向: %s", redactURLForLog(req.URL.String()))
 			}
 			return nil
 		},
@@ -365,6 +364,24 @@ func newProxyClient(timeout time.Duration) *http.Client {
 // 与 converter/script 的下载上限（10<<20）同口径，模板再大也不该整份读进内存。
 const maxRemoteTemplateBytes = 10 << 20
 
+// redactURLForLog 去掉 URL 的查询串、片段与密码：模板地址可能是带 token
+// 的私有地址，而失败日志会长期保留在 /api/logs。解析失败时按 '?' 截断兜底。
+func redactURLForLog(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		if i := strings.IndexByte(raw, '?'); i >= 0 {
+			return raw[:i]
+		}
+		return raw
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	if u.User != nil {
+		u.User = url.User(u.User.Username())
+	}
+	return u.String()
+}
+
 func fetchURL(client *http.Client, u string) ([]byte, error) {
 	req, err := http.NewRequest(http.MethodGet, u, nil)
 	if err != nil {
@@ -374,6 +391,10 @@ func fetchURL(client *http.Client, u string) ([]byte, error) {
 
 	resp, err := client.Do(req)
 	if err != nil {
+		// *url.Error 的 Error() 含完整目标 URL（可能带凭据查询串），只保留底层原因。
+		if ue, ok := err.(*url.Error); ok {
+			return nil, fmt.Errorf("请求失败: %w", ue.Err)
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -385,7 +406,7 @@ func fetchURL(client *http.Client, u string) ([]byte, error) {
 		return nil, err
 	}
 	if len(body) > maxRemoteTemplateBytes {
-		return nil, fmt.Errorf("远程模板体积超出上限 %d 字节: %s", maxRemoteTemplateBytes, u)
+		return nil, fmt.Errorf("远程模板体积超出上限 %d 字节: %s", maxRemoteTemplateBytes, redactURLForLog(u))
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("状态码异常: %d", resp.StatusCode)
@@ -435,13 +456,13 @@ func fetchAny(proxyPrefixURL, directURL string) ([]byte, error) {
 
 		data, err := fetchURL(a.client, a.url)
 		if err != nil {
-			slog.Warn("拉取失败，尝试下一策略", "策略", a.label, "url", a.url, "err", err)
+			slog.Warn("拉取失败，尝试下一策略", "策略", a.label, "url", redactURLForLog(a.url), "err", err)
 			continue
 		}
-		slog.Debug("拉取成功", "策略", a.label, "url", a.url)
+		slog.Debug("拉取成功", "策略", a.label, "url", redactURLForLog(a.url))
 		return data, nil
 	}
-	return nil, fmt.Errorf("所有策略均不可达: %s", directURL)
+	return nil, fmt.Errorf("所有策略均不可达: %s", redactURLForLog(directURL))
 }
 
 // deduplicateByProxyKey 通过物理连结参数精准去重
@@ -936,29 +957,15 @@ func groupProviderURL(grp config.ResolvedGroupConfig) string {
 
 // validGroupName 是组名白名单的最后一道防线。
 //
-// app 层入口（gateway / server / share_handler）已有同样的正则校验，
+// app 层入口（gateway / server / share_handler）已有同样的校验，
 // 但 SaveGroup 是 save 包的直接落盘点，subctl、手改 config.yaml、
 // 以及未来的新调用方都能绕过入口校验。组名会被拼进文件路径，
 // 一旦允许 ../ 或绝对路径就是任意目录写入，因此这里必须再校验一次。
-var groupNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-
-// windowsReservedNames 是 Windows 保留设备名（不区分大小写）。
-// 这些名字无法作为目录名创建，而本项目发布 Windows 二进制，
-// 组名一旦命中就会「组永远不落盘、界面却不报错」。
-var windowsReservedNames = map[string]bool{
-	"CON": true, "PRN": true, "AUX": true, "NUL": true,
-	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
-	"COM6": true, "COM7": true, "COM8": true, "COM9": true,
-	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
-	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
-}
-
-// validGroupName 判断组名是否可安全用作目录名。
+//
+// 判据统一走 config.ValidateGroupName（全仓唯一实现，含 Windows 保留名），
+// 不再在 save 里维护第二份正则与保留名表，避免两处口径漂移。
 func validGroupName(name string) bool {
-	if !groupNamePattern.MatchString(name) {
-		return false
-	}
-	return !windowsReservedNames[strings.ToUpper(name)]
+	return config.ValidateGroupName(name) == nil
 }
 
 // SaveGroup 保存单个组的检测结果到 groups/<name>/ 目录。

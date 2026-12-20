@@ -1,6 +1,7 @@
 package script
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dop251/goja"
@@ -195,15 +197,19 @@ func utilsProduce(proxies []any, target string) string {
 
 // utilsDownload 拉取远程文本，供脚本获取外部数据。
 //
-// 设置了超时，避免脚本因网络问题卡死整个请求。
-// ponytail: 本批仅加 scheme 白名单预埋；私网拦截（复用 proxy guardDialer）
-// 牵连大未接，接线时必须补，见 engine.go 包注释。
-func utilsDownload(url string) string {
-	if u, err := neturlParse(url); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+// 设置了超时，避免脚本因网络问题卡死。
+// 拨号点带私网守卫（与 proxy/check 的 guardDialer 同一思路）：
+// 脚本内容来自订阅配置，不能让脚本把请求打到本机/内网做 SSRF。
+func utilsDownload(raw string) string {
+	u, err := neturlParse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return ""
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	client := &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: &http.Transport{DialContext: guardedScriptDial},
+	}
+	req, err := http.NewRequest(http.MethodGet, raw, nil)
 	if err != nil {
 		return ""
 	}
@@ -220,6 +226,36 @@ func utilsDownload(url string) string {
 		return ""
 	}
 	return string(b)
+}
+
+// guardedScriptDial 在真正建立连接前拿到已解析的 IP，拒绝本机/内网/链路本地地址。
+// 校验与连接使用同一份解析结果，DNS rebinding 没有时间窗口。
+func guardedScriptDial(ctx context.Context, network, address string) (net.Conn, error) {
+	d := &net.Dialer{
+		Timeout: 10 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			ip := net.ParseIP(host)
+			if ip == nil {
+				return fmt.Errorf("拒绝拨号：无法确认目标地址 %s", address)
+			}
+			if isForbiddenScriptTarget(ip) {
+				return fmt.Errorf("拒绝连接到本机/内网地址: %s", ip)
+			}
+			return nil
+		},
+	}
+	return d.DialContext(ctx, network, address)
+}
+
+// isForbiddenScriptTarget 与 check/dialguard.go、proxy 的 guardDialer 同一口径：
+// 回环、私网、未指定、链路本地（单播与组播）都拒绝。
+func isForbiddenScriptTarget(ip net.IP) bool {
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
 }
 
 // neturlParse 仅供 scheme 校验，单独成函数避免与参数名 url 遮蔽混淆。

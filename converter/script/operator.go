@@ -1,6 +1,7 @@
 package script
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 
@@ -8,6 +9,15 @@ import (
 
 	"github.com/Wenaixi/submatrix/converter/model"
 )
+
+// runWithBudget 在单脚本时间预算内执行代码。
+// goja 没有内建超时：没有 Interrupt 时 while(true){} 会永久占住 goroutine，
+// 所以两条脚本路径都必须走这里，而不是裸 RunString。
+func (e *Engine) runWithBudget(code string) (goja.Value, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), scriptTimeout)
+	defer cancel()
+	return e.RunStringContext(ctx, code)
+}
 
 // Operator 把 Script Operator 的脚本作用到节点列表上。
 //
@@ -87,9 +97,13 @@ func runQuickForm(ps []model.Proxy, code string, arguments map[string]any) ([]mo
 		if err := e.SetGlobal("$server", node); err != nil {
 			return nil, fmt.Errorf("注入 $server 失败: %w", err)
 		}
-		e.injectScriptGlobals(arguments, nil)
+		// $options 在两种脚本形态都必须注入：官方给的是请求上下文对象，
+		// 这里没有请求上下文可传，但至少要给空对象而不是 nil。
+		// nil 在 goja 里是 JS null，脚本一读 $options._req 就抛 TypeError，
+		// 被下面吞掉后节点原样保留，用户只看到「脚本没生效」。
+		e.injectScriptGlobals(arguments, map[string]any{})
 
-		if _, err := e.RunString(code); err != nil {
+		if _, err := e.runWithBudget(code); err != nil {
 			// 单个节点脚本出错不该让整条链路失败
 			slog.Warn("快捷脚本执行失败，该节点按原样保留", "name", p.Name(), "err", err)
 			out = append(out, p)
@@ -132,7 +146,7 @@ func runFunctionForm(ps []model.Proxy, code string, arguments map[string]any) ([
 })(proxies, "mihomo", {});
 `
 	_ = e.SetGlobalRaw("__result", goja.Undefined())
-	if _, err := e.RunString(wrapped); err != nil {
+	if _, err := e.runWithBudget(wrapped); err != nil {
 		// 函数式脚本出错：整批按原样返回，不丢节点
 		slog.Warn("函数式脚本执行失败，节点按原样保留", "err", err)
 		return ps, nil

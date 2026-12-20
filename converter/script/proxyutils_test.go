@@ -1,6 +1,8 @@
 package script_test
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Wenaixi/submatrix/converter/model"
@@ -165,5 +167,28 @@ if (typeof ProxyUtils.MMDB === "undefined") { $server.note = "unimplemented"; }
 	}
 	if got[0].GetString("note") != "unimplemented" {
 		t.Fatalf("未实现成员应返回 undefined: %v", got[0].ToMap())
+	}
+}
+
+// TestProxyUtilsDownloadRejectsPrivateTarget 锁定脚本下载的 SSRF 守卫：
+// 拨号前校验已解析的 IP，本机/内网地址必须拒绝。
+// 脚本内容来自订阅配置，不能让它把请求打到内网。
+func TestProxyUtilsDownloadRejectsPrivateTarget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("secret"))
+	}))
+	defer srv.Close()
+
+	ps := []model.Proxy{mkNode("HK-01", nil)}
+	ops := []processor.Operator{{
+		Type: "Script Operator",
+		Args: map[string]any{"content": `$server.got = ProxyUtils.download("` + srv.URL + `");`},
+	}}
+	got, err := processor.Run(ps, ops)
+	if err != nil {
+		t.Fatalf("执行失败: %v", err)
+	}
+	if s, _ := got[0].Get("got").(string); s != "" {
+		t.Fatalf("本机地址应被拒绝，实际拿到 %q", s)
 	}
 }

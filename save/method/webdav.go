@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -36,27 +37,10 @@ func NewWebDAVUploader() *WebDAVUploader {
 	}
 
 	transport := &http.Transport{}
-
-	if utils.IsLocalURL(webdavURL) {
-		slog.Debug("WebDAV 地址为本地或私有地址，将不使用代理", "URL", webdavURL)
-		transport.Proxy = nil
-	} else {
-		useProxy := utils.GetSysProxy()
-
-		if useProxy {
-			proxyStr := config.GlobalConfig.SystemProxy
-			slog.Debug("将为远程 WebDAV 配置代理", "URL", webdavURL, "proxy", proxyStr)
-			proxyURL, perr := url.Parse(proxyStr)
-			if perr != nil {
-				slog.Error("解析配置中的代理 URL 失败，将不使用代理", "proxy_url", proxyStr, "error", perr)
-				transport.Proxy = nil
-			} else {
-				transport.Proxy = http.ProxyURL(proxyURL)
-			}
-		} else {
-			slog.Debug("未配置系统代理，将直连远程 WebDAV", "URL", webdavURL)
-			transport.Proxy = nil
-		}
+	if proxyURL := webdavProxy(webdavURL, utils.GetSysProxy, func() string {
+		return config.GlobalConfig.SystemProxy
+	}); proxyURL != nil {
+		transport.Proxy = http.ProxyURL(proxyURL)
 	}
 
 	client := &http.Client{
@@ -72,9 +56,48 @@ func NewWebDAVUploader() *WebDAVUploader {
 	}
 }
 
+// webdavProxy 返回 WebDAV 请求应使用的代理地址；nil 表示直连。
+//
+// 本机判定必须用纯文本回环判定（utils.IsLoopbackLiteralURL，零 DNS），
+// 不能用 utils.IsLocalURL：后者在 DNS 解析失败时保守返回 true，
+// 离线环境下会把公网 WebDAV 误判成本地地址而强制直连，
+// 明明配置了系统代理反而连不上。其余地址一律交给代理配置决定：
+// 本地解析不了不代表代理端也解析不了。
+//
+// detectProxy / systemProxy 以函数传入：回环地址不触发系统代理探测（保持原有惰性），
+// 测试也可以注入结果而不依赖真实网络。
+func webdavProxy(webdavURL string, detectProxy func() bool, systemProxy func() string) *url.URL {
+	if utils.IsLoopbackLiteralURL(webdavURL) {
+		slog.Debug("WebDAV 地址为回环字面量，将不使用代理", "URL", webdavURL)
+		return nil
+	}
+	if !detectProxy() {
+		slog.Debug("未配置系统代理，将直连远程 WebDAV", "URL", webdavURL)
+		return nil
+	}
+	proxyStr := strings.TrimSpace(systemProxy())
+	if proxyStr == "" {
+		// 探测命中的常见端口不会写回配置，此时地址为空：
+		// 构造空代理会让每个请求都拨号失败，不如直连。
+		slog.Debug("系统代理地址为空，将直连远程 WebDAV", "URL", webdavURL)
+		return nil
+	}
+	slog.Debug("将为远程 WebDAV 配置代理", "URL", webdavURL, "proxy", proxyStr)
+	proxyURL, err := url.Parse(proxyStr)
+	if err != nil {
+		slog.Error("解析配置中的代理 URL 失败，将不使用代理", "proxy_url", proxyStr, "error", err)
+		return nil
+	}
+	return proxyURL
+}
+
 // UploadToWebDAV 上传数据到 WebDAV 的入口函数
 func UploadToWebDAV(yamlData []byte, filename string) error {
 	uploader := NewWebDAVUploader()
+	if uploader == nil {
+		// URL 解析失败时构造函数返回 nil，这里必须转成错误而不是解引用。
+		return fmt.Errorf("webdav 上传器初始化失败（检查 webdav-url 配置）")
+	}
 	return uploader.Upload(yamlData, filename)
 }
 

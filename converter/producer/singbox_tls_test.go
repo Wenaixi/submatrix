@@ -121,6 +121,25 @@ func TestSingBoxReality(t *testing.T) {
 	}
 }
 
+// TestSingBoxRealityImpliesTLS 锁定「reality-opts 存在即隐含 TLS」：
+// 解析层只在 security == "tls" 时补 tls 字段，所以带 reality 的节点常常没有
+// tls:true。此前 buildSingBoxTLS 直接返回 nil，reality 字段整体丢失，
+// outbound 被静默降级成明文 VLESS（语法合法但连不上，且无任何线索）。
+func TestSingBoxRealityImpliesTLS(t *testing.T) {
+	ob := singboxOutbound(t, map[string]any{
+		"type": "vless", "server": "1.2.3.4", "port": 443, "uuid": "u",
+		"reality-opts": map[string]any{"public-key": "PBK", "short-id": "sid"},
+	})
+	tls, ok := ob["tls"].(map[string]any)
+	if !ok {
+		t.Fatalf("reality 节点缺 tls 对象（被降级成明文）: %v", ob)
+	}
+	reality, ok := tls["reality"].(map[string]any)
+	if !ok || reality["public_key"] != "PBK" {
+		t.Fatalf("reality 字段丢失: %v", tls)
+	}
+}
+
 // TestLineFormatsSanitizeServerAndCipher 锁定 FIX-04 的 CAND-06 剩余部分。
 func TestLineFormatsSanitizeServerAndCipher(t *testing.T) {
 	raw := map[string]any{
