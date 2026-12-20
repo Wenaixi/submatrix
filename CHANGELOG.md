@@ -16,6 +16,19 @@
 
 ---
 
+## [0.1.0-beta.14] - 2026-12-21
+
+### Fixed
+
+- **显式拉取代理不再被本机 DNS 黑洞误杀**：组级 `fetch-proxy` 对应的订阅域名
+  在本机被解析为回环地址（如 hosts/DNS 屏蔽）时，初始 URL 改由代理端解析并正常拉取；
+  字面内网 IP、重定向目标与继承全局 `system-proxy` 的 SSRF 防护保持不变。
+- **最低下载速度门槛默认自动填 0**：`min-speed` 未设置时输入框显示生效值（默认 `0`），
+  新建分组显式写入 `0`；清空或输入非法值自动回落 `0`，表示不按速度过滤。
+  `success-limit` 的继承语义不变。
+
+---
+
 ## [0.1.0-beta.13] - 2026-12-20
 
 ### Added
@@ -566,7 +579,8 @@
 
 ---
 
-[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.13...HEAD
+[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.14...HEAD
+[0.1.0-beta.14]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.14
 [0.1.0-beta.13]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.13
 [0.1.0-beta.12]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.12
 [0.1.0-beta.11]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.11

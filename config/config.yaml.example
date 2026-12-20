@@ -10,7 +10,7 @@ groups:
     priority: 10                 # 执行优先级：越小越先执行
     check-alive: true            # 是否测活（false = 免检直通，全部放行）
     check-speed: true            # 是否测速
-    min-speed: 0                 # 最低测速门槛（KB/s），0 = 不限制
+    min-speed: 0                 # 最低测速门槛（KB/s），0 = 不限制；WebUI 默认自动填 0，清空或非法输入回落 0
     media-check: false           # 是否检测流媒体解锁
     # 命名与打标：三个子项独立生效，优先级 unify-name > enhanced-tag > node-prefix
     # 三个全为 false/空 时保持机场原始名

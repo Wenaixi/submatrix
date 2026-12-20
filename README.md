@@ -68,7 +68,7 @@ groups:
     remark: 公网免费 A 组      # 中文备注，纯展示
     priority: 10               # 越小越先执行
     check-speed: true
-    min-speed: 0               # KB/s，0 不限制
+    min-speed: 0               # KB/s，0 不限制；WebUI 默认自动填 0，清空或非法输入回落 0
     rule-preset: pro_full
     filter-protocols: [http]   # 不检测但保留
     urls:
@@ -205,7 +205,7 @@ public-url: ""            # 公网地址，可留空，浏览器端自动识别
 api-key: ""               # API 凭据，留空则自动生成并落盘；订阅凭据是自动生成的 subscription-key
 subscription-key: ""      # 订阅专用凭据；留空或与 api-key 相同会自动生成并落盘，订阅端点只认它，升级后旧订阅链接需重新分发
 listen-port: ":8199"
-min-speed: 128            # 全局最低测速门槛 KB/s；组级 min-speed 覆盖它，0 表示不限制
+min-speed: 128            # 全局最低测速门槛 KB/s；组级显式 min-speed 覆盖它（新建组默认显式 0），0 表示不限制
 enhanced-tag: true        # 增强位置角标
 cron-expression: "0 2 * * *"  # 定时检测，填了就忽略 check-interval
 check-interval: 2880      # 间隔分钟，cron 留空时才生效
@@ -239,12 +239,12 @@ docker build \
 
 ## 版本
 
-版本号遵循语义化版本，当前为 `0.1.0-beta.13`（预发布）。
+版本号遵循语义化版本，当前为 `0.1.0-beta.14`（预发布）。
 
 预发布版在容器仓库里**不会打 `latest` 标签**，也不生成 SBOM，需要稳定版请等正式版。拉取时要写明确版本：
 
 ```bash
-docker pull wenxiloveyou/submatrix:0.1.0-beta.13
+docker pull wenxiloveyou/submatrix:0.1.0-beta.14
 ```
 
 版本号写作 `0.1.0-beta.1` 而不是 `0.1.0beta1`，这是硬性要求：程序用 semver 库解析版本号，缺少连字符的写法会被直接判为非法，自动更新检查随之失效。
