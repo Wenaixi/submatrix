@@ -163,12 +163,27 @@ var validateCmd = &cli.Command{
 	},
 }
 
-// isSensitiveKeyPath 判断路径的末段是否为敏感键（api-key/subscription-key/github-token 等）。
+// lastNonIndexSegment 返回路径里最后一个非数字下标段（小写）。
+// 数字下标不携带字段语义：groups.0.urls.0 与 groups.0.urls 同为 urls，
+// recipient-url.0 的末段虽是下标，字段仍是 recipient-url。
+// 空路径或全为下标时返回空串。
+func lastNonIndexSegment(path string) string {
+	segs := strings.Split(path, ".")
+	for i := len(segs) - 1; i >= 0; i-- {
+		if _, err := strconv.Atoi(segs[i]); err == nil {
+			continue
+		}
+		return strings.ToLower(segs[i])
+	}
+	return ""
+}
+
+// isSensitiveKeyPath 判断路径末段（跳过数字下标）是否为敏感键
+// （api-key/subscription-key/github-token/recipient-url/local-content 等）。
 // 与 isSensitiveYAMLKey 共用同一判据，只给 get/set 的敏感键输出套脱敏，
 // validate 路径已脱敏不动。
 func isSensitiveKeyPath(path string) bool {
-	segs := strings.Split(path, ".")
-	return isSensitiveYAMLKey(segs[len(segs)-1])
+	return isSensitiveYAMLKey(lastNonIndexSegment(path))
 }
 
 // redactURLForPrint 打印前剥掉 URL 查询串：订阅 URL 常把 token 写在
@@ -221,6 +236,9 @@ func normalizeSensitiveKeyName(key string) string {
 // sensitiveYAMLKeyNames 是归一后精确匹配的敏感键名集合。
 var sensitiveYAMLKeyNames = map[string]bool{
 	"apikey": true, "subscriptionkey": true, "githubtoken": true, "githubgistid": true,
+	// recipient-url / local-content：通知渠道与本地导入文本都内嵌可直接冒用的凭据
+	// （tgram bot token、bark 设备密钥、节点 URI 的用户名口令）。
+	"recipienturl": true, "localcontent": true,
 	"webdavpassword": true, "webdavusername": true, "sharepassword": true,
 	"s3secretkey": true, "s3accessid": true, "workertoken": true, "mihomoapisecret": true,
 	"ispcheckapikeyipapi": true, "ispcheckapikeyproxycheck": true,
@@ -270,19 +288,9 @@ func queryHasCredentialKey(q string) bool {
 	return false
 }
 
-// isURLFieldPath 判断路径末段是否为 URL 字段（urls/sub-urls/sub-urls-remote 等）。
-// 末尾的数字下标先跳过：groups.0.urls.0 与 groups.0.urls 同为 URL 字段。
+// isURLFieldPath 判断路径末段（跳过数字下标）是否为 URL 字段（urls/sub-urls/sub-urls-remote 等）。
 func isURLFieldPath(path string) bool {
-	segs := strings.Split(path, ".")
-	last := ""
-	for i := len(segs) - 1; i >= 0; i-- {
-		if _, err := strconv.Atoi(segs[i]); err == nil {
-			continue
-		}
-		last = strings.ToLower(segs[i])
-		break
-	}
-	switch last {
+	switch lastNonIndexSegment(path) {
 	case "urls", "sub-urls", "sub-urls-remote", "suburls", "suburlsremote":
 		return true
 	}
@@ -560,11 +568,37 @@ func maskSensitiveValue(v reflect.Value, path string) any {
 		if raw, err := yaml.Marshal(v.Interface()); err == nil {
 			var decoded any
 			if err := yaml.Unmarshal(raw, &decoded); err == nil {
+				// 敏感键的容器（如 recipient-url 整列表）整段都是凭据，逐叶子掩码；
+				// 只按 URL 字段剥 query 会漏掉 tgram://token、bark://key 这类无 query 的凭据。
+				if isSensitiveKeyPath(path) {
+					return maskSensitiveLeaves(decoded)
+				}
 				return redactYAMLValueField(decoded, isURLFieldPath(path))
 			}
 		}
 	}
 	return v.Interface()
+}
+
+// maskSensitiveLeaves 对容器内每个字符串叶子整体掩码，保留容器结构。
+// 用于「路径本身就是敏感键」的整段查询：列表里每一项都是独立凭据。
+func maskSensitiveLeaves(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, val := range t {
+			t[k] = maskSensitiveLeaves(val)
+		}
+		return t
+	case []any:
+		for i, val := range t {
+			t[i] = maskSensitiveLeaves(val)
+		}
+		return t
+	case string:
+		return maskKeyForCLI(t)
+	default:
+		return v
+	}
 }
 
 // setCmd 按点号路径写入配置值
