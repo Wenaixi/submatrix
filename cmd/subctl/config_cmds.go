@@ -99,10 +99,14 @@ func collectProblems(cfg *config.Config) []string {
 		} else if err := config.ValidateGroupName(g.Name); err != nil {
 			problems = append(problems, "组名不合法: "+g.Name+": "+redactErrorText(err.Error()))
 		}
-		if seen[g.Name] {
-			problems = append(problems, "组名重复: "+g.Name)
+		// 产物目录 output/groups/<name>/ 在 Windows 与默认 macOS 上大小写不敏感：
+		// A 与 a 会落进同一目录互相覆盖，/group/A/ 与 /group/a/ 读到同一份产物。
+		// 因此唯一性按小写归一比较，而不是按字面量。
+		nameKey := strings.ToLower(g.Name)
+		if seen[nameKey] {
+			problems = append(problems, "组名重复（大小写不敏感）: "+g.Name)
 		}
-		seen[g.Name] = true
+		seen[nameKey] = true
 		if !config.IsKnownRulePreset(g.RulePreset) {
 			problems = append(problems, fmt.Sprintf("组 %s 未知 rule-preset: %s", g.Name, g.RulePreset))
 		}
@@ -935,15 +939,11 @@ func setPath(root reflect.Value, path string, raw string) (reflect.Value, error)
 		return reflect.Value{}, err
 	}
 	if target.Kind() == reflect.Slice && target.Type().Elem().Kind() == reflect.String {
-		parts := strings.Split(raw, ",")
-		items := make([]string, 0, len(parts))
-		for _, p := range parts {
-			p = strings.TrimSpace(p)
-			if p != "" {
-				items = append(items, p)
-			}
+		items, err := parseStringListValue(raw, path)
+		if err != nil {
+			return reflect.Value{}, err
 		}
-		target.Set(reflect.ValueOf(items))
+		target.Set(reflect.ValueOf(items).Convert(target.Type()))
 		return target, nil
 	}
 
@@ -981,6 +981,51 @@ func setPath(root reflect.Value, path string, raw string) (reflect.Value, error)
 		return reflect.Value{}, err
 	}
 	return target, nil
+}
+
+// commaListFields 是 CLI 里按逗号分隔写入的 []string 字段（路径末段的 yaml 名）。
+// 只有这些字段把逗号当分隔符：rules 这类列表的每个元素天然含逗号
+// （一条分流规则就是 DOMAIN,example.com,DIRECT），一律切分会把规则拆成三条。
+// 需要给任意字段一次写多个元素、或元素本身含逗号时用 YAML flow 语法：
+// set groups.0.rule-overrides.rules '["DOMAIN,a,DIRECT", "MATCH,DIRECT"]'
+var commaListFields = map[string]bool{
+	"sub-urls": true, "sub-urls-remote": true, "urls": true,
+	"platforms": true, "filter-protocols": true, "trusted-proxy-ips": true,
+	"recipient-url": true, "nameserver": true, "proxy-server-nameserver": true,
+	"node-type": true, "node-loc": true, "ghproxy-group": true,
+	"regex-filter": true, "regex-sort": true,
+}
+
+// parseStringListValue 把 set 命令的单个字符串参数解析成 []string。
+// 显式 flow 列表（[...]）优先于逗号约定；空值表示清空。
+func parseStringListValue(raw, path string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "[") {
+		var items []string
+		if err := yaml.Unmarshal([]byte(trimmed), &items); err != nil {
+			return nil, fmt.Errorf("值 %q 无法解析为字符串列表: %w", raw, err)
+		}
+		return items, nil
+	}
+	if trimmed == "" {
+		return []string{}, nil
+	}
+	field := path
+	if i := strings.LastIndex(field, "."); i >= 0 {
+		field = field[i+1:]
+	}
+	if !commaListFields[field] {
+		return []string{trimmed}, nil
+	}
+	parts := strings.Split(raw, ",")
+	items := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			items = append(items, p)
+		}
+	}
+	return items, nil
 }
 
 // setScalar 按 target 的 Kind 把字符串 raw 解析并写入 target。
