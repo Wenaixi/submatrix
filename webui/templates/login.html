@@ -11,6 +11,7 @@
 </head>
 <body>
   <div id="root"></div>
+  {{range .Preloads}}<link rel="modulepreload" href="{{.}}">{{end}}
   <script type="module" src="/static/dist/login.js"></script>
 </body>
 </html>

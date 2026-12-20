@@ -636,12 +636,80 @@ func corsWails(c *gin.Context) {
 	c.Header("Access-Control-Allow-Headers", "Content-Type")
 }
 
+// 前端入口在 dist 里的构建 HTML。Vite 会把入口脚本的静态依赖以
+// <link rel="modulepreload"> 写进这些文件，Go 模板渲染时据此补回标签，
+// 否则浏览器要下完入口 JS 才发现依赖，首屏多一个串行往返。
+const (
+	distAppHTML   = "static/dist/index.html"
+	distLoginHTML = "static/dist/auth/login.html"
+	distSetupHTML = "static/dist/auth/setup.html"
+)
+
+var (
+	modulePreloadTagRe  = regexp.MustCompile(`<link[^>]*rel="modulepreload"[^>]*>`)
+	modulePreloadHrefRe = regexp.MustCompile(`href="([^"]*)"`)
+)
+
+// pagePreloads 返回某个前端入口的 modulepreload 链接，统一挂在 /static/dist 下。
+// 读不到构建 HTML 时返回 nil，模板 range 自然不输出任何内容，不影响页面渲染。
+func pagePreloads(entryHTML string) []string {
+	return modulePreloads(webui.StaticFS, entryHTML)
+}
+
+// modulePreloads 从 Vite 构建产出的入口 HTML 中提取 modulepreload 路径。
+//
+// 为什么读 HTML 而不是 .vite/manifest.json：清单位于点号目录下，
+// //go:embed static/* 不嵌入点号开头的目录，而运行时静态资源全部来自内嵌
+// 文件系统，生产环境根本读不到清单。入口 HTML 本来就在嵌入范围内，
+// 且是当前构建的真实产物，与清单携带同一组依赖信息。
+// fsys 作为参数传入是为了让测试能构造任意清单形态，生产固定传 webui.StaticFS。
+func modulePreloads(fsys fs.FS, entryHTML string) []string {
+	data, err := fs.ReadFile(fsys, entryHTML)
+	if err != nil {
+		return nil
+	}
+	var preloads []string
+	seen := make(map[string]struct{})
+	for _, tag := range modulePreloadTagRe.FindAll(data, -1) {
+		m := modulePreloadHrefRe.FindSubmatch(tag)
+		if m == nil {
+			continue
+		}
+		href := normalizePreloadHref(string(m[1]))
+		if href == "" {
+			continue
+		}
+		if _, ok := seen[href]; ok {
+			continue
+		}
+		seen[href] = struct{}{}
+		preloads = append(preloads, href)
+	}
+	return preloads
+}
+
+// normalizePreloadHref 只接受站内根路径，并补上静态资源的挂载前缀。
+// Vite 产物里的 href 以站点根为 base（如 /chunks/x.js），
+// 而 Go 服务把整个 dist 挂在 /static/dist 下。
+// 拒绝协议相对地址、路径穿越、反斜杠以及查询/片段：
+// 它们都不是构建产物的合法形态，放行只会扩大注入面（CSP 为 script-src 'self'）。
+func normalizePreloadHref(href string) string {
+	if !strings.HasPrefix(href, "/") || strings.HasPrefix(href, "//") {
+		return ""
+	}
+	if strings.Contains(href, "..") || strings.ContainsAny(href, `\?#`) {
+		return ""
+	}
+	return "/static/dist" + href
+}
+
 // registerWebUIRoutes 注册WebUI路由
 func (app *App) registerWebUIRoutes(router *gin.Engine) {
 	// 1. 独立的登录页面路由 (公开访问)
 	router.GET("/login", func(c *gin.Context) {
 		c.HTML(http.StatusOK, "login.html", gin.H{
 			"configPath": app.configPath,
+			"Preloads":   pagePreloads(distLoginHTML),
 		})
 	})
 
@@ -657,6 +725,7 @@ func (app *App) registerWebUIRoutes(router *gin.Engine) {
 		protectedPages.GET(AdminPath, func(c *gin.Context) {
 			c.HTML(http.StatusOK, "admin.html", gin.H{
 				"configPath": app.configPath,
+				"Preloads":   pagePreloads(distAppHTML),
 			})
 		})
 	}
@@ -685,6 +754,7 @@ func (app *App) setupPageHandler() gin.HandlerFunc {
 		}
 		c.HTML(http.StatusOK, "setup.html", gin.H{
 			"configPath": app.configPath,
+			"Preloads":   pagePreloads(distSetupHTML),
 		})
 	}
 }
@@ -1604,7 +1674,9 @@ func intField(v any) int {
 // handleAnalysis 渲染检测分析报告页面
 // 数据通过客户端 JS 从 /api/analysis-report 拉取（已有鉴权）
 func (app *App) handleAnalysis(c *gin.Context) {
-	c.HTML(http.StatusOK, "analysis.html", gin.H{})
+	c.HTML(http.StatusOK, "analysis.html", gin.H{
+		"Preloads": pagePreloads(distAppHTML),
+	})
 }
 
 // latestVersionString 原子读取 latestVersion，未设置时返回空串。
