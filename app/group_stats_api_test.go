@@ -2,12 +2,14 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wenaixi/submatrix/config"
 	proxies "github.com/Wenaixi/submatrix/proxy"
@@ -37,7 +39,7 @@ type statsResp struct {
 	Groups map[string]statsRespGroup `json:"groups"`
 }
 
-func writeStatsFixture(t *testing.T, dir, group string, body string) {
+func writeStatsFixture(t testing.TB, dir, group string, body string) {
 	t.Helper()
 	gd := filepath.Join(dir, "groups", group)
 	if err := os.MkdirAll(gd, 0o755); err != nil {
@@ -171,4 +173,89 @@ func TestGroupStatsAggregatesSources(t *testing.T) {
 		len(g5r.Sources) != 1 || g5r.Sources[0].Total != 0 {
 		t.Errorf("旧版无 source 文件应保留总量且 sourcesKnown=false: %+v", g5r)
 	}
+}
+
+// TestNodesViewCacheInvalidatesOnStat 锁定 nodes-view 的「路径 + mtime + size」缓存：
+// 两者都没变时复用上次解析结果，任一变化都必须重新解析。
+func TestNodesViewCacheInvalidatesOnStat(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "nodes-view.json")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatalf("写文件失败: %v", err)
+		}
+	}
+	// 两份内容等长，才能只靠 mtime 判定失效（否则 size 变化会掩盖结论）。
+	first := `{"total":1,"alive":1,"nodes":[{"state":"slow","source":"a","type":"ss"}]}`
+	second := `{"total":2,"alive":0,"nodes":[{"state":"dead","source":"b","type":"tt"}]}`
+	if len(first) != len(second) {
+		t.Fatalf("测试前提：两份内容必须等长")
+	}
+
+	write(first)
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _, ok := loadNodesView(p); !ok || v.Total != 1 {
+		t.Fatalf("首次解析不符: ok=%v total=%d", ok, v.Total)
+	}
+
+	// 等长内容覆盖后把 mtime 拨回原值：应命中缓存，看到旧结果。
+	write(second)
+	if err := os.Chtimes(p, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if v, _, _ := loadNodesView(p); v.Total != 1 {
+		t.Fatalf("mtime/size 未变时应命中缓存，实际 total=%d", v.Total)
+	}
+
+	// 拨动 mtime：必须重新解析。
+	later := st.ModTime().Add(time.Second)
+	if err := os.Chtimes(p, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if v, _, _ := loadNodesView(p); v.Total != 2 {
+		t.Fatalf("mtime 变化后应重新解析，实际 total=%d", v.Total)
+	}
+}
+
+// BenchmarkNodesViewLoad 对比 1 万节点产物的两种取数方式：
+// 缓存命中（只 Stat + 取快照）vs 每次整份读盘并 Unmarshal（改造前的做法）。
+func BenchmarkNodesViewLoad(b *testing.B) {
+	dir := b.TempDir()
+	nodes := make([]map[string]any, 0, 10000)
+	for i := 0; i < 10000; i++ {
+		nodes = append(nodes, map[string]any{
+			"name":   fmt.Sprintf("n-%d", i),
+			"type":   "vless",
+			"state":  "alive",
+			"source": fmt.Sprintf("https://src.example.com/%d", i%5),
+		})
+	}
+	body, err := json.Marshal(map[string]any{"total": len(nodes), "alive": len(nodes), "nodes": nodes})
+	if err != nil {
+		b.Fatal(err)
+	}
+	writeStatsFixture(b, dir, "g1", string(body))
+	path := filepath.Join(dir, "groups", "g1", "nodes-view.json")
+	loadNodesView(path) // 预热缓存
+
+	b.Run("缓存命中", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			loadNodesView(path)
+		}
+	})
+	b.Run("每次读盘解析", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				b.Fatal(err)
+			}
+			var v nodesViewFile
+			if err := json.Unmarshal(data, &v); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

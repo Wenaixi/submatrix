@@ -524,7 +524,9 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 	if stripped {
 		slog.Warn("分享出口已剥离凭据参数", "file", fileName, "share", maskShareCode(code))
 	}
-	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(cleaned))
+	// 用 c.String 而不是 c.Data：后者要先 []byte(cleaned) 整份复制一次，
+	// 而 String 渲染走 io.WriteString（默认 Content-Type 同为 text/plain; charset=utf-8）。
+	c.String(http.StatusOK, cleaned)
 }
 
 // shareProviderSource 选出分享 mihomo.yaml 内 provider 应指向的节点列表文件。

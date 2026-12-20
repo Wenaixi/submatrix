@@ -3,6 +3,7 @@ package app
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -81,5 +82,20 @@ func TestGroupRoutesDelivery(t *testing.T) {
 	}
 	if w.Body.String() != "proxies: []" {
 		t.Errorf("unexpected body: %s", w.Body.String())
+	}
+}
+
+// TestRewriteProviderURLsNoChangeNoAlloc 锁定「一行都不改就不重建」：
+// mihomo.yaml 的绝大多数行与 marker 无关，未命中时必须零分配返回原串。
+func TestRewriteProviderURLsNoChangeNoAlloc(t *testing.T) {
+	content := "proxies:\n  - name: a\n    server: example.com\nrules:\n  - MATCH,DIRECT\n"
+	allocs := testing.AllocsPerRun(100, func() {
+		got := rewriteProviderURLs(content, "http://127.0.0.1:8199/group/", func(*url.URL) bool { return true })
+		if got != content {
+			t.Fatalf("未命中时不得改动内容: %q", got)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("未命中时不应分配内存，实际 %.1f allocs/op", allocs)
 	}
 }

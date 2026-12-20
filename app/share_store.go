@@ -81,6 +81,11 @@ type ShareStore struct {
 	path      string // shares.json 路径
 	statsPath string // share_stats.json 路径
 	dirty     bool
+	// statsDirty 单独标记 share_stats.json 的变化（拉取命中）。
+	// 与 dirty 分开是因为两者写的是不同文件、体量也不同：每次命中都置 dirty
+	// 会让 30 秒定时器把全部分享与最多 500 条/分享的 IP 历史整份重写，
+	// 哪怕 shares 本身一个字没变。只有真正改过的一方才会落盘。
+	statsDirty bool
 	// loadFailed 表示磁盘上的分享数据没能读进来（JSON 损坏、跨版本格式变化、
 	// 权限不足等）。置位后所有写盘路径一律拒绝，运行在只读降级状态。
 	//
@@ -181,6 +186,7 @@ func (s *ShareStore) Create(group, note string, expiresAt time.Time, files []str
 		seenIPs: make(map[string]struct{}),
 	}
 	s.dirty = true
+	s.statsDirty = true
 	if err := s.save(); err != nil { // 持锁态调用（save 已改为无锁内部版）
 		delete(s.shares, code)
 		delete(s.stats, code)
@@ -256,6 +262,7 @@ func (s *ShareStore) EnsureDefaultShares(groups []string) (int, error) {
 	}
 	if len(added) > 0 {
 		s.dirty = true
+		s.statsDirty = true
 		if err := s.save(); err != nil {
 			for _, code := range added {
 				delete(s.shares, code)
@@ -348,6 +355,7 @@ func (s *ShareStore) PruneDefaults(groups []string) (int, error) {
 	}
 	if len(removed) > 0 {
 		s.dirty = true
+		s.statsDirty = true
 		if err := s.save(); err != nil {
 			for _, r := range removed {
 				s.shares[r.sh.ID] = r.sh
@@ -365,7 +373,7 @@ func (s *ShareStore) PruneDefaults(groups []string) (int, error) {
 					s.stats[r.sh.ID] = r.st
 				}
 			}
-			s.dirty = true
+			s.statsDirty = true
 			slog.Warn("清理默认分享时统计落盘失败，shares 已提交不回滚，统计待下次 Flush 对齐", "err", err)
 			return 0, err
 		}
@@ -489,6 +497,7 @@ func (s *ShareStore) Delete(id string) (bool, error) {
 	// 连带删除统计，避免删分享后 stats 残留（含 IP 历史）在内存/磁盘无限积累
 	delete(s.stats, id)
 	s.dirty = true
+	s.statsDirty = true
 	if err := s.save(); err != nil {
 		s.shares[id] = sh
 		if stat != nil {
@@ -502,7 +511,7 @@ func (s *ShareStore) Delete(id string) (bool, error) {
 		if stat != nil {
 			s.stats[id] = stat
 		}
-		s.dirty = true
+		s.statsDirty = true
 		slog.Warn("删除分享时统计落盘失败，shares 已提交不回滚，统计待下次 Flush 对齐", "id", maskShareCode(id), "err", err)
 		return false, err
 	}
@@ -555,7 +564,8 @@ func (s *ShareStore) RecordHit(shareID, ip, file, ua string) {
 	if len(st.IPHistory) > maxIPHistory {
 		st.IPHistory = st.IPHistory[len(st.IPHistory)-maxIPHistory:]
 	}
-	s.dirty = true
+	// 只标统计脏：shares.json 没变，不该被 30 秒定时器连带整份重写。
+	s.statsDirty = true
 }
 
 // GetStats 取某分享的统计。
@@ -656,19 +666,27 @@ func (s *ShareStore) saveStats() error {
 		slog.Error("保存分享统计失败", "err", err)
 		return err
 	}
+	// 写成功才清脏标记：失败时留着，下次 Flush 继续重试。
+	s.statsDirty = false
 	// stats 含 IP 历史，权限同样固定 0600（atomicWriteFile 统一保证）。
 	return nil
 }
 
-// Flush 强制把内存态落盘（定时器/退出时调用）。
+// Flush 把内存态落盘（定时器/退出时调用），只写确实变化过的文件。
+// 两个文件各自独立：没有拉取命中时 share_stats.json 完全不重写，
+// 也就不会每 30 秒 MarshalIndent 全部分享与 IP 历史再 fsync。
 func (s *ShareStore) Flush() error {
 	s.mu.Lock()
-	s.dirty = true  // 强制写 stats
-	err := s.save() // 持锁态调用
-	if serr := s.saveStats(); err == nil {
-		err = serr
+	defer s.mu.Unlock()
+	var err error
+	if s.dirty {
+		err = s.save() // 持锁态调用
 	}
-	s.mu.Unlock()
+	if s.statsDirty {
+		if serr := s.saveStats(); err == nil {
+			err = serr
+		}
+	}
 	return err
 }
 

@@ -141,3 +141,18 @@ func TestCredentialStripURLKeyWithoutSlash(t *testing.T) {
 		t.Fatalf("Strip(%q) 未报告改动", in)
 	}
 }
+
+// 无 ?/#&/; 时不存在参数边界，剥离必然是恒等变换：必须原样、零分配返回。
+// 分享下载每份订阅都会走这里，整份文本再复制一遍是纯浪费。
+func TestCredentialStripNoSeparatorNoAlloc(t *testing.T) {
+	in := strings.Repeat("proxies:\n  - name: node\n    password: keepme\n", 1000)
+	allocs := testing.AllocsPerRun(10, func() {
+		got, changed := StripCredentialQueryParams(in)
+		if got != in || changed {
+			t.Fatalf("无分隔符时应原样返回且不报告改动")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("无分隔符时不应分配，实际 %.1f allocs/op", allocs)
+	}
+}

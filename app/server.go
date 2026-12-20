@@ -3,6 +3,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -1086,6 +1087,18 @@ var sensitiveConfigKeys = []string{
 	"isp-check-api-key-iplocate", "isp-check-api-key-ipdata",
 }
 
+// sensitiveConfigPatterns 是 sensitiveConfigKeys 的预编译形态：键清单只在
+// 包初始化时编译一次。getConfig / updateConfig 每次调用都要遍历全部键，
+// 且每个键要对整份配置扫描 2-3 遍，原先每轮现编译 18 条正则纯属重复劳动。
+// 键名仍以 sensitiveConfigKeys 为唯一事实来源（config_keys_drift_test 守着它）。
+var sensitiveConfigPatterns = func() []*regexp.Regexp {
+	patterns := make([]*regexp.Regexp, 0, len(sensitiveConfigKeys))
+	for _, k := range sensitiveConfigKeys {
+		patterns = append(patterns, regexp.MustCompile(`(?m)^(\s*`+regexp.QuoteMeta(k)+`\s*:\s*)(.+)$`))
+	}
+	return patterns
+}()
+
 // redactedPlaceholder 是脱敏时写入的占位符。
 const redactedPlaceholder = "***REDACTED***"
 
@@ -1095,8 +1108,7 @@ const redactedPlaceholder = "***REDACTED***"
 // 列表键走缩进扫描（listSensitiveKeys，见 config_redact_list.go）。
 func redactConfigSecrets(content string) string {
 	out := content
-	for _, k := range sensitiveConfigKeys {
-		re := regexp.MustCompile(`(?m)^(\s*` + regexp.QuoteMeta(k) + `\s*:\s*)(.+)$`)
+	for _, re := range sensitiveConfigPatterns {
 		out = re.ReplaceAllStringFunc(out, func(line string) string {
 			m := re.FindStringSubmatch(line)
 			if len(m) != 3 {
@@ -1133,9 +1145,7 @@ func redactConfigSecrets(content string) string {
 // 因为列表占位符带引号、是合法 YAML，预检兜不住。
 func restoreRedactedSecrets(submitted, onDisk string) (string, error) {
 	out := submitted
-	for _, k := range sensitiveConfigKeys {
-		re := regexp.MustCompile(`(?m)^(\s*` + regexp.QuoteMeta(k) + `\s*:\s*)(.+)$`)
-
+	for _, re := range sensitiveConfigPatterns {
 		diskVals := collectScalarValues(onDisk, re)
 		if len(diskVals) == 0 {
 			continue
@@ -1618,8 +1628,124 @@ func (app *App) getSingboxVersions(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"latest": singboxLatestVersion(), "extra": singboxExtraVersion()})
 }
 
-// ReadLastNLines 读取最新日志
+// maxLogLineSize 是单行日志的长度上限（64KB）。超过即视为超长行：
+// 读取时跳过该行但仍算成功（历史修复：曾把它当文件损坏，上层据此每 2 秒删一次日志）。
+const maxLogLineSize = 64 * 1024
+
+// ReadLastNLines 读取文件末尾最新的 n 行。
+//
+// 主路径从文件末尾按 64KB 块倒读，凑够 n 行立即停止。调用方 getLogs
+// 每 2 秒轮询一次，日志单文件上限 10MB（lumberjack MaxSize），
+// 原先从头逐行读完整份文件、每行分配一个 string，耗时只跟文件大小有关、
+// 与 n 无关。
+//
+// 尾部含超长行（>64KB）时回退到全量顺序读：顺序路径「跳过超长行后再往前
+// 补一行」的规则，只有在整份文件视角下才与旧行为逐字一致。
 func ReadLastNLines(filePath string, n int) ([]string, error) {
+	if n <= 0 {
+		return nil, nil
+	}
+	lines, ok, err := readLastNLinesFromEnd(filePath, n)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return lines, nil
+	}
+	return readAllLinesRing(filePath, n)
+}
+
+// readLastNLinesFromEnd 从文件末尾按 64KB 块倒读，凑够 n 行即停止。
+// ok=false 表示尾部不足以判定（含超长行），需要调用方回退顺序读。
+func readLastNLinesFromEnd(filePath string, n int) ([]string, bool, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, false, err
+	}
+	defer file.Close()
+
+	st, err := file.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	size := st.Size()
+	if size == 0 {
+		return []string{}, true, nil
+	}
+
+	// 最多需要读回 (n+1) 个行长度的尾部：n 行之外再多一个换行边界，
+	// 用来证明取到的首行是完整行；超长行最坏占满一行，故按上限估算。
+	maxTail := int64(n+1) * maxLogLineSize
+	if maxTail > size {
+		maxTail = size
+	}
+	chunk := int64(64 * 1024)
+	if chunk > size {
+		chunk = size
+	}
+
+	buf := make([]byte, chunk)
+	if _, err := file.ReadAt(buf, size-chunk); err != nil && err != io.EOF {
+		return nil, false, err
+	}
+	pos := size - chunk
+	for {
+		if lines, ok := tailCompleteLines(buf, n, pos == 0); ok {
+			return lines, true, nil
+		}
+		if pos == 0 || int64(len(buf)) >= maxTail {
+			return nil, false, nil
+		}
+		// 向前扩一块：容量翻倍（不超过 maxTail），旧内容挪到新缓冲尾部，
+		// 摊还下来总共只复制两倍数据量。
+		readSize := int64(len(buf))
+		if readSize > pos {
+			readSize = pos
+		}
+		if int64(len(buf))+readSize > maxTail {
+			readSize = maxTail - int64(len(buf))
+		}
+		grown := make([]byte, int64(len(buf))+readSize)
+		copy(grown[readSize:], buf)
+		if _, err := file.ReadAt(grown[:readSize], pos-readSize); err != nil && err != io.EOF {
+			return nil, false, err
+		}
+		pos -= readSize
+		buf = grown
+	}
+}
+
+// tailCompleteLines 从尾部字节里取最后 n 行。
+// ok=false 表示行数还不够（需要继续往前读），或取到的行里有超长行
+// （交给顺序读按既有规则跳过）。
+func tailCompleteLines(data []byte, n int, atStart bool) ([]string, bool) {
+	s := data
+	// 末尾换行只是最后一行的终止符，先剥掉再按行切。
+	if len(s) > 0 && s[len(s)-1] == '\n' {
+		s = s[:len(s)-1]
+	}
+	parts := bytes.Split(s, []byte{'\n'})
+	// segments 恰好 n 段且尚未到文件头时，首段可能只是某行的后半截，
+	// 必须再往前读到下一个换行边界。
+	if len(parts) < n || (len(parts) == n && !atStart) {
+		return nil, false
+	}
+	out := make([]string, n)
+	for i := range out {
+		part := parts[len(parts)-n+i]
+		// 顺序路径按「含换行的整行长度 > 64KB」判定超长，这里差一个换行字节，
+		// 故用 >= 保守回退：边界情形一律交给顺序读，保证与旧行为逐字一致。
+		if len(part) >= maxLogLineSize {
+			return nil, false
+		}
+		out[i] = string(part)
+	}
+	return out, true
+}
+
+// readAllLinesRing 是全量顺序读实现（ReadLastNLines 的回退路径）：
+// 逐行读完整个文件，用环形缓冲只保留最后 n 行。
+func readAllLinesRing(filePath string, n int) ([]string, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -1628,7 +1754,6 @@ func ReadLastNLines(filePath string, n int) ([]string, error) {
 
 	reader := bufio.NewReader(file)
 
-	const maxLineSize = 64 * 1024 // 64KB
 	ring := make([]string, n)
 	count := 0
 	var scanErr error
@@ -1636,7 +1761,7 @@ func ReadLastNLines(filePath string, n int) ([]string, error) {
 	for {
 		line, err := reader.ReadString('\n')
 
-		if len(line) > maxLineSize {
+		if len(line) > maxLogLineSize {
 			// 【修复 2026-12-12】超长行是可恢复情况，**不置 scanErr**。
 			//
 			// 一条日志带了整段响应体/配置片段就会超过 64KB，而调用方（getLogs）

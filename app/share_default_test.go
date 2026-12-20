@@ -3,6 +3,7 @@ package app
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -479,4 +480,36 @@ func TestSyncSharesConcurrentReadsSeeConsistentState(t *testing.T) {
 	writerWG.Wait() // 先等写者彻底结束
 	close(stop)     // 再让读者退出
 	readerWG.Wait() // 最后确保读者已退出，TempDir 才能安全清理
+}
+
+// TestFlushWritesOnlyStatsAfterHit 锁定分开的脏标记：
+// 只有拉取命中时，Flush 只写 share_stats.json，不重写 shares.json。
+func TestFlushWritesOnlyStatsAfterHit(t *testing.T) {
+	s := newMemStore(t)
+	sh, err := s.Create("g1", "", time.Time{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 在 shares.json 放哨兵：Flush 若仍无条件重写 shares，就会把它覆盖掉。
+	sentinel := []byte("sentinel-not-json")
+	if err := os.WriteFile(s.path, sentinel, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s.RecordHit(sh.ID, "1.2.3.4", "all.yaml", "ua")
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(sentinel) {
+		t.Fatalf("仅拉取命中时不应重写 shares.json，实际内容 %q", got)
+	}
+	stats, err := os.ReadFile(s.statsPath)
+	if err != nil || !strings.Contains(string(stats), "1.2.3.4") {
+		t.Fatalf("命中统计必须落盘: err=%v data=%q", err, stats)
+	}
 }

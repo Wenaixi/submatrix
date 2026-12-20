@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Wenaixi/submatrix/config"
 	proxies "github.com/Wenaixi/submatrix/proxy"
@@ -50,6 +52,54 @@ type nodesViewFile struct {
 	} `json:"nodes"`
 }
 
+// nodesViewCacheEntry 是一个组 nodes-view.json 的解析结果快照。
+type nodesViewCacheEntry struct {
+	modTime time.Time
+	size    int64
+	view    nodesViewFile
+}
+
+// nodesViewCache 缓存各组 nodes-view.json 的解析结果。
+// 失效条件是「路径 + mtime + size」变化（与 sub_info.go 的 reportFallbackCache
+// 同型）：产物一更新就重新解析，不引入固定 TTL。前端每 5 秒轮询统计接口，
+// 而每组产物在两次检测之间完全不变，逐次整份 Unmarshal 是纯浪费。
+// 条目数等于组数；组改名会留下旧条目，量级可忽略。
+var nodesViewCache struct {
+	mu      sync.Mutex
+	entries map[string]nodesViewCacheEntry
+}
+
+// loadNodesView 读取并解析一个组的 nodes-view.json，命中缓存时直接复用。
+// modTime 供 UpdatedAt 展示；ok=false 表示文件缺失或内容损坏。
+func loadNodesView(path string) (view nodesViewFile, modTime time.Time, ok bool) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nodesViewFile{}, time.Time{}, false
+	}
+	nodesViewCache.mu.Lock()
+	if e, hit := nodesViewCache.entries[path]; hit && e.size == st.Size() && e.modTime.Equal(st.ModTime()) {
+		nodesViewCache.mu.Unlock()
+		return e.view, e.modTime, true
+	}
+	nodesViewCache.mu.Unlock()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nodesViewFile{}, st.ModTime(), false
+	}
+	var v nodesViewFile
+	if err := json.Unmarshal(data, &v); err != nil {
+		return nodesViewFile{}, st.ModTime(), false
+	}
+	nodesViewCache.mu.Lock()
+	if nodesViewCache.entries == nil {
+		nodesViewCache.entries = make(map[string]nodesViewCacheEntry)
+	}
+	nodesViewCache.entries[path] = nodesViewCacheEntry{modTime: st.ModTime(), size: st.Size(), view: v}
+	nodesViewCache.mu.Unlock()
+	return v, st.ModTime(), true
+}
+
 // groupSourceKeys 把组配置里的来源按实际拉取口径归一成有序、去重的净键：
 // 远程 URL 用 proxy.CanonicalSourceKey（相对引用先展开为站内入口再脱敏），
 // 本地内容固定为 local://<组名>，与 FetchGroupProxies 写入节点的 sub_url 一致。
@@ -84,62 +134,57 @@ func aggregateGroupStat(outputPath string, grp config.GroupConfig) groupStat {
 	stat := groupStat{Sources: make([]sourceStat, 0, len(keys))}
 
 	path := filepath.Join(outputPath, "groups", grp.Name, "nodes-view.json")
-	if data, err := os.ReadFile(path); err == nil {
-		var view nodesViewFile
-		if err := json.Unmarshal(data, &view); err == nil {
-			stat.HasData = true
-			stat.Total = view.Total
-			stat.Alive = view.Alive
-			stat.Skipped = view.Skipped
-			stat.Slow = view.Slow
-			if info, serr := os.Stat(path); serr == nil {
-				stat.UpdatedAt = info.ModTime().Format(LogTimeFormat)
-			}
-			agg := make(map[string]*sourceStat)
-			seen := make(map[string]bool, len(keys))
-			for _, k := range keys {
-				seen[k] = true
-			}
-			for _, n := range view.Nodes {
-				src := strings.TrimSpace(n.Source)
-				if src == "" {
-					continue
-				}
-				// 读取磁盘旧文件时再脱敏一次：兼容旧版写入的带 token/userinfo 来源。
-				src = proxies.CanonicalSourceKey(src)
-				stat.SourcesKnown = true
-				st := agg[src]
-				if st == nil {
-					st = &sourceStat{Source: src, Protocols: make(map[string]int)}
-					agg[src] = st
-				}
-				if !seen[src] {
-					seen[src] = true
-					keys = append(keys, src)
-				}
-				st.Total++
-				switch n.State {
-				case "alive":
-					st.Alive++
-				case "slow":
-					st.Slow++
-				default:
-					// 未知状态与 save.buildNodeViewPayload 同口径归入 skipped，保住 total 不变式。
-					st.Skipped++
-				}
-				if t := strings.TrimSpace(n.Type); t != "" {
-					st.Protocols[t]++
-				}
-			}
-			for _, k := range keys {
-				if a := agg[k]; a != nil {
-					stat.Sources = append(stat.Sources, *a)
-				} else {
-					stat.Sources = append(stat.Sources, sourceStat{Source: k})
-				}
-			}
-			return stat
+	if view, modTime, ok := loadNodesView(path); ok {
+		stat.HasData = true
+		stat.Total = view.Total
+		stat.Alive = view.Alive
+		stat.Skipped = view.Skipped
+		stat.Slow = view.Slow
+		stat.UpdatedAt = modTime.Format(LogTimeFormat)
+		agg := make(map[string]*sourceStat)
+		seen := make(map[string]bool, len(keys))
+		for _, k := range keys {
+			seen[k] = true
 		}
+		for _, n := range view.Nodes {
+			src := strings.TrimSpace(n.Source)
+			if src == "" {
+				continue
+			}
+			// 读取磁盘旧文件时再脱敏一次：兼容旧版写入的带 token/userinfo 来源。
+			src = proxies.CanonicalSourceKey(src)
+			stat.SourcesKnown = true
+			st := agg[src]
+			if st == nil {
+				st = &sourceStat{Source: src, Protocols: make(map[string]int)}
+				agg[src] = st
+			}
+			if !seen[src] {
+				seen[src] = true
+				keys = append(keys, src)
+			}
+			st.Total++
+			switch n.State {
+			case "alive":
+				st.Alive++
+			case "slow":
+				st.Slow++
+			default:
+				// 未知状态与 save.buildNodeViewPayload 同口径归入 skipped，保住 total 不变式。
+				st.Skipped++
+			}
+			if t := strings.TrimSpace(n.Type); t != "" {
+				st.Protocols[t]++
+			}
+		}
+		for _, k := range keys {
+			if a := agg[k]; a != nil {
+				stat.Sources = append(stat.Sources, *a)
+			} else {
+				stat.Sources = append(stat.Sources, sourceStat{Source: k})
+			}
+		}
+		return stat
 	}
 
 	// 没有可用产物（未检测 / 文件缺失 / 损坏）：配置过的来源仍逐条列零统计，

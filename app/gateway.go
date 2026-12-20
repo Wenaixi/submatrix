@@ -269,27 +269,61 @@ func ownArtifactPath(u *url.URL) bool {
 // 替换按下标逆序进行：前面的替换不会让后面的位置漂移；同一 URL 在一行出现
 // 多次时也只改它自己那一段，不会像 strings.Replace 那样误伤首个相同子串。
 func rewriteProviderURLs(content, marker string, rewrite func(u *url.URL) bool) string {
-	lines := strings.Split(content, "\n")
-	for i, line := range lines {
-		if !strings.Contains(line, marker) {
+	// 先逐行找出真正会被改写的行，一行都不改就原样返回：
+	// 旧实现无条件 Split/Join 整份配置，每个 mihomo.yaml 请求都白复制一遍。
+	// 行边界用 IndexByte 扫描，只有含 marker 的行才进正则解析。
+	type changedLine struct {
+		start, end int
+		text       string
+	}
+	var changed []changedLine
+	for off := 0; off < len(content); {
+		end := len(content)
+		if i := strings.IndexByte(content[off:], '\n'); i >= 0 {
+			end = off + i + 1
+		}
+		line := content[off:end]
+		if strings.Contains(line, marker) {
+			if text, ok := rewriteProviderLine(line, rewrite); ok {
+				changed = append(changed, changedLine{start: off, end: end, text: text})
+			}
+		}
+		off = end
+	}
+	if len(changed) == 0 {
+		return content
+	}
+	var b strings.Builder
+	b.Grow(len(content))
+	last := 0
+	for _, cl := range changed {
+		b.WriteString(content[last:cl.start])
+		b.WriteString(cl.text)
+		last = cl.end
+	}
+	b.WriteString(content[last:])
+	return b.String()
+}
+
+// rewriteProviderLine 对单行内**每一个** URL 调用 rewrite，替换按下标逆序进行
+// （前面的替换不会让后面的位置漂移）。返回 ok=false 表示该行没有任何改动。
+func rewriteProviderLine(line string, rewrite func(u *url.URL) bool) (string, bool) {
+	matches := providerURLPattern.FindAllStringIndex(line, -1)
+	changed := false
+	for j := len(matches) - 1; j >= 0; j-- {
+		start, end := matches[j][0], matches[j][1]
+		urlPart, suffix := splitFlowSuffix(line[start:end])
+		if urlPart == "" {
 			continue
 		}
-		matches := providerURLPattern.FindAllStringIndex(line, -1)
-		for j := len(matches) - 1; j >= 0; j-- {
-			start, end := matches[j][0], matches[j][1]
-			urlPart, suffix := splitFlowSuffix(line[start:end])
-			if urlPart == "" {
-				continue
-			}
-			u, err := url.Parse(urlPart)
-			if err != nil || !rewrite(u) {
-				continue
-			}
-			line = line[:start] + u.String() + suffix + line[end:]
+		u, err := url.Parse(urlPart)
+		if err != nil || !rewrite(u) {
+			continue
 		}
-		lines[i] = line
+		line = line[:start] + u.String() + suffix + line[end:]
+		changed = true
 	}
-	return strings.Join(lines, "\n")
+	return line, changed
 }
 
 // rewriteOwnProviderTokens 把「指向自身 /group/ 的 provider 直链」注入当前订阅凭据：

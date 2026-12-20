@@ -31,6 +31,11 @@ func IsCredentialQueryKey(k string) bool {
 // # 之后的片段同样按 ?/& 凭据键扫描：#token=x、?a=1#token=x 一并剥除，
 // 而 #mtf 这类非凭据片段（订阅名）逐字保留。
 func StripCredentialQueryParams(content string) (string, bool) {
+	// 没有 ? # & ; 就不存在参数边界，剥离必然是恒等变换：
+	// 直接原样返回，免去为整份订阅文本分配 Builder 并逐字节重扫。
+	if !strings.ContainsAny(content, "?#&;") {
+		return content, false
+	}
 	out := stripCredentialParamsOnce(content)
 	return out, out != content
 }
