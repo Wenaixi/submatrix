@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	neturl "net/url"
 	"strings"
+	"sync"
 
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/proxy/parse"
@@ -524,6 +525,21 @@ func cleanAndDedupNodes(nodes []map[string]any) []map[string]any {
 	return dedupGroupNodes(cleaned)
 }
 
+// groupFetchConcurrency 是组订阅逐 URL 拉取的并发上限。
+const groupFetchConcurrency = 4
+
+// groupURLPrefetch 是单条 URL 的预取结果，每条只写自己的槽位，由合并阶段按序读取。
+type groupURLPrefetch struct {
+	fetchURL  string
+	expandErr error
+	data      []byte
+	err       error
+}
+
+// fetchGroupSubURL 是单条组订阅的拉取出口，抽成包级变量供测试注入可控延迟与错误；
+// 生产路径恒为 FetchSubsDataWithProxy。
+var fetchGroupSubURL = FetchSubsDataWithProxy
+
 // FetchGroupProxies 按单个组的配置拉取其全部 URL，合并去重后返回节点列表。
 //
 //   - 只拉取本组的 URLs（不涉及 sub-urls-remote / last-result / history）
@@ -541,13 +557,73 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 	rawCount := 0
 	var lastErr error
 
+	// 待拉取的 URL：去空白行与注释行，与串行版的过滤口径一致。
+	items := make([]string, 0, len(grp.URLs))
 	for _, rawURL := range grp.URLs {
 		u := strings.TrimSpace(rawURL)
 		if u == "" || strings.HasPrefix(u, "#") {
 			continue
 		}
+		items = append(items, u)
+	}
 
-		fetchURL, err := expandGroupRelativeURL(u)
+	// 并发预取：每个 URL 一个槽位，结果只写自己的槽位，合并阶段再按输入顺序消费，
+	// 因此节点顺序、统计与日志顺序都与串行版完全一致。
+	//
+	// window 是并发窗口，且在「合并之后」才释放（见 advance）：已拉完但还没合并的
+	// 结果最多 groupFetchConcurrency 份，内存峰值 = 窗口份数 × 单份上限
+	// （单份仍受 currentMaxSubscriptionBytes 限制），不随 URL 总数增长。
+	//
+	// 取消语义：本函数没有 ctx 参数（改签名会越界到 check.go 调用点），
+	// 每条拉取自身受 SubUrlsTimeout 约束；合并阶段总是等齐所有槽位并 wg.Wait，
+	// 因此不会遗留 goroutine。
+	prefetched := make([]groupURLPrefetch, len(items))
+	slots := make([]chan struct{}, len(items))
+	for i := range slots {
+		slots[i] = make(chan struct{})
+	}
+	window := make(chan struct{}, groupFetchConcurrency)
+	var wg sync.WaitGroup
+	next := 0
+	launch := func() {
+		window <- struct{}{}
+		i := next
+		next++
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p := groupURLPrefetch{}
+			fetchURL, err := expandGroupRelativeURL(items[i])
+			if err != nil {
+				p.expandErr = err
+			} else {
+				p.fetchURL = fetchURL
+				p.data, p.err = fetchGroupSubURL(fetchURL, fetchProxyForGroup(grp))
+			}
+			prefetched[i] = p
+			close(slots[i])
+		}()
+	}
+	for next < len(items) && next < groupFetchConcurrency {
+		launch()
+	}
+
+	// advance 是循环后置语句：每条合并完成后释放窗口并补位下一条。
+	// 后置语句在 continue 分支同样执行，因此任何分支都不会漏释放（漏了就会死锁）。
+	advance := func(i int) int {
+		prefetched[i] = groupURLPrefetch{} // 释放已合并的原始响应体
+		<-window
+		if next < len(items) {
+			launch()
+		}
+		return i + 1
+	}
+
+	for i := 0; i < len(items); i = advance(i) {
+		<-slots[i]
+		u := items[i]
+
+		fetchURL, err := prefetched[i].fetchURL, prefetched[i].expandErr
 		if err != nil {
 			// 存入即脱敏：lastErr 最终经 :276 redactErrURL 返回给 check.Wrap 日志，
 			// 但存入时已脱敏可防任何未来上层直接打原始 url.Error（Unwrap 链保留）。
@@ -563,7 +639,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			continue
 		}
 
-		data, err := FetchSubsDataWithProxy(fetchURL, fetchProxyForGroup(grp))
+		data, err := prefetched[i].data, prefetched[i].err
 		if err != nil {
 			// 日志必须用 stripQuery：fetchURL 展开时已拼入全局 APIKey（?token=xxx），
 			// 直接打印会把密钥明文写进日志文件。
@@ -668,6 +744,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 
 		slog.Info("组订阅已拉取", "组", grp.Name, "url", stripQuery(fetchURL), "节点数", valid)
 	}
+	wg.Wait()
 
 	// 本地内容一路：与远程结果走同一清洗/统计/去重口径。本地来源键用
 	// local://<组名>，与任何远程 URL 不碰撞，报告里也能独立成行。
