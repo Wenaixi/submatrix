@@ -199,6 +199,37 @@ func (app *App) InitConfigLoad() error {
 	return nil
 }
 
+// resolvePortConflict 端口预探结果与运行模式：端口被占时是否致命。
+//
+// listenAddr 仅用于日志与错误信息；portAvailable 来自 CheckPortConflict。
+// 三种运行模式语义不同：
+//   - GUI 模式（START_FROM_GUI=1）：只告警，窗口里提示用户改端口；
+//   - CLI 普通启动：致命错误，不带着不可用的端口继续初始化；
+//   - 内存重启交接（SUB_CHECK_MEM_RESTARTED=1）：端口被占说明旧进程尚在服务，
+//     不是错误。继续启动，由 server.go 的绑定重试窗口等旧进程在就绪文件出现后
+//     退出释放端口，完成进程交接。
+func resolvePortConflict(listenAddr string, portAvailable bool) error {
+	if portAvailable {
+		return nil
+	}
+	if os.Getenv("START_FROM_GUI") == "1" {
+		// GUI 模式：记录冲突，跳过启动，让窗口展示提示供用户修改端口
+		slog.Warn("HTTP 端口已被其他进程占用，HTTP 服务未启动，请修改端口后重启",
+			"addr", listenAddr)
+		return nil
+	}
+	if os.Getenv("SUB_CHECK_MEM_RESTARTED") == "1" {
+		// 内存超限重启的交接子进程：端口被占说明旧进程还在服务，
+		// 不是错误。继续初始化，server.go 的绑定重试窗口会等旧进程
+		// 读到就绪文件后退出释放端口，再完成绑定。
+		slog.Warn("内存重启交接：HTTP 端口仍被旧进程占用，等待其退出后绑定",
+			"addr", listenAddr)
+		return nil
+	}
+	// CLI 模式：端口冲突属于致命错误，直接返回
+	return fmt.Errorf("HTTP 端口 %s 已被占用，请修改配置中的 listen-port", listenAddr)
+}
+
 // Initialize 初始化应用程序
 func (app *App) Initialize() error {
 	if err := app.InitConfigLoad(); err != nil {
@@ -228,15 +259,10 @@ func (app *App) Initialize() error {
 		return fmt.Errorf("端口冲突预探失败（加载配置失败）: %w", portErr)
 	}
 
-	if config.GlobalConfig.ListenPort != "" && !httpPortAvailable {
+	if config.GlobalConfig.ListenPort != "" {
 		listenAddr := normalizeListenAddr(config.GlobalConfig.ListenPort)
-		if os.Getenv("START_FROM_GUI") == "1" {
-			// GUI 模式：记录冲突，跳过启动，让窗口展示提示供用户修改端口
-			slog.Warn("HTTP 端口已被其他进程占用，HTTP 服务未启动，请修改端口后重启",
-				"addr", listenAddr)
-		} else {
-			// CLI 模式：端口冲突属于致命错误，直接返回
-			return fmt.Errorf("HTTP 端口 %s 已被占用，请修改配置中的 listen-port", listenAddr)
+		if err := resolvePortConflict(listenAddr, httpPortAvailable); err != nil {
+			return err
 		}
 	}
 
