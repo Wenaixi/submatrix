@@ -1,8 +1,12 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/goccy/go-yaml"
 )
 
 // 组名/后缀迁移的核心契约：
@@ -125,5 +129,111 @@ func TestRenameKeyLineIdempotent(t *testing.T) {
 	out, _ := renameKeyLine(legacyConfig, "display-name", "remark")
 	if again, changed := renameKeyLine(out, "display-name", "remark"); changed {
 		t.Errorf("二次迁移不应再改动:\n%s", again)
+	}
+}
+
+// TestQuoteYAMLScalarRoundTrip 固化 app-core-6：加引号后的标量必须能被 YAML
+// 原样解析回输入值。反斜杠不转义时 `C:\new` 会被双引号语义解释成换行，
+// 迁移静默改值且预检仍通过（不是语法错误）。
+func TestQuoteYAMLScalarRoundTrip(t *testing.T) {
+	cases := []string{
+		`C:\new`,
+		`a\b`,
+		`path: C:\\Users\\x # 注释`,
+		`say "hi"`,
+		`混合 \ 与 " 引号`,
+		"含真实换行\n的值",
+		"含回车\r的值",
+	}
+	for _, in := range cases {
+		doc := "v: " + quoteYAMLScalar(in)
+		var probe map[string]string
+		if err := yaml.Unmarshal([]byte(doc), &probe); err != nil {
+			t.Errorf("输入 %q 生成的不是合法 YAML %q: %v", in, doc, err)
+			continue
+		}
+		if got := probe["v"]; got != in {
+			t.Errorf("往返被改值: 输入 %q → 文档 %q → 解析 %q", in, doc, got)
+		}
+	}
+}
+
+// TestRewriteSingboxBlockQuotesURL 固化 app-core-7 的写侧：
+// URL 必须加引号，否则 `#` 之后被当注释截断。
+func TestRewriteSingboxBlockQuotesURL(t *testing.T) {
+	src := "keep: y\nsingbox-old:\n  version: \"1.11\"\n  json:\n    - https://a.example/x.json#frag\n  js:\n    - https://c.example/z.js\nother: z\n"
+	cfg := singBoxConfigV1{
+		Version: "1.11",
+		JSON:    []string{"https://a.example/x.json#frag"},
+		JS:      []string{"https://c.example/z.js"},
+	}
+	out := rewriteSingboxBlock(src, "singbox-old", "singbox-extra", cfg)
+
+	var probe struct {
+		Keep  string `yaml:"keep"`
+		Other string `yaml:"other"`
+		Extra struct {
+			Version string `yaml:"version"`
+			JSON    string `yaml:"json"`
+			JS      string `yaml:"js"`
+		} `yaml:"singbox-extra"`
+	}
+	if err := yaml.Unmarshal([]byte(out), &probe); err != nil {
+		t.Fatalf("重写结果不是合法 YAML: %v\n%s", err, out)
+	}
+	if probe.Keep != "y" || probe.Other != "z" {
+		t.Errorf("块外内容被破坏: %+v", probe)
+	}
+	if probe.Extra.JSON != cfg.JSON[0] {
+		t.Errorf("json 被截断: %q want %q", probe.Extra.JSON, cfg.JSON[0])
+	}
+	if probe.Extra.JS != cfg.JS[0] {
+		t.Errorf("js 被截断: %q want %q", probe.Extra.JS, cfg.JS[0])
+	}
+}
+
+// TestMigrateSingboxOldMultiURLKeepsOriginal 固化 app-core-7 的迁移侧：
+// 配置结构（config.SingBoxConfig）的 json/js 是单值 string，多地址既无法
+// 无损迁入新键、迁成列表又会让整份配置加载失败，因此必须跳过迁移保留原文，
+// 不得静默只留首项。
+func TestMigrateSingboxOldMultiURLKeepsOriginal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	src := "api-key: k\nsingbox-old:\n  version: \"1.10\"\n  json:\n    - https://a.example/x.json#frag\n    - https://b.example/y.json\n  js:\n    - https://c.example/z.js\n"
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := New("", "", path)
+	if err := app.migrateConfig(); err != nil {
+		t.Fatalf("migrateConfig: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var probe struct {
+		Old struct {
+			JSON []string `yaml:"json"`
+			JS   []string `yaml:"js"`
+		} `yaml:"singbox-old"`
+		Extra any `yaml:"singbox-extra"`
+	}
+	if err := yaml.Unmarshal(raw, &probe); err != nil {
+		t.Fatalf("迁移结果不是合法 YAML: %v\n%s", err, raw)
+	}
+	wantJSON := []string{"https://a.example/x.json#frag", "https://b.example/y.json"}
+	if len(probe.Old.JSON) != len(wantJSON) {
+		t.Fatalf("多地址配置被删减: got %v want %v", probe.Old.JSON, wantJSON)
+	}
+	for i := range wantJSON {
+		if probe.Old.JSON[i] != wantJSON[i] {
+			t.Errorf("json[%d] = %q, want %q（# 片段被截断？）", i, probe.Old.JSON[i], wantJSON[i])
+		}
+	}
+	if len(probe.Old.JS) != 1 || probe.Old.JS[0] != "https://c.example/z.js" {
+		t.Errorf("js 列表异常: %v", probe.Old.JS)
+	}
+	if probe.Extra != nil {
+		t.Errorf("多地址时应跳过迁移，不得写出 singbox-extra: %v", probe.Extra)
 	}
 }

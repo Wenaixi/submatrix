@@ -264,7 +264,12 @@ var waitNewProcessReady = func(pid int) bool {
 	return waitNewProcessReadyFrom(pid, time.Time{})
 }
 
-func waitNewProcessReadyFrom(pid int, startedAt time.Time) bool {
+// waitNewProcessReadyFrom 是 checkMemory 实际使用、且测试可替换的就绪等待入口。
+//
+// app-core-4：此前只有 waitNewProcessReady 是可替换变量，而生产代码直接调用
+// 本函数，注入的替身从未生效（测试靠真实等待超时碰巧通过）。现在两个入口
+// 共用同一个可替换实现。
+var waitNewProcessReadyFrom = func(pid int, startedAt time.Time) bool {
 	path := readyPathFunc(0)
 	deadline := time.Now().Add(newProcessReadyTimeout)
 	for time.Now().Before(deadline) {

@@ -208,6 +208,7 @@ func (app *App) migrateConfigLocked() error {
 		oldMajor, oldMinor := parseVersion(oldVer)
 
 		var newCfg singBoxConfigV1
+		doRewrite := true
 
 		// 如果是官方 1.11 → 升级到 1.15-pre
 		if oldMajor == 1 && oldMinor == 11 && (isOfficialJSON || isOfficialJS) {
@@ -222,19 +223,33 @@ func (app *App) migrateConfigLocked() error {
 				},
 			}
 		} else {
-			// 保持原版本，只改 key 名
-			newCfg = singBoxConfigV1{
-				Version: oldVer,
-				JSON:    []string{oldJSON},
-				JS:      []string{oldJS},
+			// 保持原版本，只改 key 名。
+			//
+			// app-core-7：config.SingBoxConfig 的 json/js 是单值 string
+			//（config/config.go），迁成列表会让整份配置无法加载，只保留首项
+			// 又会静默丢地址。这两个字段已无运行时消费方，宁可跳过迁移保留
+			// 原文，也不做不可见的删减。
+			oldJSONs := extractStrings(view.SingboxOld.JSON)
+			oldJSs := extractStrings(view.SingboxOld.JS)
+			if len(oldJSONs) > 1 || len(oldJSs) > 1 {
+				slog.Warn("singbox-old 的 json/js 含多个地址，配置结构只支持单值，跳过该块迁移以保留原文",
+					"json_count", len(oldJSONs), "js_count", len(oldJSs))
+				doRewrite = false
+			} else {
+				newCfg = singBoxConfigV1{
+					Version: oldVer,
+					JSON:    oldJSONs,
+					JS:      oldJSs,
+				}
 			}
 		}
 
-		// 重写块：把 singbox-old 改成 singbox-extra
-		content = rewriteSingboxBlock(content, "singbox-old", "singbox-extra", newCfg)
-
-		needWrite = true
-		migrated = append(migrated, "singbox-extra")
+		if doRewrite {
+			// 重写块：把 singbox-old 改成 singbox-extra
+			content = rewriteSingboxBlock(content, "singbox-old", "singbox-extra", newCfg)
+			needWrite = true
+			migrated = append(migrated, "singbox-extra")
+		}
 	}
 
 	// resolve-domain 布尔 → 新对象格式迁移（含注释）
@@ -384,6 +399,34 @@ func extractString(v any) string {
 	return ""
 }
 
+// extractStrings 取字符串或列表的全部字符串元素。
+//
+// app-core-7：extractString 只取首项，迁移「只改 key 名」的分支会把多地址
+// 配置静默压成一条。非字符串元素跳过（与 extractString 的类型断言同口径）。
+func extractStrings(v any) []string {
+	switch val := v.(type) {
+	case string:
+		return []string{val}
+	case []any:
+		out := make([]string, 0, len(val))
+		for _, item := range val {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// firstOrEmpty 取列表首项，空列表返回空串（避免下标越界）。
+func firstOrEmpty(vals []string) string {
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[0]
+}
+
 // rewriteSingboxBlock 在原始 yaml 文本中找到指定 singbox 块并替换。
 func rewriteSingboxBlock(content, blockKey, newBlockKey string, v1 singBoxConfigV1) string {
 	lines := strings.Split(content, "\n")
@@ -427,13 +470,14 @@ func rewriteSingboxBlock(content, blockKey, newBlockKey string, v1 singBoxConfig
 					continue
 
 				case strings.HasPrefix(trimmed, "json:"):
-					newLines = append(newLines, keyIndent+"json: "+v1.JSON[0])
+					// app-core-7：必须加引号，否则 URL 里的 `#` 被当注释截断。
+					newLines = append(newLines, keyIndent+"json: "+quoteYAMLScalar(firstOrEmpty(v1.JSON)))
 					// 清除多行数组残余
 					i = skipArrayElements(lines, i+1, indent)
 					continue
 
 				case strings.HasPrefix(trimmed, "js:"):
-					newLines = append(newLines, keyIndent+"js: "+v1.JS[0])
+					newLines = append(newLines, keyIndent+"js: "+quoteYAMLScalar(firstOrEmpty(v1.JS)))
 					// 清除多行数组残余
 					i = skipArrayElements(lines, i+1, indent)
 					continue
@@ -725,7 +769,9 @@ func ensureSpeedTestURL(content string) (string, bool) {
 //
 // 引号内的 # 属于值，不剥；URL 片段（.../t.bin#frag）不以空白开头，
 // 也不会被当成注释截断 —— 判据是「空白 + #」而不是裸 #。
-func stripInlineComment(s string) string {
+// inlineCommentIndex 返回行内注释起始的 '#' 下标（引号内的 # 不算），
+// 无注释返回 -1。剥离与「保留注释」两侧共用同一判据（app-core-3）。
+func inlineCommentIndex(s string) int {
 	var quote byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -740,8 +786,15 @@ func stripInlineComment(s string) string {
 			continue
 		}
 		if c == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
-			return strings.TrimRight(s[:i], " \t")
+			return i
 		}
+	}
+	return -1
+}
+
+func stripInlineComment(s string) string {
+	if i := inlineCommentIndex(s); i >= 0 {
+		return strings.TrimRight(s[:i], " \t")
 	}
 	return s
 }
@@ -1109,15 +1162,23 @@ func replaceTopLevelSection(content, key, newBlock string) string {
 		}
 	}
 	if start < 0 {
-		// 没有该键：追加到末尾，前置一个空行分隔
-		block := newBlock
+		// 没有该键：追加到末尾，前置一个空行分隔。
+		//
+		// 行尾必须整段跟随原文（app-core-5）：旧实现 block 转 CRLF 后最后一行
+		// 仍不含 \r，return 里补的是裸 "\n"；原文无结尾换行时分隔符也是裸 LF。
+		// 两种都会让 CRLF 文件末尾混入 LF。
+		eol := "\n"
 		if crlf {
-			block = strings.ReplaceAll(block, "\n", "\r\n")
+			eol = "\r\n"
+		}
+		block := strings.ReplaceAll(newBlock, "\n", eol)
+		if !strings.HasSuffix(block, eol) {
+			block += eol
 		}
 		if strings.HasSuffix(content, "\n") {
-			return content + block + "\n"
+			return content + block
 		}
-		return content + "\n" + block
+		return content + eol + block
 	}
 
 	// 找段结束：下一个「行首零缩进且形如 key:」的顶层键；注释与空行归属前一键，
@@ -1617,12 +1678,21 @@ func quoteYAMLScalar(s string) string {
 	if s == "" {
 		return `""`
 	}
-	// 含冒号、井号、引号或首尾空白的值一律加引号
-	need := strings.ContainsAny(s, ":#\"'") || strings.TrimSpace(s) != s
+	// 含冒号、井号、引号、反斜杠、控制字符或首尾空白的值一律加引号
+	need := strings.ContainsAny(s, ":#\"'\\\n\r\t") || strings.TrimSpace(s) != s
 	// 中文和一般文本不需要引号
 	if !need {
 		return s
 	}
-	escaped := strings.ReplaceAll(s, `"`, `\"`)
+	// 双引号标量会解释转义序列：反斜杠必须自身先转义，否则 `C:\new` 迁移后
+	// 被 YAML 读成 `C:` + 换行 + `ew`（app-core-6）。换行/回车同理，
+	// 原样嵌进双引号会被折叠成空格。
+	escaped := strings.NewReplacer(
+		`\`, `\\`,
+		`"`, `\"`,
+		"\n", `\n`,
+		"\r", `\r`,
+		"\t", `\t`,
+	).Replace(s)
 	return `"` + escaped + `"`
 }

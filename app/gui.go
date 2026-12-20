@@ -405,17 +405,30 @@ func replaceLinePortNum(line, newPort string) string {
 	// 冒号后是空格+数字不命中、空值/只有注释也不命中，都是静默 no-op。
 	// 这里按「key: value」拆开走统一重写：剥注释、剥引号、取最后一个
 	// 冒号后的纯数字部分，IP 前缀与引号原样保留；空值直接补 :port。
-	colonIdx := strings.Index(stripped, ":")
+	//
+	// app-core-3：注释必须原样接回。此前先 stripInlineComment 再重拼，
+	// 用户写在端口行上的说明保存一次就永久消失。
+	valuePart := stripped
+	comment := ""
+	if idx := inlineCommentIndex(stripped); idx >= 0 {
+		cut := idx
+		for cut > 0 && (stripped[cut-1] == ' ' || stripped[cut-1] == '\t') {
+			cut--
+		}
+		valuePart = stripped[:cut]
+		comment = stripped[cut:]
+	}
+	colonIdx := strings.Index(valuePart, ":")
 	if colonIdx < 0 {
 		return line
 	}
-	keyPart := stripped[:colonIdx+1]
-	rest := strings.TrimSpace(stripInlineComment(stripped[colonIdx+1:]))
+	keyPart := valuePart[:colonIdx+1]
+	rest := strings.TrimSpace(valuePart[colonIdx+1:])
 	// 值部分（可能含 IP 前缀、引号、纯数字），统一剥引号再按最后一个
 	// 冒号切端口数字；无冒号且纯数字时整值即端口。
 	val := strings.Trim(rest, "\"'")
 	if val == "" {
-		return keyPart + " ':" + newPort + "'" + suffix
+		return keyPart + " ':" + newPort + "'" + comment + suffix
 	}
 	if i := strings.LastIndex(val, ":"); i >= 0 {
 		num := val[i+1:]
@@ -425,7 +438,7 @@ func replaceLinePortNum(line, newPort string) string {
 			if len(rest) > 0 && (rest[0] == '\'' || rest[0] == '"') {
 				q = string(rest[0])
 			}
-			return keyPart + " " + q + val[:i+1] + newPort + q + suffix
+			return keyPart + " " + q + val[:i+1] + newPort + q + comment + suffix
 		}
 		return line
 	}
@@ -434,7 +447,7 @@ func replaceLinePortNum(line, newPort string) string {
 		if len(rest) > 0 && (rest[0] == '\'' || rest[0] == '"') {
 			q = string(rest[0])
 		}
-		return keyPart + " " + q + newPort + q + suffix
+		return keyPart + " " + q + newPort + q + comment + suffix
 	}
 	return line
 }

@@ -89,6 +89,18 @@ type App struct {
 	// nil 指针 panic（Ticker.Reset 对未初始化接收者会 panic）。
 	// app.interval 同理（onConfigChange 写、triggerCheck 读）。
 	timerMu sync.Mutex
+	// setTimerMu 串行化 setTimer 的整段「取出-停止-重建-发布」（app-core-2）。
+	//
+	// timerMu 只护单步，四段各自加锁、整体不互斥时，两个并发 setTimer 可以
+	// 都先看到 nil，再各自 make(done)、各自 cron.New()；后一个 setCron 直接
+	// 覆盖前一个且不停止它，前一个 cron 从此无人停、持续触发检测。
+	// ticker 分支同理会遗留一个未 Stop 的定时器。
+	setTimerMu sync.Mutex
+	// cronJobDepth 记录正在执行的 cron job 数量（app-core-9）。
+	//
+	// 检测收尾的 applyPendingReload 会在 job 自身的 goroutine 里调用 setTimer，
+	// 此时等待「该 cron 的 job 退出」等于等自己，只会耗满 5s 超时。
+	cronJobDepth atomic.Int32
 	// shuttingDown 标记进程已进入关闭流程。
 	//
 	// 【修复 2026-12-04】Shutdown 把 done 置 nil 之后，若热重载回调
@@ -336,29 +348,17 @@ func (app *App) Run() {
 		}
 	}()
 
-	app.setTimer()
+	// 【app-core-8】两个常驻循环都以 stopCh 关闭为退出信号。
+	// 此前是 for range：ticker.Stop 不会关闭 C、checkChan 从不关闭，
+	// Run 返回（测试、GUI 外壳复用）后两个 goroutine 永久阻塞即泄漏。
+	stopLoops := app.startBackgroundLoops()
+	defer stopLoops()
 
-	// 分享统计定期落盘（每 30 秒；退出时 Shutdown 也会 Flush）
-	shareFlushTicker := time.NewTicker(30 * time.Second)
-	go func() {
-		for range shareFlushTicker.C {
-			if err := GetShareStore().Flush(); err != nil {
-				slog.Error("定时落盘分享失败", "err", err)
-			}
-		}
-	}()
-	defer shareFlushTicker.Stop()
-
-	if config.GlobalConfig.CronExpression == "" {
+	// 【app-core-10】cron 表达式写错时 setTimer 已退回间隔模式，
+	// 此时必须做启动首检，否则首轮要等一个间隔（默认 48 小时）。
+	if !app.setTimer() {
 		app.triggerCheck()
 	}
-
-	// 并发处理 checkChan
-	go func() {
-		for range app.checkChan {
-			go app.triggerCheck()
-		}
-	}()
 
 	// 阻塞等待 stopCh 被关闭
 	<-app.stopCh
@@ -368,6 +368,52 @@ func (app *App) Run() {
 	}
 	// 主路径停机完成同样取消兜底：取消动作在函数头外层 defer 的最后一步，
 	// 覆盖 Shutdown 成功与失败两条路径；Run 不返回（真挂死）时定时器照常兜底。
+}
+
+// startBackgroundLoops 启动 Run 的两个常驻循环，返回等待它们退出的函数。
+//
+// 两个循环都以 stopCh 关闭为退出信号（app-core-8）：此前用 for range
+// 死等，而 ticker.Stop 不会关闭 C、checkChan 从不关闭，Run 返回后
+// 两个 goroutine 永久阻塞即泄漏。抽成助手是为了能在单测里直接驱动
+// （Run 本身阻塞在 stopCh 上，无法在测试中完整运行）。
+func (app *App) startBackgroundLoops() (wait func()) {
+	var wg sync.WaitGroup
+
+	// 分享统计定期落盘（每 30 秒；退出时 Shutdown 也会 Flush）
+	shareFlushTicker := time.NewTicker(30 * time.Second)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-shareFlushTicker.C:
+				if err := GetShareStore().Flush(); err != nil {
+					slog.Error("定时落盘分享失败", "err", err)
+				}
+			case <-app.stopCh:
+				return
+			}
+		}
+	}()
+
+	// 并发处理 checkChan
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-app.checkChan:
+				go app.triggerCheck()
+			case <-app.stopCh:
+				return
+			}
+		}
+	}()
+
+	return func() {
+		shareFlushTicker.Stop()
+		wg.Wait()
+	}
 }
 
 // GetRouter 供 Wails GUI 复用同一路由
@@ -427,8 +473,16 @@ func (app *App) nextRunTime(from time.Time) time.Time {
 	return from.Add(time.Duration(interval) * time.Minute)
 }
 
-// setTimer 根据配置设置定时器
-func (app *App) setTimer() {
+// setTimer 根据配置设置定时器。
+//
+// 返回值报告本次是否真正启用了 cron 调度（app-core-10）：表达式为空或解析
+// 失败退回间隔模式时返回 false，Run 据此决定是否做启动首检。
+func (app *App) setTimer() bool {
+	// 【修复 2026-12-20】整段串行化（app-core-2）：takeCron → stopTimerLocked
+	// → 重建 done → setCron 四段各自加锁，整体不互斥时并发调用会各自建出
+	// 调度器，后一个覆盖前一个而前一个无人停（孤儿 cron 持续触发检测）。
+	app.setTimerMu.Lock()
+	defer app.setTimerMu.Unlock()
 	// 【修复 2026-11-30】ticker/done 的所有权转移必须在锁内完成，
 	// 否则与 triggerCheck 的「判空 + Reset」形成 TOCTOU。
 	//
@@ -444,14 +498,14 @@ func (app *App) setTimer() {
 	// 判断放在 stopTimerLocked 之前后，关闭流程中的 setTimer 是纯粹的
 	// 无副作用提前返回：不取 cron、不碰 done、不碰 ticker。
 	if app.shuttingDown.Load() {
-		return
+		return false
 	}
 
 	// 停旧 cron 放在锁外：cron.Stop 要等在跑的 job 退出，不能持 timerMu 做。
 	// app.cron 的读与置 nil 在 takeCron 内完成，与 Shutdown/Run 的读取同锁。
 	// APPCORE-05：等干净（有界 5s），不再裸丢 Stop 返回值。
 	if old := app.takeCron(); old != nil {
-		stopCronAndWait(old, 5*time.Second)
+		app.stopReplacedCron(old)
 	}
 	app.stopTimerLocked()
 
@@ -464,7 +518,7 @@ func (app *App) setTimer() {
 	// 进程已在退出流程，却多了一个没人会停的定时 goroutine，到点仍触发检测。
 	if app.shuttingDown.Load() {
 		app.timerMu.Unlock()
-		return
+		return false
 	}
 	// 重建 done：本函数要接着拉起新的定时器，需要一个全新的未关闭通道。
 	app.done = make(chan struct{})
@@ -475,6 +529,10 @@ func (app *App) setTimer() {
 		slog.Info("设置 cron 定时计划", "cron", config.GlobalConfig.CronExpression)
 		c := cron.New(cron.WithParser(cronParser))
 		if _, err := c.AddFunc(config.GlobalConfig.CronExpression, func() {
+			// app-core-9：标记 job 正在执行，供 setTimer 判断「停止旧 cron 时
+			// 是否可能正在等自己」。
+			app.cronJobDepth.Add(1)
+			defer app.cronJobDepth.Add(-1)
 			app.triggerCheck()
 		}); err != nil {
 			// NEW-2：此处 c 刚 New 且 AddFunc 失败、从未 Start，无在跑 job，
@@ -483,24 +541,25 @@ func (app *App) setTimer() {
 			slog.Error("cron 表达式 '" + config.GlobalConfig.CronExpression + "' 解析失败: " + err.Error() + "，将使用检测间隔时间")
 			// 使用间隔时间
 			app.useIntervalTimer()
-			return
+			return false
 		}
 		// 发布与启动在 setCron 内完成：锁内 Start 只起一个 goroutine，微秒级；
 		// 而 Stop 要等在跑的 job，所以它走 takeCron 在锁外做。
 		// 已进入关闭流程时 setCron 返回 false —— 此时不得启动，否则没人会停它。
 		if !app.setCron(c) {
 			slog.Debug("应用已进入关闭流程，跳过 cron 启动")
-			return
+			return false
 		}
 		for _, entry := range c.Entries() {
 			if entry.Valid() && !entry.Next.IsZero() {
 				slog.Warn("激活 cron 检测任务", "next", app.formatNextRunTime(entry.Next, c.Location()))
 			}
 		}
-	} else {
-		// 使用间隔时间
-		app.useIntervalTimer()
+		return true
 	}
+	// 使用间隔时间
+	app.useIntervalTimer()
+	return false
 }
 
 // useIntervalTimer 使用间隔时间模式运行
@@ -1163,6 +1222,24 @@ func closeWithDeadline(name string, closeFn func() error, deadline time.Time) er
 // 即可（setTimer 解析失败分支），不经本函数。
 func stopCronAndWait(c *cron.Cron, timeout time.Duration) {
 	stopCronAndWaitDeadline(c, time.Now().Add(timeout))
+}
+
+// stopReplacedCron 停止一个已被取出的旧 cron 实例（app-core-9）。
+//
+// APPCORE-05 要求等 job 真正退出（有界 5s），但当 setTimer 正是由该 cron 的
+// job 调用时（cron job → triggerCheck 收尾 → applyPendingReload →
+// onConfigChange → setTimer），等待对象就是当前 goroutine，只会耗满超时。
+// cronJobDepth > 0 时只 Stop 不等待：Stop 已阻止后续触发，在跑的 job 会在
+// 本函数返回后自行收尾，不会挂死。
+func (app *App) stopReplacedCron(c *cron.Cron) {
+	if c == nil {
+		return
+	}
+	if app.cronJobDepth.Load() > 0 {
+		_ = c.Stop()
+		return
+	}
+	stopCronAndWait(c, 5*time.Second)
 }
 
 // stopCronAndWaitDeadline 同 stopCronAndWait，但按统一 deadline 计剩余：

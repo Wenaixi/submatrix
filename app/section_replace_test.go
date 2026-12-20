@@ -99,6 +99,41 @@ func TestReplaceTopLevelSectionCRLF(t *testing.T) {
 	}
 }
 
+// assertNoBareLF 断言文本里没有裸 LF（每个 \n 前必须是 \r）。
+func assertNoBareLF(t *testing.T, out string) {
+	t.Helper()
+	for i := 0; i < len(out); i++ {
+		if out[i] == '\n' && (i == 0 || out[i-1] != '\r') {
+			t.Fatalf("位置 %d 出现裸 LF，破坏 CRLF 一致性\n%q", i, out)
+		}
+	}
+}
+
+// TestReplaceTopLevelSectionMissingKeyCRLF 固化 app-core-5：
+// 目标键不存在时的追加分支也必须跟随 CRLF 行尾。
+// 修复前 block 最后一行不含 \r，函数补的又是裸 "\n"，文件末尾混入 LF。
+func TestReplaceTopLevelSectionMissingKeyCRLF(t *testing.T) {
+	src := "api-key: 'k'\r\nlisten-port: ':8199'\r\n"
+	out := replaceTopLevelSection(src, "groups", "groups:\n- name: new")
+
+	if !strings.Contains(out, "name: new") {
+		t.Fatalf("新段未追加\n%q", out)
+	}
+	assertNoBareLF(t, out)
+}
+
+// TestReplaceTopLevelSectionMissingKeyNoTrailingNewlineCRLF 同一分支的另一半：
+// 原文没有结尾换行时，分隔符同样必须是 \r\n 而不是裸 LF。
+func TestReplaceTopLevelSectionMissingKeyNoTrailingNewlineCRLF(t *testing.T) {
+	src := "api-key: 'k'\r\nlisten-port: ':8199'"
+	out := replaceTopLevelSection(src, "groups", "groups:\n- name: new")
+
+	if !strings.Contains(out, "name: new") {
+		t.Fatalf("新段未追加\n%q", out)
+	}
+	assertNoBareLF(t, out)
+}
+
 // TestMarshalGroupsBlockParses 验证生成的块本身可解析。
 func TestMarshalGroupsBlockParses(t *testing.T) {
 	enabled := true

@@ -321,3 +321,23 @@ func TestShutdownCancelsExitTimer(t *testing.T) {
 		t.Fatal("Run 的 defer 段必须取消兜底定时器")
 	}
 }
+
+// TestReplaceLinePortNumKeepsInlineComment 固化 app-core-3：
+// 回退分支（冒号后是空格、空值、带引号的值等）也必须保留行内注释，
+// 与主正则分支同口径。修复前注释被 stripInlineComment 剥掉后不再接回。
+func TestReplaceLinePortNumKeepsInlineComment(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"listen-port: 8199 # 备注", "listen-port: 18080 # 备注"},
+		{"listen-port: \"8199\" # 备注", "listen-port: \"18080\" # 备注"},
+		{"listen-port: # 备注", "listen-port: ':18080' # 备注"},
+	}
+	for _, c := range cases {
+		if got := replaceLinePortNum(c.in, "18080"); got != c.want {
+			t.Errorf("replaceLinePortNum(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	// 反例保护：非端口值不得被改写，原行（含注释）原样返回。
+	if got := replaceLinePortNum("listen-port: abc # 备注", "18080"); got != "listen-port: abc # 备注" {
+		t.Errorf("非端口值被改写: %q", got)
+	}
+}
