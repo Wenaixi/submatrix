@@ -3,7 +3,9 @@
 # GOTOOLCHAIN=auto、apt 安装与 ARG 既有处理一律保留，勿误删。
 # 基础镜像未 pin digest（无网络查证真实 digest，不编造）：保持浮动标签，待有网络时按
 # `docker buildx imagetools inspect node:22-bookworm-slim` 的 digest 钉住并同步三处镜像。
-FROM node:22-bookworm-slim AS frontend
+# 前端阶段只产出静态文件，与目标架构无关：固定在构建机平台，
+# 避免 arm64 构建在 QEMU 里跑 npm ci / vite build。
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS frontend
 WORKDIR /src
 # 代理只经自定义 build-arg（NPM_PROXY）透传，需要时由 `docker build --build-arg` 注入。
 # 不要用 HTTP_PROXY 这类预定义 ARG 名：BuildKit 会把 daemon 的 proxies 配置自动注入

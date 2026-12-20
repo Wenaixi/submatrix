@@ -110,6 +110,7 @@ https://testingcf.jsdelivr.net/gh/sinspired/proxy-rules@main/shadowrocket-cdn.co
 ### 本地访问
 
 ```bash
-# 通用订阅
+# 通用订阅（公共规则文件从 output/ 目录读取；
+# 默认部署里没有，需先把仓库 assets/ 下的同名文件复制到 output/）
 http://localhost:{SubMatrix管理端口}/Shadowrocket-Rules-CDN.conf
 ```

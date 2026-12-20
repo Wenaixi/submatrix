@@ -29,15 +29,22 @@ webdav:
 
 ## 生成的文件
 
-保存成功后，将在 WebDAV 目标目录看到：
+远端保存当前未接入调度（见 [保存方法配置](Storage)），产物始终落在本地
+`output/groups/<组名>/`：
 
 - all.yaml（Clash/Mihomo 节点）
 - mihomo.yaml（带分流规则）
-- base64.txt（Base64 订阅）
-- history.yaml（历次检测可用节点）
+- 其他客户端格式：surge.conf、loon.conf、qx.conf、singbox.json、stash.yaml、egern.yaml
+- history.yaml（历次检测可用节点，仅本地保留，不经订阅端点分发）
 
 ## 订阅访问（示例）
 
-若 WebDAV 服务可通过公开链接分享文件，可使用服务端提供的共享链接进行分发。否则，建议搭配 R2/Gist 发布订阅，或把文件放入 `output/more` 目录通过无密码分享入口访问。
+每组产物通过订阅端点取用（`token` 为 `subscription-key`）：
 
-> 提示：WebDAV 是否能直接公开访问取决于服务提供方。
+```
+https://你的地址/group/<组名>/all.yaml?token=<subscription-key>
+https://你的地址/group/<组名>/mihomo.yaml?token=<subscription-key>
+```
+
+> 提示：若确实把文件同步到了 WebDAV，能否直接公开访问取决于服务提供方；
+> 也可以把文件放入 `output/more` 目录，通过无密码分享入口访问。

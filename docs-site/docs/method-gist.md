@@ -24,23 +24,22 @@ github-api-mirror: "https://your-worker-url/github"
 
 ### 获取订阅
 
-> 如果配置了 Worker，将 `key` 修改为对应的即可。
-> 订阅格式：`https://your-worker-url/gist?key=all.yaml&token=AUTH_TOKEN`
+> 远端保存当前未接入调度（见 [保存方法配置](Storage)），下面是按组产物的本地取用地址。
+> `<组名>` 是组的英文标识，`token` 是 `subscription-key`。
 
 - yaml 格式
 
 ```
-https://gist.githubusercontent.com/YOUR_GITHUB_USERNAME/YOUR_GIST_ID/raw/all.yaml
-```
-
-- base64 编码
-
-```
-https://gist.githubusercontent.com/YOUR_GITHUB_USERNAME/YOUR_GIST_ID/raw/base64.txt
+https://你的地址/group/<组名>/all.yaml?token=<subscription-key>
 ```
 
 - 带规则的 mihomo.yaml
 
 ```
-https://gist.githubusercontent.com/YOUR_GITHUB_USERNAME/YOUR_GIST_ID/raw/mihomo.yaml
+https://你的地址/group/<组名>/mihomo.yaml?token=<subscription-key>
 ```
+
+- 其他客户端格式（surge/loon/qx/sing-box/stash/egern）在同一路径下，
+  完整链接以 WebUI 的导出面板为准。
+
+> 不再提供 base64.txt：`save` 包已无 Base64 产物生成代码。

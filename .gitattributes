@@ -4,3 +4,18 @@
 frontend/index.html text eol=lf
 frontend/auth/*.html text eol=lf
 webui/static/dist/** text eol=lf
+
+# 源码、脚本与文档统一 LF。
+# 本轮只补规则，不重规范化已有文件：现存 CRLF 文件留待单独一次规范化提交。
+# YAML 暂不纳入：config/config.yaml 在 Windows 上另有 CRLF 维护约定（CLAUDE.md §9）。
+*.go text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+*.sh text eol=lf

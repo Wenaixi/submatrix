@@ -41,7 +41,7 @@ docker run -d \
 ./submatrix -f ./config/config.yaml
 ```
 
-首次运行生成默认配置，终端会打印初始账号信息。Go 与 goja 都是纯 Go 实现，不需要 CGO 和 C 编译器，`CGO_ENABLED=0 go build` 直接能编。
+首次运行生成默认配置，初始账号密码写入 `config/auth-initial-password.txt`（权限 0600，不进日志），完成初始化后自动删除。Go 与 goja 都是纯 Go 实现，不需要 CGO 和 C 编译器，`CGO_ENABLED=0 go build` 直接能编。
 
 ## 登录与凭据
 
@@ -179,7 +179,7 @@ subctl presets                          # 查看预设目录
 
 ## API
 
-鉴权接受 `X-API-Key` 头、`Authorization: Bearer` 或 `?token=` 查询参数：
+鉴权接受会话 Cookie、`X-API-Key` 头或 `Authorization: Bearer`；`?token=` 查询参数只对订阅端点（`/group/*`）有效，`/api` 不接受：
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
@@ -239,12 +239,12 @@ docker build \
 
 ## 版本
 
-版本号遵循语义化版本，当前为 `0.1.0-beta.2`（预发布）。
+版本号遵循语义化版本，当前为 `0.1.0-beta.12`（预发布）。
 
 预发布版在容器仓库里**不会打 `latest` 标签**，也不生成 SBOM，需要稳定版请等正式版。拉取时要写明确版本：
 
 ```bash
-docker pull wenxiloveyou/submatrix:0.1.0-beta.2
+docker pull wenxiloveyou/submatrix:0.1.0-beta.12
 ```
 
 版本号写作 `0.1.0-beta.1` 而不是 `0.1.0beta1`，这是硬性要求：程序用 semver 库解析版本号，缺少连字符的写法会被直接判为非法，自动更新检查随之失效。

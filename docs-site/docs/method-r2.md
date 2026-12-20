@@ -16,20 +16,22 @@
 
 ### 获取订阅
 
+> 远端保存当前未接入调度（见 [保存方法配置](Storage)），下面是按组产物的本地取用地址。
+> `<组名>` 是组的英文标识，`token` 是 `subscription-key`。
+
 - yaml 格式
 
 ```
-https://your-worker-url/storage?filename=all.yaml&token=AUTH_TOKEN
-```
-
-- base64 编码
-
-```
-https://your-worker-url/storage?filename=base64.txt&token=AUTH_TOKEN
+https://你的地址/group/<组名>/all.yaml?token=<subscription-key>
 ```
 
 - 带规则的 mihomo.yaml
 
 ```
-https://your-worker-url/storage?filename=mihomo.yaml&token=AUTH_TOKEN
+https://你的地址/group/<组名>/mihomo.yaml?token=<subscription-key>
 ```
+
+- 其他客户端格式（surge/loon/qx/sing-box/stash/egern）在同一路径下，
+  完整链接以 WebUI 的导出面板为准。
+
+> 不再提供 base64.txt：`save` 包已无 Base64 产物生成代码。

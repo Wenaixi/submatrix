@@ -46,59 +46,61 @@ html[data-theme='dark'] {
   opacity: 0.7; /* 不太显眼 */
 }
 
-/* 针对不同文档/分组指定图标 */
+/* 针对不同文档/分组指定图标。
+   url() 不会经过 Docusaurus 的 baseUrl 处理，必须手写前缀：
+   docusaurus.config.ts 的 baseUrl 是 /submatrix，写 /img/... 在子路径部署下会 404。 */
 .sidebar-icon-home .menu__link::before {
-  -webkit-mask-image: url('/img/icons/home.svg');
-  mask-image: url('/img/icons/home.svg');
+  -webkit-mask-image: url('/submatrix/img/icons/home.svg');
+  mask-image: url('/submatrix/img/icons/home.svg');
 }
 
 .sidebar-icon-setup .menu__link::before {
-  -webkit-mask-image: url('/img/icons/setup.svg');
-  mask-image: url('/img/icons/setup.svg');
+  -webkit-mask-image: url('/submatrix/img/icons/setup.svg');
+  mask-image: url('/submatrix/img/icons/setup.svg');
 }
 
 .sidebar-icon-deploy .menu__link::before {
-  -webkit-mask-image: url('/img/icons/deploy.svg');
-  mask-image: url('/img/icons/deploy.svg');
+  -webkit-mask-image: url('/submatrix/img/icons/deploy.svg');
+  mask-image: url('/submatrix/img/icons/deploy.svg');
 }
 
 .sidebar-icon-api .menu__link::before {
-  -webkit-mask-image: url('/img/icons/api.svg');
-  mask-image: url('/img/icons/api.svg');
+  -webkit-mask-image: url('/submatrix/img/icons/api.svg');
+  mask-image: url('/submatrix/img/icons/api.svg');
 }
 
 /* 已有的分组图标 */
 .sidebar-icon-phone .menu__link::before {
-  -webkit-mask-image: url('/img/icons/phone.svg');
-  mask-image: url('/img/icons/phone.svg');
+  -webkit-mask-image: url('/submatrix/img/icons/phone.svg');
+  mask-image: url('/submatrix/img/icons/phone.svg');
 }
 .sidebar-icon-email .menu__link::before {
-  -webkit-mask-image: url('/img/icons/email.svg');
-  mask-image: url('/img/icons/email.svg');
+  -webkit-mask-image: url('/submatrix/img/icons/email.svg');
+  mask-image: url('/submatrix/img/icons/email.svg');
 }
 .sidebar-icon-chat .menu__link::before {
-  -webkit-mask-image: url('/img/icons/chat.svg');
-  mask-image: url('/img/icons/chat.svg');
+  -webkit-mask-image: url('/submatrix/img/icons/chat.svg');
+  mask-image: url('/submatrix/img/icons/chat.svg');
 }
 
 .sidebar-icon-cf .menu__link::before {
-  -webkit-mask-image: url('/img/icons/cf.svg');
-  mask-image: url('/img/icons/cf.svg');
+  -webkit-mask-image: url('/submatrix/img/icons/cf.svg');
+  mask-image: url('/submatrix/img/icons/cf.svg');
 }
 
 .sidebar-icon-link .menu__link::before {
-  -webkit-mask-image: url('/img/icons/link.svg');
-  mask-image: url('/img/icons/link.svg');
+  -webkit-mask-image: url('/submatrix/img/icons/link.svg');
+  mask-image: url('/submatrix/img/icons/link.svg');
 }
 
 .sidebar-icon-apprise .menu__link::before {
-  -webkit-mask-image: url('/img/icons/apprise.svg');
-  mask-image: url('/img/icons/apprise.svg');
+  -webkit-mask-image: url('/submatrix/img/icons/apprise.svg');
+  mask-image: url('/submatrix/img/icons/apprise.svg');
 }
 
 .sidebar-icon-settings .menu__link::before {
-  -webkit-mask-image: url('/img/icons/settings.svg');
-  mask-image: url('/img/icons/settings.svg');
+  -webkit-mask-image: url('/submatrix/img/icons/settings.svg');
+  mask-image: url('/submatrix/img/icons/settings.svg');
 }
 
 /* 覆盖 Docusaurus 默认页脚样式 */

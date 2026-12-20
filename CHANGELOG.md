@@ -476,6 +476,16 @@
 
 ---
 
-[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.2...HEAD
+[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.12...HEAD
+[0.1.0-beta.12]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.12
+[0.1.0-beta.11]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.11
+[0.1.0-beta.10]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.10
+[0.1.0-beta.9]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.9
+[0.1.0-beta.8]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.8
+[0.1.0-beta.7]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.7
+[0.1.0-beta.6]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.6
+[0.1.0-beta.5]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.5
+[0.1.0-beta.4]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.4
+[0.1.0-beta.3]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.3
 [0.1.0-beta.2]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.1
