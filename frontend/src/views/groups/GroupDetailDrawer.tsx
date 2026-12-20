@@ -101,9 +101,11 @@ function Section({ id, title, count, danger, children }: {
   return (
     <div id={`sec-${id}`} style={{ borderTop: '1px solid var(--border)', padding: '16px 20px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
-        <div style={{ fontSize: '12px', fontWeight: 600, color: danger ? 'var(--danger, #dc2626)' : 'var(--text-primary)' }}>
+        {/* 分区标题必须是真正的标题元素：读屏用户靠标题列表在六个分区之间跳转，
+            一排加粗 div 只能让他们从头线性遍历到目标控件。 */}
+        <h3 style={{ fontSize: '12px', fontWeight: 600, color: danger ? 'var(--danger, #dc2626)' : 'var(--text-primary)' }}>
           {title}
-        </div>
+        </h3>
         {count !== undefined && count > 0 && (
           <span style={{
             fontSize: '10px', padding: '1px 6px', border: '1px solid var(--border)',
@@ -385,6 +387,12 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const inheritedSeparator = typeof globalSeparator === 'string' && globalSeparator !== ''
     ? globalSeparator
     : '|';
+  // 拉取代理是三态：未配置 = 继承全局策略链，空串 = 强制直连，非空 = 组级代理地址。
+  // 输入框只表达得了后两者，所以空输入回到「继承」，强制直连交给独立按钮，
+  // 否则用户输入过代理再清空，就会从继承悄悄变成直连且再也改不回来。
+  const rawFetchProxy = draft.FetchProxy ?? draft.fetch_proxy ?? draft.fetchProxy;
+  const hasGroupFetchProxy = rawFetchProxy !== undefined && rawFetchProxy !== null;
+  const fetchProxyValue = hasGroupFetchProxy ? String(rawFetchProxy) : '';
 
   // 命名结果预览：纯函数，随每次输入重算。
   // 示例节点固定为香港的一个「原始名」，因为预览的目的只是展示命名规则，
@@ -1328,7 +1336,42 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
               <Field label="拉取代理（选填）" tip={
                 <InfoTooltip title="拉取代理 (Fetch Proxy)" text="下载订阅源时走哪个代理，只管拉取。" hint="容器里访问宿主机的代理要填 http://host.docker.internal:10801，写 127.0.0.1 指的是容器自己。" />
               }>
-                <input type="text" value={draft.FetchProxy ?? draft.fetch_proxy ?? ''} onChange={(e) => set({ fetch_proxy: e.target.value.trim() })} />
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    value={fetchProxyValue}
+                    placeholder={hasGroupFetchProxy
+                      ? (fetchProxyValue === '' ? '（强制直连）' : '组级拉取代理')
+                      : '继承全局（默认策略链）'}
+                    onChange={(e) => {
+                      const v = e.target.value.trim();
+                      set({ fetch_proxy: v === '' ? null : v });
+                    }}
+                    style={{ flex: 1, minWidth: 0 }}
+                  />
+                  {!(hasGroupFetchProxy && fetchProxyValue === '') && (
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      style={{ padding: '4px 8px', fontSize: 11, whiteSpace: 'nowrap' }}
+                      title="显式空拉取代理：不走全局 system-proxy，直接连接"
+                      onClick={() => set({ fetch_proxy: '' })}
+                    >
+                      强制直连
+                    </button>
+                  )}
+                  {hasGroupFetchProxy && (
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      style={{ padding: '4px 8px', fontSize: 11, whiteSpace: 'nowrap' }}
+                      title="清除组级覆盖，跟随全局策略链"
+                      onClick={() => set({ fetch_proxy: null })}
+                    >
+                      继承全局
+                    </button>
+                  )}
+                </div>
               </Field>
               <Field full label="已过滤协议" tip={
                 <InfoTooltip title="协议过滤配置 (Protocol Filter)" text="选中的协议类型不参与检测，但仍会保存进 all-raw.yaml。" hint="默认排除 http 明文节点；清空则所有协议都检测。" />

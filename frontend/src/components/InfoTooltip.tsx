@@ -76,6 +76,9 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   const hideTooltip = () => {
     clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
+      // 焦点在浮层内（如刚 Tab 到「关闭说明」）时不卸载：卸载会把焦点丢回 body，
+      // 与 blurHide 的保留判据一致。鼠标离开只表示不再悬停，不代表要收起。
+      if (tipRef.current?.contains(document.activeElement)) return;
       setVisible(false);
     }, 200);
   };

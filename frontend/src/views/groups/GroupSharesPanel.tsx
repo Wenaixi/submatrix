@@ -178,9 +178,19 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
     inp.value = text;
     document.body.appendChild(inp);
     inp.select();
-    document.execCommand('copy');
-    inp.remove();
-    showToast('分享链接已复制');
+    // execCommand 会返回布尔值：不支持的环境里它是 false 而不是抛错，
+    // 不检查就会把「没复制成功」也提示成已复制，用户粘出来的是剪贴板里的旧内容。
+    try {
+      if (document.execCommand('copy')) {
+        showToast('分享链接已复制');
+      } else {
+        showToast('当前环境不支持自动复制，请手动选中', true);
+      }
+    } catch {
+      showToast('当前环境不支持自动复制，请手动选中', true);
+    } finally {
+      inp.remove();
+    }
   };
 
   const toggleFile = (key: string) => {

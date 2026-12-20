@@ -67,6 +67,11 @@ check('country 块：JP → 🇯🇵 日本', countryDisplay('JP'), '🇯🇵 �
 check('country 块：未登记中文名回退成代码本身', countryDisplay('ZZ'), '🇿🇿 ZZ');
 check('country 块：非两字母码走海盗旗', countryDisplay('火星'), '🏴‍☠ 火星');
 check('country 块：空输入不产出', countryDisplay(''), '');
+// 大洲码与国家码撞车（SA 既是南美洲也是沙特）：后端 CountryDisplay 按「无位置信息」
+// 处理，产出海盗旗 + 代码而不是海盗旗 + 沙特。预览必须同口径，否则前后端预览漂移。
+check('country 块：SA 大洲码 → 海盗旗 + SA（不查中文名）', countryDisplay('SA'), PIRATE_FLAG + ' SA');
+check('country 块：小写 sa 同样按大洲码处理', countryDisplay('sa'), PIRATE_FLAG + ' SA');
+check('country 块：AS 大洲码 → 海盗旗 + AS', countryDisplay('AS'), PIRATE_FLAG + ' AS');
 check('非法国家码 → 海盗旗', countryCodeToFlag('USA'), '🏴‍☠');
 check('大洲码 AS → 海盗旗', countryCodeToFlag('AS'), '🏴‍☠');
 // 单一常量：三个码点（黑旗 + ZWJ + 骷髅），不含变体选择符 VS16。
@@ -78,6 +83,17 @@ check('海盗旗常量不含 VS16', /\uFE0F/.test(PIRATE_FLAG), false);
 check('速度 80 → 80KB/s', speedLabel(80), '80KB/s');
 check('速度 2560 → 2.5MB/s', speedLabel(2560), '2.5MB/s');
 check('速度 0 → 不产出', speedLabel(0), '');
+// 舍入口径必须与后端 strconv.FormatFloat('f',1) 一致：中间值取偶，不是一律进位。
+// 期望值由 Go 的 speedLabel 实测得出（1280→1.2、1792→1.8、2304→2.2）。
+check('速度 1280 → 1.2MB/s（半偶，非 1.3）', speedLabel(1280), '1.2MB/s');
+check('速度 2304 → 2.2MB/s（半偶，非 2.3）', speedLabel(2304), '2.2MB/s');
+check('速度 1792 → 1.8MB/s（奇数位进位）', speedLabel(1792), '1.8MB/s');
+check('速度 99 → 99KB/s（分支边界）', speedLabel(99), '99KB/s');
+check('速度 100 → 0.1MB/s（分支边界）', speedLabel(100), '0.1MB/s');
+check('速度 1023 → 1.0MB/s', speedLabel(1023), '1.0MB/s');
+// 后端入参是 int：小数必须先截断再判分支，否则 99.6 会变成 100KB/s。
+check('速度 99.6 → 99KB/s（与后端 int 入参一致）', speedLabel(99.6), '99KB/s');
+check('速度 0.5 → 不产出（截断为 0）', speedLabel(0.5), '');
 
 // 四、块顺序决定名字形态
 const blocksCountryFirst = [

@@ -546,7 +546,10 @@ const NodeDetailSection: React.FC<{
   const [page, setPage] = useState(0);
   useEffect(() => { setPage(0); }, [selectedGroup, stateFilter, keyword]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE));
-  const pageNodes = filtered.slice(page * PAGE, (page + 1) * PAGE);
+  // 页码在渲染期夹取：筛选变化的 effect 在渲染之后才跑，
+  // 不夹取会先渲染一帧空表并把页码显示成「第 6 / 1 页」。与 GroupNodesPanel 同口径。
+  const cur = Math.min(page, pageCount - 1);
+  const pageNodes = filtered.slice(cur * PAGE, (cur + 1) * PAGE);
 
   return (
     <div style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
@@ -606,12 +609,13 @@ const NodeDetailSection: React.FC<{
       ) : filtered.length === 0 ? (
         <div style={{ padding: '24px', textAlign: 'center', fontSize: '13px', color: 'var(--text-secondary)' }}>没有符合筛选条件的节点</div>
       ) : (
-        <div style={{ overflowX: 'auto' }}>
+        <div style={{ overflowX: 'auto' }} role="region" aria-label="节点明细" tabIndex={0}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+            <caption className="visually-hidden">节点明细：状态、名称、机场原始名、协议、服务器与速度</caption>
             <thead>
               <tr style={{ background: 'var(--surface-1)', color: 'var(--text-secondary)' }}>
                 {['状态', '名称', '机场原始名', '协议', '服务器', '速度'].map((h) => (
-                  <th key={h} style={{ textAlign: 'left', padding: '8px 14px', fontWeight: 500, whiteSpace: 'nowrap' }}>{h}</th>
+                  <th key={h} scope="col" style={{ textAlign: 'left', padding: '8px 14px', fontWeight: 500, whiteSpace: 'nowrap' }}>{h}</th>
                 ))}
               </tr>
             </thead>
@@ -654,10 +658,10 @@ const NodeDetailSection: React.FC<{
           fontSize: '12px',
           color: 'var(--text-secondary)',
         }}>
-          <span>第 {page + 1} / {pageCount} 页 · 共 {filtered.length} 条</span>
+          <span>第 {cur + 1} / {pageCount} 页 · 共 {filtered.length} 条</span>
           <div style={{ display: 'flex', gap: '8px' }}>
-            <button className="btn-ghost" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>上一页</button>
-            <button className="btn-ghost" disabled={page >= pageCount - 1} onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}>下一页</button>
+            <button className="btn-ghost" disabled={cur === 0} onClick={() => setPage(Math.max(0, cur - 1))}>上一页</button>
+            <button className="btn-ghost" disabled={cur >= pageCount - 1} onClick={() => setPage(Math.min(pageCount - 1, cur + 1))}>下一页</button>
           </div>
         </div>
       )}

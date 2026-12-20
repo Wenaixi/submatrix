@@ -472,7 +472,10 @@ dialog::backdrop {
 }
 
 /* 数据表格区域：粘性表头 + 容器查询驱动的堆叠布局。
-   tabindex 位于外层 wrapper，让纯键盘用户也能横向滚动。 */
+   tabindex 位于外层 wrapper，让纯键盘用户也能横向滚动。
+   堆叠是显式选择：只有给 wrapper 同时加 .table-wrapper--stack 的表才会在窄容器下堆叠。
+   此前对所有 .table-wrapper 无条件堆叠并隐藏 thead，而列名要靠单元格自带的
+   --stack-label 变量注入，没写该变量的表会连表头一起消失，只剩一串无标签的值。 */
 .table-wrapper {
   overflow: auto;
   max-inline-size: 100%;
@@ -502,24 +505,24 @@ dialog::backdrop {
 }
 
 @container (width < 720px) {
-  .table-wrapper table,
-  .table-wrapper thead,
-  .table-wrapper tbody,
-  .table-wrapper tr,
-  .table-wrapper th,
-  .table-wrapper td {
+  .table-wrapper--stack table,
+  .table-wrapper--stack thead,
+  .table-wrapper--stack tbody,
+  .table-wrapper--stack tr,
+  .table-wrapper--stack th,
+  .table-wrapper--stack td {
     display: block;
   }
 
   /* 堆叠布局下原始列头无意义，必须同时从布局与无障碍树移除 */
-  .table-wrapper thead { display: none; }
+  .table-wrapper--stack thead { display: none; }
 
-  .table-wrapper tr {
+  .table-wrapper--stack tr {
     padding: 10px 12px;
     border-bottom: 1px solid var(--border);
   }
 
-  .table-wrapper tbody th {
+  .table-wrapper--stack tbody th {
     position: static;
     display: flex;
     align-items: center;
@@ -528,7 +531,7 @@ dialog::backdrop {
 
   /* 每个单元格用 CSS 变量注入所属列名，屏幕阅读器与视觉都能看到 */
   /* content 不接受字符串拼接，因此列名与分隔符一起放进变量值里。 */
-  .table-wrapper .stack-label::before {
+  .table-wrapper--stack .stack-label::before {
     content: var(--stack-label);
     color: var(--text-secondary);
     font-size: 11px;

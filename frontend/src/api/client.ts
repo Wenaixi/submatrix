@@ -124,8 +124,6 @@ export interface TelemetryStatus {
     available: number;
     traffic: number;
   };
-  subStorePort: string;
-  subStorePath: string;
 }
 
 export const getStatus = () => apiRequest<TelemetryStatus>("/api/status");

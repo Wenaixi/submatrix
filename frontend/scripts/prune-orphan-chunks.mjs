@@ -1,7 +1,7 @@
 // prune-orphan-chunks：构建后清理未被入口引用的孤儿 chunk（glue NEW-3）。
-// 背景：vite 配置 emptyOutDir=false（多入口共享 dist 目录必需），chunkFileNames
-// 带 hash，每次 vite build 只增不减，未引用的旧哈希文件会永久堆积并被
-// webui/embed.go 的 //go:embed static/* 打进二进制。
+// 背景：vite 配置现为 emptyOutDir=true（构建开始即清空 dist），正常构建不会再
+// 累积孤儿 chunk；本脚本与自测保留为兜底（CI 仍调用）。一旦有人关掉 emptyOutDir，
+// chunkFileNames 带 hash 的旧文件就会被 webui/embed.go 的 //go:embed static/* 打进二进制。
 // 用法：npm run build 之后、或定期手动运行：node scripts/prune-orphan-chunks.mjs
 // 行为：从 <dist>/{*.js,*.html,auth/*.html} 入口出发做可达性闭包，解析每个文件
 //   引用的 .js 路径（含 chunk 之间互相 import 的相对路径），删除

@@ -39,7 +39,7 @@ const TD: React.CSSProperties = { padding: '8px 12px', fontSize: '12px', vertica
 
 export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
   return (
-    <div className="table-wrapper" tabIndex={0} role="region" aria-labelledby="groups-table-caption">
+    <div className="table-wrapper table-wrapper--stack" tabIndex={0} role="region" aria-labelledby="groups-table-caption">
       <table>
         {/* 表格必须有可访问名称；caption 视觉隐藏但保留在无障碍树中 */}
         <caption id="groups-table-caption" className="visually-hidden">节点分组列表，可横向滚动</caption>

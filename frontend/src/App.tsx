@@ -296,8 +296,12 @@ export const App: React.FC = () => {
     try {
       await triggerCheck();
       showToast("已启动节点测活任务");
-      const s = await getStatus();
-      setTelemetry(s);
+      // 启动已成功：状态查询失败（超时/网络抖动）不能报成「启动失败」，否则用户会再点一次。
+      // 查询失败交给下方 3 秒轮询补齐，这里只静默。
+      try {
+        const s = await getStatus();
+        setTelemetry(s);
+      } catch { /* 轮询会补齐 */ }
     } catch (e: any) {
       showToast(`检测启动失败: ${e.message}`, true);
     } finally {
@@ -393,7 +397,8 @@ export const App: React.FC = () => {
         {/* 底部信息 */}
         <div className="app-sidebar-footer" style={{ padding: '16px 20px', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <div className="app-sidebar-port" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px' }}>
-            <span style={{ color: 'var(--text-secondary)' }}>端口: {listenPort.replace(':', '')}</span>
+            {/* listen-port 允许 "8199" / ":8199" / "host:8199"（后端 ParseListenPort 三种都收），只展示端口段 */}
+            <span style={{ color: 'var(--text-secondary)' }}>端口: {listenPort.slice(listenPort.lastIndexOf(':') + 1)}</span>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
             <a

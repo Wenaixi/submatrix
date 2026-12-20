@@ -592,7 +592,9 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
   }, [parsedSchedule, pinnedMode, yamlContent]);
 
   // applySchedule 把控件状态写回两个字段：
-  //   - 时刻类：写 cron，并清空 check-interval（cron 非空时它本就不生效）
+  //   - 时刻类：只写 cron，check-interval 刻意保留不清理。cron 非空时它本就不生效
+  //     （后端 setTimer 优先 cron），而保留原值能让用户切回间隔模式时恢复自己原来的间隔，
+  //     不必重新填一遍；若手工在进阶编辑器里清空 cron，这份间隔就是接下来要用的值。
   //   - 间隔类：清空 cron，写 check-interval
   const applySchedule = (next: ScheduleState) => {
     setYamlContent(prev => {

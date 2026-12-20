@@ -327,8 +327,13 @@ const COUNTRY_NAMES = {
 export function countryDisplay(code) {
   const raw = String(code || '').trim();
   if (!raw) return '';
+  const up = raw.toUpperCase();
+  // 大洲码与国家码字面撞车（SA 既是南美洲也是沙特）。与后端一致：
+  // 无法区分时按「无位置信息」处理，只给海盗旗 + 代码，不查中文名表，
+  // 否则会产出「海盗旗 + 沙特」这种旗说不认识、名字却断言是沙特的自相矛盾产物。
+  if (CONTINENT_CODES.has(up)) return PIRATE_FLAG + ' ' + up;
   const flag = countryCodeToFlag(raw);
-  const name = COUNTRY_NAMES[raw.toUpperCase()] || raw.toUpperCase();
+  const name = COUNTRY_NAMES[up] || up;
   return flag + ' ' + name;
 }
 
@@ -491,11 +496,28 @@ export function quickAddBlockTypes(input) {
   return types;
 }
 
+// 一位小数的十进制舍入，口径与 Go 的 strconv.FormatFloat(x, 'f', 1, 64) 相同：
+// 恰好落在中间值时取偶数（1.25 -> 1.2），而 JS 的 Math.round / toFixed 是
+// 一律进位（1.25 -> 1.3）。用整数拼串，避免 n/10 再引入一次浮点误差。
+function fixed1(x) {
+  const scaled = x * 10;
+  const floor = Math.floor(scaled);
+  const diff = scaled - floor;
+  let n;
+  if (diff > 0.5) n = floor + 1;
+  else if (diff < 0.5) n = floor;
+  else n = floor % 2 === 0 ? floor : floor + 1;
+  return `${Math.floor(n / 10)}.${n % 10}`;
+}
+
 // 速度标签：<100 用 KB/s，>=100 用 MB/s。与后端 speedLabel 对齐。
+// 后端入参是 int，这里先截断再判分支：99.6 在后端是 99KB/s，
+// 若先按浮点判 <100 再四舍五入会得到 100KB/s。
 export function speedLabel(speed) {
-  if (!(speed > 0)) return '';
-  if (speed < 100) return String(Math.round(speed)) + 'KB/s';
-  return (Math.round((speed / 1024) * 10) / 10).toFixed(1) + 'MB/s';
+  const kb = Math.trunc(speed);
+  if (!(kb > 0)) return '';
+  if (kb < 100) return String(kb) + 'KB/s';
+  return fixed1(kb / 1024) + 'MB/s';
 }
 
 // ISP 标签是否产出：isp-check 关闭或 isp-mode=off 时不产标签；

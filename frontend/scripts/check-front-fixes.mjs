@@ -1032,6 +1032,68 @@ await check('r7-4-tooltip-focusout', '浮层失焦即收起、外部焦点下 Es
   assert(/setTimeout\(\(\) => \{ suppressFocusShow\.current = false; \}, 0\)/.test(cr), '抑制标志未解除');
 });
 
+// ---------- P3 前端核心（2026-12-20 r1-frontend-core）----------
+await check('p3-F2-port-label', '端口只展示末段，host:port 不再拼成一串', async () => {
+  const src = read('src/App.tsx');
+  const m = src.match(/listenPort\.slice\(listenPort\.lastIndexOf\(':'\) \+ 1\)/);
+  assert(m, '未按最后一个冒号截取端口段');
+  assert(!/listenPort\.replace\(':', ''\)/.test(src), '旧的 replace 写法仍在');
+  const portOf = new Function('listenPort', 'return ' + m[0]);
+  for (const [input, want] of [['8199', '8199'], [':8199', '8199'], ['127.0.0.1:8199', '8199'], ['[::1]:8199', '8199']]) {
+    const got = portOf(input);
+    assert(got === want, input + ' -> ' + got + '，期望 ' + want);
+  }
+  return '4 种 listen-port 形态';
+});
+
+await check('p3-F4-tooltip-mouseleave', '鼠标离开时不卸载仍有焦点的浮层', async () => {
+  const src = read('src/components/InfoTooltip.tsx');
+  const start = src.indexOf('const hideTooltip');
+  assert(start >= 0, '缺少 hideTooltip');
+  const fn = src.slice(start, src.indexOf('\n  };', start) + 4);
+  assert(/tipRef\.current\?\.contains\(document\.activeElement\)/.test(fn), 'hideTooltip 未检查浮层内焦点');
+  assert(/setVisible\(false\)/.test(fn), 'hideTooltip 不再负责收起');
+});
+
+await check('p3-F5-worldmap-frame-cost', '字体栈每帧只量一次，大陆层走离屏缓存', async () => {
+  const src = read('src/components/WorldMap.tsx');
+  const hits = [...src.matchAll(/getComputedStyle\(/g)];
+  assert(hits.length === 1, 'getComputedStyle 出现 ' + hits.length + ' 次，应只在每帧一次');
+  const drawLoop = src.lastIndexOf('for (const arc of arcs)');
+  assert(drawLoop >= 0 && hits[0].index < drawLoop, 'getComputedStyle 仍在航线循环内');
+  assert(/const landCanvas = document\.createElement\('canvas'\)/.test(src), '缺少大陆离屏层');
+  assert(/drawContinents\(landCtx, isDark\)/.test(src), '离屏层未绘制大陆');
+  assert(/ctx\.drawImage\(landCanvas, 0, 0, W, H\)/.test(src), '主画布未合成大陆层');
+});
+
+await check('p3-F6-quickcheck-status', '状态查询失败不报成检测启动失败', async () => {
+  const src = read('src/App.tsx');
+  const start = src.indexOf('const handleQuickCheck');
+  assert(start >= 0, '缺少 handleQuickCheck');
+  const fn = src.slice(start, src.indexOf('\n  };', start) + 4);
+  const status = fn.indexOf('await getStatus()');
+  const failMsg = fn.indexOf('检测启动失败');
+  assert(status >= 0 && failMsg > status, 'getStatus 仍在启动失败的 catch 之内');
+  const catches = [...fn.slice(0, failMsg).matchAll(/\bcatch\b/g)].length;
+  assert(catches >= 2, 'getStatus 未包在独立的 try/catch 中（catch 数 ' + catches + '）');
+});
+
+await check('p3-F7-telemetry-fields', 'TelemetryStatus 不再声明已删除的 Sub-Store 字段', async () => {
+  const src = read('src/api/client.ts');
+  assert(!/subStorePort|subStorePath/.test(src), '仍残留 subStorePort/subStorePath');
+  const m = src.match(/export interface TelemetryStatus \{([\s\S]*?)\n\}/);
+  assert(m, '缺少 TelemetryStatus');
+  assert(/checking: boolean;/.test(m[1]) && /available: number;/.test(m[1]), '核心字段被误删');
+});
+
+await check('p3-F8-prune-premise', 'prune 脚本注释与 emptyOutDir=true 的现状一致', async () => {
+  const vite = read('vite.config.ts');
+  assert(/emptyOutDir: true/.test(vite), 'vite 配置应保持 emptyOutDir=true');
+  const prune = read('scripts/prune-orphan-chunks.mjs');
+  assert(!/emptyOutDir=false/.test(prune), '注释前提仍过时');
+  assert(/emptyOutDir=true/.test(prune), '注释未写明当前 emptyOutDir=true');
+});
+
 console.log('');
 if (failed > 0) {
   console.log('结果：' + failed + ' 条检查失败');

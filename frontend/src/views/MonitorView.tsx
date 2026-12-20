@@ -126,6 +126,16 @@ export const MonitorView: React.FC = () => {
     ? logs.filter(l => l.toLowerCase().includes(filter.toLowerCase()))
     : logs;
 
+  // proxyCount / available 是检测中的实时量，后端每轮开始时把它置 0，0 是有效状态。
+  // 检测中必须用 ??（用 || 会把 0 换成上一轮的旧总数）；空闲时才显示上一轮汇总。
+  const checking = status?.checking === true;
+  const totalShown = checking
+    ? (status?.proxyCount ?? 0)
+    : (status?.lastCheck?.total ?? status?.proxyCount ?? 0);
+  const availableShown = checking
+    ? (status?.available ?? 0)
+    : (status?.lastCheck?.available ?? status?.available ?? 0);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       {/* 遥测 HUD 状态卡片 */}
@@ -149,13 +159,13 @@ export const MonitorView: React.FC = () => {
           <div>
             <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>总节点数</div>
             <div style={{ fontSize: '15px', fontWeight: 500, fontFamily: 'var(--font-mono)' }}>
-              {status?.proxyCount || status?.lastCheck?.total || 0}
+              {totalShown}
             </div>
           </div>
           <div>
             <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>可用节点</div>
             <div style={{ fontSize: '15px', fontWeight: 500, fontFamily: 'var(--font-mono)' }}>
-              {status?.available || status?.lastCheck?.available || 0}
+              {availableShown}
             </div>
           </div>
           <div>
@@ -165,7 +175,7 @@ export const MonitorView: React.FC = () => {
                 // 后端 progress 字段是“已完成个数”，总数在 proxyCount，须在此换算成百分比。
                 // 阶段切换时两者会同步变化（测活阶段是总订阅数，测速阶段是存活数），因此分母一致。
                 const done = status?.progress || 0;
-                const total = status?.proxyCount || 0;
+                const total = status?.proxyCount ?? 0;
                 if (total <= 0) return '0%';
                 const pct = Math.min(100, Math.max(0, (done / total) * 100));
                 return `${pct.toFixed(1)}%`;

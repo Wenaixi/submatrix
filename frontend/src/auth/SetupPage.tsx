@@ -1,7 +1,8 @@
 /**
  * SetupPage —— 首次初始化管理员账号
  *
- * 沿用原 login.js 的 doSetup 行为：校验用户名非空、两次密码一致、长度至少 8 位；
+ * 沿用原 login.js 的 doSetup 行为：校验用户名非空、两次密码一致、长度至少 12 位
+ * （与服务端 app/auth.go 的 MinPasswordLength 一致，前端不再先于服务端放行 8-11 位）；
  * 401 说明会话失效并跳回登录页；成功后提示改密码并用新密码重新登录。
  *
  * 密码强度条与生成强密码是原页面已有的便利功能，保留。
@@ -87,8 +88,8 @@ export function SetupPage() {
       setError('两次输入的密码不一致')
       return
     }
-    if (password.length < 8) {
-      setError('密码长度至少 8 位')
+    if (password.length < 12) {
+      setError('密码长度至少 12 位')
       return
     }
 
@@ -165,7 +166,7 @@ export function SetupPage() {
             id="setup-password"
             type="password"
             autoComplete="new-password"
-            placeholder="至少 8 位"
+            placeholder="至少 12 位"
             value={password}
             onChange={e => setPassword(e.target.value)}
             onKeyDown={e => {

@@ -241,10 +241,10 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
     canvas.addEventListener('keydown', handleKeyDown);
     canvas.addEventListener('blur', handleBlur);
 
-    // 绘制真实各大洲版图
-    const drawContinents = (isDark: boolean) => {
-      ctx.save();
-      ctx.beginPath();
+    // 绘制真实各大洲版图。接受目标 ctx：静态大陆层画在离屏画布上，主画布只做合成。
+    const drawContinents = (c: CanvasRenderingContext2D, isDark: boolean) => {
+      c.save();
+      c.beginPath();
 
       for (const ring of ACTIVE_LAND_RINGS) {
         if (ring.length < 3) continue;
@@ -254,13 +254,13 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
           const [px, py] = proj(lon, lat);
 
           if (i === 0) {
-            ctx.moveTo(px, py);
+            c.moveTo(px, py);
           } else {
             // 防跨日界线撕裂，平滑断笔
             if (Math.abs(px - lastX) > W * 0.45) {
-              ctx.moveTo(px, py);
+              c.moveTo(px, py);
             } else {
-              ctx.lineTo(px, py);
+              c.lineTo(px, py);
             }
           }
           lastX = px;
@@ -268,14 +268,29 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       }
 
       // 陆地填充与海岸线高精度描边
-      ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)';
-      ctx.fill();
-      ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.45)' : 'rgba(0, 0, 0, 0.35)';
-      ctx.lineWidth = 0.9;
-      ctx.lineJoin = 'round';
-      ctx.stroke();
+      c.fillStyle = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)';
+      c.fill();
+      c.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.45)' : 'rgba(0, 0, 0, 0.35)';
+      c.lineWidth = 0.9;
+      c.lineJoin = 'round';
+      c.stroke();
 
-      ctx.restore();
+      c.restore();
+    };
+
+    // 静态大陆层缓存：陆地形状只与尺寸、主题有关，与动画时间无关。
+    // 每帧重投影并描边 5123 个点纯属浪费，尺寸或主题变化时重画一次，动画帧只 drawImage。
+    const landCanvas = document.createElement('canvas');
+    const landCtx = landCanvas.getContext('2d');
+    let landLayerKey = '';
+    const ensureLandLayer = (isDark: boolean) => {
+      const key = `${W}x${H}x${dpr}-${isDark ? 'dark' : 'light'}`;
+      if (!landCtx || landLayerKey === key) return;
+      landCanvas.width = W * dpr;
+      landCanvas.height = H * dpr;
+      landCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawContinents(landCtx, isDark);
+      landLayerKey = key;
     };
 
     // 绘制经纬网格线
@@ -309,10 +324,16 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       // 1. 经纬线
       drawGrid(isDark);
 
-      // 2. 真实地球大陆版图
-      drawContinents(isDark);
+      // 2. 真实地球大陆版图（离屏缓存，每帧只合成一次）
+      ensureLandLayer(isDark);
+      ctx.drawImage(landCanvas, 0, 0, W, H);
 
       // 3. 动态贝塞尔航线与光点
+      // 国家代码标签的字体：canvas 的 font 不认 CSS var()，须先量出具体字体栈再拼。
+      // 每帧量一次即可，绝不能放进下面的航线循环（每条航线各量一次会每秒数千次）。
+      const mono = getComputedStyle(canvas).getPropertyValue('--font-mono').trim()
+        || 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.font = `10px ${mono}`;
       for (const arc of arcs) {
         // 航线弧线
         ctx.beginPath();
@@ -362,10 +383,6 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
         }
 
         // 国家代码标签
-        // canvas 的 font 不认 CSS var()，须先量出具体字体栈再拼
-        const mono = getComputedStyle(canvas).getPropertyValue('--font-mono').trim()
-          || 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
-        ctx.font = `10px ${mono}`;
         ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.85)' : 'rgba(0, 0, 0, 0.85)';
         ctx.fillText(`${arc.code} (${arc.count})`, arc.dx + 8, arc.dy + 3);
       }
