@@ -9,13 +9,35 @@ import (
 	"time"
 )
 
+// waitGuardIdle 等后台探针协程退出（running 归 false）。
+// probe 启动时仍会读取 ngProbeTargets / ngDialContext 这两个包级测试注入点，
+// 测试若在协程存活时直接恢复它们，会与那次读取构成数据竞争（-race 实测）。
+// stopGen 在锁内把 running 置 false，故此处的原子读提供了可靠的同步点。
+func waitGuardIdle(t *testing.T, g *netGuard) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for g.running.Load() {
+		if time.Now().After(deadline) {
+			t.Fatalf("netGuard 后台探针未在期限内退出")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // 跨轮语义：上轮探测成功过（everOK=true），新一轮 Start 复位 everOK=false 后，
 // 若本轮探针全失败，WaitSettled 应在首轮失败后按「探针不可用」立即返回，
 // 而不是沿用上轮成功标记白等满整个 maxWait。
 // 探针目标指向已关闭监听的回环端口，恒定连不上，不依赖外网。
 func TestNetGuardWaitSettledAcrossRounds(t *testing.T) {
 	origTargets := ngProbeTargets
-	defer func() { ngProbeTargets = origTargets }()
+	g := &netGuard{}
+	ctx, cancel := context.WithCancel(context.Background())
+	// 先取消并等后台探针退出，再恢复包级注入点，否则与 probe 的快照读构成数据竞争。
+	defer func() {
+		cancel()
+		waitGuardIdle(t, g)
+		ngProbeTargets = origTargets
+	}()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -25,11 +47,8 @@ func TestNetGuardWaitSettledAcrossRounds(t *testing.T) {
 	_ = ln.Close() // 关闭后该端口恒定 refused，探针必全失败
 	ngProbeTargets = []string{closedAddr}
 
-	g := &netGuard{}
 	g.everOK.Store(true) // 上轮探测成功过的残留状态
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	g.Start(ctx, GateCaps{}, 0)
 
 	// Start 同步段必须已复位 everOK（后台探针全失败不会再置 true）。
@@ -56,12 +75,19 @@ func TestNetGuardWaitSettledAcrossRounds(t *testing.T) {
 // everOK=true 避免走「探针不可用」立即返回分支，确保测的是 select 取消路径。
 func TestNetGuardWaitSettledCancelledWhileWaitingFast(t *testing.T) {
 	origTargets := ngProbeTargets
-	defer func() { ngProbeTargets = origTargets }()
+	origDial := ngDialContext
+	g := &netGuard{}
+	ctx, cancel := context.WithCancel(context.Background())
+	// 先取消并等后台探针退出，再恢复包级注入点，否则与 probe 的快照读构成数据竞争。
+	defer func() {
+		cancel()
+		waitGuardIdle(t, g)
+		ngDialContext = origDial
+		ngProbeTargets = origTargets
+	}()
 
 	// 探针调用计数：证明本用例真的进了等待循环（至少探测一轮），
 	// 而不是在入口早退。否则删掉循环内的 ctx 判定仍可能绿。
-	origDial := ngDialContext
-	defer func() { ngDialContext = origDial }()
 	var probeCalls atomic.Int32
 	ngDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		probeCalls.Add(1)
@@ -75,11 +101,9 @@ func TestNetGuardWaitSettledCancelledWhileWaitingFast(t *testing.T) {
 	defer ln.Close()
 	ngProbeTargets = []string{ln.Addr().String()}
 
-	g := &netGuard{}
 	g.everOK.Store(true)
 	g.everDegraded.Store(true)
 
-	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan bool, 1)
 	go func() { done <- g.WaitSettled(ctx, 15*time.Second) }()
 	// 等 WaitSettled 进入等待循环（首轮 probe 成功只计 1 次 good，未满 2 次）后再取消。
