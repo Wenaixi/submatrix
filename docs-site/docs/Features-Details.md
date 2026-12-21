@@ -95,3 +95,30 @@ output/
 ```
 
 没有单独的统计开关：检测收尾时自动写入，报告经 `/api/analysis-report` 下发。
+
+## 8. 按组配置与命名块
+
+每个组在 `groups` 列表里独立配置、独立检测，按 `priority` 从小到大串行执行，产物写到 `output/groups/<组名>/`。
+
+```yaml
+groups:
+  - name: free-a
+    remark: 公网免费 A 组
+    enabled: true
+    priority: 10
+    rule-preset: acl4ssr       # 8 种预设，默认 acl4ssr
+    isp-check: false          # 出口 ISP 类型检测
+    isp-mode: auto            # auto / local / off
+    # name-blocks:            # 精确控制节点名顺序；留空回退旧四字段
+    #   - { type: country }
+    #   - { type: index }
+    # separator: "|"
+    # local-content: |       # 本地导入文本，与 urls 至少填一项，上限 8MB
+    urls:
+      - https://example.com/subscription/clash.yaml
+```
+
+- `name-blocks` 的块类型：`country`、`groupName`、`rawName`、`speed`、`platform`、`isp`、`index`、`custom`，以及按厂商拆分的 `platform-<厂商>`；`countryTag` 为兼容旧配置保留，解析时并入 `enhanced-tag`。`separator` 默认 `|`。
+- 不配 `name-blocks` 时仍按 `unify-name` / `enhanced-tag` / `node-prefix` / `suffix` 命名。
+- `local-content` 支持节点 URI、Base64、整份 YAML 混写，与远程 `urls` 可同时存在。
+- `rule-preset` 合法值：`pro_full`、`pro_lite`、`acl4ssr`、`direct_pure`、`custom`、`mrs`、`sukka`、`minimal`；`rule-overrides` 可浅合并 providers、整段替换 rules。

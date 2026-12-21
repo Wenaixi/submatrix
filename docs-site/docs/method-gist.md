@@ -4,8 +4,8 @@
 ### 部署
 
 - 创建一个 Gist
-- 将 Gist ID 配置到 `config.yaml`
-- 将 Gist Token 配置到 `config.yaml`
+- 将 Gist ID 配置到 `github-gist-id`
+- 将 Gist Token 配置到 `github-token`
 
 ### Worker 反代 GitHub API（可选）
 

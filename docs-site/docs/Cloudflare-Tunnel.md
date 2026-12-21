@@ -22,10 +22,8 @@
 
 ## 📒 需添加的路由条目
 
-> 本项目需要 `share-password` 才能访问 `./output`，可放心设置，谨慎分享。
-
-> [!caution]
-> 域名 `sub_store_for_subs_check` 不符合 RFC 域名规范（下划线 _ 不允许，顶级域名必须合法）。请替换为 `scp-store`。
+> 产物目录不直接对外：`/group` 需订阅凭据，`/share` 需分享码，
+> `/sub` 需 `share-password`，`/more` 无鉴权（只放愿意公开的文件）。
 
 ### 🌐 使用子域映射端口
 
@@ -44,16 +42,15 @@
 | `scp.你的域名.com/static`   | `localhost:8199` | ico, js, css 文件 |
 | `scp.你的域名.com/api`      | `localhost:8199` | 软件运行状态      |
 | `scp.你的域名.com/analysis` | `localhost:8199` | 检测结果分析报告  |
-| `scp.你的域名.com/sub`      | `localhost:8199` | 🔒分享码分享       |
+| `scp.你的域名.com/sub`      | `localhost:8199` | 🔒加密分享（share-password） |
 | `scp.你的域名.com/share`    | `localhost:8199` | 🔒分享码分享       |
 | `scp.你的域名.com/more`     | `localhost:8199` | 🔒无密码分享       |
 
-> 下表两行（`scp-store.*` 指向 8299）对应的是已移除的内置 Sub-Store，**不要再配**。
-> 每组的多格式订阅现在直接从 `/group/<组名>/` 与分享页取得，走 8199 即可。
+> 每组的多格式订阅直接从 `/group/<组名>/` 与分享页取得，全部走 8199。
 
 ## 🎉 使用方法
 
-打开浏览器访问 `scp.你的域名.com/admin` → 用用户名和密码登录 → 开始使用。首次启动的初始账号密码写入 `config/auth-initial-password.txt`（权限 0600，不进日志），登录后按提示完成初始化，该文件会自动删除。`api-key` 不能登录网页，只服务程序化 API 与订阅下载。
+打开浏览器访问 `scp.你的域名.com/admin` → 用用户名和密码登录 → 开始使用。首次启动的初始账号密码写入 `config/auth-initial-password.txt`（权限 0600，不进日志），登录后按提示完成初始化，该文件会自动删除。`api-key` 不能登录网页，只服务程序化 API；订阅下载使用独立的 `subscription-key`。
 
 ## 🌍 域名相关
 

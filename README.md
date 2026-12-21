@@ -10,8 +10,8 @@ Go 后端加 React 前端，打包成单个二进制。云端、路由器、桌�
 - 组间优先级：`priority` 小的先跑，相同时按配置里的声明顺序
 - 过滤双轨制：`filter-protocols` 命中的节点跳过检测，但照样落盘到 `all-raw.yaml`，把过滤清空就能恢复全部节点
 - 凭证指纹去重：`type + server + port + 凭证 + TLS` 全字段指纹，同 IP 不同账号的节点都保留
-- 组间引用：组 URL 可以写相对路径（`/group/<name>/all.yaml`），系统自动展开成公网地址
-- 规则预设八档，默认 `acl4ssr`；内置模板策略组名全中文
+- 组间引用：组 URL 可以写相对路径（`/group/<name>/all.yaml`），系统自动展开成带订阅凭据的完整地址
+- 规则预设八档，默认 `acl4ssr`；内置模板策略组名以中文为主
 - 每组落盘 `all.yaml`（已检测）、`all-raw.yaml`（全量原始）、`mihomo.yaml`（融合规则）、`history.yaml`（历史评分），另加 6 种客户端格式
 - 现代 WebUI：设置表单、分组拖拽排序、检测报告、节点明细、日志查看
 - 无头 CLI `subctl`，容器和服务器上精确读写配置
@@ -31,7 +31,7 @@ docker run -d \
   wenxiloveyou/submatrix:latest
 ```
 
-首次启动在 `config/` 生成默认配置和 `auth.json`。浏览器打开 `http://localhost:8199/login` 用初始账号登录，完成初始化。
+首次启动在 `config/` 生成默认配置、`auth.json` 和初始账号密码文件 `auth-initial-password.txt`。浏览器打开 `http://localhost:8199/login` 用该文件里的初始账号登录，完成初始化。
 
 ### 二进制
 
@@ -91,7 +91,7 @@ groups:
 - 绝对地址 `https://example.com/sub.yaml`，直接拉取。指向本机回环的地址会被拒绝
 - 相对路径 `/group/<name>/all.yaml`，系统内引用，自动展开成 `<基准地址>/group/<name>/all.yaml?token=<订阅凭据>`
 
-基准地址优先取 `public-url`，留空时回退 `http://127.0.0.1:<listen-port>` 让服务端自拉自己的产物。把 `public-url` 显式配成本机地址也会被拒绝，防误配。
+基准地址优先取 `public-url`，留空时回退 `http://127.0.0.1:<listen-port>` 让服务端自拉自己的产物。把 `public-url` 显式配成本机地址会被当成未配置（打警告并回退本机自拉），防误配。
 
 浏览器下载订阅不用填 `public-url`，网关会按当前请求域名自动替换 provider 直链。
 
@@ -127,9 +127,9 @@ ResolveAllGroups → 按 priority 排序 → 逐组串行：
 | `sukka` | 骨架加 SukkA 高质量规则包 |
 | `minimal` | 骨架加极简规则包，零第三方依赖，只用内置 GEOSITE/GEOIP |
 
-所有内置模板的策略组名均为中文，品牌名采用中文圈通行译法（奈飞视频、油管视频、谷歌服务等）。
+内置模板的策略组名以中文为主，品牌名采用中文圈通行译法（奈飞视频、油管视频、谷歌服务等）。
 
-`pro_full` 模板带 26 个 rule-providers：自家 5 个（指向组产物）加 blackmatrix7 全站 18 个，再加 AdRules 去广告、Privacy 隐私和 BlockPCDN。rules 头两条是 `RULE-SET,AdRules,REJECT` 与 `RULE-SET,Privacy,REJECT`，先拦广告和追踪。
+`pro_full` 模板共 31 个 provider：5 个 proxy-providers（指向本组产物）与 26 个 rule-providers（blackmatrix7 24 个，加 AdRules 去广告与 BlockPCDN）。rules 头三条是 `RULE-SET,BlockPCDN,REJECT`、`RULE-SET,AdRules,REJECT`、`RULE-SET,Privacy,REJECT`，先拦 PCDN、广告和追踪。
 
 ## 产物
 
@@ -151,19 +151,21 @@ ResolveAllGroups → 按 priority 排序 → 逐组串行：
 
 ## 命名
 
-`unify-name`、`enhanced-tag`、`node-prefix` 三个子项独立生效，优先级 `unify-name > enhanced-tag > node-prefix`，三个全关就保持机场原名。
+节点名默认由有序的 `name-blocks` 块列表拼出：块放在哪，它的产物就落在名的哪个位置，序号也不例外。默认顺序 `country → index → speed → platform → isp → custom`，分隔符默认 `|`，组级可覆盖块列表与 `separator`。常用块类型：`country`（国旗加中文地区名，`enhanced-tag` 开启时带 `HK²` 这类位置角标）、`groupName`、`rawName`、`speed`、`platform`（或按厂商的 `platform-openai` 等）、`isp`、`index`、`custom`（配 `text`）。
 
-| 子项 | 效果 |
+`name-blocks` 为空列表（如组级显式写 `name-blocks: []`）时回退旧版散装字段：`unify-name`、`enhanced-tag`、`node-prefix` 独立生效，优先级 `unify-name > enhanced-tag > node-prefix`，三个全关就保持机场原名。`suffix` 在旧规则下追加 `|后缀`（`unify-name` 开启或块模式时不生效）。
+
+| 旧字段 | 效果 |
 |---|---|
 | `unify-name` | 基础名 = `node-prefix` 或 `name`，自动补序号 `-N`，开启时跳过后缀 |
 | `enhanced-tag` | 国旗加国家角标加序号，如 `🇭🇰HK²_1` |
 | `node-prefix` | 只在原始名前加前缀，不改名也不查位置 |
 
-`suffix` 单独追加 `|后缀`。WebUI 分组抽屉里有实时预览，改一项名字立刻变。
+WebUI 分组抽屉里有实时预览，改一项名字立刻变。
 
 ## 无头 CLI
 
-`subctl` 跟主程序一起构建，容器和服务器场景下精确读写配置：
+`subctl` 位于 `cmd/subctl`（用 `go build ./cmd/subctl` 构建），容器和服务器场景下精确读写配置：
 
 ```bash
 subctl validate                         # 校验配置语法与关键字段
@@ -179,7 +181,7 @@ subctl presets                          # 查看预设目录
 
 ## API
 
-鉴权接受会话 Cookie、`X-API-Key` 头或 `Authorization: Bearer`；`?token=` 查询参数只对订阅端点（`/group/*`）有效，`/api` 不接受：
+`/api` 鉴权接受会话 Cookie、`X-API-Key` 头或 `Authorization: Bearer`；订阅端点（`/group/*`）只认订阅凭据，可用 `?token=` 查询参数、`X-API-Key` 或 Bearer，不接受会话 Cookie：
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
@@ -194,7 +196,7 @@ subctl presets                          # 查看预设目录
 | GET | `/api/nodes-view` | 节点明细 |
 | GET/POST | `/api/shares` 等 | 分享链接管理 |
 
-公开路由：`/group/:name/*` 组订阅分发、`/sub/*` 加密分享、`/more/*` 文件分享、`/login`、`/setup`。
+对外入口：`/group/:name/*` 组订阅分发（订阅凭据）、`/sub/*` 与 `/share/*` 加密分享、`/more/*` 文件分享、`/login` 公开；`/setup`、`/admin`、`/analysis` 需已登录会话。
 
 ## 配置速查
 
@@ -206,7 +208,7 @@ api-key: ""               # API 凭据，留空则自动生成并落盘；订阅
 subscription-key: ""      # 订阅专用凭据；留空或与 api-key 相同会自动生成并落盘，订阅端点只认它，升级后旧订阅链接需重新分发
 listen-port: ":8199"
 min-speed: 128            # 全局最低测速门槛 KB/s；组级显式 min-speed 覆盖它（新建组默认显式 0），0 表示不限制
-enhanced-tag: true        # 增强位置角标
+enhanced-tag: false       # 增强位置角标
 cron-expression: "0 2 * * *"  # 定时检测，填了就忽略 check-interval
 check-interval: 2880      # 间隔分钟，cron 留空时才生效
 speed-test-url: "random"  # 留空会关掉所有组的测速

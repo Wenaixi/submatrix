@@ -5,25 +5,16 @@
 
 ## 配置步骤
 
-1) 在 `config.yaml` 设置保存方式：
+1) 在 `config.yaml` 设置保存方式并配置 WebDAV 连接信息：
 
 ```yaml
 save-method: webdav
+webdav-url: "https://webdav.example.com/remote.php/dav/files/USERNAME"
+webdav-username: "USERNAME"
+webdav-password: "PASSWORD"
 ```
 
-1) 配置 WebDAV 连接信息：
-
-```yaml
-webdav:
-  url: "https://webdav.example.com/remote.php/dav/files/USERNAME"
-  username: "USERNAME"
-  password: "PASSWORD"
-  # 可选，保存到服务端的子路径（相对路径）
-  path: "/submatrix"
-  # 超时（秒，可选）
-  timeout: 15
-```
-
+- 只有这三个 WebDAV 配置键；上传超时在代码里固定为 30 秒，没有单独的路径或超时配置项。
 - 常见服务：Nextcloud、坚果云、Box、某些 NAS 等。
 - 建议为 submatrix 单独创建目录，避免与其他文件混放。
 
