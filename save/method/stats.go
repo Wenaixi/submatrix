@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
+	"time"
 
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/utils"
@@ -72,7 +74,7 @@ func (ls *StatsSaver) Save(yamlData []byte, filename, message string) error {
 	// 构建文件路径并保存
 	filepath := filepath.Join(ls.StatsPath, filename)
 
-	if err := os.WriteFile(filepath, yamlData, fileMode); err != nil {
+	if err := writeFileAtomic(filepath, yamlData); err != nil {
 		return fmt.Errorf("写入文件失败 [%s]: %w", filename, err)
 	}
 	if message == "" {
@@ -80,6 +82,54 @@ func (ls *StatsSaver) Save(yamlData []byte, filename, message string) error {
 	}
 	slog.Info(message, "路径", filepath)
 
+	return nil
+}
+
+// writeFileAtomic 原子落盘：同目录唯一临时文件写完后再 rename 覆盖目标。
+//
+// 直接 os.WriteFile 是先截断再写，而 subs-analysis.yaml 同时被
+// /api/analysis-report 无锁读取：读落在截断与写完之间会拿到空/半截 YAML，
+// 前端统计整页显示 0；进程在写中途被杀还会留下永久半截文件。
+// 临时名带随机后缀，避免两次并发写在同一临时文件上互覆（同 save.writeGroupFile）。
+func writeFileAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp.*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpPath) }
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	// rename 之前先把数据刷盘，否则崩溃时序下文件名可能指向空内容。
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	// CreateTemp 固定 0600，改回与既有产物一致的权限。
+	if err := os.Chmod(tmpPath, fileMode); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		// Windows 上 os.ReadFile 打开目标时不共享删除，读者恰好持有时
+		// rename 返回 Access is denied。读窗口极短，短暂重试即可越过。
+		for i := 0; i < 20 && runtime.GOOS == "windows"; i++ {
+			time.Sleep(25 * time.Millisecond)
+			if rerr := os.Rename(tmpPath, path); rerr == nil {
+				return nil
+			}
+		}
+		cleanup()
+		return err
+	}
 	return nil
 }
 

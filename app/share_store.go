@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/save/method"
@@ -52,7 +53,7 @@ type IPHit struct {
 	IP   string    `json:"ip"`
 	Time time.Time `json:"time"`
 	File string    `json:"file"`
-	UA   string    `json:"ua"`
+	UA   string    `json:"ua"` // 请求 User-Agent，最长 maxUALength 字节（见 truncateUA）
 }
 
 // ShareStats 分享项的拉取统计。
@@ -70,6 +71,10 @@ type ShareStats struct {
 const (
 	shareCodeLen = 12
 	maxIPHistory = 500
+	// maxUALength 是单条 UA 的字节上限。UA 来自请求头，服务端允许近 1MB 的头，
+	// 不截断时 500 条 IPHistory 可达数百 MB，Flush 持写锁序列化期间会阻塞全部分享请求。
+	// 正常浏览器/客户端 UA 远小于此值。
+	maxUALength  = 256
 	shareFileMax = 4096 // 码生成最大尝试次数，防随机失败死循环
 )
 
@@ -543,8 +548,21 @@ func (s *ShareStore) Toggle(id string, enabled bool) (bool, error) {
 
 // ---------- 统计 ----------
 
+// truncateUA 把 UA 截到 maxUALength 字节以内，且不切断 UTF-8 多字节字符。
+func truncateUA(ua string) string {
+	if len(ua) <= maxUALength {
+		return ua
+	}
+	cut := maxUALength
+	for cut > 0 && !utf8.RuneStart(ua[cut]) {
+		cut--
+	}
+	return ua[:cut]
+}
+
 // RecordHit 记录一次拉取（内存累加，落盘由 Flush 或定时器触发）。
 func (s *ShareStore) RecordHit(shareID, ip, file, ua string) {
+	ua = truncateUA(ua)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, ok := s.stats[shareID]

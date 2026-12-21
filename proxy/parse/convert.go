@@ -1390,6 +1390,15 @@ func salvageBlockItemsWithItems(block []byte, nodes *[]map[string]any, fc *FailC
 	saved := 0
 	for idx, item := range items {
 		chunk := "proxies:\n" + strings.Join(item, "\n") + "\n"
+		// 单条目同样受整块解析上限约束：salvage 是整块失败后的兜底，
+		// 若某条目自身就有几十 MB，逐条 Unmarshal 的放大倍数与整块相同。
+		if len(chunk) > fullParseMaxBytes {
+			failedItems[idx]++
+			addLineFail(fc, 1)
+			slog.Warn("proxies 逐项重试条目超过解析上限，跳过该条目",
+				"bytes", len(chunk), "limit", fullParseMaxBytes)
+			continue
+		}
 		var c struct {
 			Proxies []map[string]any `yaml:"proxies"`
 		}
@@ -1461,7 +1470,19 @@ func extractAndParseProxiesC(data []byte, fc *FailCounter) []map[string]any {
 		var c struct {
 			Proxies []map[string]any `yaml:"proxies"`
 		}
-		if err := yaml.Unmarshal(block, &c); err == nil {
+		// 块级体积闸：proxies: 块由逐行累积而来，本身没有字节上限
+		// （单行受 4MB 行缓冲约束，但块可以累积到整份订阅的大小）。
+		// 整块 Unmarshal 的 goccy 峰值约为原文的 100~150 倍（见 fullParseMaxBytes），
+		// 超限时不建 AST，与整块解析失败同路：交给下面的逐项 salvage / flow 兜底。
+		var parseErr error
+		if len(block) > fullParseMaxBytes {
+			parseErr = fmt.Errorf("proxies 块 %d 字节超过整块解析上限 %d", len(block), fullParseMaxBytes)
+			slog.Warn("proxies 块超过整块解析上限，改为逐项解析",
+				"bytes", len(block), "limit", fullParseMaxBytes)
+		} else {
+			parseErr = yaml.Unmarshal(block, &c)
+		}
+		if parseErr == nil {
 			for _, p := range c.Proxies {
 				if NormalizeNode(p) {
 					nodes = append(nodes, p)
@@ -1473,7 +1494,7 @@ func extractAndParseProxiesC(data []byte, fc *FailCounter) []map[string]any {
 			// 整块失败不丢好节点：逐项重试。先按顶层列表项切分逐条解析（块式条目），
 			// 保不住再复用 ParseYamlFlowList 逐行隔离坏行。
 			// 失败只记类型与计数，绝不回显原文（可能含节点凭据）。
-			slog.Warn("proxies 块整块解析失败，逐项重试保好节点", "errType", fmt.Sprintf("%T", err))
+			slog.Warn("proxies 块整块解析失败，逐项重试保好节点", "errType", fmt.Sprintf("%T", parseErr))
 			// salvage 与 flow 是对同一批条目的两种解析尝试，最终 failed 只按「被丢弃坏节点数」计一次：
 			// salvage 已逐条按坏节点数计入 fc（salvageFails 存每条目坏数）后，flow 只补 salvage
 			// 未覆盖的坏条目。flow 产出的节点按 GenerateProxyKey 去重采纳；flow 失败按规范化后的

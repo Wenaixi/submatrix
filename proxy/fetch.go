@@ -387,11 +387,12 @@ func overrideProxyKey(useProxy bool, proxyOverride string) string {
 // proxyURL 非空（组级显式）时只走该代理，不混入默认策略链；
 // 为空（继承全局）时走默认策略链（含直连兜底）。
 func FetchSubsDataWithProxy(rawURL, proxyURL string) ([]byte, error) {
-	return fetchSubsDataWithProxy(rawURL, proxyURL)
+	return fetchSubsDataWithProxy(context.Background(), rawURL, proxyURL)
 }
 
 // fetchSubsDataWithProxy FetchSubsData 的内部实现，proxyOverride 见 FetchSubsDataWithProxy。
-func fetchSubsDataWithProxy(rawURL string, proxyOverride string) ([]byte, error) {
+// ctx 只用于取消与整体截止（预检请求断开即停），单次请求超时仍由配置决定。
+func fetchSubsDataWithProxy(ctx context.Context, rawURL string, proxyOverride string) ([]byte, error) {
 	rawURL = strings.TrimSpace(parse.CleanURL(rawURL))
 	if rawURL == "" {
 		return nil, errors.New("订阅 URL 为空")
@@ -491,7 +492,12 @@ func fetchSubsDataWithProxy(rawURL string, proxyOverride string) ([]byte, error)
 
 	for round := 0; round < attempts; round++ {
 		if round > 0 {
-			time.Sleep(time.Duration(max(1, conf.SubUrlsRetryInterval)) * time.Second)
+			// 重试间隔同样可取消：否则断开后仍会白等一整轮。
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(max(1, conf.SubUrlsRetryInterval)) * time.Second):
+			}
 		}
 
 		ua := uaList[round%len(uaList)]
@@ -514,7 +520,7 @@ func fetchSubsDataWithProxy(rawURL string, proxyOverride string) ([]byte, error)
 
 				slog.Debug("尝试下载", "Target", stripQuery(targetURL), "Proxy", strat.useProxy, "round", round+1)
 
-				body, fail := fetchOnce(targetURL, strat.useProxy, timeout, ua, proxyOverride)
+				body, fail := fetchOnceContext(ctx, targetURL, strat.useProxy, timeout, ua, proxyOverride)
 				if fail == nil {
 					return body, nil
 				}
@@ -1209,6 +1215,12 @@ func getClient(proxyAddr string) *http.Client {
 // proxyOverride 非空时使用该地址作为代理（用于组级 fetch-proxy）；
 // 为空时沿用旧行为，即 useProxy 为 true 则取全局 system-proxy。
 func fetchOnce(target string, useProxy bool, timeoutSec int, ua string, proxyOverride string) ([]byte, *fetchFailure) {
+	return fetchOnceContext(context.Background(), target, useProxy, timeoutSec, ua, proxyOverride)
+}
+
+// fetchOnceContext 同 fetchOnce，但单次请求的超时从调用方 ctx 派生：
+// 调用方取消（客户端断开）时请求立即中止。
+func fetchOnceContext(ctx context.Context, target string, useProxy bool, timeoutSec int, ua string, proxyOverride string) ([]byte, *fetchFailure) {
 	// 1. 确定 Client Key
 	proxyKey := overrideProxyKey(useProxy, proxyOverride)
 	if proxyKey != "direct" {
@@ -1236,7 +1248,7 @@ func fetchOnce(target string, useProxy bool, timeoutSec int, ua string, proxyOve
 
 	// 3. 创建带超时的连接
 	timeoutSec = max(1, timeoutSec)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 
 	defer cancel()
 

@@ -524,17 +524,10 @@ var getCmd = &cli.Command{
 				fmt.Print(out)
 				return nil
 			}
-			data, err := yaml.Marshal(v.Interface())
-			if err != nil {
-				return err
-			}
-			var decoded any
-			if err := yaml.Unmarshal(data, &decoded); err != nil {
-				return fmt.Errorf("解析取值失败: %w", err)
-			}
-			// 整段路径也要带 URL 字段信息：groups.0.urls.0 这类带下标的标量
-			// 单看值无法判断是 URL 字段，signature 等非凭据键只能靠路径剥 query。
-			out, err := yamlMarshal(redactYAMLValueField(decoded, isURLFieldPath(path)))
+			// 复用单键分支的同一判据：敏感键（含带下标的 recipient-url.0）
+			// 逐叶子掩码；其余路径带 URL 字段信息递归脱敏
+			// （groups.0.urls.0 这类带下标的标量单看值无法判断是 URL 字段）。
+			out, err := yamlMarshal(maskSensitiveValue(v, path))
 			if err != nil {
 				return err
 			}

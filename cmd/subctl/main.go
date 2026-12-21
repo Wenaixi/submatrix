@@ -127,7 +127,7 @@ func saveConfig(path string, cfg *config.Config, allowSliceShrinkPaths ...string
 	if err != nil {
 		return fmt.Errorf("序列化配置失败: %w", err)
 	}
-	data, err = dropNilNameBlocksKeys(data, cfg.Groups)
+	data, err = dropNilGroupKeys(data, cfg.Groups)
 	if err != nil {
 		return fmt.Errorf("序列化配置失败: %w", err)
 	}
@@ -312,14 +312,16 @@ func knownOmittedKeys(cfg *config.Config) map[string]bool {
 	return out
 }
 
-// dropNilNameBlocksKeys 与 app 的同名函数同口径：把整份 Marshal 输出中
-// NameBlocks==nil 的组删掉 name-blocks 键。字段 tag 无 omitempty 时 goccy
-// 把 nil 写成 `name-blocks: []`，重载后 nil 变非 nil 空，ResolveGroup 不再
-// 继承全局默认块。显式空与自定义原样保留；无 nil 组时原样返回。
-func dropNilNameBlocksKeys(out []byte, groups []config.GroupConfig) ([]byte, error) {
+// dropNilGroupKeys 把整份 Marshal 输出中三态字段为 nil 的组键删掉：
+// NameBlocks==nil 删 name-blocks，FilterProtocols==nil 删 filter-protocols。
+// 字段 tag 无 omitempty 时 goccy 把 nil 写成 `key: []`，重载后 nil 变非 nil 空，
+// ResolveGroup 不再继承默认（name-blocks 继承全局默认块，filter-protocols
+// 默认 [http] 被静默关闭，http 节点被放行检测）。显式空与自定义原样保留；
+// 无 nil 组时原样返回。
+func dropNilGroupKeys(out []byte, groups []config.GroupConfig) ([]byte, error) {
 	hasNil := false
 	for _, g := range groups {
-		if g.NameBlocks == nil {
+		if g.NameBlocks == nil || g.FilterProtocols == nil {
 			hasNil = true
 			break
 		}
@@ -340,12 +342,18 @@ func dropNilNameBlocksKeys(out []byte, groups []config.GroupConfig) ([]byte, err
 		return nil, fmt.Errorf("序列化探针与组数不符（探针=%v 组数=%d），已中止保存", len(rawGroups), len(groups))
 	}
 	for i, g := range groups {
+		if g.NameBlocks != nil && g.FilterProtocols != nil {
+			continue
+		}
+		m, ok := rawGroups[i].(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("序列化探针第 %d 组不是 map，已中止保存", i)
+		}
 		if g.NameBlocks == nil {
-			m, ok := rawGroups[i].(map[string]any)
-			if !ok {
-				return nil, fmt.Errorf("序列化探针第 %d 组不是 map，已中止保存", i)
-			}
 			delete(m, "name-blocks")
+		}
+		if g.FilterProtocols == nil {
+			delete(m, "filter-protocols")
 		}
 	}
 	probe["groups"] = rawGroups

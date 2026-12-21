@@ -607,6 +607,7 @@ func ssObfsParams(o ssObfs) []string {
 // 四种情况都只能整条跳过，不能降级写成别的行——降级行的语法完全合法，
 // 客户端拿到的是一条连不上的节点，日志里也不会有任何线索：
 //   - 端口非法（0/越界/非数字）：无合法落盘形态，整条跳过并计数。
+//   - 传输层不是 tcp/ws（grpc/http/xhttp 等）：行式格式没有对应参数。
 //   - REALITY（含 reality-opts 存在但缺真实 public-key）：surge/loon/qx/egern
 //     没有 REALITY 字段。写成普通 vless+tls 后客户端按普通 TLS 握手，
 //     服务端 REALITY 端口必然拒绝。
@@ -618,6 +619,14 @@ func lineSkipReason(p model.Proxy) string {
 	}
 	if !p.ValidPort() {
 		return "端口非法"
+	}
+	// 传输层：surge/loon/qx 的节点行只有 tcp 与 ws 两种形态（各分支仅在
+	// network==ws 时写传输参数）。grpc / http(h2) / xhttp 等写出的行语法合法，
+	// 但客户端会按 TCP 直连，必然连不上且日志无任何线索。
+	switch strings.ToLower(networkOf(p)) {
+	case "", "tcp", "ws":
+	default:
+		return "传输层无法表达"
 	}
 	if hasReality(p) {
 		return "REALITY"

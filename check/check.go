@@ -93,7 +93,7 @@ func initCheckEndTimeDefault(t time.Time) { _ = t }
 var (
 	reStripSpeedTag = regexp.MustCompile(`\s*\|(?:\s*[\d.]+[KM]B/s)`)
 	reStripMediaTag = regexp.MustCompile(
-		`\s*\|(?:NF|D\+|GPT[⁺]?|CP[⁻]?|GM[⁺]?[ˀ]?(?:-[A-Z]{2})?|X|YT[⁻]?(?:-[A-Z]{2}[⁻]?)?|TK[⁻]?(?:-[^|]+)?|\d+%)`)
+		`\s*\|(?:NF|D\+|GPT[⁺]?|CP[⁻]?|GM[⁺⁻]?[ˀ]?(?:-[A-Z]{2})?|X|YT[⁻]?(?:-[A-Z]{2}[⁻]?)?|TK[⁻]?(?:-[^|]+)?|\d+%)`)
 )
 
 const MediaCheckMaxRetries = 3

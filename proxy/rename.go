@@ -1,7 +1,6 @@
 package proxies
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -93,14 +92,6 @@ func ResetRenameCounter() {
 	counter = make(map[string]int)
 }
 
-// twoASCIILetters 匹配「恰好两个 ASCII 字母」。
-//
-// 必须用正则而不是 len(code) != 2：len 数的是字节数，
-// 两个字节的单字符（如 "é"、"ł"）也会通过长度检查，
-// 然后 []rune(code)[1] 因 rune 只有 1 个而越界 panic。
-// 前端 namingPreviewCore.js 早已用这个正则，后端此前没有对齐。
-var twoASCIILetters = regexp.MustCompile(`^[A-Za-z]{2}$`)
-
 // countryNames 是节点名 country 块用的「两字母代码 → 简体中文地区名」对照。
 //
 // 为什么只收这些：节点名是要显示在客户端列表里的，越短越好。
@@ -157,7 +148,10 @@ func CountryDisplay(code string) string {
 }
 
 func CountryCodeToFlag(code string) string {
-	if !twoASCIILetters.MatchString(code) {
+	// 恰好两个 ASCII 字母才可能是国家码。不能只判 len(code) != 2：
+	// len 数的是字节数，两个字节的单字符（如 "é"、"ł"）也会通过长度检查，
+	// 随后按字节取 code[0]/code[1] 得到的是 UTF-8 续字节，旗子会拼错。
+	if !isTwoASCIILetters(code) {
 		return PirateFlag
 	}
 

@@ -359,11 +359,11 @@ func TestLoadConfigDeepCopyDoesNotPolluteDefaults(t *testing.T) {
 	}
 }
 
-func TestDropNilNameBlocksKeysProbeMismatchErrors(t *testing.T) {
+func TestDropNilGroupKeysProbeMismatchErrors(t *testing.T) {
 	// Marshal 一个无 groups 的配置 → 探针无 groups 键，与组数不符必须报错。
 	out := []byte("listen-port: ':8199'\n")
 	groups := []config.GroupConfig{{Name: "g1" /* NameBlocks nil */}}
-	if _, err := dropNilNameBlocksKeys(out, groups); err == nil {
+	if _, err := dropNilGroupKeys(out, groups); err == nil {
 		t.Fatal("探针不符应报错中止，禁止原样返回假成功")
 	}
 }

@@ -154,6 +154,33 @@ var internalPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 }
 
+// embeddedIPv4 从 IPv6 过渡地址里取出嵌入的 IPv4：
+// NAT64 知名前缀 64:ff9b::/96 与 RFC 8215 本地前缀 64:ff9b:1::/48 取末 32 位，
+// 6to4 2002::/16 取第 16-48 位。不是这几类返回 nil。
+// ::ffff:0:0/96 映射地址已由 net.IP.To4 覆盖，这里不重复处理。
+func embeddedIPv4(ip net.IP) net.IP {
+	v6 := ip.To16()
+	if v6 == nil || ip.To4() != nil {
+		return nil
+	}
+	// 64:ff9b::/96
+	if v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b &&
+		v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0 &&
+		v6[8] == 0 && v6[9] == 0 && v6[10] == 0 && v6[11] == 0 {
+		return net.IPv4(v6[12], v6[13], v6[14], v6[15])
+	}
+	// 64:ff9b:1::/48（RFC 8215，IPv4 同样在末 32 位）
+	if v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b &&
+		v6[4] == 0x00 && v6[5] == 0x01 {
+		return net.IPv4(v6[12], v6[13], v6[14], v6[15])
+	}
+	// 2002::/16（6to4，第 16-48 位是嵌入的 IPv4）
+	if v6[0] == 0x20 && v6[1] == 0x02 {
+		return net.IPv4(v6[2], v6[3], v6[4], v6[5])
+	}
+	return nil
+}
+
 // IsInternalIP 判断 IP 是否属于「不应对其发起出站请求」的内网/特殊段。
 //
 // 这是全仓唯一的判定入口。此前 utils.IsLocalURL、check/dialguard.go 的
@@ -162,6 +189,9 @@ var internalPrefixes = []netip.Prefix{
 // 与 RFC4193 的 fc00::/7，**不含 100.64.0.0/10（运营商级 NAT，CGNAT）**。
 // 部分云内网与 Docker 自定义网段也用该段，于是「内网端口扫描」的防线在那里是缺口。
 // 统一到这里后，任何调整只需改一处，不会再制造口径分叉。
+//
+// NAT64/6to4 过渡地址先还原嵌入的 IPv4 再判定（config-utils-r3）：
+// 这类地址在对应网络里会被路由到嵌入的 IPv4 目标，不还原就等于给内网开了后门。
 func IsInternalIP(ip net.IP) bool {
 	if ip == nil {
 		return true // 解析失败按不可信处理
@@ -169,6 +199,9 @@ func IsInternalIP(ip net.IP) bool {
 	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() ||
 		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
+		return true
+	}
+	if embedded := embeddedIPv4(ip); embedded != nil && IsInternalIP(embedded) {
 		return true
 	}
 	if addr, ok := netip.AddrFromSlice(ip.To4()); ok {
@@ -569,13 +602,30 @@ func GithubProxyUsed() string {
 	return ""
 }
 
+// normalizeGhProxy 把 GitHub 代理串归一成可直接拼接的形态：
+// 缺 scheme 补 https://，缺尾斜杠补 /，空串返回空串。
+//
+// 探测（checkGhProxyAvailable）与实际拼接（WarpURL）必须共用同一口径，
+// 否则会出现「探测成功、拼出的却是非法 URL」的断链（config-utils-r4）。
+func normalizeGhProxy(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if !strings.HasSuffix(s, "/") {
+		s += "/"
+	}
+	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
+		s = "https://" + s
+	}
+	return s
+}
+
 // checkGhProxyAvailable 检查指定的 githubproxy 是否可用，并返回处理后的地址和速度
 func checkGhProxyAvailable(githubProxy string) (bool, string, float64) {
-	if !strings.HasSuffix(githubProxy, "/") {
-		githubProxy += "/"
-	}
-	if !strings.HasPrefix(githubProxy, "http://") && !strings.HasPrefix(githubProxy, "https://") {
-		githubProxy = "https://" + githubProxy
+	githubProxy = normalizeGhProxy(githubProxy)
+	if githubProxy == "" {
+		return false, githubProxy, 0
 	}
 
 	const (

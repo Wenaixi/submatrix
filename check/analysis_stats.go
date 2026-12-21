@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wenaixi/submatrix/config"
 	proxyutils "github.com/Wenaixi/submatrix/proxy"
@@ -18,32 +19,8 @@ import (
 )
 
 var (
-	// CF 节点 (不一致): 匹配 US⁰
-	reCFInconsistent = regexp.MustCompile(`(?:^|[^A-Z])([A-Z]{2})\x{2070}`)
-
-	// CF 节点 (一致/Relay): 匹配 HK¹, SG⁺, HK¹⁺
-	// 范围必须排除 U+2070（⁰）：\x{00B3}-\x{2079} 这一大段包含 ⁰，
-	// 而 ⁰ 专属于 reCFInconsistent。不排除会让带 ⁰ 的节点被两条正则
-	// 各加一次 Countries，地区之和大于 Total（实测 🇺🇸US⁰ 加出 2 份）。
-	reCFConsistent = regexp.MustCompile(`(?:^|[^A-Z])([A-Z]{2})(?:[\x{00B9}\x{00B3}-\x{206F}]|[\x{2071}-\x{2079}]|[\x{207A}])+`)
-
-	// CF 节点 (被墙/受限): 匹配 HK⁻¹
-	reCFBlock = regexp.MustCompile(`(?:^|[^A-Z])([A-Z]{2})\x{207B}\x{00B9}`)
-
-	// 非 CF 节点 (独立 VPS): 匹配 HK²
-	reNonCF = regexp.MustCompile(`(?:^|[^A-Z])([A-Z]{2})\x{00B2}`)
-
 	// 通用国旗匹配: 匹配 🇺🇸, 🇯🇵 等
 	reFlag = regexp.MustCompile(`[\x{1F1E6}-\x{1F1FF}]{2}`)
-
-	// 流媒体解锁特征
-	reMediaGPT = regexp.MustCompile(`(?i)GPT`)
-	reMediaGM  = regexp.MustCompile(`(?i)GM|Gemini`)
-	reMediaCP  = regexp.MustCompile(`(?i)CP|Copilot`)
-	reMediaTK  = regexp.MustCompile(`(?i)TK|TikTok`)
-	reMediaYT  = regexp.MustCompile(`(?i)YT|YouTube`)
-	reMediaNF  = regexp.MustCompile(`(?i)NF|Netflix`)
-	reMediaDis = regexp.MustCompile(`(?i)D\+|Disney`)
 )
 
 // LastCheckResultStr 用于给 GUI 状态栏展示
@@ -97,6 +74,13 @@ func ResetGlobalAliveNodes() {
 func CollectGroupAliveNodes(results []Result, groupName string) {
 	globalAliveMu.Lock()
 	defer globalAliveMu.Unlock()
+
+	// 每轮首次收集时按本组结果数预分配：map 与顺序表从 0 扩容到数千项
+	// 的拷贝成本占该函数分配的大头。集合非空时（后续组）绝不能重置。
+	if len(globalAliveNodes) == 0 {
+		globalAliveNodes = make(map[string]globalAliveNode, len(results))
+		globalAliveOrder = make([]string, 0, len(results))
+	}
 
 	for _, r := range results {
 		if r.Proxy == nil {
@@ -220,23 +204,43 @@ func newAnalysisStats() *AnalysisStats {
 // 例如 🇺🇸US¹-US⁰_1（CF 一致、但 IP 不一致）。若四类各自独立匹配，
 // 同一个节点会被计入两次，地区分布之和大于实际节点数（实测稳定多 2）。
 //
-// 只在显式拆分为独立函数后才方便测试与调整优先级。
+// 实现为单次扫描而不是四条正则：每个位置只判「前导非大写 ASCII + 两个大写字母
+// + 标记符」，与原正则的左端起匹配逐一对应（同类取最左，跨类取最高优先级），
+// 但不经过回溯引擎。标记符集合与原正则字符类完全一致：
+// block 为 U+207B U+00B9、incon 为 U+2070、
+// consistent 为 U+00B9 或 U+00B3-U+206F 或 U+2071-U+2079 或 U+207A、nonCF 为 U+00B2。
 func classifyByTag(name string) (category, countryCode string) {
-	probes := []struct {
-		cat string
-		re  *regexp.Regexp
-	}{
-		{"block", reCFBlock},
-		{"incon", reCFInconsistent},
-		{"con", reCFConsistent},
-		{"noncf", reNonCF},
-	}
-	for _, p := range probes {
-		if m := p.re.FindStringSubmatch(name); len(m) > 1 {
-			return p.cat, m[1]
+	best := 0
+	for i := 0; i+2 < len(name); i++ {
+		if name[i] < 'A' || name[i] > 'Z' || name[i+1] < 'A' || name[i+1] > 'Z' {
+			continue
+		}
+		// 原正则的 (?:^|[^A-Z])：前一个字节若是 UTF-8 多字节字符的一部分，
+		// 必 >= 0x80，不可能是 ASCII 大写字母，与原按 rune 判定的结论一致。
+		if i > 0 && name[i-1] >= 'A' && name[i-1] <= 'Z' {
+			continue
+		}
+		tail := name[i+2:]
+		r, size := utf8.DecodeRuneInString(tail)
+		cat, pri := "", 0
+		switch {
+		case r == 0x207B: // ⁻，block 需要紧跟 ¹
+			if r2, _ := utf8.DecodeRuneInString(tail[size:]); r2 == 0x00B9 {
+				cat, pri = "block", 4
+			}
+		case r == 0x2070: // ⁰
+			cat, pri = "incon", 3
+		case r == 0x00B9 || (r >= 0x00B3 && r <= 0x206F) || (r >= 0x2071 && r <= 0x2079) || r == 0x207A:
+			cat, pri = "con", 2
+		case r == 0x00B2: // ²
+			cat, pri = "noncf", 1
+		}
+		if pri > best {
+			best = pri
+			category, countryCode = cat, name[i:i+2]
 		}
 	}
-	return "", ""
+	return category, countryCode
 }
 
 // applyNodeToStats 把单个可用节点计入统计。
@@ -298,30 +302,35 @@ func applyNodeToStats(s *AnalysisStats, name, pType string, speed int, speedON b
 	}
 
 	// AI解锁
-	if reMediaGPT.MatchString(name) {
+	// 用一次 ToLower + 子串判断代替 (?i) 正则。唯一与 regexp 简单折叠不一致的
+	// 字符是土耳其大写 İ（U+0130）：它的小写映射是 ASCII i，但 regexp 不把 İ
+	// 视为 i。把 İ 换成同样不匹配任何模式的 NUL 再转换，保持严格等价
+	// （已对 Unicode 全范围核对：其余小写后落入模式字母的字符都在折叠轨道内）。
+	lower := strings.ToLower(strings.ReplaceAll(name, "\u0130", "\x00"))
+	if strings.Contains(lower, "gpt") {
 		if strings.Contains(name, "GPT⁺") {
 			s.Media["GPT+"]++
 		} else {
 			s.Media["GPT"]++
 		}
 	}
-	if reMediaGM.MatchString(name) {
+	if strings.Contains(lower, "gm") || strings.Contains(lower, "gemini") {
 		s.Media["Gemini"]++
 	}
-	if reMediaCP.MatchString(name) {
+	if strings.Contains(lower, "cp") || strings.Contains(lower, "copilot") {
 		s.Media["Copilot"]++
 	}
 	// 流媒体解锁
-	if reMediaNF.MatchString(name) {
+	if strings.Contains(lower, "nf") || strings.Contains(lower, "netflix") {
 		s.Media["Netflix"]++
 	}
-	if reMediaYT.MatchString(name) {
+	if strings.Contains(lower, "yt") || strings.Contains(lower, "youtube") {
 		s.Media["YouTube"]++
 	}
-	if reMediaTK.MatchString(name) {
+	if strings.Contains(lower, "tk") || strings.Contains(lower, "tiktok") {
 		s.Media["TikTok"]++
 	}
-	if reMediaDis.MatchString(name) {
+	if strings.Contains(lower, "d+") || strings.Contains(lower, "disney") {
 		s.Media["Disney+"]++
 	}
 }
@@ -398,10 +407,18 @@ func (pc *ProxyChecker) GenerateAnalysisReport() {
 		return cmpFloat(rateB, rateA)
 	})
 
-	// 并保存订阅成功率统计并打印成功率过低日志
-	checkSubsSuccessRate(subAnalysis, sortedURLs)
-	// 保存深度分析报告（单组：不输出 per_group_geography，perGroup 传 nil）
-	saveDetailedAnalysis(globalAnalysis, subAnalysis, sortedURLs, 0, nil, pc.grp.MinSpeed, int64(pc.grp.SuccessLimit), pc.grp.CheckSpeed)
+	// 中止轮不落盘正式统计：强制关闭 / 进程关闭时 run 仍会走到这里，
+	// 而 app 层对中止轮明确跳过 SaveGroup 与 WriteGlobalAnalysisReport
+	// （见 app.checkAborted）。若这里照常写，subs-analysis.yaml 与
+	// subs-filter.yaml 会被残缺一轮覆盖，上一份完整报告不可找回。
+	// 判据必须是 ForceClose：达到成功上限时流水线同样会 cancel，
+	// 那不是中止，那一轮的结果应当正常落盘。
+	if !ForceClose.Load() {
+		// 并保存订阅成功率统计并打印成功率过低日志
+		checkSubsSuccessRate(subAnalysis, sortedURLs)
+		// 保存深度分析报告（单组：不输出 per_group_geography，perGroup 传 nil）
+		saveDetailedAnalysis(globalAnalysis, subAnalysis, sortedURLs, 0, nil, pc.grp.MinSpeed, int64(pc.grp.SuccessLimit), pc.grp.CheckSpeed)
+	}
 
 	// 终端输出总结
 	logSummary(globalAnalysis)

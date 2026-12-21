@@ -146,6 +146,11 @@ func NormalizeNode(m map[string]any) bool {
 
 	server := strings.TrimSpace(fmt.Sprintf("%v", m["server"]))
 	_, portOK := utils.ParsePort(m["port"])
+	// mieru 的端口是 port 与 port-range 二选一（mihomo adapter/outbound/mieru.go
+	// 明确拒绝两者并存）。只带合法 port-range 的节点与带 port 的节点同样有效。
+	if !portOK && t == "mieru" {
+		portOK = validMieruPortRange(m["port-range"])
+	}
 
 	// 豁免本地和特殊策略类型（direct, reject, dns 等）
 	if t != "direct" && t != "reject" && t != "dns" {
@@ -165,6 +170,28 @@ func NormalizeNode(m map[string]any) bool {
 	}
 
 	return true
+}
+
+// validMieruPortRange 校验 mieru 的 port-range 是否可被 mihomo 接受。
+//
+// 口径对齐 mihomo adapter/outbound/mieru.go：格式必须是 "begin-end"，
+// begin/end 均在 1-65535 且 begin <= end；非字符串（YAML 里的整数等）
+// 解码进 string 字段时就会失败，这里同样判非法。
+//
+// 消费方不只本文件：save/save.go 的 validProxyPort 同样需要这条判据，
+// 否则节点能过解析却在落盘前被标成 skipped（端口非法）。
+func validMieruPortRange(v any) bool {
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	begin, end, ok := strings.Cut(strings.TrimSpace(s), "-")
+	if !ok {
+		return false
+	}
+	b, okB := utils.ParsePort(strings.TrimSpace(begin))
+	e, okE := utils.ParsePort(strings.TrimSpace(end))
+	return okB && okE && b <= e
 }
 
 func normalizeWsFields(m map[string]any) {

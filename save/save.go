@@ -1430,9 +1430,34 @@ func countAlive(results []check.Result) int {
 }
 
 // validProxyPort 复用 converter/model.ParsePort 唯一真源，保证主产物与六格式端口闸一致。
+//
+// mieru 例外：它的端口是 port 与 port-range 二选一（mihomo adapter/outbound/mieru.go
+// 明确拒绝两者并存）。只带合法 port-range 的节点在 proxy/parse 层已被保留，
+// 这里必须同样放行，否则 alive 节点会被标成 skipped/端口非法、不进主产物。
+// 判据与 proxy/parse/normalize.go 的 validMieruPortRange 对齐。
 func validProxyPort(p map[string]any) bool {
-	_, ok := model.ParsePort(p["port"])
-	return ok
+	if _, ok := model.ParsePort(p["port"]); ok {
+		return true
+	}
+	t, _ := p["type"].(string)
+	return t == "mieru" && validMieruPortRange(p["port-range"])
+}
+
+// validMieruPortRange 校验 mieru 的 port-range 是否可被 mihomo 接受：
+// 格式必须是 "begin-end"，begin/end 均在 1-65535 且 begin <= end；非字符串判非法。
+// 与 proxy/parse/normalize.go 同名函数保持同一口径（该包不便反向依赖 save）。
+func validMieruPortRange(v any) bool {
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	begin, end, ok := strings.Cut(strings.TrimSpace(s), "-")
+	if !ok {
+		return false
+	}
+	b, okB := utils.ParsePort(strings.TrimSpace(begin))
+	e, okE := utils.ParsePort(strings.TrimSpace(end))
+	return okB && okE && b <= e
 }
 
 // maxHistoryPoolSize 是 history 落盘 TopN 上限（S7）：与既有「大组数千节点」量级一致的 5000，

@@ -48,8 +48,15 @@ func mapListItems(content, key string, fn func(indent, value string) string) str
 			if trimmed == "" {
 				continue // 空行不终止列表（YAML 允许项之间有空行）
 			}
-			// 不是列表项，或缩进不深于键行 → 列表结束
-			if !strings.HasPrefix(trimmed, "- ") || leadingSpaces(lines[j]) <= baseIndent {
+			// 注释行不携带结构，必须跳过而不是当成列表结束：
+			// 列表中间一行注释曾让后续项全部漏脱敏（凭据明文下发）。
+			if strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			// 不是列表项，或缩进比键行更浅 → 列表结束。
+			// 判据是「更浅」而非「不更深」：YAML 允许列表项与键同缩进
+			// （`key:` 下一行顶格的 `- item`），用 <= 会把整段漏掉。
+			if !strings.HasPrefix(trimmed, "- ") || leadingSpaces(lines[j]) < baseIndent {
 				break
 			}
 			indent := lines[j][:len(lines[j])-len(strings.TrimLeft(lines[j], " \t"))]
@@ -173,4 +180,3 @@ func collectListValues(content, key string) []string {
 	})
 	return vals
 }
-

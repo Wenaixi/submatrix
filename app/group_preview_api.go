@@ -37,6 +37,10 @@ func redactPreviewErrText(s string) string {
 
 var previewURLTextRe = regexp.MustCompile(`https?://[^\s"'<>]+`)
 
+// maxPreviewSources 是一次预检允许的来源条数上限（每个 URL 与本地内容各算一条）。
+// 单条来源可占几十 MB 内存、最长数十秒，不设上限时一个请求就能把进程拖垮。
+const maxPreviewSources = 32
+
 // previewGroupHandler 是导入预检接口：给定未落盘的组 draft，逐条试拉来源并
 // 按条回显状态/节点数/错误原因，不写配置、不写产物。抽屉「测试导入」与
 // Task 4 的渲染预览共用同一接口形态（渲染部分在 Task 4 追加字段）。
@@ -59,6 +63,24 @@ func (app *App) previewGroupHandler(c *gin.Context) {
 		return
 	}
 	g := req.Group
+	// 先封顶再逐条校验：条数上限是最便宜的检查，且超限时不该先去解析每条 URL。
+	sourceCount := 0
+	for _, u := range g.URLs {
+		u = strings.TrimSpace(u)
+		if u == "" || strings.HasPrefix(u, "#") {
+			continue
+		}
+		sourceCount++
+	}
+	if strings.TrimSpace(g.LocalContent) != "" {
+		sourceCount++
+	}
+	if sourceCount > maxPreviewSources {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": fmt.Sprintf("来源条数过多（%d），预检最多 %d 条，请拆分组后再试", sourceCount, maxPreviewSources),
+		})
+		return
+	}
 	for _, u := range g.URLs {
 		if !isValidSubURL(u) {
 			c.JSON(http.StatusBadRequest, gin.H{
@@ -79,7 +101,8 @@ func (app *App) previewGroupHandler(c *gin.Context) {
 	resolved := config.ResolveGroup(g, *config.GlobalConfig)
 	// 第二个返回值是跨源清洗去重后的总数，与 FetchGroupProxies 的返回长度同口径；
 	// 单条来源的 Nodes 只是源内可拉取数，不能直接相加当总数。
-	sources, total := proxies.ProbeGroupSources(resolved)
+	// 传入请求上下文：客户端断开或超时后不再继续逐条拉取。
+	sources, total := proxies.ProbeGroupSourcesContext(c.Request.Context(), resolved)
 
 	// 渲染预览（Task 4）：与落盘同形态（规则覆盖 + 引用校验已内含）；
 	// 凭据按下载期口径注入（本组 provider 行带当前订阅凭据）。

@@ -1,6 +1,7 @@
 package proxies
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	neturl "net/url"
@@ -53,22 +54,38 @@ func fetchProxyForGroup(grp config.ResolvedGroupConfig) string {
 // ProbeGroupSources 对一组的全部来源（远程 URLs + 本地内容）逐条试拉：
 // 远程复用 FetchSubsDataWithProxy 策略链（SSRF/重定向/体积防护不变），
 // 本地直接走 fetchGroupLocalContent。只读，不写统计、不写产物。
+//
+// 无上下文的便捷入口，行为与 ProbeGroupSourcesContext 完全一致。
 func ProbeGroupSources(grp config.ResolvedGroupConfig) ([]ProbeResult, int) {
+	return ProbeGroupSourcesContext(context.Background(), grp)
+}
+
+// ProbeGroupSourcesContext 同 ProbeGroupSources，但整轮拉取可被 ctx 取消：
+// 客户端断开或请求超时后立即停止后续来源，不再空跑。
+func ProbeGroupSourcesContext(ctx context.Context, grp config.ResolvedGroupConfig) ([]ProbeResult, int) {
 	// 每条来源的 Nodes 是「源内清洗去重后」的可拉取节点数（页面文案「可拉取」）；
 	// 跨源去重后的总数单独返回，与 FetchGroupProxies 的返回长度同口径。
 	// 为什么不把跨源贡献塞进单条来源：整条都与其它来源重复时贡献为 0，
 	// 会被误报成解析失败，而它其实拉取成功。
-	var probeAll []map[string]any
+	probeKeys := make(map[string]struct{})
 	// countUsable 返回源内可拉取数与清洗失败数：FailedNodes 因此同时覆盖
 	// 解析失败与「解析出来但清洗不通过」两类，不再把畸形节点当纯成功。
+	// 跨源总数改用指纹集合增量累计，不再保留全部原始节点到最后一并清洗去重。
 	countUsable := func(nodes []map[string]any) (usable, invalid int) {
-		probeAll = append(probeAll, nodes...)
 		cleaned, invalid := cleanNodes(nodes)
-		return len(dedupGroupNodes(cleaned)), invalid
+		deduped := dedupGroupNodes(cleaned)
+		for _, n := range deduped {
+			probeKeys[utils.GenerateProxyKey(n)] = struct{}{}
+		}
+		return len(deduped), invalid
 	}
 
 	var results []ProbeResult
 	for _, rawURL := range grp.URLs {
+		if ctx.Err() != nil {
+			results = append(results, ProbeResult{Kind: "url", Ref: "已取消", Error: "已取消: " + ctx.Err().Error(), FailKind: "已取消"})
+			break
+		}
 		u := strings.TrimSpace(rawURL)
 		if u == "" || strings.HasPrefix(u, "#") {
 			continue
@@ -78,7 +95,7 @@ func ProbeGroupSources(grp config.ResolvedGroupConfig) ([]ProbeResult, int) {
 			results = append(results, ProbeResult{Kind: "url", Ref: canonicalSubStatKey(u), Error: redactErrURL(err).Error(), FailKind: failKindOf(err)})
 			continue
 		}
-		data, err := FetchSubsDataWithProxy(fetchURL, fetchProxyForGroup(grp))
+		data, err := fetchSubsDataWithProxy(ctx, fetchURL, fetchProxyForGroup(grp))
 		if err != nil {
 			results = append(results, ProbeResult{Kind: "url", Ref: canonicalSubStatKey(fetchURL), Error: redactErrURL(err).Error(), FailKind: failKindOf(err)})
 			continue
@@ -171,7 +188,7 @@ func ProbeGroupSources(grp config.ResolvedGroupConfig) ([]ProbeResult, int) {
 			results = append(results, r)
 		}
 	}
-	return results, len(cleanAndDedupNodes(probeAll))
+	return results, len(probeKeys)
 }
 
 // subStatErrParts 把远程/本地三类计数拼成 ErrMsg 片段，互不掩盖：

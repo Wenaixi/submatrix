@@ -141,12 +141,30 @@ func surgeLine(p model.Proxy) (string, bool) {
 
 	case "http", "socks5":
 		typ := p.Type()
+		// Surge 用类型名承载 TLS：http 走 https，socks5 走 socks5-tls。
+		// 此前只写明文类型，TLS/SNI/证书校验一并丢失，客户端按明文
+		// 连接 TLS 端口必然失败（Loon / QX / Egern 的同类分支都已处理）。
+		if p.Get("tls") == true {
+			if strings.EqualFold(typ, "http") {
+				typ = "https"
+			} else {
+				typ = "socks5-tls"
+			}
+		}
 		parts := []string{typ, sanitizeLineValue(normalizedServer(p)), itoa(p.Port())}
 		if user := p.GetString("username"); user != "" {
 			parts = append(parts, "username="+sanitizeLineValue(user))
 		}
 		if pass := p.GetString("password"); pass != "" {
 			parts = append(parts, "password="+sanitizeLineValue(pass))
+		}
+		if p.Get("tls") == true {
+			if sni := sniOf(p); sni != "" {
+				parts = append(parts, "sni="+sanitizeLineValue(sni))
+			}
+			if p.Get("skip-cert-verify") == true {
+				parts = append(parts, "skip-cert-verify=true")
+			}
 		}
 		return name + " = " + strings.Join(parts, ", "), true
 

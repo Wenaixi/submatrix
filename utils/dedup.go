@@ -2,7 +2,7 @@ package utils
 
 import (
 	"fmt"
-	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -11,10 +11,18 @@ import (
 // 最多 4 层逻辑里被检查，缓存后只需真正计算一次 GenerateProxyKey。
 const nodeKeyField = "_dk"
 
-// 域名/IP 正则：允许字母、数字、点、横线、下划线、冒号(IPv6)。
+// 域名/IP 允许集：字母、数字、点、横线、下划线、冒号(IPv6)。
 // 下划线主机名（如 SRV 目标、内部别名）在野外真实存在，纳入允许集（PROXY-10）；
-// 长度上限仍由 cleanDomain 的 128 收口。
-var domainRegex = regexp.MustCompile(`^[a-zA-Z0-9\.\-\_\:]+$`)
+// 长度上限仍由 cleanDomain 的 128 收口。非 ASCII 字节一律不允许。
+func isDomainByte(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	case c == '.', c == '-', c == '_', c == ':':
+		return true
+	}
+	return false
+}
 
 // GenerateProxyKey 生成代理节点的唯一指纹 (智能去重版 V3)
 func GenerateProxyKey(p map[string]any) string {
@@ -28,7 +36,11 @@ func GenerateProxyKey(p map[string]any) string {
 	// %ETH0 与 %eth0 误并成同一物理节点。
 	serverAddr := ""
 	if v, ok := p["server"]; ok {
-		s := fmt.Sprint(v)
+		// 常见形态是 string，直接取；其余类型仍走 fmt.Sprint 保持原语义。
+		s, isStr := v.(string)
+		if !isStr {
+			s = fmt.Sprint(v)
+		}
 		if i := strings.IndexByte(s, '%'); i >= 0 {
 			serverAddr = strings.ToLower(s[:i]) + s[i:]
 		} else {
@@ -97,7 +109,17 @@ func GenerateProxyKey(p map[string]any) string {
 	sb.WriteString(serverAddr)
 	sb.WriteByte('|')
 	if v, ok := p["port"]; ok {
-		fmt.Fprint(&sb, v)
+		// 与 fmt.Fprint 输出完全一致：整数走 strconv，其余类型回退 fmt。
+		switch port := v.(type) {
+		case int:
+			sb.WriteString(strconv.Itoa(port))
+		case int64:
+			sb.WriteString(strconv.FormatInt(port, 10))
+		case uint64:
+			sb.WriteString(strconv.FormatUint(port, 10))
+		default:
+			fmt.Fprint(&sb, v)
+		}
 	}
 
 	sb.WriteByte('|')
@@ -116,6 +138,40 @@ func GenerateProxyKey(p map[string]any) string {
 	writeStringWithPrefix(&sb, p, "auth-str", "auth:")
 	writeStringWithPrefix(&sb, p, "private-key", "pk:")
 	writeStringWithPrefix(&sb, p, "flow", "flow:") // XTLS Flow 必须区分
+
+	// SSR 握手参数：同服务器/端口/密码/加密方式下，protocol/obfs 及其参数
+	// 不同就是互斥的连通方式，缺失会在去重时静默丢掉另一个节点（config-utils-r2）。
+	writeStringWithPrefix(&sb, p, "protocol", "ssrp:")
+	writeStringWithPrefix(&sb, p, "protocol-param", "ssrpp:")
+	writeStringWithPrefix(&sb, p, "obfs", "ssro:")
+	writeStringWithPrefix(&sb, p, "obfs-param", "ssrop:")
+
+	// VMess alterId：0（AEAD）与 64（legacy）握手方式不同，必须区分；
+	// 但缺失与 0 等价，只写非零值，避免把本就等价的两条拆开。
+	alterID := p["alterId"]
+	if alterID == nil {
+		alterID = p["alter_id"]
+	}
+	if alterID != nil {
+		var s string
+		switch a := alterID.(type) {
+		case int:
+			s = strconv.Itoa(a)
+		case int64:
+			s = strconv.FormatInt(a, 10)
+		case uint64:
+			s = strconv.FormatUint(a, 10)
+		case string:
+			s = strings.TrimSpace(a)
+		default:
+			s = strings.TrimSpace(fmt.Sprint(a))
+		}
+		if s != "" && s != "0" && s != "<nil>" {
+			sb.WriteString("aid:")
+			sb.WriteString(s)
+			sb.WriteByte('|')
+		}
+	}
 
 	// 似乎不用代理连接,仅仅是 ios,safari这些指纹
 	// writeStringWithPrefix(&sb, p, "client-fingerprint", "fp:")
@@ -262,8 +318,10 @@ func cleanDomain(s string) string {
 	// 	// 为安全起见，如果不符合域名正则，直接丢弃
 	// }
 
-	if !domainRegex.MatchString(s) {
-		return ""
+	for i := 0; i < len(s); i++ {
+		if !isDomainByte(s[i]) {
+			return ""
+		}
 	}
 	return strings.ToLower(s)
 }
@@ -327,7 +385,7 @@ func isTrue(v any) bool {
 
 // RenameDuplicateNodes 确保节点列表中的 name 绝对唯一（不删除节点，仅加序号重命名）
 func RenameDuplicateNodes(nodes []map[string]any) {
-	nameCount := make(map[string]int)
+	nameCount := make(map[string]int, len(nodes))
 	for _, n := range nodes {
 		// 空名统一兜底为 node 再去重（CHECK-05 第二道防线，防其他生产者）。
 		if nameRaw, ok := n["name"]; ok {
@@ -341,7 +399,7 @@ func RenameDuplicateNodes(nodes []map[string]any) {
 					// 发现重名，循环寻找可用的新名称
 					var newName string
 					for i := count; ; i++ {
-						newName = fmt.Sprintf("%s-%d", name, i)
+						newName = name + "-" + strconv.Itoa(i)
 						if _, has := nameCount[newName]; !has {
 							nameCount[name] = i + 1 // 更新下一次搜索起点
 							nameCount[newName] = 1  // 记录新名字

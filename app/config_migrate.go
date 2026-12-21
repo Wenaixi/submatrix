@@ -1240,16 +1240,17 @@ func replaceTopLevelSection(content, key, newBlock string) string {
 // 会丢注释的是**整份文件**级别的 Marshal，而不是这一小段。
 // 这里只产出一个块，由 replaceTopLevelSection 嵌回原文件。
 //
-// NameBlocks 三态须在落盘层保住：nil（未配，继承全局默认）省略键、显式空
-// 写 `name-blocks: []`、非空写块列表。字段 tag 无 omitempty 时 goccy 把 nil
-// 写成 `[]`，重载后 nil 变非 nil 空，静默冲掉 FRONTVIEW-01 的默认七块继承
-// （NEW-1）。tag 加 omitempty 会连显式空一并省略，同样压平三态，故只在此处
-// 按 nil 与否删键，其余字段照常整段序列化。
+// NameBlocks/FilterProtocols 三态须在落盘层保住：nil（未配，继承默认）省略键、
+// 显式空写 `name-blocks: []` / `filter-protocols: []`、非空写列表。
+// 字段 tag 无 omitempty 时 goccy 把 nil 写成 `[]`，重载后 nil 变非 nil 空，
+// 静默冲掉默认继承（name-blocks 的默认七块、filter-protocols 的默认 [http]）。
+// tag 加 omitempty 会连显式空一并省略，同样压平三态，故只在此处按 nil 与否删键，
+// 其余字段照常整段序列化。
 func marshalGroupsBlock(groups []config.GroupConfig) (string, error) {
 	wrapper := map[string]any{"groups": groups}
 	out, err := yaml.Marshal(wrapper)
 	if err == nil {
-		out, err = dropNilNameBlocksKeys(out, groups)
+		out, err = dropNilTristateKeys(out, groups)
 	}
 	if err != nil {
 		return "", err
@@ -1268,13 +1269,13 @@ func marshalGroupsBlock(groups []config.GroupConfig) (string, error) {
 	return strings.TrimRight(s, "\n"), nil
 }
 
-// dropNilNameBlocksKeys 把 marshalGroupsBlock 输出中 nil 组（未配块）的
-// name-blocks 键删掉。仅当某组 NameBlocks==nil 时才走通用 map 重序列化；
-// 无 nil 组时原样返回，落盘文本与改动前逐字一致。
-func dropNilNameBlocksKeys(out []byte, groups []config.GroupConfig) ([]byte, error) {
+// dropNilTristateKeys 把 marshalGroupsBlock 输出中 nil 组的
+// name-blocks / filter-protocols 键删掉。仅当某组的对应字段为 nil 时才走
+// 通用 map 重序列化；无 nil 字段时原样返回，落盘文本与改动前逐字一致。
+func dropNilTristateKeys(out []byte, groups []config.GroupConfig) ([]byte, error) {
 	hasNil := false
 	for _, g := range groups {
-		if g.NameBlocks == nil {
+		if g.NameBlocks == nil || g.FilterProtocols == nil {
 			hasNil = true
 			break
 		}
@@ -1294,6 +1295,9 @@ func dropNilNameBlocksKeys(out []byte, groups []config.GroupConfig) ([]byte, err
 	for i, g := range groups {
 		if g.NameBlocks == nil {
 			delete(probe.Groups[i], "name-blocks")
+		}
+		if g.FilterProtocols == nil {
+			delete(probe.Groups[i], "filter-protocols")
 		}
 	}
 	return yaml.Marshal(map[string]any{"groups": probe.Groups})

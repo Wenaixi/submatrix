@@ -117,6 +117,18 @@ func ValidatePublicBaseURL(raw string) error {
 	if u.User != nil {
 		return fmt.Errorf("public-url 不能包含用户名或密码: %s", s)
 	}
+	// 端口：url.Parse 只要求端口是数字，不校验范围（:99999、:0 都能解析），
+	// 越界端口会一路写进客户端直链，客户端必然连不上。判据与 ParseListenPort 一致。
+	// 显式空端口（http://host:）同样拒绝：它会被当作默认端口拨号，与实际服务不符。
+	if strings.HasSuffix(u.Host, ":") {
+		return fmt.Errorf("public-url 端口为空: %s", s)
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("public-url 端口必须是 1-65535 的整数: %s", s)
+		}
+	}
 	// 根路径（空或单个 /）允许；任何更深路径都拒绝。
 	// 用 EscapedPath 而非 Path：%2F 这类编码路径解码后可能看似根路径。
 	if p := strings.Trim(u.EscapedPath(), "/"); p != "" {
