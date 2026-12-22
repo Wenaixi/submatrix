@@ -242,7 +242,8 @@ def audit_view(page, where: str, min_target: int, expect_nav: str | None,
         else:
             fail(where, "宽屏导航形态不符", f"tabbar={m['tabbar']} sidebar={m['sidebar']}")
 
-    if m["wrapperW"] is not None and m["wrapperW"] < 720:
+    # 宽度为 0 的包装器在隐藏区域里，没有布局，不参与堆叠断言
+    if m["wrapperW"] is not None and 0 < m["wrapperW"] < 720:
         if m["theadVisible"]:
             fail(where, "堆叠表格仍显示 thead", f"容器宽 {m['wrapperW']}")
         else:

@@ -627,8 +627,16 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
     setExprDraft(null);
   };
 
+  // 触屏软键盘弹出时，聚焦的控件滚到可视区中间，不被键盘遮住。
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+    <div
+      className="config-view"
+      onFocusCapture={(e) => {
+        const t = e.target as HTMLElement;
+        if (t.matches('input, textarea, select')) t.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }}
+      style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}
+    >
       {/* 顶部操作条 */}
       <div style={{
         padding: '16px 20px',
@@ -681,7 +689,8 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
 
           <div style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
+            /* min(320px, 100%) 保证 280px 视口下轨道不会被 320px 的最小值撑破 */
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(320px, 100%), 1fr))',
             gap: '16px'
           }}>
             {group.items.map(item => {
@@ -1048,6 +1057,20 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
             }}
           />
         )}
+      </div>
+
+      {/* compact 专用吸底保存条：滚到页面任何位置都能保存，
+          位置在底部标签栏之上，并避开手势条。宽屏由 CSS 隐藏。 */}
+      <div className="config-save-fixed">
+        {dirty && <span style={{ fontSize: '11px', color: 'var(--warning, #d97706)' }}>未保存</span>}
+        <button onClick={handleReload} className="btn-ghost" disabled={loading}>重载</button>
+        <button
+          onClick={handleSave}
+          className="btn-primary"
+          disabled={saving || (!dirty && exprDraft === null && intervalText === null && hourText === null && minuteText === null && monthdayText === null)}
+        >
+          {saving ? '保存中...' : '保存配置'}
+        </button>
       </div>
     </div>
   );
