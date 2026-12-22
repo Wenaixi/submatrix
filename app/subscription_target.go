@@ -10,8 +10,6 @@ import "strings"
 type subscriptionTarget struct {
 	// file 是组产物目录下的文件名。
 	file string
-	// mediaType 是响应的 Content-Type。
-	mediaType string
 	// label 用于日志与 /share 页面展示。
 	label string
 }
@@ -21,19 +19,19 @@ type subscriptionTarget struct {
 // 键名同时接受 Sub-Store 风格的 target 参数（如 clash / sing-box / qx），
 // 便于用户从旧链接迁移过来。
 var subscriptionTargets = map[string]subscriptionTarget{
-	"mihomo":        {file: "mihomo.yaml", mediaType: "text/yaml; charset=utf-8", label: "Clash/Mihomo(规则+节点)"},
-	"clash":         {file: "mihomo.yaml", mediaType: "text/yaml; charset=utf-8", label: "Clash/Mihomo(规则+节点)"},
-	"clashmeta":     {file: "mihomo.yaml", mediaType: "text/yaml; charset=utf-8", label: "Clash/Mihomo(规则+节点)"},
-	"stash":         {file: "stash.yaml", mediaType: "text/yaml; charset=utf-8", label: "Stash"},
-	"surge":         {file: "surge.conf", mediaType: "text/plain; charset=utf-8", label: "Surge"},
-	"qx":            {file: "qx.conf", mediaType: "text/plain; charset=utf-8", label: "Quantumult X"},
-	"quantumultx":   {file: "qx.conf", mediaType: "text/plain; charset=utf-8", label: "Quantumult X"},
-	"loon":          {file: "loon.conf", mediaType: "text/plain; charset=utf-8", label: "Loon"},
-	"sing-box":      {file: "singbox.json", mediaType: "application/json; charset=utf-8", label: "sing-box"},
-	"singbox":       {file: "singbox.json", mediaType: "application/json; charset=utf-8", label: "sing-box"},
-	"egern":         {file: "egern.yaml", mediaType: "text/yaml; charset=utf-8", label: "Egern"},
-	"all":           {file: "all.yaml", mediaType: "text/yaml; charset=utf-8", label: "仅节点(Clash 格式)"},
-	"all-raw":       {file: "all-raw.yaml", mediaType: "text/yaml; charset=utf-8", label: "全量节点(含被过滤协议)"},
+	"mihomo":      {file: "mihomo.yaml", label: "Clash/Mihomo(规则+节点)"},
+	"clash":       {file: "mihomo.yaml", label: "Clash/Mihomo(规则+节点)"},
+	"clashmeta":   {file: "mihomo.yaml", label: "Clash/Mihomo(规则+节点)"},
+	"stash":       {file: "stash.yaml", label: "Stash"},
+	"surge":       {file: "surge.conf", label: "Surge"},
+	"qx":          {file: "qx.conf", label: "Quantumult X"},
+	"quantumultx": {file: "qx.conf", label: "Quantumult X"},
+	"loon":        {file: "loon.conf", label: "Loon"},
+	"sing-box":    {file: "singbox.json", label: "sing-box"},
+	"singbox":     {file: "singbox.json", label: "sing-box"},
+	"egern":       {file: "egern.yaml", label: "Egern"},
+	"all":         {file: "all.yaml", label: "仅节点(Clash 格式)"},
+	"all-raw":     {file: "all-raw.yaml", label: "全量节点(含被过滤协议)"},
 }
 
 // defaultSubscriptionTarget 是 UA 无法识别时的兜底目标。
@@ -92,8 +90,7 @@ func resolveSubscriptionTarget(target, userAgent string) (name string, resolved 
 	if t := strings.ToLower(strings.TrimSpace(target)); t != "" {
 		if enc, ok := runtimeEncodedTargets[t]; ok {
 			return enc + ":runtime", subscriptionTarget{
-				mediaType: "text/plain; charset=utf-8",
-				label:     "Base64 节点列表",
+				label: "Base64 节点列表",
 			}
 		}
 		if tg, ok := subscriptionTargets[t]; ok {
@@ -109,8 +106,7 @@ func resolveSubscriptionTarget(target, userAgent string) (name string, resolved 
 			if strings.Contains(ua, sub) {
 				if enc, ok := runtimeEncodedTargets[rule.target]; ok {
 					return enc + ":runtime", subscriptionTarget{
-						mediaType: "text/plain; charset=utf-8",
-						label:     "Base64 节点列表",
+						label: "Base64 节点列表",
 					}
 				}
 				return rule.target, subscriptionTargets[rule.target]

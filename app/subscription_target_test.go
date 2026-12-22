@@ -44,7 +44,7 @@ func TestResolveSubscriptionTargetByUA(t *testing.T) {
 
 			got := target.file
 			if strings.HasSuffix(c.want, "base64") {
-				// Base64 没有落盘文件，用 mediaType + 空 file 识别
+				// Base64 没有落盘文件，用空 file 识别
 				if target.file != "" {
 					t.Fatalf("%s 应走 Base64 运行时生成，实际命中文件 %q", c.name, target.file)
 				}
@@ -94,12 +94,12 @@ func TestExplicitTargetOverridesUA(t *testing.T) {
 // 旧链接（?target=clash.meta、?target=QuantumultX 等）仍可用。
 func TestExplicitTargetAcceptsSubStoreAliases(t *testing.T) {
 	aliases := map[string]string{
-		"clash":         "mihomo.yaml",
-		"clashmeta":     "mihomo.yaml",
-		"quantumultx":   "qx.conf",
-		"singbox":       "singbox.json",
-		"all":           "all.yaml",
-		"all-raw":       "all-raw.yaml",
+		"clash":       "mihomo.yaml",
+		"clashmeta":   "mihomo.yaml",
+		"quantumultx": "qx.conf",
+		"singbox":     "singbox.json",
+		"all":         "all.yaml",
+		"all-raw":     "all-raw.yaml",
 	}
 	for target, wantFile := range aliases {
 		t.Run(target, func(t *testing.T) {

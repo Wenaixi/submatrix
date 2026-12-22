@@ -119,6 +119,14 @@ func (app *App) handleLogin(c *gin.Context) {
 // 校验是零成本的：登出时浏览器手里本来就有 scp_session Cookie。
 // 无会话时直接返回 401，不再碰 session_secret。
 func (app *App) handleLogout(c *gin.Context) {
+	// 同源校验：登出会轮换 session_secret，等于踢掉全部会话。
+	// 会话 Cookie 是 SameSite=Lax，跨站 POST 本不带 Cookie，但同站兄弟子域
+	// （evil.example.com 对 panel.example.com）属 same-site，浏览器照带。
+	// 因此与其它 Cookie 鉴权的写接口同口径，先验 Origin/Referer。
+	if !sameOriginRequest(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "跨站请求被拒绝"})
+		return
+	}
 	a := app.currentAuth()
 	if a == nil {
 		app.clearSessionCookie(c)
