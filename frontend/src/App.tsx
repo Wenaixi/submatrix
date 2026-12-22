@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import {
   GroupItem,
   TelemetryStatus,
@@ -149,6 +149,24 @@ export const App: React.FC = () => {
   // 主内容区域，供「跳到主内容」直接把焦点移过去（不写 hash）
   const mainRef = useRef<HTMLElement | null>(null);
 
+  // 滚动位置按标签记忆：滚动事件里持续记录当前标签的位置，
+  // 切换标签（按钮、前进后退、hash 变化）后统一恢复。
+  // 不挂在某个切换入口上，是因为标签可能由 popstate 改变，入口不止一个。
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollMemo = useRef<Record<string, number>>({});
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (el) scrollMemo.current[activeTabRef.current] = el.scrollTop;
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = scrollMemo.current[activeTab] ?? 0;
+  }, [activeTab]);
+
   // 应用主题；「自动」时跟随系统，并在系统变化时实时响应
   useEffect(() => {
     applyTheme(resolveTheme(themePref));
@@ -184,6 +202,9 @@ export const App: React.FC = () => {
   const switchTab = (tabId: 'groups' | 'monitor' | 'analysis' | 'config') => {
     setActiveTab(tabId);
     window.location.hash = tabId === 'groups' ? '' : tabId;
+    // 切换标签后把焦点移到主内容区（main 已有 tabIndex=-1），
+    // 读屏用户不会停留在旧标签的按钮上继续听到过期内容。
+    requestAnimationFrame(() => mainRef.current?.focus());
   };
 
   // 页面级 dirty 保护：有未保存改动时刷新/关页先拦一道，
@@ -423,10 +444,31 @@ export const App: React.FC = () => {
         </div>
       </aside>
 
+      {/* 底部标签栏：只在 compact 档显示（CSS 控制），与侧栏共用同一份 navItems，
+          不复制菜单定义。拇指可达，是手机上的一级导航。 */}
+      <nav className="app-tabbar" aria-label="主导航">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const isActive = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className="app-tabbar-item"
+              onClick={() => switchTab(item.id)}
+              aria-current={isActive ? 'page' : undefined}
+            >
+              <Icon size={18} strokeWidth={1.7} aria-hidden="true" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
       {/* 2. 主工作区 */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, height: '100dvh', overflowY: 'auto' }}>
+      <div ref={scrollRef} onScroll={handleScroll} style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, height: '100dvh', overflowY: 'auto' }}>
         {/* 顶栏状态监控 */}
-        <header style={{
+        <header className="app-header" style={{
           position: 'sticky',
           top: 0,
           zIndex: 10,
@@ -439,7 +481,7 @@ export const App: React.FC = () => {
           flexWrap: 'wrap',
           gap: '12px'
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '20px', fontSize: '13px' }}>
+          <div className="app-header-status" style={{ display: 'flex', alignItems: 'center', gap: '20px', fontSize: '13px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <span style={{ width: '7px', height: '7px', background: telemetry?.checking ? 'var(--danger, #dc2626)' : '#10b981', display: 'inline-block' }} />
               <span style={{ color: 'var(--text-secondary)' }}>状态:</span>
