@@ -71,3 +71,15 @@ func TestDetectCgroupLimitNonLinux(t *testing.T) {
 		t.Errorf("非 Linux 平台不应探测到 cgroup 限制，got %d", got)
 	}
 }
+
+// GOMEMLIMIT=off 是 Go 官方的「关闭上限」语义：Resolve 必须返回 0，
+// 不能被 cgroup / 物理内存兜底重新设上限（否则用户的显式关闭静默失效）。
+// parseGoMemLimit 对 off 报错的行为由 TestParseGoMemLimit 单独固化。
+func TestResolveMemoryLimitGoMemLimitOff(t *testing.T) {
+	for _, raw := range []string{"off", "OFF", " off "} {
+		t.Setenv("GOMEMLIMIT", raw)
+		if got := ResolveMemoryLimit(0, 0.75); got != 0 {
+			t.Errorf("GOMEMLIMIT=%q 应返回 0（关闭上限），got %d", raw, got)
+		}
+	}
+}

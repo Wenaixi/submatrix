@@ -10,18 +10,24 @@ import (
 // ResolveMemoryLimit 计算最终要设置的 Go 运行时软内存上限（字节）。
 //
 // 优先级：
-//  1. 用户显式配置 configMB（>0 时直接采用，单位 MB，不受 ratio 影响）
-//  2. 已设置 GOMEMLIMIT 环境变量 → 直接采用该值（用户对 Go 运行时的显式意图）
-//  3. 存在 cgroup 内存限制（容器 --memory、K8s/Podman 限额，或根 cgroup 的真实边界）→ 按 ratio 打折采用
-//  4. 都没有 → 探测系统物理内存，按 ratio 打折
-//  5. 都探测不到 → 返回 0，调用方跳过 SetMemoryLimit，沿用 Go 运行时默认行为
+//  1. 显式 GOMEMLIMIT=off → 返回 0（Go 官方语义：关闭上限，不再探测）
+//  2. 用户显式配置 configMB（>0 时直接采用，单位 MB，不受 ratio 影响）
+//  3. 已设置 GOMEMLIMIT 环境变量 → 直接采用该值（用户对 Go 运行时的显式意图）
+//  4. 存在 cgroup 内存限制（容器 --memory、K8s/Podman 限额，或根 cgroup 的真实边界）→ 按 ratio 打折采用
+//  5. 都没有 → 探测系统物理内存，按 ratio 打折
+//  6. 都探测不到 → 返回 0，调用方跳过 SetMemoryLimit，沿用 Go 运行时默认行为
 //
-// 容器判定刻意不参与 2/3 的门控：Docker、K8s/containerd、Podman 的
+// 容器判定刻意不参与 3/4 的门控：Docker、K8s/containerd、Podman 的
 // cgroup v2 容器里 /proc/1/cgroup 往往只有 "0::/"，也不一定有 /.dockerenv，
 // 靠标志文件识别会把这些容器当成裸机，转而按宿主物理内存设上限，
 // 反而让容器内存限额失效（config-utils-r1）。显式环境变量与真实 cgroup
 // 限额本身就不依赖「是不是容器」这个判断。
 func ResolveMemoryLimit(configMB int, ratio float64) int64 {
+	// off 是 Go 运行时的显式「关闭上限」：必须最先返回，
+	// 否则会被下面的 cgroup/物理内存兜底重新设上限，用户的显式意图静默失效。
+	if v := strings.TrimSpace(os.Getenv("GOMEMLIMIT")); strings.EqualFold(v, "off") {
+		return 0
+	}
 	if configMB > 0 {
 		return int64(configMB) << 20
 	}

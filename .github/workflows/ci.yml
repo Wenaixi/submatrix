@@ -106,6 +106,15 @@ jobs:
       - name: Vet (${{ matrix.goos }})
         run: go vet ./...
 
+      # GLUE-3：移动端遗留文件（依赖已不存在的 wails）删除后，utils 在
+      # android/ios 下也必须仍可编译。全仓矩阵只覆盖 windows/darwin，
+      # 这里单独守住这两个 GOOS，防止再次漂移成不可编译。
+      - name: Build utils (android)
+        run: GOOS=android go build ./utils/
+
+      - name: Build utils (ios)
+        run: GOOS=ios go build ./utils/
+
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 30
