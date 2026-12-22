@@ -1,71 +1,72 @@
-# ✨ 新增功能与性能优化详情
+# 新增功能与性能优化详情
 
 ## 1. 测活-测速-媒体检测，分阶段流水线，自适应高并发
 
-通过将测活阶段并发数提升 100-1000（主要受限于设备 CPU 和路由器芯片性能，几乎不占用带宽），同时将测速阶段并发数保持在较低水平（如 8-32，以减轻带宽竞争）。大幅提高性能，数倍缩短整体检测时间，并使测速结果更准确。
+测活阶段并发数可以很高（主要受设备 CPU 与路由器性能限制，几乎不占带宽），测速阶段保持较低并发以减轻带宽竞争，从而缩短整体检测时间并让测速更准确。
 
 ```yaml
-# 新增设置项:
 alive-concurrent: 200  # 测活并发数
-speed-concurrent: 32   # 测速并发数
+speed-concurrent: 16   # 测速并发数
 media-concurrent: 100  # 流媒体检测并发数
+concurrent: 10        # 通用并发上限
 ```
 
-## 2. 增强位置标签
+以上是配置文件示例里的取值；组级开关（`check-alive` / `check-speed` / `media-check`）可以逐组覆盖。
 
-示例：🇺🇸US¹-SG⁰_3|2.5MB/s|6%|GPT⁺|TK-US|YT-US|NF|D+|X
+## 2. 位置角标
 
-- BadCFNode（无法访问 CF 网站的节点）：`HK⁻¹`
-- CFNodeWithSameCountry（实际位置与 CDN 位置一致）：`HK¹⁺`
-- CFNodeWithDifferentCountry（实际位置与 CDN 位置不一致）：`HK¹-US⁰`
-- NodeWithoutCF（未使用 CF 加速的节点）：`HK²`
+国家段后面可以带一个上标角标，表示 Cloudflare 与真实落地的关系：
+
+| 角标 | 含义 |
+| --- | --- |
+| `HK⁻¹` | 无法访问 Cloudflare 的节点（block） |
+| `HK⁰` | 实际位置与 CDN 位置不一致（inconsistent） |
+| `HK¹⁺` | 实际位置与 CDN 位置一致（consistent） |
+| `HK²` | 未使用 Cloudflare 加速（non-CF） |
+
+角标现在紧跟 `country` 块输出，不再是独立块；国家取不到值时角标也不会孤立出现。旧的 `countryTag` 块在解析时会被并入 `enhanced-tag` 开关。
 
 ```yaml
-# 新增设置项:
 drop-bad-cf-nodes: false  # 是否丢弃低质量的 CF 节点
-enhanced-tag: false       # 是否开启 增强位置标签
-maxmind-db-path: ""       # 指定位置数据库
+enhanced-tag: false      # 是否输出位置角标
+maxmind-db-path: ""      # 指定位置数据库
 ```
 
-## 3. 优化内存
+## 3. 内存优化
 
-检测期下降 18%，检测结束下降 49%。对内存敏感可使用 i386 版本，对内存不敏感可使用 x64 版本（性能略有提升，CPU 占用更低）。
+检测期间与结束后都会主动归还内存，具体幅度随订阅规模与版本而异。内存敏感环境可用 i386 版本，不敏感可用 x64（性能略高、CPU 占用更低）。
 
-- 去重后释放原数据
-- 结束检测手动释放节点缓存
-- 每个检测任务结束，结束空闲 TCP 连接占用
-- pre-release 使用绿茶垃圾回收（测试中）
+主要手段：去重后释放原数据、检测结束手动释放节点缓存、每个检测任务结束关闭空闲 TCP 连接。
 
-```powershell
-# 内存监控数据:
-[19:13:30] Start: PID=9040 mem=667.80 MB
-[19:26:38] BigChange(>=20%) reached in 13m8.0320213s, mem=102.71 MB
-[19:44:37] Down 1 step(s) of 10MB, mem=98.72 MB
-[20:37:40] Down 1 step(s) of 10MB, mem=83.64 MB
-[20:42:41] Down 3 step(s) of 10MB, mem=59.54 MB
+```yaml
+memory-limit-mb: 0  # Go 软内存上限；0 = 按容器 cgroup 限制或物理内存自动推算
+gc-percent: 0      # GOGC；0 用 Go 默认值
+gc-threshold: 20000
 ```
 
 ## 4. 智能节点乱序，减少节点被测速“测死”的概率
 
 ```yaml
-# 新增配置项:
-# 相似度阈值(Threshold)大致对应网段
+# 相似度阈值大致对应网段：
 # 1.00 /32（完全相同 IP）
 # 0.75 /24（前三段相同）
 # 0.50 /16（前两段相同）
 # 0.25 /8（第一段相同）
-# 以下设置仅能 [减少] 概率，无法避免被“反代机房”中断节点
-threshold:  0.75
+# 只能降低概率，无法避免被“反代机房”中断节点
+threshold: 0.75
 ```
 
 ## 5. 历次检测可用节点（history.yaml）
 
-每轮检测的可用节点会按分数保存到各组产物目录下的 `history.yaml`（历史评分池）。
-组级配置 `use-history-result`（默认开启）决定下一轮是否把它并入候选池，
-可有效缓解网络环境恶劣导致的问题。
+每轮检测的可用节点会按分数保存到各组产物目录下的 `history.yaml`（历史评分池）。组级配置 `use-history-result`（默认开启）决定下一轮是否把它并入候选池，可缓解网络抖动导致的问题。
 
-> 顶层的 `use-last-result` / `use-history-result` 已废弃、不再生效，可直接删除；
-> 只想关闭某个组的继承时，在该组配置里写 `use-history-result: false`。
+```yaml
+groups:
+  - name: free-a
+    use-history-result: false  # 只想关闭某个组的继承时写在这里
+```
+
+顶层的 `use-last-result` / `use-history-result` 已废弃、不再生效，可直接删除。
 
 ## 6. 自动检查更新，无缝升级新版本
 
@@ -73,21 +74,20 @@ threshold:  0.75
 - 定时更新任务：静默重启，如需关闭任务，直接关闭终端控制台即发送关闭信号
 
 ```yaml
-# 是否开启新版本更新
 update: false
-# 启动时检查更新版本
 update-on-startup: true
-# 定时检查更新（默认每天 0/9/21 点）
 cron-check-update: "0 0,9,21 * * *"
-# 使用预发布版本
 prerelease: false
+update-timeout: 10
 ```
+
+自更新默认关闭（`update: false`）；确认你的部署有可用的 Release 资产后再开启。
 
 ## 7. 订阅统计与分析报告
 
 每轮检测完成后在 `output/stats/` 生成统计文件：
 
-```bash
+```text
 output/
 └── stats/
     ├── subs-filter.yaml    # 订阅质量统计，含达标/未达标/零成功率三档 sub-urls
@@ -109,7 +109,7 @@ groups:
     rule-preset: acl4ssr       # 8 种预设，默认 acl4ssr
     isp-check: false          # 出口 ISP 类型检测
     isp-mode: auto            # auto / local / off
-    # name-blocks:            # 精确控制节点名顺序；留空回退旧四字段
+    # name-blocks:            # 精确控制节点名顺序；显式 [] 回退旧字段
     #   - { type: country }
     #   - { type: index }
     # separator: "|"
@@ -118,7 +118,25 @@ groups:
       - https://example.com/subscription/clash.yaml
 ```
 
-- `name-blocks` 的块类型：`country`、`groupName`、`rawName`、`speed`、`platform`、`isp`、`index`、`custom`，以及按厂商拆分的 `platform-<厂商>`；`countryTag` 为兼容旧配置保留，解析时并入 `enhanced-tag`。`separator` 默认 `|`。
-- 不配 `name-blocks` 时仍按 `unify-name` / `enhanced-tag` / `node-prefix` / `suffix` 命名。
+`name-blocks` 的块类型：`country`、`groupName`、`rawName`、`speed`、`platform`、`isp`、`index`、`custom`，以及按厂商拆分的 `platform-<厂商>`（厂商取 `openai`、`gemini`、`youtube`、`netflix`、`disney`、`copilot`、`tiktok`、`x`、`iprisk`）。
+
+- 全局默认块顺序是 `country → index → speed → platform → isp → custom`（见 `config.OriginDefaultConfig`），默认分隔符 `|`。也就是说**不写 `name-blocks` 时默认就用块模式**。
+- 组级 `name-blocks: []` 显式清空，才会回退到旧的 `unify-name` / `enhanced-tag` / `node-prefix` / `suffix` 四字段命名。
+- `countryTag` 为兼容旧配置保留，解析时并入 `enhanced-tag` 并从块列表移除。
+- `index` 块按它在列表中的位置输出序号（如 `mtf-1|免费A`），不是固定追加到末尾。
+- `isp` 块输出 ISP 类型标签；未开启 `isp-check` 或未取到类型时，该段为空、不输出。WebUI 中该块的增删由开关联动。
 - `local-content` 支持节点 URI、Base64、整份 YAML 混写，与远程 `urls` 可同时存在。
-- `rule-preset` 合法值：`pro_full`、`pro_lite`、`acl4ssr`、`direct_pure`、`custom`、`mrs`、`sukka`、`minimal`；`rule-overrides` 可浅合并 providers、整段替换 rules。
+- `rule-preset` 合法值：`pro_full`、`pro_lite`、`acl4ssr`、`direct_pure`、`custom`、`mrs`、`sukka`、`minimal`；`rule-overrides` 可浅合并 providers、整段替换 rules。详见 [规则模板与预设](Rules)。
+
+## 9. 组级探测参数与内置默认值
+
+`download-timeout`、`media-check-timeout`、`download-mb` 只有两层：组级配置值 + 内置默认值，不再从顶层同名配置继承。
+
+| 参数 | 内置默认 | 语义 |
+| --- | --- | --- |
+| `timeout`（测活连接超时） | 8000 毫秒 | 组级大于 0 才生效 |
+| `download-timeout` | 10 秒 | 测速下载超时；填 0、负数或留空都落回默认 |
+| `media-check-timeout` | 10 秒 | 流媒体检测超时；同上 |
+| `download-mb` | 0 | 单节点测速流量上限，0 表示不限制（显式 0 是有效值） |
+
+超时与流量上限的回退判据不同：超时的 0 会立刻超时把所有节点判失败，因此只在大于 0 时采纳；流量上限的 0 是「不限制」，只要显式写了就采纳。

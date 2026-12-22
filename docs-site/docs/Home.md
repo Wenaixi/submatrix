@@ -5,50 +5,54 @@
 <a href="https://hub.docker.com/r/wenxiloveyou/submatrix"><img src="https://img.shields.io/docker/pulls/wenxiloveyou/submatrix?logo=docker" /></a>
 <a href="https://ghcr.io/wenxiloveyou/submatrix"><img src="https://img.shields.io/badge/ghcr.io-available-blue?logo=github"/></a>
 <a href="https://wenxiloveyou.github.io/submatrix/"><img alt="doc-site" src="https://img.shields.io/website?url=https%3A%2F%2Fwenxiloveyou.github.io%2Fsubmatrix%2F&up_message=online&down_message=offline&down_color=red&logo=docusaurus&label=%E6%96%87%E6%A1%A3" /></a>
-<a href="https://github.com/Wenaixi/submatrix/wiki"><img src="https://img.shields.io/website?url=https%3A%2F%2Fgithub.com%2FWenaixi%2Fsubmatrix%2Fwiki&down_color=red&logo=github&label=Wiki
-" /></a>
-<a href="https://github.com/sinspired/subs-free"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/sinspired/subs-free?include_prereleases&display_name=release&style=flat&logo=wails&logoColor=E2434B&label=%E8%B7%A8%E5%B9%B3%E5%8F%B0%E7%8E%B0%E4%BB%A3GUI" /></a>
+<a href="https://github.com/Wenaixi/submatrix/wiki"><img src="https://img.shields.io/website?url=https%3A%2F%2Fgithub.com%2FWenaixi%2Fsubmatrix%2Fwiki&down_color=red&logo=github&label=Wiki" /></a>
 </p>
 
-高性能代理订阅检测器，支持测活、测速、媒体解锁，PC/移动端友好的现代 WebUI，自动生成 Mihomo/Clash、sing-box、Surge、Loon 等多格式订阅，支持一键分享与无缝自动更新。
+高性能代理订阅检测器：测活、测速、媒体解锁，PC / 移动端友好的 WebUI，按组生成 Mihomo / Clash、sing-box、Surge、Loon、Quantumult X 等多格式订阅，支持分享与自动更新。
 
-同时也提供了基于 **Wails v3** 现代化框架开发的跨平台本地图形界面客户端 [subs-free](https://github.com/sinspired/subs-free)，已支持 Android 手机和 `Windows` `Linux` `Mac`。
+另有基于 Wails 的跨平台本地图形界面客户端 [subs-free](https://github.com/sinspired/subs-free)（独立项目），已支持 Android 手机与 Windows、Linux、macOS。
 
 ![preview](https://wenxiloveyou.github.io/submatrix/img/SubMatrix_OG.png)
 
-## ⚡️ 快速入口
+## 快速入口
 
-- 🧭 [入门与部署](Deployment)
-- 📘 [Cloudflare Tunnel 外网访问](Cloudflare-Tunnel)
-- 🚀 [自建测速地址](Speedtest)
-- ✨ [新增功能与性能优化](Features-Details)
-- 📙 [订阅使用方法](Subscriptions)
-- 📗 [通知渠道（Apprise）](Notifications)
-- 🚦 [系统与 GitHub 代理](System-Proxy)
-- 💾 [保存方法](Storage)
-- 📱 [安卓手机 CLI（Termux）运行](android)
+- [安装与部署](Deployment)
+- [Cloudflare Tunnel 外网访问](Cloudflare-Tunnel)
+- [订阅使用方法](Subscriptions)
+- [规则模板与预设](Rules)
+- [保存方法](Storage)
+- [鉴权、凭据与访问控制](Security)
+- [subctl 无头运维](subctl)
+- [系统与 GitHub 代理](System-Proxy)
+- [通知渠道（Apprise）](Notifications)
+- [自建测速地址](Speedtest)
+- [功能与性能详情](Features-Details)
+- [安卓手机 CLI（Termux）运行](android)
 
-## 🚀 快速开始
+## 快速开始
 
-### 🌏 WebUI 控制面板
+### WebUI 控制面板
 
-WebUI 集成了配置编辑、订阅分享、订阅管理、检测结果分析报告、日志查看等功能，请务必使用 WebUI 作为主要管理入口
+WebUI 集成了配置编辑、分组管理、订阅分享、检测报告与日志查看，建议作为主要管理入口。
 
-首次启动后，WebUI 初始密码写入 `auth-initial-password.txt`（0600）：打开该文件读取初始密码登录，登录后完成初始化改账号改密码；文件在初始化后自动删除。`api-key` 仅用于程序化 API；订阅下载使用独立的 `subscription-key`（首次启动自动生成并写入配置）。两者都不用于 WebUI 登录。
+首次启动后，初始密码写入配置文件同目录的 `auth-initial-password.txt`（0600）：打开该文件读取初始密码登录，登录后完成初始化、改成自己的账号密码；文件在初始化后自动删除。
 
-浏览器输入 `http://localhost:8199/admin` 或 `http://127.0.0.1:8199/admin` 访问 WebUI
+- `api-key`：程序化 API（`/api/*`）凭据，不能登录网页；
+- `subscription-key`：订阅下载凭据，首次启动自动生成并写入配置，同样不能登录网页。
 
-注意 `8199` 为默认监听端口，如已修改，请替换为实际端口
+浏览器访问 `http://localhost:8199/admin` 或 `http://127.0.0.1:8199/admin`。`8199` 是默认监听端口，改过后替换为实际端口。
 
-### 📦 二进制文件运行
+### 二进制运行
 
-下载 Releases 中适合的版本，解压后直接运行即可。
+从 Releases 下载对应版本，解压后运行：
 
 ```powershell
 ./submatrix.exe -f ./config/config.yaml
 ```
 
-### 🐳 Docker（最简）
+首次运行会生成默认配置文件并退出，再次运行才会启动服务。
+
+### Docker（最简）
 
 ```bash
 docker run -d \
@@ -60,18 +64,19 @@ docker run -d \
   wenxiloveyou/submatrix:latest
 ```
 
-- 配置示例：
-  - [查看默认配置](https://github.com/Wenaixi/submatrix/blob/master/config/config.yaml.example)
+容器部署的代理变量、DNS 与挂载注意事项见 [安装与部署](Deployment)。
 
-## 🌍 域名相关
+- 配置示例：[默认配置](https://github.com/Wenaixi/submatrix/blob/master/config/config.yaml.example)
 
-Cloudflare Tunnel 外网访问和通知渠道部署需要域名，可自行注册或点击下方链接注册免费域名
+## 域名相关
+
+Cloudflare Tunnel 外网访问和通知渠道部署需要域名，可自行注册或点击下方链接注册免费域名。
 
 [![域名注册](https://img.shields.io/badge/DigitalPlat-注册免费域名-2563eb?style=flat-square&logo=databricks&logoColor=ffffff)](https://dashboard.digitalplat.org/signup?ref=HZcosTVlmQ)
 
-请勿用于非法用途！
+请勿用于非法用途。
 
-## 🤝 贡献
+## 贡献
 
 欢迎提交 PR 与 Issue：
 
@@ -80,4 +85,4 @@ git clone https://github.com/Wenaixi/submatrix
 cd submatrix
 ```
 
-更多文档请通过左侧侧边栏或以上入口访问对应页面
+更多文档请通过左侧边栏或以上入口访问。

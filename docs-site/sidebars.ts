@@ -1,9 +1,8 @@
 import type { SidebarsConfig } from '@docusaurus/plugin-content-docs';
 
-// 参考 GitHub Wiki 的 .wiki/_Sidebar.md 生成
+// 顶部入口 + 功能分类 + 运维分类 + 其他资源
 const sidebars: SidebarsConfig = {
   mainSidebar: [
-    // 顶部入口
     {
       type: 'doc',
       id: 'Home',
@@ -29,39 +28,47 @@ const sidebars: SidebarsConfig = {
       className: 'sidebar-icon sidebar-icon-apprise',
     },
 
-    // 功能与使用
     {
       type: 'category',
       label: '功能与使用',
       collapsible: false,
       items: [
         { type: 'doc', id: 'Subscriptions', label: '订阅使用方法' },
+        { type: 'doc', id: 'Rules', label: '规则模板与预设' },
         { type: 'doc', id: 'System-Proxy', label: '系统与 GitHub 代理' },
-        { type: 'doc', id: 'Storage', label: '保存方法' },
-        { type: 'doc', id: 'android', label: '安卓手机 CLI（Termux）运行' },
+        {
+          type: 'category',
+          label: '保存方法',
+          link: { type: 'doc', id: 'Storage' },
+          items: [
+            { type: 'doc', id: 'method-r2', label: 'R2' },
+            { type: 'doc', id: 'method-gist', label: 'Gist' },
+            { type: 'doc', id: 'method-webdav', label: 'WebDAV' },
+          ],
+        },
+        { type: 'doc', id: 'android', label: '安卓手机（Termux）运行' },
       ],
       className: 'sidebar-icon sidebar-icon-settings',
     },
 
-    // 其他
     {
       type: 'category',
-      label: '📚 其他',
+      label: '运维与安全',
       collapsible: false,
       items: [
-        { type: 'doc', id: 'Features-Details', label: '✨ 新增功能与性能优化' },
-        { type: 'doc', id: 'android', label: '📱 安卓手机运行 SubMatrix 教程' },
-        { type: 'doc', id: 'Speedtest', label: '🔗 自建测速地址' },
-        { type: 'link', label: '📖 仓库 README', href: 'https://github.com/Wenaixi/submatrix' },
+        { type: 'doc', id: 'Security', label: '鉴权、凭据与访问控制' },
+        { type: 'doc', id: 'subctl', label: 'subctl 无头运维' },
       ],
     },
 
-    // 讨论/社区
     {
       type: 'category',
-      label: '👥 讨论',
+      label: '其他',
       collapsible: false,
       items: [
+        { type: 'doc', id: 'Features-Details', label: '功能与性能详情' },
+        { type: 'doc', id: 'Speedtest', label: '自建测速地址' },
+        { type: 'link', label: '仓库 README', href: 'https://github.com/Wenaixi/submatrix' },
       ],
     },
   ],
