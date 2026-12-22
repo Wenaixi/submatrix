@@ -137,6 +137,8 @@ func ssToURI(p model.Proxy, name string) (string, error) {
 				pluginValue += ";tls"
 			}
 		}
+		// 记债：上游会在 plugin 值内带 ;skip-cert-verify=true，
+		// 但本仓解析端 applySSPlugin 不读该子参数，只写生产端仍是半修，暂不输出。
 	default:
 		slog.Warn("ss 未知 plugin 无法用 URI 表达，跳过节点", "节点", p.Name(), "plugin", plugin)
 		return "", fmt.Errorf("ss plugin 不可表达: %s", plugin)
@@ -169,6 +171,8 @@ func vmessToURI(p model.Proxy) (string, error) {
 		obj["tls"] = "tls"
 		obj["sni"] = p.GetString("servername")
 	}
+	// 不写 allowInsecure：v2rayN 的 vmess 约定字段是 insecure:"1"，
+	// 而 mihomo 的 V2Ray 转换器对 vmess 硬编码忽略它，写了也是无效字段。
 	// 用 json.Marshal 而不是手写 %q：Go 的 %q 对控制字符输出 \xNN，
 	// 而 JSON 只认 \uNNNN，节点名带控制字符时整条 URI 在客户端解析失败。
 	raw, err := json.Marshal(obj)
@@ -224,6 +228,9 @@ func vlessToURI(p model.Proxy, name string) (string, error) {
 	if fp := p.GetString("client-fingerprint"); fp != "" {
 		q.Set("fp", fp)
 	}
+	if insecureTrue(p) {
+		q.Set("allowInsecure", "1")
+	}
 	hostPort, _ := joinURIHostPort(p.Server(), p.Port())
 	return fmt.Sprintf("vless://%s@%s?%s#%s", p.GetString("uuid"), hostPort, q.Encode(), name), nil
 }
@@ -244,6 +251,9 @@ func trojanToURI(p model.Proxy, name string) string {
 	if host := hostOf(p); host != "" {
 		q.Set("host", host)
 	}
+	if insecureTrue(p) {
+		q.Set("allowInsecure", "1")
+	}
 	hostPort, _ := joinURIHostPort(p.Server(), p.Port())
 	return fmt.Sprintf("trojan://%s@%s?%s#%s", url.PathEscape(p.GetString("password")), hostPort, q.Encode(), name)
 }
@@ -261,8 +271,18 @@ func hysteria2ToURI(p model.Proxy, name string) string {
 	if op := p.GetString("obfs-password"); op != "" {
 		q.Set("obfs-password", op)
 	}
+	if insecureTrue(p) {
+		q.Set("insecure", "1")
+	}
 	hostPort, _ := joinURIHostPort(p.Server(), p.Port())
 	return fmt.Sprintf("hysteria2://%s@%s?%s#%s", url.PathEscape(p.GetString("password")), hostPort, q.Encode(), name)
+}
+
+// insecureTrue 判定节点是否要求跳过证书校验。
+// 只采信显式布尔 true，不认字符串 "true" / 1 这类宽松形态，
+// 避免把机场填写的 "false" 误判成真。
+func insecureTrue(p model.Proxy) bool {
+	return p.Get("skip-cert-verify") == true
 }
 
 func tuicToURI(p model.Proxy, name string) string {
@@ -270,10 +290,9 @@ func tuicToURI(p model.Proxy, name string) string {
 	if sni := p.GetString("sni"); sni != "" {
 		q.Set("sni", sni)
 	}
-	if alpn := p.Get("alpn"); alpn != nil {
-		if list, ok := alpn.([]string); ok {
-			q.Set("alpn", strings.Join(list, ","))
-		}
+	// 复用 loonALPN：YAML 解码得到的 alpn 是 []any，只认 []string 会让该分支恒不命中。
+	if alpn := loonALPN(p); alpn != "" {
+		q.Set("alpn", alpn)
 	}
 	hostPort, _ := joinURIHostPort(p.Server(), p.Port())
 	return fmt.Sprintf("tuic://%s:%s@%s?%s#%s",

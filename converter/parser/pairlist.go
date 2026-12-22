@@ -259,9 +259,9 @@ func applyPairKey(fields map[string]any, k, v string) {
 	case "obfs-uri", "path":
 		fields["obfs-uri"] = v
 	case "ws-path", "ws-path=":
-		fields["ws-opts"] = map[string]any{"path": v}
+		ensureWsOpts(fields)["path"] = v
 	case "ws-headers", "ws-host":
-		fields["ws-opts"] = map[string]any{"headers": map[string]any{"Host": v}}
+		mergeWsHeader(ensureWsOpts(fields), v)
 	case "uuid", "id":
 		fields["uuid"] = v
 	case "alterid", "aid":
@@ -282,6 +282,44 @@ func applyPairKey(fields map[string]any, k, v string) {
 		fields["client-fingerprint"] = v
 	default:
 		fields[k] = v
+	}
+}
+
+// ensureWsOpts 取出或创建 ws-opts 子 map。
+// ws-path 与 ws-headers 可能出现在同一行，必须按键合并而不是整体覆盖。
+func ensureWsOpts(fields map[string]any) map[string]any {
+	if m, ok := fields["ws-opts"].(map[string]any); ok {
+		return m
+	}
+	m := make(map[string]any, 2)
+	fields["ws-opts"] = m
+	return m
+}
+
+// mergeWsHeader 把 ws-headers / ws-host 的值并入 ws-opts.headers。
+// 值形态与 proxy/parse 的 parseWsHeaderString 一致：
+// `Host:a.com|X-Real-IP:1.2.3.4` 按 '|' 分组、每组按首个 ':' 切分；
+// 整组没有 ':' 时按 Host 处理，兼容只有一个主机名的历史写法。
+func mergeWsHeader(opts map[string]any, v string) {
+	headers, ok := opts["headers"].(map[string]any)
+	if !ok {
+		headers = make(map[string]any, 2)
+		opts["headers"] = headers
+	}
+	for _, part := range strings.Split(v, "|") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, val, ok := strings.Cut(part, ":")
+		if !ok {
+			headers["Host"] = part
+			continue
+		}
+		if k = strings.TrimSpace(k); k == "" {
+			continue
+		}
+		headers[k] = strings.TrimSpace(val)
 	}
 }
 

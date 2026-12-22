@@ -83,9 +83,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "sni="+sanitizeLineValue(sni))
 		}
-		if p.Get("skip-cert-verify") == true {
-			parts = append(parts, "skip-cert-verify=true")
-		}
+		parts = appendSurgeSkipCertVerify(parts, p)
 		return name + " = " + strings.Join(parts, ", "), true
 
 	case "vmess":
@@ -107,6 +105,9 @@ func surgeLine(p model.Proxy) (string, bool) {
 			if host := hostOf(p); host != "" {
 				parts = append(parts, "ws-headers=Host:"+sanitizeLineValue(host))
 			}
+		}
+		if p.Get("tls") == true {
+			parts = appendSurgeSkipCertVerify(parts, p)
 		}
 		return name + " = " + strings.Join(parts, ", "), true
 
@@ -130,6 +131,9 @@ func surgeLine(p model.Proxy) (string, bool) {
 				parts = append(parts, "ws-headers=Host:"+sanitizeLineValue(host))
 			}
 		}
+		if p.Get("tls") == true {
+			parts = appendSurgeSkipCertVerify(parts, p)
+		}
 		return name + " = " + strings.Join(parts, ", "), true
 
 	case "hysteria2":
@@ -137,6 +141,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "sni="+sanitizeLineValue(sni))
 		}
+		parts = appendSurgeSkipCertVerify(parts, p)
 		return name + " = " + strings.Join(parts, ", "), true
 
 	case "http", "socks5":
@@ -162,9 +167,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 			if sni := sniOf(p); sni != "" {
 				parts = append(parts, "sni="+sanitizeLineValue(sni))
 			}
-			if p.Get("skip-cert-verify") == true {
-				parts = append(parts, "skip-cert-verify=true")
-			}
+			parts = appendSurgeSkipCertVerify(parts, p)
 		}
 		return name + " = " + strings.Join(parts, ", "), true
 
@@ -185,6 +188,14 @@ func appendCommonSurge(parts []string, p model.Proxy) []string {
 			parts = append(parts, "sni="+sanitizeLineValue(sni))
 		}
 	}
+	parts = appendSurgeSkipCertVerify(parts, p)
+	return parts
+}
+
+// appendSurgeSkipCertVerify 追加证书校验开关。
+// 与 URI 产物的 insecureTrue 同口径：只采信显式布尔 true，
+// 不认字符串 "true" / 1，避免把机场填写的 "false" 误判成真。
+func appendSurgeSkipCertVerify(parts []string, p model.Proxy) []string {
 	if p.Get("skip-cert-verify") == true {
 		parts = append(parts, "skip-cert-verify=true")
 	}

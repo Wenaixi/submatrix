@@ -10,16 +10,26 @@ import (
 	"github.com/Wenaixi/submatrix/converter/model"
 )
 
-// maxClashYAMLDocBytes 是整份 YAML 一次性 unmarshal 的体积上限。
-// 与 proxy/parse 的 fullParseMaxBytes 同口径：超过直接拒绝，
-// 不再把整份文档读进内存（订阅文本上限远大于此值，正常订阅不受影响）。
-const maxClashYAMLDocBytes = 8 << 20
+// maxClashDocBytes 是整份 Clash 文档（YAML / JSON 及其宽松变体）一次性
+// unmarshal 的体积上限。与 proxy/parse 的 fullParseMaxBytes 同口径：
+// 超过直接拒绝，不再把整份文档读进内存（订阅文本上限远大于此值，
+// 正常订阅不受影响）。
+const maxClashDocBytes = 8 << 20
+
+// checkClashDocSize 是 YAML 与 JSON 入口共用的体积判定。
+// JSON 解析后面还有两次 yaml.Unmarshal 兜底，入口先拦可避免内存被放大数倍。
+func checkClashDocSize(input string) error {
+	if len(input) > maxClashDocBytes {
+		return fmt.Errorf("Clash 文档输入超出上限 %d 字节", maxClashDocBytes)
+	}
+	return nil
+}
 
 // parseClashYAML 解析 Clash / mihomo 风格的 YAML 配置里的 proxies 列表。
 // 也接受单节点的 YAML 对象。
 func parseClashYAML(input string) ([]model.Proxy, error) {
-	if len(input) > maxClashYAMLDocBytes {
-		return nil, fmt.Errorf("YAML 输入超出上限 %d 字节", maxClashYAMLDocBytes)
+	if err := checkClashDocSize(input); err != nil {
+		return nil, err
 	}
 	var doc any
 	if err := yaml.Unmarshal([]byte(input), &doc); err != nil {
@@ -35,6 +45,9 @@ func parseClashYAML(input string) ([]model.Proxy, error) {
 // 尾逗号、行注释、无引号键。这些全部由 yaml.v3 的 flow 语法覆盖（YAML 是
 // JSON 的超集，宽松度还高于 JSON5），因此不需要额外引入 JSON5 库。
 func parseClashJSON(input string) ([]model.Proxy, error) {
+	if err := checkClashDocSize(input); err != nil {
+		return nil, err
+	}
 	// 先按标准 JSON 解（最常见，也是最快路径）
 	var doc any
 	if err := json.Unmarshal([]byte(input), &doc); err == nil {
