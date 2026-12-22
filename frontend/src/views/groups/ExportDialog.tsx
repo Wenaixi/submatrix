@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useSheetSwipe } from '../../hooks/useSheetSwipe';
 import { X } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { useToast } from '../../components/Toast';
@@ -32,6 +33,8 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
   const [linkInfo, setLinkInfo] = useState<LinkInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  // 底部 sheet 的下滑关闭；导出面板没有内部滚动区，整块内容都可见
+  const swipe = useSheetSwipe<HTMLDialogElement>({ panelRef: dialogRef, onDismiss: onClose });
   // 请求序号：切组时只接受最后一次响应，避免慢请求覆盖新组的数据。
   const reqSeqRef = useRef(0);
   const titleId = React.useId();
@@ -131,6 +134,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
   return (
     <dialog
       ref={dialogRef}
+      className="app-sheet sheet-swipe"
       aria-labelledby={titleId}
       closedby="any"
       // 原生 dialog 的 cancel 事件先于关闭触发，用它把 onClose 交回父组件，
@@ -147,6 +151,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
         borderBottomLeftRadius: 0, borderBottomRightRadius: 0,
       }}
     >
+        <div {...swipe.handleProps} className="sheet-handle" aria-hidden="true" />
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div id={titleId} style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)' }}>
             导出订阅 · {groupName}

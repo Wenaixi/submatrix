@@ -262,6 +262,30 @@ def audit_view(page, where: str, min_target: int, expect_nav: str | None,
         except Exception as e:  # noqa: BLE001 - 断言失败要带原因继续下一档
             fail(where, "抽屉开关失败", str(e).splitlines()[0][:160])
 
+        # 下滑关闭：把手下拉超过阈值即关闭（只在把手显示的尺寸上测）
+        trigger.click()
+        page.wait_for_selector("dialog[open]", timeout=3000)
+        handle = page.locator(".sheet-handle").first
+        if handle.is_visible():
+            hb = handle.bounding_box()
+            if hb:
+                hx = hb["x"] + hb["width"] / 2
+                hy = hb["y"] + hb["height"] / 2
+                page.mouse.move(hx, hy)
+                page.mouse.down()
+                page.mouse.move(hx, hy + 200, steps=12)
+                page.mouse.up()
+                try:
+                    page.wait_for_selector("dialog[open]", state="detached", timeout=3000)
+                    ok(where, "下滑手势可关闭抽屉")
+                except Exception:  # noqa: BLE001
+                    fail(where, "下滑手势未关闭抽屉")
+        else:
+            # 宽屏没有把手：关掉抽屉继续
+            page.keyboard.press("Escape")
+            page.wait_for_selector("dialog[open]", state="detached", timeout=3000)
+            log(f"  skip [{where}] 下滑手势（把手在此尺寸不显示）")
+
         # 指针重排：用真实鼠标从把手拖动第一行，行顺序必须变化
         grip = page.locator(".row-grip").first
         if grip.count() == 0:

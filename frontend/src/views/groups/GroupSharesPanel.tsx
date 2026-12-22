@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useSheetSwipe } from '../../hooks/useSheetSwipe';
 import { X, Plus, Link2, ExternalLink, ChevronDown, ChevronRight, Power, Trash2 } from 'lucide-react';
 import { ShareItem, ShareIPHit, getShares, createShare, toggleShare, deleteShare, getShareStats } from '../../api/client';
 import { absoluteShareURL } from '../../shareUrl';
@@ -35,6 +36,9 @@ interface GroupSharesPanelProps {
 export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupName, onClose }) => {
   const { showToast } = useToast();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  // 下滑关闭：把手在面板顶部；内容未滚到顶时手势让位给内部滚动
+  const swipe = useSheetSwipe<HTMLDialogElement>({ panelRef: dialogRef, onDismiss: onClose, scrollRef: bodyRef });
 
   const [shares, setShares] = useState<ShareItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -203,6 +207,7 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
   return (
     <dialog
       ref={dialogRef}
+      className="app-sheet sheet-swipe"
       closedby="any"
       aria-labelledby="share-panel-title"
       // 关闭由 onClose 事件驱动，Esc / 点击遮罩都走浏览器自带语义
@@ -224,6 +229,7 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
         if (e.target === dialogRef.current) onClose();
       }}
     >
+      <div {...swipe.handleProps} className="sheet-handle" aria-hidden="true" />
       <div style={{
         display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px',
         padding: '16px 20px', borderBottom: '1px solid var(--border)',
@@ -246,7 +252,7 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
         </div>
       </div>
 
-      <div style={{ overflowY: 'auto', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      <div ref={bodyRef} style={{ overflowY: 'auto', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
         {/* 新建表单：内联展开，三项全部可选 */}
         {showCreate && (
           <div style={{ border: '1px solid var(--border)', background: 'var(--surface-1)', padding: '14px 16px' }}>

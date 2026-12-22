@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { GroupItem, GroupStat, ProbeSourceResult, previewGroup } from '../../api/client';
 import { Switch } from '../../components/Switch';
 import { InfoTooltip } from '../../components/InfoTooltip';
 import { useToast } from '../../components/Toast';
 import { GroupSourceList } from './SourceBlocks';
+import { useSheetSwipe } from '../../hooks/useSheetSwipe';
 import {
   getGroupName, getGroupUrls, getLocalContent, hasLocalContent, validateGroupName, patchGroup, getRulePreset,
 } from './model';
@@ -209,6 +210,17 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   const warnRef = useRef<HTMLDivElement | null>(null);
   // dirty 的最新值供事件监听闭包读取；effect 不希望因 dirty 变化重挂监听。
   const dirtyRef = useRef(false);
+  // 下滑关闭与 Esc、关闭按钮、遮罩共用同一套未保存拦截：
+  // 有未保存改动时只提示不关闭，避免手势静默丢数据。
+  const requestClose = useCallback(() => {
+    if (dirtyRef.current) {
+      setWarn(true);
+      requestAnimationFrame(() => warnRef.current?.focus());
+      return;
+    }
+    onClose();
+  }, [onClose]);
+  const swipe = useSheetSwipe<HTMLDialogElement>({ panelRef: dialogRef, onDismiss: requestClose, scrollRef });
   // 记录「本次打开已为哪个组初始化过草稿」，用组名而非下标判初始化。
   //
   // 不能靠依赖数组来控制初始化时机：父组件 GroupsView 每次改动组（切启用开关、
@@ -730,7 +742,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   return (
     <dialog
       ref={dialogRef}
-      className="group-drawer-dialog"
+      className="group-drawer-dialog sheet-swipe"
       closedby="any"
       aria-labelledby="group-drawer-title"
       onClose={onClose}
@@ -743,6 +755,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
       {/* 关闭态不渲染正文：61 字段草稿的全部派生值与控件在不可见时没有意义；
           dialog 本体必须保留以满足原生模态的生命周期（见上方注释）。 */}
       {open && (<>
+        {/* 下滑关闭的把手：compact 档才显示（CSS 控制），其余尺寸只占零高度 */}
+        <div {...swipe.handleProps} className="sheet-handle" aria-hidden="true" />
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '16px 20px', borderBottom: '1px solid var(--border)' }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -785,7 +799,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
           </button>
         </div>
 
-        <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
+        <div className="group-drawer-body" style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
           <nav className="group-drawer-nav" style={{
             width: '140px', flexShrink: 0, borderRight: '1px solid var(--border)',
             padding: '12px 8px', display: 'flex', flexDirection: 'column', gap: '4px',
