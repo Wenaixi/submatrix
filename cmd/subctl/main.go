@@ -69,7 +69,7 @@ func newApp() *cli.App {
 // 此前这里直接反序列化到零值 config.Config{}，而 saveConfig 又整份 yaml.Marshal
 // 覆盖原文件。后果：用户执行一次 subctl set listen-port :9000，
 // 文件里**没有显式写**的字段全部变成 Go 零值 —— concurrent: 0、timeout: 0、
-// download-timeout: 0、gc-threshold: 0 等等，行为静默改变。
+// gc-threshold: 0 等等，行为静默改变。
 // 实测把 648 行 / 304 条注释的示例配置改成 253 行 / 0 条注释、40+ 个零值键。
 func loadConfig(path string) (*config.Config, error) {
 	data, err := os.ReadFile(path)

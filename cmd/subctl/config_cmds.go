@@ -48,6 +48,11 @@ func collectProblems(cfg *config.Config) []string {
 	if _, err := config.ParseListenPort(cfg.ListenPort); err != nil {
 		problems = append(problems, err.Error())
 	}
+	// public-url 是订阅直链的基准，WebUI 保存走同一校验；
+	// 此前 subctl 不查，坏值（如端口越界）能经 set/validate 落盘。
+	if err := config.ValidatePublicBaseURL(cfg.PublicURL); err != nil {
+		problems = append(problems, err.Error())
+	}
 	if !config.IsKnownISPMode(cfg.ISPMode) {
 		problems = append(problems, fmt.Sprintf("全局 isp-mode 未知: %s（合法值: %s）", cfg.ISPMode, strings.Join(config.KnownISPModes(), ", ")))
 	}
@@ -660,9 +665,19 @@ var setCmd = &cli.Command{
 				return fmt.Errorf("普通字符串字段 %s 不能写字面 null/~（全局为普通字符串，无三态语义）：如需显式空请填空串，如需清继承请写组级指针字段", path)
 			}
 		}
+		// 改名检测必须在 setPath 之前取旧名：改名会断订阅端点与默认分享，
+		// 保存成功后要明确告警（subctl 不做分享迁移，WebUI 才会同步）。
+		renameIdx, renameOld := -1, ""
+		if idx, ok := groupNamePathIndex(path); ok && idx < len(cfg.Groups) {
+			renameIdx, renameOld = idx, cfg.Groups[idx].Name
+		}
 		target, err := setPath(reflect.ValueOf(cfg), path, raw)
 		if err != nil {
 			return err
+		}
+		renameNew := ""
+		if renameIdx >= 0 {
+			renameNew = cfg.Groups[renameIdx].Name
 		}
 		normalizeEnumsForSave(cfg)
 		// C4/C9：保存前全量校验每组——组名合法且不重名、preset 合法、
@@ -682,8 +697,37 @@ var setCmd = &cli.Command{
 		}
 		out, _ := yamlMarshal(maskSensitiveValue(target, path))
 		fmt.Printf("已写入 %s = %s\n", path, maskIfSensitive(path, strings.TrimSpace(out)))
+		if warn := groupRenameWarning(renameOld, renameNew); warn != "" {
+			fmt.Println("WRN " + warn)
+		}
 		return nil
 	},
+}
+
+// groupNamePathIndex 判断 path 是否为 groups.<下标>.name
+// （大小写不敏感，兼容 yaml 键名与 Go 字段名），是则返回下标。
+func groupNamePathIndex(path string) (int, bool) {
+	segs := strings.Split(strings.TrimSpace(path), ".")
+	if len(segs) != 3 || !strings.EqualFold(segs[0], "groups") || !strings.EqualFold(segs[2], "name") {
+		return 0, false
+	}
+	idx, err := strconv.Atoi(segs[1])
+	if err != nil || idx < 0 {
+		return 0, false
+	}
+	return idx, true
+}
+
+// groupRenameWarning 在组名实际变化时给出后果清单，空串表示无需告警。
+// subctl 只改配置文件：默认分享的迁移由启动补齐 / WebUI 保存触发，
+// 因此这里必须说清「现在改了什么、什么还没跟上」，而不是静默保存。
+func groupRenameWarning(oldName, newName string) string {
+	oldName, newName = strings.TrimSpace(oldName), strings.TrimSpace(newName)
+	if oldName == newName {
+		return ""
+	}
+	return fmt.Sprintf("组名 %q 改为 %q：旧组的默认分享仍指向旧目录；新组的默认分享要等下次启动才补齐；订阅端点 /group/%s/ 立即变名。请改用 WebUI 完成迁移（它会同步默认分享）。",
+		oldName, newName, newName)
 }
 
 // isRulePresetPath 判断 set 路径是否指向 rule-preset 字段。

@@ -367,3 +367,78 @@ func TestDropNilGroupKeysProbeMismatchErrors(t *testing.T) {
 		t.Fatal("探针不符应报错中止，禁止原样返回假成功")
 	}
 }
+
+// glue-8：set groups.N.name 改名会断订阅端点与默认分享，必须能识别出该路径。
+func TestGroupNamePathIndex(t *testing.T) {
+	cases := []struct {
+		path string
+		idx  int
+		ok   bool
+	}{
+		{"groups.0.name", 0, true},
+		{"Groups.2.Name", 2, true},
+		{"groups.0.remark", 0, false},
+		{"groups.name", 0, false},
+		{"groups.x.name", 0, false},
+		{"sub-urls.0", 0, false},
+	}
+	for _, tc := range cases {
+		idx, ok := groupNamePathIndex(tc.path)
+		if ok != tc.ok || (ok && idx != tc.idx) {
+			t.Errorf("groupNamePathIndex(%q) = (%d,%v), want (%d,%v)", tc.path, idx, ok, tc.idx, tc.ok)
+		}
+	}
+}
+
+// glue-8：改名告警必须点名三条后果（旧默认分享、新默认分享延迟、订阅端点变名）
+// 并指路 WebUI；同名改写不该打扰用户。
+func TestGroupRenameWarning(t *testing.T) {
+	if w := groupRenameWarning("free-a", " free-a "); w != "" {
+		t.Errorf("同名（含空白）不应告警，got %q", w)
+	}
+	w := groupRenameWarning("free-a", "free-b")
+	for _, want := range []string{"free-a", "free-b", "默认分享", "/group/free-b/", "WebUI"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("改名告警缺少 %q: %q", want, w)
+		}
+	}
+}
+
+// glue-9：public-url 是订阅直链的基准，WebUI 保存会拒绝坏值；
+// validate 与 set 共用 collectProblems，必须同口径拦截，空值仍放行。
+func TestCollectProblemsValidatesPublicURL(t *testing.T) {
+	newCfg := func(publicURL string) *config.Config {
+		return &config.Config{
+			ListenPort: ":8199",
+			APIKey:     "test-key",
+			PublicURL:  publicURL,
+			Groups:     []config.GroupConfig{{Name: "g1", URLs: []string{"http://example.com/a"}}},
+		}
+	}
+
+	if probs := collectProblems(newCfg("https://bad:99999")); !containsProblem(probs, "public-url") {
+		t.Fatalf("坏 public-url 应被判问题，实际 problems=%v", probs)
+	}
+	if probs := collectProblems(newCfg("")); containsProblem(probs, "public-url") {
+		t.Fatalf("空 public-url 应放行（按请求推导），实际 problems=%v", probs)
+	}
+}
+
+// glue-9 的命令层证据：validate 是容器/CI 的配置闸门，
+// public-url 坏值必须带出非零退出码，不能只打印问题却 exit 0。
+func TestValidateReturnsNonZeroOnBadPublicURL(t *testing.T) {
+	cfg := writeTempConfig(t, "listen-port: ':8199'\n"+
+		"api-key: 'test-key'\n"+
+		"public-url: 'https://bad:99999'\n"+
+		"groups:\n"+
+		"  - name: g1\n"+
+		"    urls: ['http://example.com/a']\n")
+
+	code := captureExit(t)
+	if got := runCLI([]string{"subctl", "--config", cfg, "validate"}); got == 0 {
+		t.Fatal("public-url 非法时 validate 退出码仍是 0，坏配置会被放行")
+	}
+	if c := code.Load(); c == 0 {
+		t.Fatal("cli.OsExiter 收到 0，说明失败路径没有带出非零退出码")
+	}
+}
