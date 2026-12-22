@@ -161,7 +161,7 @@ export const AnalysisView: React.FC = () => {
       )}
 
       {/* 4 维核心指标大盘 */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '16px' }}>
         <div style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', padding: '16px 20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>探测节点总数</span>
@@ -260,7 +260,7 @@ export const AnalysisView: React.FC = () => {
       <WorldMap distribution={activeView.geography} />
 
       {/* 国家与协议分布双栏极简看板 */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))', gap: '16px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(420px, 100%), 1fr))', gap: '16px' }}>
         {/* 国家地区画像 */}
         <div style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', padding: '16px 20px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border)', paddingBottom: '10px' }}>

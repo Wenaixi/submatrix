@@ -345,3 +345,11 @@ dialog.sheet-swipe::backdrop {
   .config-save-fixed .btn-primary { flex: 1; min-height: 44px; }
   .config-save-fixed .btn-ghost { min-height: 44px; }
 }
+
+/* ═════════════════════════════════════════════════════════════════════
+   世界地图：高度随视口流体变化
+   ═════════════════════════════════════════════════════════════════════ */
+
+.worldmap {
+  height: clamp(220px, 32vh, 420px);
+}

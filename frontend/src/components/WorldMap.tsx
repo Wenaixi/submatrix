@@ -91,7 +91,8 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
 
     const getDimensions = () => {
       const W = container.clientWidth || 960;
-      const H = 380;
+      // 高度由容器 CSS 决定（clamp 流体），横屏矮屏不再被固定的 380px 挤压
+      const H = container.clientHeight || 380;
       return { W, H };
     };
 
@@ -516,10 +517,10 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
   return (
     <div
       ref={containerRef}
+      className="worldmap"
       style={{
         position: 'relative',
         width: '100%',
-        height: '380px',
         background: 'var(--surface-2)',
         border: '1px solid var(--border)',
         overflow: 'hidden'
