@@ -115,6 +115,7 @@ output;C/
 
 # superpowers 设计文档与计划（协作过程产物，不入库）
 docs/superpowers/
+frontend/.audit/
 # SDD 执行工作区（账本、任务简报、评审包，纯本地编排产物）
 .superpowers/
 
