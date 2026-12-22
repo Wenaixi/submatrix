@@ -49,8 +49,6 @@ const DEMO_SAMPLE = {
 export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRefresh, onDirtyChange, groupsError, active }) => {
   const { showToast } = useToast();
   const [saving, setSaving] = useState(false);
-  const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const [overIdx, setOverIdx] = useState<number | null>(null);
   const [detailIdx, setDetailIdx] = useState<number | null>(null);
   const [nodesIdx, setNodesIdx] = useState<number | null>(null);
   // 分享面板当前瞄准的组下标，null 表示面板关闭
@@ -380,25 +378,6 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     markDirty();
   };
 
-  const handleDrop = (to: number) => {
-    if (dragIdx === null || dragIdx === to) { setDragIdx(null); setOverIdx(null); return; }
-    applyGroups((prev) => {
-      const copy = [...prev];
-      const [moved] = copy.splice(dragIdx, 1);
-      copy.splice(to, 0, moved);
-      // 拖拽重排统一把优先级重编号为连续整数，覆盖先前的手填值。
-      const renumbered = copy.map((g, i) => {
-        const one = [{ ...g }];
-        return patchGroup(one, 0, { priority: i })[0];
-      });
-      return renumbered;
-    });
-    markDirty();
-    setDragIdx(null);
-    setOverIdx(null);
-    showToast('顺序已调整，点击「保存配置」生效');
-  };
-
   // 键盘重排：与拖拽共用同一出口（统一重编号优先级），保证两条路径不会写出两套顺序语义。
   const handleMove = (from: number, to: number) => {
     if (to < 0 || to >= groups.length || from === to) return;
@@ -631,8 +610,6 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         groups={groups}
         stats={groupStats}
         saving={saving}
-        draggingIdx={dragIdx}
-        overIdx={overIdx}
         onToggleEnabled={handleToggleEnabled}
         onToggleCheckAlive={handleToggleCheckAlive}
         onPriorityChange={handlePriorityChange}
@@ -646,10 +623,6 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
         onTriggerGroupCheck={handleTriggerGroupCheck}
         onDelete={handleDelete}
         onMove={handleMove}
-        onDragStart={setDragIdx}
-        onDragEnter={setOverIdx}
-        onDrop={handleDrop}
-        onDragEnd={() => { setDragIdx(null); setOverIdx(null); }}
       />
 
       {nIdx !== null && nodesName && (

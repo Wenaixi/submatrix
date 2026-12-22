@@ -54,6 +54,8 @@ html, body {
 /* 悬停效果只在真正支持悬停的设备上生效；触屏反馈走 :active。
    既有 hover 规则在后续任务迁入此块。 */
 @media (hover: hover) and (pointer: fine) {
+  /* 分组表格行的悬停反馈只在真悬停设备上生效 */
+  .groups-row:hover { background: var(--surface-1); }
 }
 
 /* 减弱动效：手势回弹与位移过渡的统一兜底，后续任务填充。 */
@@ -147,4 +149,38 @@ html, body {
 /* 横屏矮屏：侧栏更窄，把宝贵的高度留给内容 */
 @media (orientation: landscape) and (max-height: 480px) and (min-width: 640px) {
   .app-sidebar { width: 48px !important; }
+}
+
+/* ═════════════════════════════════════════════════════════════════════
+   分组表格：拖拽把手与卡片化
+   ═════════════════════════════════════════════════════════════════════ */
+
+/* 把手：粗指针 44px、细指针 24px（由 --target-size 决定）。
+   touch-action 由 gripProps 内联为 none，保证从把手开始的触摸永远是拖拽候选，
+   不会被浏览器判成页面滚动。 */
+.row-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: var(--target-size);
+  min-block-size: var(--target-size);
+  margin-inline-end: 4px;
+  color: var(--text-secondary);
+  vertical-align: middle;
+}
+
+.row-grip:active { cursor: grabbing; }
+
+@container (width < 720px) {
+  /* 操作按钮从「一行挤七个」变成自动换行的 44px 网格 */
+  .table-wrapper--stack .row-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(44px, 1fr));
+    gap: 8px;
+  }
+
+  .table-wrapper--stack .row-actions button {
+    margin: 0 !important;
+    min-height: 44px;
+  }
 }

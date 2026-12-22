@@ -262,8 +262,40 @@ def audit_view(page, where: str, min_target: int, expect_nav: str | None,
         except Exception as e:  # noqa: BLE001 - 断言失败要带原因继续下一档
             fail(where, "抽屉开关失败", str(e).splitlines()[0][:160])
 
+        # 指针重排：用真实鼠标从把手拖动第一行，行顺序必须变化
+        grip = page.locator(".row-grip").first
+        if grip.count() == 0:
+            log(f"  skip [{where}] 重排检查（没有把手）")
+            return
+        cell = page.locator("tbody tr[data-reorder-row] th").first
+        before = cell.inner_text()
+        # 抽屉关闭后焦点回到触发按钮可能滚动主容器（浏览器标准行为），先确保把手可见
+        grip.scroll_into_view_if_needed()
+        gb = grip.bounding_box()
+        rb = page.locator("tbody tr[data-reorder-row]").first.bounding_box()
+        if gb and rb:
+            x = gb["x"] + gb["width"] / 2
+            y = gb["y"] + gb["height"] / 2
+            hit = page.evaluate(
+                "([x, y]) => { const el = document.elementFromPoint(x, y); if (!el) return null;"
+                " return el.closest('.row-grip') ? 'grip' : el.tagName + '.' + (typeof el.className === 'string' ? el.className : ''); }",
+                [x, y],
+            )
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x, y + rb["height"] + 40, steps=10)
+            page.mouse.up()
+            page.wait_for_timeout(200)
+            after = page.locator("tbody tr[data-reorder-row] th").first.inner_text()
+            if after == before:
+                order = [t.strip() for t in page.locator("tbody tr[data-reorder-row] th").all_inner_texts()][:5]
+                toasts = page.locator(".matrix-toast-center").all_inner_texts()
+                fail(where, "指针拖拽未改变行顺序", f"before={before!r} after={after!r} order={order} toast={toasts[:2]} hit={hit} grip={gb}")
+            else:
+                ok(where, "指针拖拽重排生效")
 
-def run_matrix(only: str | None, only_theme: str | None, shots: bool, full_pointer: bool) -> None:
+
+def run_matrix(only: str | None, only_theme: str | None, shots: bool, full_pointer: bool, only_viewport: str | None) -> None:
     from playwright.sync_api import sync_playwright
 
     user, password = parse_initial_credentials()
@@ -282,6 +314,8 @@ def run_matrix(only: str | None, only_theme: str | None, shots: bool, full_point
             sys.exit("找不到可用的 Chrome/Edge")
 
         for vp_name, width, height in VIEWPORTS:
+            if only_viewport and vp_name != only_viewport:
+                continue
             # 指针模式按设备类别取默认：<1024 视为触屏，否则鼠标；
             # --full-pointer 时两者都跑。
             pointer_modes = [True, False] if full_pointer else [width < 1024]
@@ -349,6 +383,7 @@ def main() -> None:
     ap.add_argument("--theme", choices=THEMES, help="只跑一个主题")
     ap.add_argument("--shots", action="store_true", help="保存每档截图到 .audit/shots")
     ap.add_argument("--full-pointer", action="store_true", help="每个视口都跑粗细两种指针")
+    ap.add_argument("--viewport", help="只跑一个视口，例如 360x740（调试用）")
     ap.add_argument("--report-only", action="store_true", help="只出报告，不因断言失败退出非零（基线/冒烟用）")
     args = ap.parse_args()
 
@@ -357,7 +392,7 @@ def main() -> None:
     build()
     server = start_server()
     try:
-        run_matrix(args.only, args.theme, args.shots, args.full_pointer)
+        run_matrix(args.only, args.theme, args.shots, args.full_pointer, args.viewport)
     finally:
         server.terminate()
         try:

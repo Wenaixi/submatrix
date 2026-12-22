@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
+import { useViewport } from '../../hooks/useViewport';
 
 interface NumericSpinnerProps {
   value: number;
@@ -15,6 +16,10 @@ interface NumericSpinnerProps {
 // 左右按钮以 1 为步长（以当前文本草稿解析值为基，未失焦的输入不丢弃）；
 // 输入框允许直接键入，非法输入保留原值、低于 min 时钳到 min（既有语义不变）。
 export const NumericSpinner: React.FC<NumericSpinnerProps> = ({ value, onChange, min = 0, placeholder, width = 84, ariaLabel }) => {
+  // 触屏下两侧按钮各占 44px，原 84px 会把中间输入框挤到 20px 宽，
+  // 手指点不中。加宽到容器至少 176px，输入框保留约 88px 的可点区域。
+  const { coarse } = useViewport();
+  const effectiveWidth = coarse ? Math.max(width, 176) : width;
   const clamp = (n: number) => (Number.isFinite(n) && n >= min ? n : min);
   // 输入中间态（空串、单独的负号）不能立刻钳制：受控 input 每键回写会让「-1」变成
   // -999、「清空」变成 min，并随「保存配置」落进 config.yaml。草稿只在失焦时提交。
@@ -45,7 +50,7 @@ export const NumericSpinner: React.FC<NumericSpinnerProps> = ({ value, onChange,
     if (next !== value) onChange(next);
   };
   return (
-    <div style={{ display: 'inline-flex', alignItems: 'stretch', border: '1px solid var(--border)', background: 'var(--surface-1)', width }}>
+    <div style={{ display: 'inline-flex', alignItems: 'stretch', border: '1px solid var(--border)', background: 'var(--surface-1)', width: effectiveWidth }}>
       <button
         type="button"
         onClick={() => step(-1)}

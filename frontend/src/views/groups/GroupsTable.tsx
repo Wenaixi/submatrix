@@ -1,8 +1,9 @@
 import React from 'react';
-import { Pencil, Eye, Trash2, ArrowUp, ArrowDown, Link2, Play } from 'lucide-react';
+import { Pencil, Eye, Trash2, ArrowUp, ArrowDown, Link2, Play, GripVertical } from 'lucide-react';
 import { GroupItem, GroupStat } from '../../api/client';
 import { Switch } from '../../components/Switch';
 import { NumericSpinner } from './NumericSpinner';
+import { usePointerReorder } from '../../hooks/usePointerReorder';
 import {
   getGroupName, isGroupEnabled, getGroupUrls, hasLocalContent, getCheckAlive, getPriority, describeGroup,
 } from './model';
@@ -13,8 +14,6 @@ interface GroupsTableProps {
   stats?: Record<string, GroupStat>;
   /** 保存进行中：行内启用开关暂时禁用，避免与保存请求交错 */
   saving?: boolean;
-  draggingIdx: number | null;
-  overIdx: number | null;
   onToggleEnabled: (idx: number, checked: boolean) => void;
   onToggleCheckAlive: (idx: number, checked: boolean) => void;
   onPriorityChange: (idx: number, next: number) => void;
@@ -25,10 +24,6 @@ interface GroupsTableProps {
   onDelete: (idx: number) => void;
   // 键盘可达的重排出口：与拖拽共用同一重编号逻辑
   onMove: (from: number, to: number) => void;
-  onDragStart: (idx: number) => void;
-  onDragEnter: (idx: number) => void;
-  onDrop: (idx: number) => void;
-  onDragEnd: () => void;
 }
 
 const TH: React.CSSProperties = {
@@ -38,6 +33,9 @@ const TH: React.CSSProperties = {
 const TD: React.CSSProperties = { padding: '8px 12px', fontSize: '12px', verticalAlign: 'middle' };
 
 export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
+  // 指针重排：鼠标直接拖、触摸长按后拖；提交统一走 onMove，
+  // 与键盘上移/下移是同一个重编号出口，不会写出两套顺序语义。
+  const reorder = usePointerReorder({ count: p.groups.length, onCommit: p.onMove });
   return (
     <div className="table-wrapper table-wrapper--stack" tabIndex={0} role="region" aria-labelledby="groups-table-caption">
       <table>
@@ -63,34 +61,30 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
             const enabled = isGroupEnabled(g);
             const urls = getGroupUrls(g);
             const stat = p.stats?.[name];
-            const isDrag = p.draggingIdx === idx;
-            const isOver = p.overIdx === idx && p.draggingIdx !== null && p.draggingIdx !== idx;
+            const isDrag = reorder.draggingIdx === idx;
+            const isOver = reorder.overIdx === idx && reorder.draggingIdx !== null && reorder.draggingIdx !== idx;
             return (
               <tr
                 key={idx}
                 className="groups-row"
-                draggable
-                onDragStart={(e) => {
-                  const t = e.target as HTMLElement;
-                  if (t.closest('input, button, select, textarea')) { e.preventDefault(); return; }
-                  p.onDragStart(idx);
-                  e.dataTransfer.effectAllowed = 'move';
-                }}
-                onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }}
-                onDragEnter={() => p.onDragEnter(idx)}
-                onDrop={(e) => { e.preventDefault(); p.onDrop(idx); }}
-                onDragEnd={p.onDragEnd}
+                data-reorder-row
                 style={{
                   borderBottom: '1px solid var(--border)',
                   opacity: isDrag ? 0.5 : enabled ? 1 : 0.6,
                   // --accent 在全仓未定义，用已定义且深浅主题都有值的 --border-black 保证高亮可见
                   outline: isOver ? '2px dashed var(--border-black)' : 'none',
                   outlineOffset: '-2px',
-                  cursor: 'grab',
                 }}
               >
                 {/* 行表头：桌面上粘性置左，窄屏堆叠时成为卡片标题 */}
-                <th scope="row" style={{ ...TD, fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{name}</th>
+                <th scope="row" style={{ ...TD, fontFamily: 'var(--font-mono)', fontWeight: 500 }}>
+                  {/* 拖拽把手：只服务指针用户（键盘用户用上移/下移按钮），
+                      因此对无障碍树隐藏，不伪装成按钮。 */}
+                  <span className="row-grip" {...reorder.gripProps(idx)} aria-hidden="true" title="拖动排序">
+                    <GripVertical size={14} aria-hidden="true" />
+                  </span>
+                  {name}
+                </th>
                 <td className="stack-label" style={{ ...TD, color: 'var(--text-secondary)', ['--stack-label' as any]: "'备注：'" }}>{remark || '—'}</td>
                 <td className="stack-label" style={{ ...TD, ['--stack-label' as any]: "'启用：'" }}>
                   <Switch checked={enabled} disabled={p.saving} ariaLabel={`启用分组 ${name}`} onChange={(c) => p.onToggleEnabled(idx, c)} />
@@ -128,7 +122,7 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                 <td className="stack-label" style={{ ...TD, color: urls.length === 0 && !hasLocalContent(g) ? 'var(--danger, #dc2626)' : 'var(--text-secondary)', ['--stack-label' as any]: "'源数：'" }}>
                   {urls.length === 0 ? (hasLocalContent(g) ? '本地' : '0（保存会被拒绝）') : urls.length}
                 </td>
-                <td className="stack-label" style={{ ...TD, textAlign: 'right', whiteSpace: 'nowrap', ['--stack-label' as any]: "'操作：'" }}>
+                <td className="stack-label row-actions" style={{ ...TD, textAlign: 'right', whiteSpace: 'nowrap', ['--stack-label' as any]: "'操作：'" }}>
                   {/* 图标按钮必须有可访问名称，且重名按钮要用分组名消歧 */}
                   <button className="btn-ghost" style={{ padding: '4px 6px' }} onClick={() => p.onOpenDetail(idx)} aria-label={`详细编辑分组 ${name}`}>
                     <Pencil size={13} aria-hidden="true" />
