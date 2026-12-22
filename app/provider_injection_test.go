@@ -46,7 +46,7 @@ func TestRewriteOwnProviderTokensKeepsFragment(t *testing.T) {
 }
 
 // TestRewriteOwnProviderTokensRemovesAPIKeyAlias 锁定别名清理（W-04）：
-// 盘上直链若用 ?api_key=旧值 形态，只 Set("token") 会留下旧凭据与新
+// 盘上直链若用 ?api_key=旧值形态，只 Set("token") 会留下旧凭据与新
 // token 并存。注入前必须删掉 api_key（含大小写变体），只留当前凭据。
 func TestRewriteOwnProviderTokensRemovesTokenCaseVariants(t *testing.T) {
 	in := "    url: \"https://ex.example/group/mtf/all.yaml?Token=OLD&x=1\"\n"

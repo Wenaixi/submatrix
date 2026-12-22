@@ -152,8 +152,8 @@ func TestSaveGroupIndexBlockLandsAtItsPosition(t *testing.T) {
 
 // 序号必须跨可变标签连续编号（2026-12-13 修复）。
 //
-// 原实现拿「含占位符的完整名字」做分组键，于是 mtf|<idx>|机房 与
-// mtf|<idx>|住宅 成了两个不同的键，各自从 1 重新计数，同一组里出现
+// 原实现拿「含占位符的完整名字」做分组键，于是 mtf|<idx>|机房与
+// mtf|<idx>|住宅成了两个不同的键，各自从 1 重新计数，同一组里出现
 // 两个 mtf-1。序号的语义是「整组第几个节点」，理应连续。
 func TestIndexContinuesAcrossVariableTags(t *testing.T) {
 	sep := "|"

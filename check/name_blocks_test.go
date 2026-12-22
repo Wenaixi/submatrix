@@ -41,7 +41,7 @@ func TestNameBlocksOrderDeterminesShape(t *testing.T) {
 		block(config.NameBlockCustom, "免费A"),
 	}
 	if got := buildNameFromBlocks(ctx); got != "mtf"+config.NameIndexPlaceholder+"|免费A" {
-		t.Errorf("组名→序号→自定义 应得 mtf[序号]|免费A，实际 %q", got)
+		t.Errorf("组名→序号→自定义应得 mtf[序号]|免费A，实际 %q", got)
 	}
 
 	// 顺序二：序号排在最后，自定义在前——槽位必须跟着块走，而不是固定在末尾
@@ -50,7 +50,7 @@ func TestNameBlocksOrderDeterminesShape(t *testing.T) {
 		block(config.NameBlockIndex),
 	}
 	if got := buildNameFromBlocks(ctx); got != "免费A|mtf"+config.NameIndexPlaceholder {
-		t.Errorf("自定义→组名→序号 应得 免费A|mtf[序号]，实际 %q", got)
+		t.Errorf("自定义→组名→序号应得免费A|mtf[序号]，实际 %q", got)
 	}
 
 	// 顺序三：不给 index 块就不产生占位符，名字形态完全由用户决定
@@ -58,7 +58,7 @@ func TestNameBlocksOrderDeterminesShape(t *testing.T) {
 		block(config.NameBlockCountry), block(config.NameBlockRawName),
 	}
 	if got := buildNameFromBlocks(ctx); got != "🇭🇰 香港|HK-hy2-01" {
-		t.Errorf("国家→原名 应得 🇭🇰 香港|HK-hy2-01，实际 %q", got)
+		t.Errorf("国家→原名应得 🇭🇰 香港|HK-hy2-01，实际 %q", got)
 	}
 	if strings.Contains(buildNameFromBlocks(ctx), config.NameIndexPlaceholder) {
 		t.Error("没有 index 块时不应产生占位符")

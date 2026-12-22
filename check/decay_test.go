@@ -40,7 +40,7 @@ func checkDecayInvariants(t *testing.T, name string, fn DecayFunc, amp, base flo
 		prev = v
 	}
 
-	// 大 x 时应向 上界 逼近，但不要求逼近到 99%：对数衰减收敛很慢
+	// 大 x 时应向上界逼近，但不要求逼近到 99%：对数衰减收敛很慢
 	// （kernel = ln(1+kx)/(1+ln(1+kx))，x=1e7、k=0.01 时 kernel≈0.92），
 	// 这里只校验「已进入区间上部」，避免用不成立的期望去卡一个正确的实现。
 	near := RoundInt(fn(1e7))

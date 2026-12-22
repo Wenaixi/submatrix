@@ -262,7 +262,7 @@ func TestListenPortNumber(t *testing.T) {
 }
 
 // TestLoopbackLiteralCrossCheck 锁定回环判定的单一口径（R5 网络修复）：
-// 校验层（ValidateSubURL）放行 当且仅当 主机不是回环字面量，
+// 校验层（ValidateSubURL）放行当且仅当主机不是回环字面量，
 // 且 inet_aton 形态（点分八进制/多段/末段展开/纯整数/十六进制）都按
 // inet_aton 语义展开。修复前 ValidateSubURL 只认 netip 与单段整数，
 // http://127.1/、http://0177.0.0.1/、http://0x7f.1/ 能存进配置，

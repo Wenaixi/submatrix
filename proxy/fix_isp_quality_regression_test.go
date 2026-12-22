@@ -57,7 +57,7 @@ func TestClassifySingleMobileNotVeto(t *testing.T) {
 }
 
 // 6c(第三轮)：ResidentialHint 正式计入住宅票，不再只做无票兜底。
-// 单源 hosting 未集齐多数不得压过住宅信号；平局按 商业>移动>住宅>机房 打破，
+// 单源 hosting 未集齐多数不得压过住宅信号；平局按商业>移动>住宅>机房打破，
 // 仅严格大于当前最高票才替换。
 func TestClassifyISPTypeResidentialHintVotes(t *testing.T) {
 	cases := []struct {

@@ -15,7 +15,7 @@ func mustRestore(t *testing.T, submitted, onDisk string) string {
 	return got
 }
 
-// TestRedactRestoreRoundTrip 验证脱敏 → 前端原样提交 → 还原 这条链路，
+// TestRedactRestoreRoundTrip 验证脱敏 → 前端原样提交 → 还原这条链路，
 // 关键点：占位符不能被当成真实值写进磁盘，用户新填的明文必须生效。
 func TestRedactRestoreRoundTrip(t *testing.T) {
 	onDisk := strings.Join([]string{

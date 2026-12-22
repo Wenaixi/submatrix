@@ -61,7 +61,7 @@ func speedStagePC(t *testing.T, srvURL string) (*ProxyChecker, *ProxyJob) {
 func assertCountsZero(t *testing.T, pc *ProxyChecker, label string) {
 	t.Helper()
 	if pc.available.Load() != 0 || Available.Load() != 0 {
-		t.Fatalf("%s: available 未回滚 实例=%d 包级=%d", label, pc.available.Load(), Available.Load())
+		t.Fatalf("%s: available 未回滚实例=%d 包级=%d", label, pc.available.Load(), Available.Load())
 	}
 	if pc.pt.aliveDone.Load() != 0 || pc.pt.aliveSuccess.Load() != 0 {
 		t.Fatalf("%s: aliveDone/aliveSuccess 未回滚 done=%d succ=%d", label, pc.pt.aliveDone.Load(), pc.pt.aliveSuccess.Load())

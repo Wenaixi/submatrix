@@ -93,7 +93,7 @@ func GenerateProxyKey(p map[string]any) string {
 	}
 
 	// 如果 SNI/Host 等于 Server IP，视为无效
-	// 解决: sni=1.2.3.4 与 sni=空 无法合并的问题
+	// 解决: sni=1.2.3.4 与 sni=空无法合并的问题
 	if sni == serverAddr {
 		sni = ""
 	}

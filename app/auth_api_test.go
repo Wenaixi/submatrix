@@ -265,7 +265,7 @@ func TestSetupRejectsBadUsername(t *testing.T) {
 	router := authRouterWithSetup(app)
 	session := loginAndGetCookie(t, app, router, "init-123456")
 
-	for _, bad := range []string{"ab", "带空格的 名字", "user@host", strings.Repeat("x", 33)} {
+	for _, bad := range []string{"ab", "带空格的名字", "user@host", strings.Repeat("x", 33)} {
 		w := postJSONWithCookie(router, "/api/auth/setup",
 			`{"username":"`+bad+`","password":"newpass-1234"}`, session)
 		if w.Code != http.StatusBadRequest {

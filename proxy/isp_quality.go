@@ -89,7 +89,7 @@ func ispDeclaredType(v string) string {
 //
 // 单轮投票：每个源至多投一票。优先取 DeclaredType 归一化后的类别；声明缺失时
 // 依次回退 Hosting / Mobile / ResidentialHint 布尔与推断，避免同源跨类别双票。
-// 票数严格多者胜出；平局按固定序 商业>移动>住宅>机房 打破，与到达序无关。
+// 票数严格多者胜出；平局按固定序商业>移动>住宅>机房打破，与到达序无关。
 // 若没有任何信号，返回空串由调用方降级处理。
 //
 // ResidentialHint（hosting=false && mobile=false 类推断）正式计入住宅票：
@@ -126,7 +126,7 @@ func classifyISPType(results []ispSourceResult) string {
 	}
 	declared := ""
 	best := 0
-	// 平局固定序 商业>移动>住宅>机房：仅严格大于当前最高票才替换。
+	// 平局固定序商业>移动>住宅>机房：仅严格大于当前最高票才替换。
 	for _, cand := range []string{ISPBusiness, ISPMobile, ISPResidential, ISPHosting} {
 		if votes[cand] > best {
 			best, declared = votes[cand], cand
@@ -237,7 +237,7 @@ func queryISPOnline(ctx context.Context, client *http.Client, ip string) string 
 	// 收集全部可用结果再统一归并：多源交叉比「单个最快源说了算」稳。
 	// 不再单源 hosting 即提前 return——单源声明可能误报，须集齐后交由
 	// classifyISPType 统一单轮投票：每源至多一票，票数严格多者胜出，
-	// 平局按固定序 商业>移动>住宅>机房 打破。
+	// 平局按固定序商业>移动>住宅>机房打破。
 	var collected []ispSourceResult
 	for a := range answers {
 		if !a.ok {
@@ -412,7 +412,7 @@ func parseProxyCheck(body []byte) (ispSourceResult, bool) {
 		return ispSourceResult{}, false
 	}
 	// 只填 DeclaredType（r8checkplat-10）：hosting 布尔归一为 "hosting" 声明，
-	// mobile 归一化交 classifyISPType，不再在此直转 布尔字段。
+	// mobile 归一化交 classifyISPType，不再在此直转布尔字段。
 	declared := raw.Network.Type
 	if raw.Detections.Hosting {
 		declared = "hosting"
