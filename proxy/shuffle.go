@@ -105,7 +105,7 @@ func SmartShuffleByServer(items []map[string]any, cfg ShuffleConfig) {
 		if key == "" {
 			return true // 无法识别分组，不限制间距
 		}
-		// idx 是放置候选节点的位置，last 是上一次出现该 IP段/主域名 的位置
+		// idx 是放置候选节点的位置，last 是上一次出现该 IP段/主域名的位置
 		// 要求: 当前位置 - 上次位置 > 最小间距
 		if last, ok := lp[key]; !ok || idx-last > cfg.MinSpacing {
 			return true
@@ -131,6 +131,9 @@ func SmartShuffleByServer(items []map[string]any, cfg ShuffleConfig) {
 				(cfg.MinSpacing > 0 && sameGroup(m1, m2))
 
 			if conflict {
+				// 本条冲突是否已经换过：兜底只应在「本条冲突没找到完美候选」时执行，
+				// 不能用 pass 级的 changed（它会被同一轮里别的冲突置位）。
+				swapped := false
 				bestJ, bestScore := -1, 2.0 // 2.0 大于任何可能的相似度(最大1.0)
 
 				// 向后搜索合适的候选者 j 来替换 i+1
@@ -151,6 +154,7 @@ func SmartShuffleByServer(items []map[string]any, cfg ShuffleConfig) {
 						swap(items, metas, i+1, j)
 						m2 = mj // 更新 m2 为新节点，用于下一轮判断
 						changed = true
+						swapped = true
 						break
 					}
 
@@ -161,10 +165,11 @@ func SmartShuffleByServer(items []map[string]any, cfg ShuffleConfig) {
 				}
 
 				// 如果没找到完美的，但找到了相对较好的，且满足间距要求，则替换
-				if !changed && bestJ != -1 {
+				if !swapped && bestJ != -1 {
 					if checkSpacing(lastPos, i+1, metas[bestJ]) {
 						swap(items, metas, i+1, bestJ)
 						changed = true
+						swapped = true
 						m2 = metas[i+1]
 					}
 				}
@@ -233,7 +238,7 @@ func extractRootDomain(parts []string) string {
 	}
 }
 
-// sameGroup 判断两个节点是否属于同一个 IP /24 网段 或 同一个主域名
+// sameGroup 判断两个节点是否属于同一个 IP /24 网段或同一个主域名
 func sameGroup(a, b serverMeta) bool {
 	keyA, keyB := a.GroupKey(), b.GroupKey()
 	return keyA != "" && keyB != "" && keyA == keyB

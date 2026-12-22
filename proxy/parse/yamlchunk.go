@@ -86,9 +86,10 @@ func looksStructured(data []byte) bool {
 // 引号仅在词元边界（行首或空白/[/{/,:/- 之后）才进入引号态，普通单词内部的
 // 撇号（如 it's）不算引号起始。
 //
-// 别名必须出现在「节点起始」位置：'*' 之前最近的非空白字符是 : - [ { , 或行首，
-// 或前一个词元以 &（锚）/!（标签）开头。普通标量中段的星（如 name: a*b、节点名
-// 含 " *"）不误判。
+// 别名必须出现在「节点起始」位置：'*' 之前最近的非空白字符是 [ { , 或行首，
+// 或 ':'/'-' 且它们真的是节点起始分隔符（后跟空白/行尾/流指示符，或流式映射的
+// 键分隔符），或前一个词元以 &（锚）/!（标签）开头。普通标量中段的星
+// （如 name: a*b、password: a:*b、节点名含 " *"）不误判。
 //
 // 首字符判据保守口径：'*' 后不是空白、不是 []{}#, 分隔符、也不是 goccy 必然
 // 报错的标点（! @ % |，如 &!x 这类锚点 goccy 直接报错、无从构造炸弹）时，
@@ -178,6 +179,12 @@ func hasYamlAlias(data []byte) bool {
 //     包含它的词元首字符与它之前是否有分隔符（对应旧实现 TrimSpace 后的首字符与回扫结果）。
 //
 // 语义与旧回扫实现逐字节等价，由属性测试对照保证。
+// aliasFlowFrame 是流式集合栈的一层。
+type aliasFlowFrame struct {
+	open    byte // 开符号：'{' 或 '['
+	inValue bool // 流式映射的当前条目已越过键分隔符
+}
+
 type aliasScan struct {
 	pos                    int  // 已消费到的字节下标
 	lastSep                int  // 最近分隔符下标，-1 表示尚无
@@ -186,6 +193,8 @@ type aliasScan struct {
 	spaceUntil             int  // 已判定为空白 rune 的结束位置，其续字节不再参与首字符判定
 	lastNonSpaceTokenFirst byte // 包含 lastNonSpaceTab 的词元首字符
 	lastNonSpaceHasSep     bool // lastNonSpaceTab 之前是否已有分隔符
+	lastNonSpaceSepOK      bool // lastNonSpaceTab 处的 ':'/'-' 是否算节点起始分隔符
+	flow                   []aliasFlowFrame
 }
 
 func newAliasScan() *aliasScan {
@@ -195,11 +204,15 @@ func newAliasScan() *aliasScan {
 // step 消费 data[i] 并推进状态。
 func (s *aliasScan) step(data []byte, i int) {
 	c := data[i]
+	sepOK := true
 	switch c {
 	case ' ', '\t', '\n', '\r', '[', '{', ',', ':', '-':
 		s.lastSep = i
 		s.tokenFirst = 0
 		s.spaceUntil = 0
+		if c == ':' || c == '-' {
+			sepOK = s.sepFollowed(data, i)
+		}
 	default:
 		// 与 bytes.TrimSpace 同口径：首个非空白 rune 才算词元首字符，
 		// 空白 rune 的续字节（如 NBSP 的第二字节）不能抢占首字符。
@@ -212,11 +225,57 @@ func (s *aliasScan) step(data []byte, i int) {
 			}
 		}
 	}
+	// 流式集合栈：开符号入栈、匹配的闭合出栈、',' 重置当前条目、
+	// ':' 把当前流式映射推进到值位置。
+	switch c {
+	case '{', '[':
+		s.flow = append(s.flow, aliasFlowFrame{open: c})
+	case '}':
+		if n := len(s.flow); n > 0 && s.flow[n-1].open == '{' {
+			s.flow = s.flow[:n-1]
+		}
+	case ']':
+		if n := len(s.flow); n > 0 && s.flow[n-1].open == '[' {
+			s.flow = s.flow[:n-1]
+		}
+	case ',':
+		if n := len(s.flow); n > 0 {
+			s.flow[n-1].inValue = false
+		}
+	case ':':
+		if n := len(s.flow); n > 0 && s.flow[n-1].open == '{' {
+			s.flow[n-1].inValue = true
+		}
+	}
 	if c != ' ' && c != '\t' {
 		s.lastNonSpaceTab = i
 		s.lastNonSpaceTokenFirst = s.tokenFirst
 		s.lastNonSpaceHasSep = s.lastSep >= 0
+		s.lastNonSpaceSepOK = sepOK
 	}
+}
+
+// sepFollowed 判断 i 处的 ':'/'-' 是否算「节点起始分隔符」。
+//
+// ':' 在流式映射的键位置（最内层是 '{' 且当前条目尚未进入值位置）时，
+// 即便紧邻后续字节也是键分隔符：goccy 实测 {d:*x}、{"d":*x} 会展开成别名，
+// 而 {name: HK:*1}、{d:a:*b}、[d:*x] 不会（后三者 ':' 处于值位置或流式序列中）。
+// 其余情况要求后面是空白、行尾或流指示符，即 YAML 的 "': '" / "'- '" 形态；
+// 普通标量里的 a:*b、a-*b 不是分隔符。
+func (s *aliasScan) sepFollowed(data []byte, i int) bool {
+	if data[i] == ':' {
+		if n := len(s.flow); n > 0 && s.flow[n-1].open == '{' && !s.flow[n-1].inValue {
+			return true
+		}
+	}
+	if i+1 >= len(data) {
+		return true
+	}
+	switch data[i+1] {
+	case ' ', '\t', '\n', '\r', '[', ']', '{', '}', ',':
+		return true
+	}
+	return false
 }
 
 // atNodeStart 判断 p 处（'*' 位置）是否处于节点起始；p 必须单调不减。
@@ -228,8 +287,11 @@ func (s *aliasScan) atNodeStart(data []byte, p int) bool {
 		return true
 	}
 	switch data[s.lastNonSpaceTab] {
-	case '\n', '\r', ':', '-', '[', '{', ',':
+	case '\n', '\r', '[', '{', ',':
 		return true
+	case ':', '-':
+		// 只有真正的节点起始分隔符才算：普通标量里的 a:*b、a-*b 不是别名。
+		return s.lastNonSpaceSepOK
 	}
 	// 前一个词元以 & 或 ! 开头（锚定/打标签的别名节点）；
 	// 没有任何分隔符时旧实现返回 false（整段就是一个词元）。

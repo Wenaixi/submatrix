@@ -43,6 +43,35 @@ func TestExtractAndParseProxiesOversizeBlockSalvagesSmallItems(t *testing.T) {
 	if fc.Load() == 0 {
 		t.Fatal("超限条目应计入失败")
 	}
+
+	// 身份索引必须受登记字节预算约束：块本身可到订阅上限（默认 50MB），
+	// 无预算时每个身份字节都建一个前缀树节点（约 40-48 字节），可 OOM。
+	block := strings.TrimPrefix(data, "proxies:\n")
+	var nodes []map[string]any
+	_, _, items := salvageBlockItemsWithItems([]byte(block), &nodes, NewFailCounter())
+	idx := newSalvageIdentityIndex(items)
+	if idx.registered > maxSalvageIndexBytes {
+		t.Fatalf("身份索引登记 %d 字节，超过预算 %d", idx.registered, maxSalvageIndexBytes)
+	}
+}
+
+// 登记预算：超出后停止登记，已登记的身份仍可查；未登记身份 lookup 返回 -1，
+// 对账方向是「宁可多记失败」而不是吞掉坏行。
+func TestSalvageIdentityIndexRegistrationBudget(t *testing.T) {
+	items := [][]string{
+		{"name: a"},
+		{"name: " + strings.Repeat("b", 128)},
+	}
+	idx := newSalvageIdentityIndexWithBudget(items, 32)
+	if idx.registered > 32 {
+		t.Fatalf("身份索引登记 %d 字节，超过预算 32", idx.registered)
+	}
+	if got := idx.lookup("name: a"); got != 0 {
+		t.Fatalf("已登记身份应命中条目 0，实际 %d", got)
+	}
+	if got := idx.lookup("name: " + strings.Repeat("b", 128)); got != -1 {
+		t.Fatalf("未登记身份应返回 -1，实际 %d", got)
+	}
 }
 
 // m6：mieru 链接只带 port-range 时不写 port（mihomo 拒绝两者并存），

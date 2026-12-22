@@ -518,7 +518,7 @@ func parseProxyLinksAndConvertC(links []string, subURL string, fc *FailCounter) 
 			continue
 		}
 
-		// 2. 标准化链接 或 智能扩展 IP:Port
+		// 2. 标准化链接或智能扩展 IP:Port
 		if strings.Contains(link, "://") {
 			if debugOn {
 				slog.Debug("处理标准链接", "raw", stripURLForLog(subURL), "link类型", linkScheme(link))
@@ -555,7 +555,7 @@ func parseProxyLinksAndConvertC(links []string, subURL string, fc *FailCounter) 
 								baseName := fmt.Sprintf("Auto-%s:%s", host, port)
 
 								// TODO: 使用配置文件控制
-								// (无协议 或 http/https)
+								// (无协议或 http/https)
 								// 同时生成 3 种最常见的标准代理协议，交给后续连通性测试去筛选
 								// HTTPS
 								directNodes = append(directNodes, map[string]any{
@@ -782,7 +782,7 @@ func ParseSSRURI(link string) map[string]any {
 }
 
 // ConvertGeneralJSONArray 处理通用对象数组 (主要是 Shadowsocks 导出的配置文件)
-// 兼容标准 Clash 节点对象 和 旧式 Shadowsocks (SIP008) 导出格式
+// 兼容标准 Clash 节点对象和旧式 Shadowsocks (SIP008) 导出格式
 // 输入: [{"server": "...","server_port": 1234, ...}, {"type": "vmess", ...}]
 func ConvertGeneralJSONArray(list []any) []map[string]any {
 	return ConvertGeneralJSONArrayWithCounter(list, nil)
@@ -951,6 +951,7 @@ func salvageBlockItems(block []byte, nodes *[]map[string]any) int {
 //     的文本可能共享同一段前缀，会误判同条）。
 //   - 旧实现按条目顺序返回首个命中，故查询取全部候选中的最小下标；
 //     两张表都先到先得，与条目顺序一致。
+//
 // 用前缀树而不是 map[string]int：Go 对字符串键做全串哈希，长行上逐个前缀插入
 // 仍是 O(L²)；前缀树每字节只走一步，建表与查询总代价都是 O(总字节)。
 type salvageTrieNode struct {
@@ -961,12 +962,28 @@ type salvageTrieNode struct {
 	prefix int // 在此登记过边界前缀的最小条目下标；-1 表示无
 }
 
+// maxSalvageIndexBytes 是 salvage 身份索引的登记字节预算。
+//
+// 索引节点数不超过已登记身份的规范化字节总数，故预算同时是节点数上限：
+// 无预算时 9MB 块实测约 576MB 堆（每节点约 40-48 字节），块可到订阅上限
+// （默认 50MB）时可到 GB 级。超预算后停止登记，已登记部分保留；
+// lookup 对未登记身份返回 -1，坏行会被保守地多计一次失败，而不是被吞掉。
+const maxSalvageIndexBytes = fullParseMaxBytes
+
 type salvageIdentityIndex struct {
-	root salvageTrieNode
+	root       salvageTrieNode
+	registered int  // 已登记身份的规范化字节数，供预算判断与测试断言
+	maxBytes   int  // 登记预算
+	stopped    bool // 预算耗尽后不再登记
 }
 
 func newSalvageIdentityIndex(items [][]string) *salvageIdentityIndex {
-	x := &salvageIdentityIndex{}
+	return newSalvageIdentityIndexWithBudget(items, maxSalvageIndexBytes)
+}
+
+// newSalvageIdentityIndexWithBudget 以指定登记预算构建索引，预算便于测试与小内存部署。
+func newSalvageIdentityIndexWithBudget(items [][]string, maxBytes int) *salvageIdentityIndex {
+	x := &salvageIdentityIndex{maxBytes: maxBytes}
 	x.root.exact, x.root.prefix = -1, -1
 	for i, item := range items {
 		joined := make([]string, 0, len(item))
@@ -985,10 +1002,21 @@ func newSalvageIdentityIndex(items [][]string) *salvageIdentityIndex {
 
 // register 登记一条身份：整条文本登记到终端节点，每个引号外边界前缀登记到路径节点。
 func (x *salvageIdentityIndex) register(raw string, i int) {
+	if x.stopped {
+		return
+	}
 	s := normalizeFlowIdentity(raw)
 	if s == "" {
 		return
 	}
+	// 预算按规范化字节数累计：每个字节最多建一个节点，故它同时约束节点数。
+	// 超限即停止登记（已登记部分保留）；未登记身份查不到，坏行会被多计失败，
+	// 方向是保守的，不会吞掉被丢弃的节点。
+	if x.registered+len(s) > x.maxBytes {
+		x.stopped = true
+		return
+	}
+	x.registered += len(s)
 	n := &x.root
 	var q flowQuoteScan
 	for k := 0; k < len(s); k++ {

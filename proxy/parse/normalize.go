@@ -118,6 +118,10 @@ func NormalizeNode(m map[string]any) bool {
 		}
 
 	case "hysteria2", "hy2":
+		// mihomo 的类型注册表没有 hy2 别名，必须归一为标准名，
+		// 否则坏 type 会被免检直通写进产物，客户端整份配置加载失败。
+		m["type"] = "hysteria2"
+		t = "hysteria2"
 		// 下划线字段名 → 连字符字段名
 		if val, exists := m["obfs_password"]; exists {
 			m["obfs-password"] = val
@@ -126,6 +130,9 @@ func NormalizeNode(m map[string]any) bool {
 
 	// WireGuard 致命参数拦截
 	case "wireguard", "wg":
+		// 同上：wg 不是 mihomo 认识的类型名。
+		m["type"] = "wireguard"
+		t = "wireguard"
 		pk, _ := m["private-key"].(string)
 		pubk, _ := m["public-key"].(string)
 

@@ -79,6 +79,60 @@ func TestHasYamlAliasNonASCIIAnchor(t *testing.T) {
 	}
 }
 
+// TestHasYamlAliasScalarColonStar 回归 proxy-config-2：普通标量里的 ':*' / '-*'
+// 不是别名（goccy 解析为普通标量），只有真正的节点起始分隔符才算。
+// 流式映射的键分隔符例外：goccy 实测 {d:*x}、{"d":*x} 会展开成别名。
+func TestHasYamlAliasScalarColonStar(t *testing.T) {
+	falseCases := []string{
+		"password: a:*b\n",
+		"name: HK:*1\n",
+		"password: a-*b\n",
+		"{name: HK:*1}\n",
+		"{d:a:*b}\n",
+		"[d:*x]\n",
+	}
+	for _, s := range falseCases {
+		if hasYamlAlias([]byte(s)) {
+			t.Errorf("普通标量不应判别名: %q", s)
+		}
+	}
+	trueCases := []string{
+		"key: *x\n",
+		"- *x\n",
+		"[*x]\n",
+		"{<<: *x}\n",
+		"{d:*x}\n",
+		"{\"d\":*x}\n",
+		"{a:*y}\n",
+		"a: &x {b: 1}\nc: {d:*x}\n",
+		"a: &x {b: 1}\nc: {\"d\":*x}\n",
+	}
+	for _, s := range trueCases {
+		if !hasYamlAlias([]byte(s)) {
+			t.Errorf("应判别名: %q", s)
+		}
+	}
+}
+
+// TestClashScalarColonStarParsesOneNode 端到端：块式与 flow 式 Clash 订阅里
+// 含 ':*' 的普通标量不应触发别名守卫，两种形态都应产出 1 个节点。
+func TestClashScalarColonStarParsesOneNode(t *testing.T) {
+	cases := []struct{ name, data string }{
+		{"块式", "proxies:\n" +
+			"  - name: n1\n" +
+			"    type: http\n" +
+			"    server: 1.2.3.4\n" +
+			"    port: 8080\n" +
+			"    password: a:*b\n"},
+		{"flow 式", "proxies: [{name: n1, type: http, server: 1.2.3.4, port: 8080, password: a:*b}]\n"},
+	}
+	for _, tc := range cases {
+		if got := ExtractAndParseProxies([]byte(tc.data)); len(got) != 1 {
+			t.Errorf("%s：应产出 1 个节点，实际 %d", tc.name, len(got))
+		}
+	}
+}
+
 func TestTryDecodeBase64SkipsNonBase64(t *testing.T) {
 	in := []byte("vless://a@b.com:443#n")
 	out := TryDecodeBase64(in)
@@ -91,7 +145,7 @@ func TestTryDecodeBase64SkipsNonBase64(t *testing.T) {
 }
 
 func TestStreamClashProxiesChunkBoundaries(t *testing.T) {
-	// 覆盖 0 / 1 / 恰好一块 / 一块多一个 / 多块 的边界
+	// 覆盖 0 / 1 / 恰好一块 / 一块多一个 / 多块的边界
 	for _, n := range []int{1, clashChunkItems - 1, clashChunkItems, clashChunkItems + 1, 2*clashChunkItems + 7} {
 		var b strings.Builder
 		b.WriteString("port: 7890\nproxies:\n")

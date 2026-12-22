@@ -129,6 +129,7 @@ func TestSalvageFlowBadIndexLinear(t *testing.T) {
 }
 
 // legacyAtNodeStart 是 PP-1 修复前的回扫实现，保留作属性测试的对照。
+// 现已同步流式上下文语义：':'/'-' 只有真正构成节点起始分隔符时才算数。
 func legacyAtNodeStart(data []byte, p int) bool {
 	j := p - 1
 	for j >= 0 && (data[j] == ' ' || data[j] == '\t') {
@@ -138,8 +139,10 @@ func legacyAtNodeStart(data []byte, p int) bool {
 		return true
 	}
 	switch data[j] {
-	case '\n', '\r', ':', '-', '[', '{', ',':
+	case '\n', '\r', '[', '{', ',':
 		return true
+	case ':', '-':
+		return legacySepAt(data, j)
 	}
 	for j >= 0 {
 		switch data[j] {
@@ -149,6 +152,55 @@ func legacyAtNodeStart(data []byte, p int) bool {
 			return len(c) > 0 && (c[0] == '&' || c[0] == '!')
 		}
 		j--
+	}
+	return false
+}
+
+// legacyFlowFrame 是流式集合栈的参考实现版本。
+type legacyFlowFrame struct {
+	open    byte
+	inValue bool
+}
+
+// legacySepAt 是 aliasScan.sepFollowed 的直白参考实现：判断 j 处的 ':'/'-'
+// 是否算节点起始分隔符。流式上下文由从头重放得到，参考实现允许 O(n²)。
+func legacySepAt(data []byte, j int) bool {
+	if data[j] == ':' {
+		var stack []legacyFlowFrame
+		for i := 0; i < j; i++ {
+			switch data[i] {
+			case '{':
+				stack = append(stack, legacyFlowFrame{open: '{'})
+			case '[':
+				stack = append(stack, legacyFlowFrame{open: '['})
+			case '}':
+				if n := len(stack); n > 0 && stack[n-1].open == '{' {
+					stack = stack[:n-1]
+				}
+			case ']':
+				if n := len(stack); n > 0 && stack[n-1].open == '[' {
+					stack = stack[:n-1]
+				}
+			case ',':
+				if n := len(stack); n > 0 {
+					stack[n-1].inValue = false
+				}
+			case ':':
+				if n := len(stack); n > 0 && stack[n-1].open == '{' {
+					stack[n-1].inValue = true
+				}
+			}
+		}
+		if n := len(stack); n > 0 && stack[n-1].open == '{' && !stack[n-1].inValue {
+			return true
+		}
+	}
+	if j+1 >= len(data) {
+		return true
+	}
+	switch data[j+1] {
+	case ' ', '\t', '\n', '\r', '[', ']', '{', '}', ',':
+		return true
 	}
 	return false
 }
@@ -190,7 +242,7 @@ func legacyFlowBadSalvageIndex(flowText string, salvageItems [][]string) int {
 // TestAliasScanMatchesLegacyAtNodeStart：前向单遍状态机与旧回扫实现逐位置等价。
 func TestAliasScanMatchesLegacyAtNodeStart(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
-	alphabet := []string{" ", "\t", "\n", "\r", ":", "-", "[", "{", "}", ",", "&", "!", "*", "a", "b", "\"", "'", "#", "é", "\v", "\u00a0"}
+	alphabet := []string{" ", "\t", "\n", "\r", ":", "-", "[", "{", "}", "]", ",", "&", "!", "*", "a", "b", "\"", "'", "#", "é", "\v", "\u00a0"}
 	for iter := 0; iter < 300; iter++ {
 		var b strings.Builder
 		for n := rng.Intn(120); n > 0; n-- {
