@@ -555,18 +555,3 @@ dialog::backdrop {
 h1, h2, h3 { text-wrap: balance; }
 p, li { text-wrap: pretty; }
 body { overflow-wrap: break-word; }
-
-/* 窄屏侧栏折叠为图标条（720px 以下）。
-   侧栏内联样式只给宽度，打折叠标记后集中在这里覆盖，窄屏时只剩图标，
-   导航按钮靠 title + aria-label 认名，品牌文字与端口信息隐藏，避免挤压主工作区。 */
-@media (max-width: 720px) {
-  .app-sidebar { width: 60px !important; }
-  .app-sidebar-brand { padding: 16px 0 !important; justify-content: center !important; }
-  .app-sidebar-brand-text { display: none !important; }
-  .app-sidebar-nav { padding: 12px 8px !important; }
-  .app-sidebar-nav-item { justify-content: center !important; padding: 9px 0 !important; }
-  .app-sidebar-label { display: none !important; }
-  .app-sidebar-footer { padding: 16px 0 !important; align-items: center !important; }
-  .app-sidebar-port { display: none !important; }
-  .github-mark-link svg:last-child { display: none !important; }
-}

@@ -325,7 +325,7 @@ export const App: React.FC = () => {
   ] as const;
 
   return (
-    <div style={{ display: 'flex', minHeight: '100vh', width: '100vw', background: 'var(--surface-1)' }}>
+    <div style={{ display: 'flex', minHeight: '100dvh', width: '100vw', background: 'var(--surface-1)' }}>
       {/* 跳转链接：键盘用户可跳过侧边栏直达主内容 */}
       {/* 跳转链接只作兜底，实际用 focus() 平移焦点：写 hash 会触发 hashchange，
           而标签页由 hash 反推，无障碍路径反而会把用户从设置页踢回分组页。 */}
@@ -336,7 +336,7 @@ export const App: React.FC = () => {
       >
         跳到主内容
       </a>
-      {/* 1. 左侧纯白/全黑侧边栏：窄屏由 index.css 的 @media (max-width: 720px) 折叠为图标条 */}
+      {/* 1. 左侧纯白/全黑侧边栏：窄屏由 responsive.css 的 @media (max-width: 1023px) 折叠为图标条 */}
       <aside className="app-sidebar" style={{
         width: '260px',
         flexShrink: 0,
@@ -345,7 +345,7 @@ export const App: React.FC = () => {
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        height: '100vh',
+        height: '100dvh',
         position: 'sticky',
         top: 0
       }}>
@@ -424,7 +424,7 @@ export const App: React.FC = () => {
       </aside>
 
       {/* 2. 主工作区 */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, height: '100vh', overflowY: 'auto' }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, height: '100dvh', overflowY: 'auto' }}>
         {/* 顶栏状态监控 */}
         <header style={{
           position: 'sticky',
@@ -486,7 +486,7 @@ export const App: React.FC = () => {
         </header>
 
         {/* 主内容区域 */}
-        <main id="main" tabIndex={-1} ref={mainRef} style={{ padding: '24px', flex: 1 }}>
+        <main id="main" tabIndex={-1} ref={mainRef} className="app-main" style={{ flex: 1 }}>
           {/* 节点分组与系统设置常驻挂载，切标签只隐藏。
               卸载会丢掉 GroupsView 的 dirty 与 pendingRenames、以及 ConfigView 的整份
               YAML 草稿，两处都没有「撤销」入口：改名记录丢失后后端会把「A 消失、B 出现」

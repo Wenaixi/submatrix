@@ -5,6 +5,7 @@ import { ToastProvider } from './components/Toast';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { applyTheme, readPreference, resolveTheme } from './auth/theme';
 import './styles/index.css';
+import './styles/responsive.css';
 
 // 渲染前同步定主题，避免深色偏好首帧闪浅色
 applyTheme(resolveTheme(readPreference()));

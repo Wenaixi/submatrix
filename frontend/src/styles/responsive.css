@@ -1,0 +1,77 @@
+/* ═════════════════════════════════════════════════════════════════════
+   响应式层（断点的唯一文档来源）
+
+   壳级断点：
+     compact   <= 639px
+     medium    640px - 1023px
+     expanded  >= 1024px
+   正交条件：
+     micro     <= 359px（折叠屏外屏、大缩放）
+     short     landscape 且高度 <= 480px（横屏矮屏）
+     coarse    pointer: coarse（触屏）
+     fine      pointer: fine（鼠标、触控板）
+     reduce    prefers-reduced-motion: reduce
+
+   媒体查询里不能用 CSS 变量，改断点时同步
+   frontend/src/hooks/useViewport.ts 的 QUERIES。
+   ═════════════════════════════════════════════════════════════════════ */
+
+:root {
+  /* 刘海、圆角、手势条的安全区；没有安全区的设备为零 */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  /* compact 档底部标签栏高度，吸底元素据此避让 */
+  --tabbar-height: 52px;
+}
+
+/* 触屏卫生：去掉 300ms 双击缩放延迟与系统点击高亮，
+   按压反馈由各组件自己的 :active 样式提供。 */
+html {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 软键盘弹出时 dvh 会随可视区域收缩，vh 不会 */
+html, body {
+  min-height: 100dvh;
+}
+
+/* 主内容流体内边距 */
+.app-main {
+  padding: clamp(12px, 2.5vw, 24px);
+}
+
+/* 超宽屏限制内容阅读宽度；需要出血的元素自行覆盖 */
+@media (min-width: 1600px) {
+  .app-main > * {
+    max-inline-size: 1600px;
+    margin-inline: auto;
+  }
+}
+
+/* 悬停效果只在真正支持悬停的设备上生效；触屏反馈走 :active。
+   既有 hover 规则在后续任务迁入此块。 */
+@media (hover: hover) and (pointer: fine) {
+}
+
+/* 减弱动效：手势回弹与位移过渡的统一兜底，后续任务填充。 */
+@media (prefers-reduced-motion: reduce) {
+}
+
+/* 中档与窄档的侧栏折叠为图标条。
+   侧栏宽度写在 App.tsx 的内联样式里，这里用 !important 覆盖；
+   导航按钮靠 title + aria-label 认名，品牌文字与端口信息隐藏，
+   避免挤压主工作区。compact 档隐藏整个侧栏的逻辑在导航任务里补充。 */
+@media (max-width: 1023px) {
+  .app-sidebar { width: 60px !important; }
+  .app-sidebar-brand { padding: 16px 0 !important; justify-content: center !important; }
+  .app-sidebar-brand-text { display: none !important; }
+  .app-sidebar-nav { padding: 12px 8px !important; }
+  .app-sidebar-nav-item { justify-content: center !important; padding: 9px 0 !important; }
+  .app-sidebar-label { display: none !important; }
+  .app-sidebar-footer { padding: 16px 0 !important; align-items: center !important; }
+  .app-sidebar-port { display: none !important; }
+  .github-mark-link svg:last-child { display: none !important; }
+}
