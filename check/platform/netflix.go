@@ -158,24 +158,6 @@ var reNetflixDoesNotSupportBlock = regexp.MustCompile(`(?i)does not support[^.!?
 // reNetflixTitleTag 片名页 <title>Watch ...</title> 形态亦作正向证据。
 var reNetflixTitleTag = regexp.MustCompile(`(?i)<title[^>]*>\s*Watch\s+[^<]+</title>`)
 
-// netflixTitleID 从探测 URL 的 /title/<id> 段提取片名 ID（语言前缀如 /gb-en/title/123 亦可）。
-func netflixTitleID(rawURL string) string {
-	seg := rawURL
-	if i := strings.Index(seg, "/title/"); i >= 0 {
-		seg = seg[i+len("/title/"):]
-	} else {
-		return ""
-	}
-	end := len(seg)
-	for i, r := range seg {
-		if r < '0' || r > '9' {
-			end = i
-			break
-		}
-	}
-	return seg[:end]
-}
-
 // netflixPathHasExactTitleID 判定落地路径是否精确命中期望片名 ID：
 // 按 "/" 切段后找 "title" 段，下一段须与 ID 逐字相等（允许语言前缀，
 // ID 后缀变体如 812807923 不算命中）。
@@ -254,7 +236,7 @@ func CheckNetflix(ctx context.Context, httpClient *http.Client) (bool, error) {
 		return false, nil
 	}
 	// 无正向证据 fail-closed：正文非空不算证据，须命中片名页结构
-	// （og:title 非空 或 <title>Watch ...</title>）才判解锁。
+	// （og:title 非空或 <title>Watch ...</title>）才判解锁。
 	// <h1> 不作单独证据——普通首页/提示页同样有 h1，单凭 h1 放行等于后门；
 	// h1 只在同时命中 og:title/Watch 时随正文存在，不单独起作用。
 	if reNetflixOgTitle.MatchString(normalized) || reNetflixTitleTag.MatchString(normalized) {

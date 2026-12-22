@@ -59,17 +59,10 @@ func TestCheckCloudflare(t *testing.T) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	ok, loc, ip := CheckCloudflareCtx(context.Background(), client)
 	if ok {
-		t.Log("CheckCloudflare 成功访问")
-		if loc != "" && ip != "" {
-			t.Logf("Location: %s, IP: %s", loc, ip)
-		} else {
-			t.Log("cloudflare.com 成功访问, 未获取 loc 和 ip")
-		}
+		t.Logf("CheckCloudflare 成功访问, Location: %s, IP: %s", loc, ip)
 	} else {
-		if loc == "" && ip == "" {
-			t.Log("cloudflare.com 成功访问, 未获取 loc 和 ip")
-		} else {
-			t.Errorf("CheckCloudflare 不可用节点: Location=%s, IP=%s", loc, ip)
-		}
+		// 失败必须判红：失败时 loc/ip 恒为空，旧写法据此判「成功」，
+		// 使 t.Errorf 永远不可达，失败被记成通过。
+		t.Errorf("CheckCloudflare 不可用节点: Location=%s, IP=%s", loc, ip)
 	}
 }

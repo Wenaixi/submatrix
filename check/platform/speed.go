@@ -164,7 +164,7 @@ func CheckSpeed(ctx context.Context, httpClient *http.Client, getNetBytes func()
 	}
 
 	// 下载需要根据配置文件设置较长的超时。
-	// timeout 必须是已验证的正值：download-timeout 缺省为 0 时（OriginDefaultConfig 未设该字段），
+	// timeout 必须是已验证的正值：调用方传入 0 时，
 	// 直接 WithTimeout(_, 0) 会让 ctx 立刻过期，所有节点都判 speed_fail，
 	// 上面 client.Timeout 的 30s 兜底救不回来。
 	ctxTimeout := timeout

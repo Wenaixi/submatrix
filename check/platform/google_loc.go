@@ -5,8 +5,6 @@ import (
 	"io"
 	"net/http"
 	"regexp"
-
-	"github.com/biter777/countries"
 )
 
 // 匹配 policies.google.com 响应中的国家码（alpha-3）
@@ -47,10 +45,7 @@ func GetGoogleCountry(ctx context.Context, client *http.Client) (string, error) 
 		return "", nil
 	}
 
-	a3 := string(m[1])
-	c := countries.ByName(a3)
-	if c == countries.Unknown {
-		return a3, nil
-	}
-	return c.Alpha2(), nil
+	// 契约只承诺 alpha-2：未知码交给 toAlpha2 统一返回空串，
+	// 不能把 alpha-3 原样漏给按 alpha-2 解析的下游。
+	return toAlpha2(string(m[1])), nil
 }
