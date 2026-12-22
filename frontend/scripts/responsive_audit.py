@@ -184,7 +184,13 @@ MEASURE_JS = """
   const targets = [...document.querySelectorAll('button, a, input, select, textarea, [role="button"]')]
     .filter(shown)
     .map((el) => {
-      const r = el.getBoundingClientRect();
+      // 复选框/单选框的可点目标是外层 label，原生小方块本身不是目标
+      let target = el;
+      if (el.matches('input[type="checkbox"], input[type="radio"]')) {
+        const lab = el.closest('label');
+        if (lab) target = lab;
+      }
+      const r = target.getBoundingClientRect();
       return {
         tag: el.tagName,
         label: (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 40),

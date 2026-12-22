@@ -9,7 +9,7 @@
 
 .auth-page {
   position: relative;
-  min-height: 100vh;
+  min-height: 100dvh;
   margin: 0;
   background: var(--surface-1);
   color: var(--text-primary);
@@ -17,9 +17,16 @@
   padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
   box-sizing: border-box;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
+  /* 只裁横向（菱格背景不产生横向滚动），纵向必须可滚：
+     横屏矮屏或软键盘弹出时表单会高于视口，overflow hidden 会让顶部字段永远够不到 */
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* 居中用 auto margin 而不是 flex 居中：内容比视口高时 auto margin 退化为 0，
+   从顶部开始正常滚动；flex 居中则会把顶部裁到滚动区之外。 */
+.auth-page > * {
+  margin: auto;
 }
 
 /* 菱格背景。透明度极低：它是结构暗示，不是视觉主体。
@@ -159,6 +166,9 @@ html[data-theme='dark'] .auth-mark {
   color: var(--text-secondary);
   cursor: pointer;
   user-select: none;
+  /* 复选框本身是原生小方块，整行 label 才是真正的可点目标：
+     细指针下满足 WCAG 2.5.8 的 24px，粗指针在下方媒体查询里提到 44px */
+  min-height: 24px;
 }
 
 .auth-check > input {
@@ -401,4 +411,28 @@ html[data-theme='dark'] .auth-mark {
   }
   .share-file-meta { grid-column: 1; }
   .share-copy { grid-column: 2; grid-row: 1 / span 2; }
+}
+
+/* ── 极小屏（折叠屏外屏、浏览器大缩放） ── */
+@media (max-width: 359px) {
+  .auth-page { padding-inline: 16px; }
+  .auth-brand-name { font-size: 28px; }
+  .auth-brand-sub { font-size: 13px; }
+  .auth-card { padding: 20px 16px; }
+  .share-layout { padding: 20px 16px; }
+  .share-title { font-size: 22px; }
+}
+
+/* ── 横屏矮屏：品牌装饰让位，保证表单可见且可滚 ── */
+@media (orientation: landscape) and (max-height: 480px) {
+  .auth-brand { display: none; }
+  .auth-layout { gap: 0; }
+  .auth-page { padding-block: 12px; }
+}
+
+/* ── 触屏：主要操作不小于 44px ── */
+@media (pointer: coarse) {
+  .auth-submit, .auth-ghost, .share-copy { min-height: 44px; }
+  /* 复选框本身保持原生尺寸，可点区域由整行 label 承担 */
+  .auth-check { min-height: 44px; }
 }
