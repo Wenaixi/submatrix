@@ -54,8 +54,52 @@ html, body {
 /* 悬停效果只在真正支持悬停的设备上生效；触屏反馈走 :active。
    既有 hover 规则在后续任务迁入此块。 */
 @media (hover: hover) and (pointer: fine) {
-  /* 分组表格行的悬停反馈只在真悬停设备上生效 */
+  /* 从 index.css 迁入：悬停效果只在真悬停设备上生效，
+     触屏上点按后 :hover 会一直粘住。 */
+
+  .github-mark-link:hover { color: var(--text-primary); }
+  .github-mark-link:hover svg:last-child { opacity: 1; transform: translate(1px, -1px); }
+
+  button.theme-square:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+    /* 悬停时图标轻转：方形边框保持端正，只有里面的图标在动，形成对照。 */
+    transform: rotate(12deg);
+  }
+
+  button:hover { border-color: var(--border-black); }
+  .btn-primary:hover { background: var(--btn-primary-hover) !important; }
+  .btn-ghost:hover { color: var(--text-primary) !important; border-color: var(--border) !important; }
+  .btn-danger:hover { border-color: var(--danger) !important; background: rgba(185, 28, 28, 0.08) !important; }
+
+  /* 分组表格行的悬停反馈 */
   .groups-row:hover { background: var(--surface-1); }
+}
+
+/* 触屏没有悬停，按压反馈由 :active 提供（不改变布局盒） */
+@media (hover: none), (pointer: coarse) {
+  button:active { background: var(--surface-1); }
+}
+
+/* 窄屏的 toast 改贴在标签栏上方：顶部会盖住唯一的顶栏操作区，
+   底部是移动端 snackbar 的惯例位置，也不挡内容第一屏。 */
+@media (max-width: 639px) {
+  .matrix-toast-center {
+    top: auto;
+    bottom: calc(var(--tabbar-height) + var(--safe-bottom) + 12px);
+  }
+}
+
+/* 用户要求更高对比度时，边框与次要文字加深 */
+@media (prefers-contrast: more) {
+  :root {
+    --border: var(--border-strong);
+    --text-muted: var(--text-secondary);
+  }
+  html[data-theme="dark"] {
+    --border: var(--border-strong);
+    --text-muted: var(--text-secondary);
+  }
 }
 
 /* 减弱动效：手势回弹与位移过渡的统一兜底，后续任务填充。 */
@@ -141,9 +185,14 @@ html, body {
     overflow-x: auto;
     flex-wrap: nowrap;
     scrollbar-width: none;
+    /* 状态区可以被压缩并横向滚动，操作按钮永远完整可见 */
+    min-inline-size: 0;
   }
 
   .app-header-status > * { flex-shrink: 0; }
+
+  .app-header-actions { flex-shrink: 0; }
+  .app-header-actions button { white-space: nowrap; }
 }
 
 /* 横屏矮屏：侧栏更窄，把宝贵的高度留给内容 */

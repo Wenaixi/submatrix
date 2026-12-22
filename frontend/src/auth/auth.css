@@ -209,7 +209,10 @@ html[data-theme='dark'] .auth-mark {
   transition: opacity 0.15s ease;
 }
 
-.auth-submit:hover:not(:disabled) { opacity: 0.88; }
+/* 悬停只在真悬停设备生效：触屏点按后 :hover 会一直粘住 */
+@media (hover: hover) and (pointer: fine) {
+  .auth-submit:hover:not(:disabled) { opacity: 0.88; }
+}
 .auth-submit:disabled { opacity: 0.55; cursor: default; }
 
 .auth-ghost {
@@ -225,9 +228,11 @@ html[data-theme='dark'] .auth-mark {
   transition: border-color 0.15s ease, color 0.15s ease;
 }
 
-.auth-ghost:hover {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .auth-ghost:hover {
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
 }
 
 /* 密码强度条 */

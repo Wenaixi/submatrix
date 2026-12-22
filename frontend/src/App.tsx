@@ -354,8 +354,9 @@ export const App: React.FC = () => {
     { id: 'config', label: '系统设置', icon: Settings },
   ] as const;
 
+  // width 用 100% 而不是 100vw：100vw 包含滚动条宽度，桌面经典滚动条下会撑出水平溢出
   return (
-    <div style={{ display: 'flex', minHeight: '100dvh', width: '100vw', background: 'var(--surface-1)' }}>
+    <div style={{ display: 'flex', minHeight: '100dvh', width: '100%', background: 'var(--surface-1)' }}>
       {/* 跳转链接：键盘用户可跳过侧边栏直达主内容 */}
       {/* 跳转链接只作兜底，实际用 focus() 平移焦点：写 hash 会触发 hashchange，
           而标签页由 hash 反推，无障碍路径反而会把用户从设置页踢回分组页。 */}
@@ -530,7 +531,7 @@ export const App: React.FC = () => {
             })()}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div className="app-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <ThemeSwitch value={themePref} onChange={setThemePref} />
             <button onClick={handleQuickCheck} className="btn-primary" disabled={telemetry?.checking}>
               <Play size={13} aria-hidden="true" /> {telemetry?.checking ? '正在测活...' : '开始检测'}
