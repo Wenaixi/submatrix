@@ -151,14 +151,11 @@ use-history-result: false
 
 # -----------下载参数-----------
 # 注意: 节点可能被测速测死(暂时或永久), 经过多次测试, 不用怀疑!
-# 强烈建议设置较低的 min-speed, 强烈建议保留 download-timeout 和 download-mb
+# 强烈建议设置较低的 min-speed
 # 最低测速结果舍弃(KB/s)
 min-speed: 128
-# 下载测试时间(s)(与下载链接大小相关，默认最大测试10s)
-download-timeout: 10
-# 单节点测速下载数据大小(MB)限制，0 为不限（默认不限制）
-# 组配置里的 download-mb 会覆盖此值；组里没写时用 0，即不限制。
-download-mb: 0
+# 测速下载超时与单节点流量上限已改为组级配置（groups[].download-timeout / download-mb），
+# 顶层同名键已删除，旧配置里写了也会被忽略。
 # 总下载速度速度限制(MB/s)，0为不限
 # 限制与实际情况可能会有一定误差
 total-speed-limit: 0
@@ -398,8 +395,7 @@ isp-check-api-key-ipdata: ''
 # -----------媒体检测-----------
 # 是否开启流媒体检测，其中IP欺诈依赖重命名
 media-check: true
-# 流媒体检测超时设置(s)，建议 5-10 秒
-media-check-timeout: 5
+# 流媒体检测超时已改为组级配置（groups[].media-check-timeout）
 # iprisk: 0%;
 # openai: GPT; gemini: GM; copilot: CP;
 # Youtube: YT; tiktok: TK; netflix: NF; Disney: D+
@@ -437,8 +433,8 @@ callback-script: ''
 # 按提示部署，建议为 Vercel 项目设置自定义域名（国内访问 Vercel 可能受限）。
 # 填写搭建的apprise API server 地址
 # 示例：https://notify.xxxx.us.kg/notify
-# 内置apprise服务，不想搭建仅需填写 recipient-url 即可
-apprise-api-server: 'https://apprise.linkpc.dpdns.org/notify'
+# 需自行搭建 apprise 服务并填写其地址；recipient-url 内的凭据会经该服务转发，请确保服务可信
+apprise-api-server: ''
 # 通知渠道
 # 支持100+ 个通知渠道，详细格式请参照 https://github.com/caronc/apprise
 # 格式参考：
@@ -447,7 +443,7 @@ apprise-api-server: 'https://apprise.linkpc.dpdns.org/notify'
 # QQ邮箱：mailto://{QQ号}:{邮箱授权码}@qq.com
 # 邮箱授权码：设置-账号-POP3/IMAP/SMTP/Exchange/CardDAV/CalDAV服务-开通-继续获取授权码
 # 访问 https://sinspired.github.io/apprise_vercel 查看设置 3分钟搞定通知渠道 教程
-# 访问 https://apprise.linkpc.dpdns.org 测试通知渠道是否正确
+# 测试通知渠道请使用自建服务的测试页，不要向第三方服务提交真实凭据
 recipient-url:
 # - 'bark://api.day.app/xxxxxxxxxxxxxxx'
 # - 'ntfy://mytopic'

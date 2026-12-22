@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/goccy/go-yaml"
 )
 
 // legacyExampleKeys 是 Config 里保留、但不应要求出现在示例中的顶层键：
@@ -63,5 +65,26 @@ func TestExampleCoversConfigKeys(t *testing.T) {
 			t.Errorf("Config.%s 的顶层键 %q 未在 config.yaml.example 中出现：请补注释示例，或在 legacyExampleKeys 登记为废弃",
 				f.Name, key)
 		}
+	}
+}
+
+// TestExampleAppriseServerDefaultEmpty 防止示例配置把通知中继默认指向第三方服务。
+//
+// recipient-url 里通常是 bot token、设备密钥、邮箱授权码这类凭据，
+// 发送通知时整条 URL 会作为请求体 POST 到 apprise-api-server。
+// 默认值必须为空串（明确的「未配置」语义），由用户显式填写自建或可信的服务地址；
+// 指向任何第三方地址都会让只填了 recipient-url 的用户把凭据交给它。
+func TestExampleAppriseServerDefaultEmpty(t *testing.T) {
+	data, err := os.ReadFile("config.yaml.example")
+	if err != nil {
+		t.Fatalf("读取示例配置失败: %v", err)
+	}
+	var cfg Config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatalf("解析示例配置失败: %v", err)
+	}
+	if cfg.AppriseAPIServer != "" {
+		t.Errorf("apprise-api-server 默认必须为空串（未配置），实际为 %q：recipient-url 中的凭据会经该地址外发",
+			cfg.AppriseAPIServer)
 	}
 }

@@ -8,7 +8,7 @@
 
 点击下方按钮，一键部署到你的 `Vercel` 账户：
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/sinspired/apprise_vercel&project-name=apprise-vercel&repository-name=apprise-vercel&demo-title=Apprise%20Vercel%20Notify&demo-description=轻量无服务器消息推送，支持%20Bark、ntfy、Discord%20等%20100%2B%20渠道&demo-url=https://apprise.linkpc.dpdns.org&demo-image=https://apprise.linkpc.dpdns.org/static/Apprise_OG.png&envLink=https://github.com/sinspired/apprise_vercel/wiki/Deploy)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/sinspired/apprise_vercel&project-name=apprise-vercel&repository-name=apprise-vercel&demo-title=Apprise%20Vercel%20Notify&demo-description=轻量无服务器消息推送，支持%20Bark、ntfy、Discord%20等%20100%2B%20渠道&envLink=https://github.com/sinspired/apprise_vercel/wiki/Deploy)
 
 部署后获取 API 链接，如 `https://projectName.vercel.app/notify`。
 
@@ -38,8 +38,8 @@ docker run --name apprise \
 # 按提示部署，建议为 Vercel 项目设置自定义域名（国内访问 Vercel 可能受限）。
 # 填写搭建的apprise API server 地址
 # 示例：https://notify.xxxx.us.kg/notify
-# 内置apprise服务，不想搭建仅需填写 recipient-url 即可
-apprise-api-server: "https://apprise.linkpc.dpdns.org/notify"
+# 需自行搭建 apprise 服务并填写其地址；recipient-url 内的凭据会经该服务转发，请确保服务可信
+apprise-api-server: ""
 # 通知渠道
 # 支持100+ 个通知渠道，详细格式请参照 https://github.com/caronc/apprise
 # 格式参考：
@@ -48,7 +48,7 @@ apprise-api-server: "https://apprise.linkpc.dpdns.org/notify"
 # QQ邮箱：mailto://{QQ号}:{邮箱授权码}@qq.com
 # 邮箱授权码：设置-账号-POP3/IMAP/SMTP/Exchange/CardDAV/CalDAV服务-开通-继续获取授权码
 # 访问 https://sinspired.github.io/apprise_vercel 查看设置 3分钟搞定通知渠道 教程
-# 访问 https://apprise.linkpc.dpdns.org 测试通知渠道是否正确
+# 测试通知渠道请使用自建服务的测试页，不要向第三方服务提交真实凭据
 recipient-url:
   # - "bark://api.day.app/xxxxxxxxxxxxxxx"
   # - "ntfy://mytopic"
