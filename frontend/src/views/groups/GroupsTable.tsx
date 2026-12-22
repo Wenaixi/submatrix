@@ -83,7 +83,11 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                   <span className="row-grip" {...reorder.gripProps(idx)} aria-hidden="true" title="拖动排序">
                     <GripVertical size={14} aria-hidden="true" />
                   </span>
-                  {name}
+                  {/* 组名合法字符集没有空格，长串无法靠 break-word 换行；
+                      必须自己省略，否则卡片被撑出横向滚动，且全名靠 title 仍可查看 */}
+                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={name}>
+                    {name}
+                  </span>
                 </th>
                 <td className="stack-label" style={{ ...TD, color: 'var(--text-secondary)', ['--stack-label' as any]: "'备注：'" }}>{remark || '—'}</td>
                 <td className="stack-label" style={{ ...TD, ['--stack-label' as any]: "'启用：'" }}>

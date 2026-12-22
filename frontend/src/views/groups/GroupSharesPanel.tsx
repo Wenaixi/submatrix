@@ -38,7 +38,7 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   // 下滑关闭：把手在面板顶部；内容未滚到顶时手势让位给内部滚动
-  const swipe = useSheetSwipe<HTMLDialogElement>({ panelRef: dialogRef, onDismiss: onClose, scrollRef: bodyRef });
+  const swipe = useSheetSwipe<HTMLDialogElement>({ panelRef: dialogRef, onDismiss: onClose, scrollRef: bodyRef, enabled: open });
 
   const [shares, setShares] = useState<ShareItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -252,7 +252,7 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
         </div>
       </div>
 
-      <div ref={bodyRef} style={{ overflowY: 'auto', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      <div ref={bodyRef} style={{ overflowY: 'auto', padding: '16px 20px', paddingBottom: 'max(16px, env(safe-area-inset-bottom))', display: 'flex', flexDirection: 'column', gap: '12px' }}>
         {/* 新建表单：内联展开，三项全部可选 */}
         {showCreate && (
           <div style={{ border: '1px solid var(--border)', background: 'var(--surface-1)', padding: '14px 16px' }}>

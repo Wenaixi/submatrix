@@ -33,7 +33,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-AUDIT = ROOT / ".audit"
+AUDIT = ROOT / "frontend" / ".audit"
 # 程序以可执行文件所在目录为工作根（config/ 与 output/ 都在二进制旁边），
 # 所以 fixture 直接复用 .audit 目录，不再单开子目录。
 FIXTURE = AUDIT
@@ -194,6 +194,7 @@ MEASURE_JS = """
       return {
         tag: el.tagName,
         label: (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 40),
+        ph: (el.getAttribute('placeholder') || '').slice(0, 24),
         w: Math.round(r.width), h: Math.round(r.height),
       };
     });
@@ -215,9 +216,26 @@ MEASURE_JS = """
 }
 """
 
+# 抽屉打开后的内部度量：dialog 与内容滚动区都不得横向溢出。
+DRAWER_PROBE_JS = """
+() => {
+  const d = document.querySelector('dialog[open]');
+  if (!d) return ['找不到打开的抽屉'];
+  const body = d.querySelector('.group-drawer-body > div:last-child');
+  const bad = [];
+  for (const el of [d, body]) {
+    if (el && el.scrollWidth > el.clientWidth + 1) {
+      const cn = typeof el.className === 'string' ? el.className.split(' ')[0] : '';
+      bad.push((cn || el.tagName) + ': ' + el.scrollWidth + ' > ' + el.clientWidth);
+    }
+  }
+  return bad;
+}
+"""
+
 
 def audit_view(page, where: str, min_target: int, expect_nav: str | None,
-               expect_coarse: bool, check_drawer: bool) -> None:
+               expect_coarse: bool, check_drawer: bool, expect_theme: str) -> None:
     m = page.evaluate(MEASURE_JS)
 
     if not m["overflow"]:
@@ -248,6 +266,9 @@ def audit_view(page, where: str, min_target: int, expect_nav: str | None,
         else:
             fail(where, "宽屏导航形态不符", f"tabbar={m['tabbar']} sidebar={m['sidebar']}")
 
+    if m["theme"] != expect_theme:
+        fail(where, "主题未按预期生效", f"data-theme={m['theme']!r} 期望 {expect_theme!r}")
+
     # 宽度为 0 的包装器在隐藏区域里，没有布局，不参与堆叠断言
     if m["wrapperW"] is not None and 0 < m["wrapperW"] < 720:
         if m["theadVisible"]:
@@ -256,6 +277,12 @@ def audit_view(page, where: str, min_target: int, expect_nav: str | None,
             ok(where, "堆叠表格 thead 已隐藏")
 
     if check_drawer:
+        def close_any_dialog() -> None:
+            # 前一条断言失败时弹层可能仍开着；先关掉，避免后续点击被模态挡住而级联超时
+            if page.locator("dialog[open]").count() > 0:
+                page.keyboard.press("Escape")
+                page.wait_for_selector("dialog[open]", state="detached", timeout=3000)
+
         # compact 工具栏「更多」菜单：键盘可开、Esc 可关
         if expect_nav == "compact":
             summary = page.locator(".toolbar-more summary").first
@@ -277,11 +304,37 @@ def audit_view(page, where: str, min_target: int, expect_nav: str | None,
         trigger.click()
         try:
             page.wait_for_selector("dialog[open]", timeout=3000)
+            # 抽屉内部：内容区不得横向溢出，打开态下目标尺寸也要合规
+            inner = page.evaluate(DRAWER_PROBE_JS)
+            if inner:
+                fail(where, "抽屉内部横向溢出", ", ".join(inner))
+            else:
+                ok(where, "抽屉内部无横向溢出")
+            m2 = page.evaluate(MEASURE_JS)
+            small2 = [t for t in m2["targets"] if min(t["w"], t["h"]) < min_target]
+            if small2:
+                detail2 = "; ".join(f"{t['tag']} '{t['label']}' ph='{t['ph']}' {t['w']}x{t['h']}" for t in small2[:6])
+                fail(where, f"抽屉打开时触控目标 < {min_target}px（共 {len(small2)} 个）", detail2)
+            else:
+                ok(where, "抽屉打开时触控目标合规")
             page.keyboard.press("Escape")
             page.wait_for_selector("dialog[open]", state="detached", timeout=3000)
             ok(where, "抽屉可打开并 Esc 关闭")
         except Exception as e:  # noqa: BLE001 - 断言失败要带原因继续下一档
             fail(where, "抽屉开关失败", str(e).splitlines()[0][:160])
+
+        # 分享面板：底部 sheet 形态冒烟（打开、Esc 关闭）
+        close_any_dialog()
+        share_btn = page.get_by_role("button", name=re.compile("管理分组")).first
+        if share_btn.count() > 0:
+            share_btn.click()
+            try:
+                page.wait_for_selector("dialog.app-sheet[open]", timeout=3000)
+                page.keyboard.press("Escape")
+                page.wait_for_selector("dialog.app-sheet[open]", state="detached", timeout=3000)
+                ok(where, "分享面板可打开并 Esc 关闭")
+            except Exception as e:  # noqa: BLE001
+                fail(where, "分享面板开关失败", str(e).splitlines()[0][:160])
 
         # 下滑关闭：把手下拉超过阈值即关闭（只在把手显示的尺寸上测）
         trigger.click()
@@ -306,6 +359,34 @@ def audit_view(page, where: str, min_target: int, expect_nav: str | None,
             page.keyboard.press("Escape")
             page.wait_for_selector("dialog[open]", state="detached", timeout=3000)
             log(f"  skip [{where}] 下滑手势（把手在此尺寸不显示）")
+
+        # 手势中断：拖动中按 Esc 关闭后，位移变量必须被清理，下次打开不能带旧位移
+        close_any_dialog()
+        trigger.click()
+        page.wait_for_selector("dialog[open]", timeout=3000)
+        handle = page.locator(".sheet-handle").first
+        hb = handle.bounding_box()
+        if hb:
+            ix = hb["x"] + hb["width"] / 2
+            iy = hb["y"] + hb["height"] / 2
+            page.mouse.move(ix, iy)
+            page.mouse.down()
+            page.mouse.move(ix, iy + 100, steps=6)
+            page.keyboard.press("Escape")
+            page.mouse.up()
+            page.wait_for_timeout(120)
+            offset = page.evaluate(
+                "() => { const d = document.querySelector('dialog.group-drawer-dialog');"
+                " return d ? d.style.getPropertyValue('--sheet-offset') : ''; }"
+            )
+            if offset.strip():
+                fail(where, "手势中断后位移变量残留", f"--sheet-offset={offset!r}")
+            else:
+                ok(where, "手势中断后无位移残留")
+        else:
+            page.keyboard.press("Escape")
+            page.wait_for_selector("dialog[open]", state="detached", timeout=3000)
+            log(f"  skip [{where}] 手势中断检查（把手在此尺寸不显示）")
 
         # 指针重排：用真实鼠标从把手拖动第一行，行顺序必须变化
         grip = page.locator(".row-grip").first
@@ -400,6 +481,7 @@ def run_matrix(only: str | None, only_theme: str | None, shots: bool, full_point
                                     expect_nav="compact" if width < 640 else "wide",
                                     expect_coarse=coarse,
                                     check_drawer=(view == "groups"),
+                                    expect_theme=theme,
                                 )
                                 if shots:
                                     page.screenshot(path=str(SHOTS / f"{vp_name}-{theme}-{'coarse' if coarse else 'fine'}-{view}.png"))
@@ -413,7 +495,7 @@ def run_matrix(only: str | None, only_theme: str | None, shots: bool, full_point
                             )
                             anon_page = anon.new_page()
                             anon_page.goto(BASE + "/login", wait_until="networkidle")
-                            audit_view(anon_page, f"{where_base} login", min_target, None, coarse, False)
+                            audit_view(anon_page, f"{where_base} login", min_target, None, coarse, False, expect_theme=theme)
                             if shots:
                                 anon_page.screenshot(path=str(SHOTS / f"{vp_name}-{theme}-{'coarse' if coarse else 'fine'}-login.png"))
                             anon.close()

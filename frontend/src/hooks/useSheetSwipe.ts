@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { decideRelease } from './sheetSwipeCore';
 
 /**
@@ -54,8 +54,8 @@ export function useSheetSwipe<T extends HTMLElement>(opts: {
     el.style.setProperty('--sheet-progress', String(Math.min(1, clamped / 240)));
   };
 
-  /** 清掉内联变量与类名，回到静止态。 */
-  const reset = () => {
+  /** 清掉内联变量与类名，回到静止态。中断（Esc、弹层关闭、丢失捕获）也必须走到这里。 */
+  const reset = useCallback(() => {
     const el = panelRef.current;
     if (el) {
       el.style.removeProperty('--sheet-offset');
@@ -64,7 +64,13 @@ export function useSheetSwipe<T extends HTMLElement>(opts: {
     }
     drag.current = null;
     setActive(false);
-  };
+  }, [panelRef]);
+
+  // 弹层被外部关闭（Esc、按钮、遮罩）时把手可能已卸载，pointerup 永远收不到：
+  // 由 enabled 变 false 兜底清掉位移变量，避免下次打开时面板带着旧位移出现。
+  useEffect(() => {
+    if (!enabled) reset();
+  }, [enabled, reset]);
 
   const onPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     if (!enabled) return;
@@ -114,6 +120,8 @@ export function useSheetSwipe<T extends HTMLElement>(opts: {
     onPointerMove,
     onPointerUp: (e) => finish(e, false),
     onPointerCancel: (e) => finish(e, true),
+    // 元素被卸载或捕获被系统收回时唯一还会到达的事件
+    onLostPointerCapture: () => reset(),
     // 触摸从把手开始时永远是手势候选，不会被浏览器判成滚动
     style: { touchAction: 'none', cursor: 'grab' },
   };

@@ -220,7 +220,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     }
     onClose();
   }, [onClose]);
-  const swipe = useSheetSwipe<HTMLDialogElement>({ panelRef: dialogRef, onDismiss: requestClose, scrollRef });
+  const swipe = useSheetSwipe<HTMLDialogElement>({ panelRef: dialogRef, onDismiss: requestClose, scrollRef, enabled: open });
   // 记录「本次打开已为哪个组初始化过草稿」，用组名而非下标判初始化。
   //
   // 不能靠依赖数组来控制初始化时机：父组件 GroupsView 每次改动组（切启用开关、
@@ -1163,7 +1163,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       ? (groupSeparatorValue === '' ? '（不使用分隔符）' : inheritedSeparator)
                       : `继承全局（${inheritedSeparator}）`}
                     onChange={(e) => set({ separator: e.target.value } as any)}
-                    style={{ flex: 1, minWidth: 0 }}
+                    className="row-flex-input"
                   />
                   {rawSeparator !== '' && (
                     <button
@@ -1396,7 +1396,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                       const v = e.target.value.trim();
                       set({ fetch_proxy: v === '' ? null : v });
                     }}
-                    style={{ flex: 1, minWidth: 0 }}
+                    className="row-flex-input"
                   />
                   {!(hasGroupFetchProxy && fetchProxyValue === '') && (
                     <button

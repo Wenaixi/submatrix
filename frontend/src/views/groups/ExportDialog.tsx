@@ -34,7 +34,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
   const [loading, setLoading] = useState(false);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   // 底部 sheet 的下滑关闭；导出面板没有内部滚动区，整块内容都可见
-  const swipe = useSheetSwipe<HTMLDialogElement>({ panelRef: dialogRef, onDismiss: onClose });
+  const swipe = useSheetSwipe<HTMLDialogElement>({ panelRef: dialogRef, onDismiss: onClose, enabled: open });
   // 请求序号：切组时只接受最后一次响应，避免慢请求覆盖新组的数据。
   const reqSeqRef = useRef(0);
   const titleId = React.useId();
@@ -145,7 +145,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
       }}
       style={{
         width: '100%', maxWidth: '560px', background: 'var(--card)',
-        padding: '18px 20px 24px', border: '1px solid var(--border, #232b38)',
+        padding: '18px 20px', paddingBottom: 'max(24px, env(safe-area-inset-bottom))', border: '1px solid var(--border, #232b38)',
         // 底部 sheet 形态：贴底显示，圆角只在上面两角
         margin: 'auto 0 0 0', borderTopLeftRadius: '14px', borderTopRightRadius: '14px',
         borderBottomLeftRadius: 0, borderBottomRightRadius: 0,

@@ -211,6 +211,7 @@ html, body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   min-inline-size: var(--target-size);
   min-block-size: var(--target-size);
   margin-inline-end: 4px;
@@ -219,6 +220,17 @@ html, body {
 }
 
 .row-grip:active { cursor: grabbing; }
+
+/* 行内弹性输入框：细指针下可收缩到 0，触屏下保底 44px。
+   同一行里的按钮在触屏下各占 44px，若不保底，输入框会被挤到 40 出头而点不中。 */
+.row-flex-input {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+@media (pointer: coarse) {
+  .row-flex-input { min-inline-size: 44px; }
+}
 
 @container (width < 720px) {
   /* 操作按钮从「一行挤七个」变成自动换行的 44px 网格 */
@@ -312,10 +324,6 @@ dialog.sheet-swipe::backdrop {
     width: 100% !important;
     max-width: 100vw !important;
     max-block-size: 85dvh;
-  }
-
-  dialog.app-sheet .sheet-footer {
-    padding-block-end: max(12px, var(--safe-bottom));
   }
 }
 
