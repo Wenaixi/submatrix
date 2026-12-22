@@ -2,14 +2,14 @@
 
 按组独立检测的订阅管理工具。每个组配自己的订阅源、检测参数和分流模板，组之间按优先级串行执行，产物各自落盘、各自分发。内置 WebUI 与无头 CLI。
 
-Go 后端加 React 前端，打包成单个二进制。云端、路由器、桌面环境都能跑。
+Go 后端加 React 前端，打包成单个二进制。云端、路由器、桌面环境都能跑；纯 Go 实现，不依赖 CGO。
 
 ## 特性
 
 - 按组独立检测：每组自己的订阅源、检测参数、规则预设，组间按 `priority` 串行
 - 组间优先级：`priority` 小的先跑，相同时按配置里的声明顺序
 - 过滤双轨制：`filter-protocols` 命中的节点跳过检测，但照样落盘到 `all-raw.yaml`，把过滤清空就能恢复全部节点
-- 凭证指纹去重：`type + server + port + 凭证 + TLS` 全字段指纹，同 IP 不同账号的节点都保留
+- 凭证指纹去重：`type + server + port + 凭证 + TLS`（含 SNI/Host）全字段指纹，同 IP 不同账号的节点都保留
 - 组间引用：组 URL 可以写相对路径（`/group/<name>/all.yaml`），系统自动展开成带订阅凭据的完整地址
 - 规则预设八档，默认 `acl4ssr`；内置模板策略组名以中文为主
 - 每组落盘 `all.yaml`（已检测）、`all-raw.yaml`（全量原始）、`mihomo.yaml`（融合规则）、`history.yaml`（历史评分），另加 6 种客户端格式
@@ -31,7 +31,11 @@ docker run -d \
   wenxiloveyou/submatrix:latest
 ```
 
-首次启动在 `config/` 生成默认配置、`auth.json` 和初始账号密码文件 `auth-initial-password.txt`。浏览器打开 `http://localhost:8199/login` 用该文件里的初始账号登录，完成初始化。
+`config/` 与 `output/` 是唯一需要持久化的两个目录：前者存配置、`auth.json` 与日志，后者存全部检测产物。容器内工作目录是 `/app`，默认监听 `:8199`。
+
+首次启动在 `config/` 生成默认配置、`auth.json` 和初始账号密码文件 `auth-initial-password.txt`。浏览器打开 `http://localhost:8199/login` 用该文件里的初始账号登录，按提示完成初始化（改账号密码），密码文件随后自动删除。
+
+国内网络或受限网络下重建容器时的额外参数（清空代理变量、指定 DNS）见[部署注意](#部署注意)。
 
 ### 二进制
 
@@ -41,7 +45,7 @@ docker run -d \
 ./submatrix -f ./config/config.yaml
 ```
 
-首次运行生成默认配置，初始账号密码写入 `config/auth-initial-password.txt`（权限 0600，不进日志），完成初始化后自动删除。Go 与 goja 都是纯 Go 实现，不需要 CGO 和 C 编译器，`CGO_ENABLED=0 go build` 直接能编。
+`-f` 指定配置文件路径，留空取默认位置。首次运行生成默认配置，初始账号密码写入 `config/auth-initial-password.txt`（权限 0600，不进日志），完成初始化后自动删除。Go 与 goja 都是纯 Go 实现，不需要 CGO 和 C 编译器，`CGO_ENABLED=0 go build` 直接能编。
 
 ## 登录与凭据
 
@@ -51,10 +55,11 @@ docker run -d \
 |---|---|---|
 | 用户名 + 密码 | 只用来登录网页 | `config/auth.json`（权限 0600，已 gitignore） |
 | `api-key` | 只服务程序化 API（订阅端点只认 `subscription-key`） | `config/config.yaml` |
+| `subscription-key` | 只服务订阅下载 | `config/config.yaml`，留空时启动自动生成 |
 
-`api-key` 登录不了网页。`auth.json` 丢了就删掉它重启，会重新生成随机初始账号。
+`api-key` 登录不了网页。`auth.json` 丢了就删掉它重启，会重新生成随机初始账号并写入 `auth-initial-password.txt`。
 
-`subscription-key` 是订阅专用凭据：留空或与 `api-key` 相同时，会自动生成一个独立的 16 位随机值并落盘；订阅端点只认它，`api-key` 拉不到订阅，这是刻意的边界。升级后旧订阅链接需重新分发。
+`subscription-key` 是订阅专用凭据：留空或与 `api-key` 相同时，会自动生成一个独立的 16 位随机值并落盘；订阅端点只认它，`api-key` 拉不到订阅，这是刻意的边界。轮换它之后旧订阅链接需重新分发。
 
 ## 核心概念
 
@@ -73,6 +78,7 @@ groups:
     filter-protocols: [http]   # 不检测但保留
     urls:
       - https://example.com/sub.yaml
+    # local-content: 也可直接粘贴节点文本（URI / Base64 / 整份 YAML，上限 8 MB）
   - name: all-in-one
     remark: 全量聚合
     priority: 900              # 聚合组放最后
@@ -84,6 +90,29 @@ groups:
 
 `name` 是唯一标识，只能用 `[A-Za-z0-9_-]`，它决定目录 `output/groups/<name>/` 和订阅端点 `/group/<name>/`。改名会让客户端手里那些链接全部 404。
 
+`groups` 为空而顶层 `sub-urls` 非空时，程序会把顶层订阅源当成一个名为 `default` 的隐式组，兼容旧配置。
+
+### 组级配置的生效口径
+
+组配置只有两层：**组级值 + 内置默认**。组里不写，就用下表的值；全局同名项不会再覆盖组级默认（全局 `timeout` 已废弃，不参与任何计算）。
+
+| 配置项 | 组里不写时 | 说明 |
+|---|---|---|
+| `timeout` | 8000 毫秒 | 单节点连接超时；填 0 或负数同样取默认 |
+| `download-timeout` | 10 秒 | 测速下载超时；填 0 或负数同样取默认 |
+| `media-check-timeout` | 10 秒 | 流媒体检测超时 |
+| `download-mb` | 0（不限制） | 单节点测速流量上限；**0 是有效值**，表示不限制 |
+| `min-speed` | 继承全局（默认 128 KB/s） | 0 表示不按速度过滤；新建组在 WebUI 里显式写 0 |
+| `check-speed` | 开（`speed-test-url` 非空时） | `speed-test-url` 为空时强制关闭测速 |
+| `check-alive` | 开 | 关闭后是免检模式：只直连放行，不探测、不打标 |
+| `filter-protocols` | `[http]` | 命中协议不检测，但仍进 `all-raw.yaml` |
+| `use-history-result` | 开 | 是否把上一轮 `history.yaml` 的节点并入本轮复检 |
+| `success-limit` | 继承全局 | 0 表示不限制 |
+| `rule-preset` | `acl4ssr` | 八档之一；未知值保存时直接拒绝 |
+| `name-blocks` | 继承全局默认块序 | 显式写 `[]` 表示本组不用块，回退旧散装字段 |
+
+超时与流量上限的判空口径不同：超时的 0 不是有效语义（会立刻超时把所有节点判失败），只在 `> 0` 时采纳；流量上限的 0 表示不限制，只要写了就采纳。
+
 ### 组间引用与公网地址
 
 组 URL 两种写法：
@@ -91,7 +120,9 @@ groups:
 - 绝对地址 `https://example.com/sub.yaml`，直接拉取。指向本机回环的地址会被拒绝
 - 相对路径 `/group/<name>/all.yaml`，系统内引用，自动展开成 `<基准地址>/group/<name>/all.yaml?token=<订阅凭据>`
 
-基准地址优先取 `public-url`，留空时回退 `http://127.0.0.1:<listen-port>` 让服务端自拉自己的产物。把 `public-url` 显式配成本机地址会被当成未配置（打警告并回退本机自拉），防误配。
+相对引用只接受本程序产物形态 `/group/<组名>/(all|all-raw|mihomo).yaml`；`history.yaml` 不在其列，它含上游订阅地址。
+
+基准地址优先取 `public-url`，留空时回退 `http://127.0.0.1:<listen-port>` 让服务端自拉自己的产物。把 `public-url` 显式配成本机地址会被当成未配置（打警告并回退本机自拉），防误配。`public-url` 只允许协议加主机加端口，带路径前缀会在保存时被拒绝。
 
 浏览器下载订阅不用填 `public-url`，网关会按当前请求域名自动替换 provider 直链。
 
@@ -107,12 +138,27 @@ groups:
 
 ```text
 ResolveAllGroups → 按 priority 排序 → 逐组串行：
-  FetchGroupProxies（拉组 URLs → 凭证指纹去重 → 过滤打标）
+  FetchGroupProxies（拉组 URLs 与本地内容 → 凭证指纹去重 → 过滤打标）
     → CheckGroup（测活 → 测速 → 媒体检测 → 重命名）
       → SaveGroup（落盘全部产物）
 ```
 
 组间失败互不影响，`ForceClose` 能随时中断剩下的组。
+
+## 订阅端点
+
+客户端订阅走 `/group/<组名>/<文件名>`，只接受以下九种产物：
+
+```text
+all.yaml  all-raw.yaml  mihomo.yaml
+surge.conf  loon.conf  qx.conf  singbox.json  stash.yaml  egern.yaml
+```
+
+明确拒绝 `history.yaml`（保留上游订阅地址与 token）与 `nodes-view.json`（前端内部视图载荷）。
+
+鉴权只认订阅凭据，三种传递方式任选：`?token=<subscription-key>` 查询参数、`X-API-Key` 头、`Authorization: Bearer`。不接受网页会话 Cookie，也不接受 `api-key`（除非两者被配成同一个值）。
+
+另外三个对外入口：`/sub/*` 与 `/share/*` 加密分享（先验证密码，再由 Cookie 承载），`/more/*` 读取 `output/more/` 下的公开文件。`/login` 公开；`/setup`、`/admin`、`/analysis` 需要已登录会话。
 
 ## 规则预设
 
@@ -129,7 +175,9 @@ ResolveAllGroups → 按 priority 排序 → 逐组串行：
 
 内置模板的策略组名以中文为主，品牌名采用中文圈通行译法（奈飞视频、油管视频、谷歌服务等）。
 
-`pro_full` 模板共 31 个 provider：5 个 proxy-providers（指向本组产物）与 26 个 rule-providers（blackmatrix7 24 个，加 AdRules 去广告与 BlockPCDN）。rules 头三条是 `RULE-SET,BlockPCDN,REJECT`、`RULE-SET,AdRules,REJECT`、`RULE-SET,Privacy,REJECT`，先拦 PCDN、广告和追踪。
+`pro_full` 模板共 30 个 provider：5 个 proxy-providers（指向本组产物）与 25 个 rule-providers（blackmatrix7 系列 22 个，加 AdRules 去广告、Privacy 隐私与 BlockPCDN）。rules 头三条是 `RULE-SET,BlockPCDN,REJECT`、`RULE-SET,AdRules,REJECT`、`RULE-SET,Privacy,REJECT`，先拦 PCDN、广告和追踪。
+
+每组可用 `rule-overrides` 微调：`providers` 按名浅合并进预设，`rules` 非空时整段替换预设。渲染后、落盘前会校验占位符残留、悬空的 RULE-SET / provider 引用与策略组目标是否存在；校验失败且旧产物还在时保留旧产物不覆盖。
 
 ## 产物
 
@@ -145,9 +193,9 @@ ResolveAllGroups → 按 priority 排序 → 逐组串行：
 | `surge.conf` / `loon.conf` / `qx.conf` | Surge、Loon、Quantumult X 格式 |
 | `singbox.json` / `stash.yaml` / `egern.yaml` | sing-box、Stash、Egern 格式 |
 
-订阅直链 `https://<public-url>/group/<name>/all.yaml?token=<凭据>`，Mihomo 配置在 `/group/<name>/mihomo.yaml`。
+订阅直链 `<基准地址>/group/<name>/all.yaml?token=<凭据>`，Mihomo 配置在 `/group/<name>/mihomo.yaml`。九个可下载文件见[订阅端点](#订阅端点)。
 
-多格式产物是本地 `converter` 包生成的，不需要任何外部转换服务。
+多格式产物是本地 `converter` 包生成的，不需要任何外部转换服务。节点状态只有三种：`alive`、`skipped`（协议过滤）、`slow`（速度不达标）；测活失败的节点直接淘汰，不进任何产物。
 
 ## 命名
 
@@ -177,7 +225,7 @@ subctl set groups.0.priority 10          # 改优先级
 subctl presets                          # 查看预设目录
 ```
 
-`set` 支持 bool、int、字符串和逗号分隔数组。
+`set` 支持 bool、int、字符串和逗号分隔数组。`get` 默认对敏感值掩码，加 `--raw` 才输出明文。`validate` 发现问题时返回非零退出码，可直接当部署前的配置闸门。
 
 ## API
 
@@ -187,20 +235,26 @@ subctl presets                          # 查看预设目录
 |---|---|---|
 | GET/POST | `/api/config` | 读取 / 保存配置 |
 | GET/POST | `/api/groups` | 组列表 / 整表保存（拖拽排序走这个） |
+| GET | `/api/groups/stats` | 各组节点统计 |
+| POST | `/api/groups/:name/check` | 触发单个组的检测 |
 | POST | `/api/groups/toggle` | 单组启停 |
+| POST | `/api/groups/preview` | 导入预检与规则渲染预览 |
 | GET | `/api/status` | 检测状态 |
 | POST | `/api/trigger-check` | 手动触发检测 |
 | POST | `/api/force-close` | 强制中断 |
-| GET | `/api/logs` | 日志 |
+| GET | `/api/version` / `/api/singbox-versions` | 版本信息 |
+| GET | `/api/logs` / POST `/api/logs/clear` | 日志读取 / 清理 |
 | GET | `/api/analysis-report` | 检测分析报告 |
 | GET | `/api/nodes-view` | 节点明细 |
-| GET/POST | `/api/shares` 等 | 分享链接管理 |
-
-对外入口：`/group/:name/*` 组订阅分发（订阅凭据）、`/sub/*` 与 `/share/*` 加密分享、`/more/*` 文件分享、`/login` 公开；`/setup`、`/admin`、`/analysis` 需已登录会话。
+| POST | `/api/proxy/check` / `/api/proxy/check-github` | 代理 / GitHub 代理连通性测试 |
+| POST | `/api/notify/test` | 测试通知渠道 |
+| GET/POST | `/api/shares`、`/toggle`、`/delete`、`/stats` | 分享链接管理与统计 |
+| POST | `/api/auth/login` / `logout` / `setup` / `change-password`，GET `status` | 登录与会话 |
+| GET | `/api/export/links`、`/api/export/:name/:file` | 订阅导出链接与文件下载 |
 
 ## 配置速查
 
-完整项见 `config/config.yaml.example`：
+完整项见 `config/config.yaml.example`，其中每项都带说明：
 
 ```yaml
 public-url: ""            # 公网地址，可留空，浏览器端自动识别
@@ -210,21 +264,51 @@ listen-port: ":8199"
 min-speed: 128            # 全局最低测速门槛 KB/s；组级显式 min-speed 覆盖它（新建组默认显式 0），0 表示不限制
 enhanced-tag: false       # 增强位置角标
 cron-expression: "0 2 * * *"  # 定时检测，填了就忽略 check-interval
-check-interval: 2880      # 间隔分钟，cron 留空时才生效
+check-interval: 2880      # 间隔分钟，cron 留空时才生效（服务端下限 60）
 speed-test-url: "random"  # 留空会关掉所有组的测速
 allow-private-targets: false # 默认拒绝检测指向内网的节点
 ```
 
 登录失败按来源退避：同一来源 5 次错误密码封 5 分钟。挂在 Cloudflare 后面时记得配 `trusted-proxy-ips`，否则所有访客会被算成同一个来源。
 
+## 部署注意
+
+**容器代理变量。** Docker Desktop 会把 `daemon.json` 里的代理注入每个新容器（典型值 `http://127.0.0.1:10801`）。容器里的 `127.0.0.1` 是容器自己，那上面没有代理，检测流量会全部 connection refused。重建容器时清空：
+
+```bash
+-e HTTP_PROXY= -e HTTPS_PROXY= -e http_proxy= -e https_proxy= -e ALL_PROXY= -e all_proxy=
+```
+
+需要访问宿主机上的代理时，写 `http://host.docker.internal:<端口>`（填进全局 `system-proxy` 或组级 `fetch-proxy`），不要写 `127.0.0.1`。用 `--add-host` 写死的宿主机 IP 会随网络切换失效，换网络后要重新确认。
+
+**DNS。** Docker Desktop 默认注入的容器 DNS 不返回 HTTPS(type 65) 记录，带 ECH 的节点会全部测活失败。重建容器时显式指定公共解析器：
+
+```bash
+--dns 223.5.5.5 --dns 119.29.29.29
+```
+
+**反向代理。** 挂在 Cloudflare Tunnel 或其它反代后面时，把回环地址与反代网段写进 `trusted-proxy-ips`，否则所有访客共用一个来源 IP，一人输错密码会让全体被限流；`public-url` 有公网域名而该项为空时，来源也会全部塌缩成同一个。
+
+**跨平台。** 项目纯 Go，无 CGO，按 `GOOS/GOARCH` 交叉编译即可（Makefile 有 `linux-arm` 目标，适合路由器）。Android 有已发布的手机 APP，也提供 Termux 运行方式，见 [Android 教程](docs-site/docs/android.md)。Docker 官方镜像按多架构构建。
+
+**数据目录。** 配置、`auth.json`、日志都在 `config/`；全部检测产物在 `output/`。只备份这两个目录就能完整迁移。配置文件损坏时会自动回滚到 `.bak`，日志会打印恢复情况。
+
+更多细节见 docs-site 的[安装与部署](docs-site/docs/Deployment.md)、[订阅使用方法](docs-site/docs/Subscriptions.md)、[系统代理](docs-site/docs/System-Proxy.md)、[Cloudflare Tunnel](docs-site/docs/Cloudflare-Tunnel.md)、[通知渠道](docs-site/docs/Notifications.md)、[保存方法](docs-site/docs/Storage.md)与[自建测速地址](docs-site/docs/Speedtest.md)。
+
 ## 开发
 
 ```bash
+# 本机 Go 不在默认 PATH，先显式加上（按实际安装位置调整）
+export PATH="/c/Users/Administrator/sdk/go1.26.5/bin:$PATH"
+
 # 后端，不需要 CGO
-go build -o submatrix .
+go build ./...
+go vet ./...
+go test ./... -count=1
 
 # 前端，产物落到 webui/static/dist/
 cd frontend && npm install && npm run build
+node scripts/check-naming-preview.mjs   # 命名预览与后端的对照断言
 
 # Docker，国内网络要清掉代理 build-arg
 docker build \
@@ -233,20 +317,20 @@ docker build \
   -t wenxiloveyou/submatrix:latest .
 ```
 
-构建期代理只认 `NPM_PROXY` / `NPM_NO_PROXY`（前端）与 `GO_HTTP_PROXY` / `GO_NO_PROXY`（Go）；
-`HTTP_PROXY` 等预定义变量会被 BuildKit 自动注入，不能当作透传入口。
-容器**运行时**清代理仍是 `-e HTTP_PROXY=` 等，两者语义不同。
+`go.mod` 声明的 Go 版本较新，本机工具链版本偏低时由 `GOTOOLCHAIN=auto` 自动拉取。`-race` 需要 cgo 的 race runtime（gcc），本机没有编译器时交给 CI。CI（`.github/workflows/ci.yml`）跑 build、vet、`go test ./...` 与 race；镜像只在 `master` 推送和 `v*` 标签时构建（`.github/workflows/docker.yml`）。
+
+构建期代理只认 `NPM_PROXY` / `NPM_NO_PROXY`（前端）与 `GO_HTTP_PROXY` / `GO_NO_PROXY`（Go）；`HTTP_PROXY` 等预定义变量会被 BuildKit 自动注入，不能当作透传入口。容器**运行时**清代理仍是 `-e HTTP_PROXY=` 等，两者语义不同。
 
 前端产物靠 `//go:embed` 打进二进制，所以改了前端必须先 `npm run build` 再构建镜像，顺序反了镜像里就是旧页面。
 
 ## 版本
 
-版本号遵循语义化版本，当前为 `0.1.0-beta.14`（预发布）。
+版本号遵循语义化版本，当前为 `0.1.0-beta.16`（预发布）。
 
 预发布版在容器仓库里**不会打 `latest` 标签**，也不生成 SBOM，需要稳定版请等正式版。拉取时要写明确版本：
 
 ```bash
-docker pull wenxiloveyou/submatrix:0.1.0-beta.14
+docker pull wenxiloveyou/submatrix:0.1.0-beta.16
 ```
 
 版本号写作 `0.1.0-beta.1` 而不是 `0.1.0beta1`，这是硬性要求：程序用 semver 库解析版本号，缺少连字符的写法会被直接判为非法，自动更新检查随之失效。

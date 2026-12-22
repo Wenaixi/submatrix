@@ -16,6 +16,33 @@
 
 ---
 
+## [0.1.0-beta.16] - 2026-12-23
+
+深度审查轮次：全仓分区复查，逐条核实后再对每条重新挑战前提与修法，只保留可达且值得修的项。`-race` 结果待 CI 验证（见 Notes）。
+
+### Fixed
+
+- **全局配置改为原子快照**：配置不再被整结构逐字段覆盖，热重载与检测协程不会读到半新半旧的值，也不会因并发读写 map 触发运行时崩溃。
+- **配置自愈的竞态**：从 `.bak` 恢复配置与后续读写串行化，并发保存不再交叉发布字节；损坏现场仍保留 `.corrupt.<时间戳>` 供排查。
+- **订阅凭据落盘**：`subscription-key` 留空或与 `api-key` 等值时自动生成并写回配置，订阅端点只认它；生成失败时失败关闭，绝不回退管理凭据。
+- **可用节点计数口径**：免测速与取消分支的计数与实际交棒成功的结果一致，`success-limit` 不再提前截断。
+- **salvage 索引内存**：订阅解析失败集的索引按登记字节预算建立，大订阅不再常驻额外副本。
+- **YAML 别名误判**：只在文档真的含别名时跳过整体解析，普通订阅不再被误判走慢路径。
+- **URI 证书参数**：URI 形式的节点按客户端约定解析证书相关参数，不再被当成未知字段丢弃或写坏。
+- **前端导航、草稿与竞态**：切换标签或侧栏不再覆盖未保存的草稿；节点明细和日志的过期响应不再覆盖新数据；面板下标越界不再白屏。
+- **MaxMind 更新走代理**：地理库下载与替换复用 GitHub 代理路径，写入唯一临时文件并校验后原子替换，中断不会留下截断的库。
+- **默认通知中继**：未配置 `apprise-api-server` 时不再向任何默认地址转发，通知只发往用户显式配置的渠道。
+
+### Changed
+
+- 约 45 条 P3 修复与格式收尾：注释与实现对齐、错误分支不再静默、重复口径收敛、文档与示例配置同步、行尾统一为 LF。
+
+### Notes
+
+- `-race` 结果待 CI 验证：本机没有 cgo 的 race runtime（gcc），race job 由 CI 的 Ubuntu runner 覆盖。
+
+---
+
 ## [0.1.0-beta.15] - 2026-12-21
 
 ### Fixed
@@ -600,7 +627,9 @@
 
 ---
 
-[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.14...HEAD
+[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.16...HEAD
+[0.1.0-beta.16]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.16
+[0.1.0-beta.15]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.15
 [0.1.0-beta.14]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.14
 [0.1.0-beta.13]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.13
 [0.1.0-beta.12]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.12
