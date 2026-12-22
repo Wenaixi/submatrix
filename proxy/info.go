@@ -47,20 +47,20 @@ var geoAPIsMe = []string{
 // NewIPInfoClient 创建 ipinfo 检测客户端
 // ispEnabled 传入组级的 ISP 打标开关；全局开关为真时也视为启用。
 // 两者取「或」：任一层想打标就生效，避免组级打开而全局默认 false 时静默失效。
-// globalConfigOrEmpty 是 GlobalConfig 的 nil 安全 getter：未配置时返回空配置，
+// globalConfigOrEmpty 是全局配置的 nil 安全 getter：未配置时返回空配置，
 // 与同文件既有守卫同口径，调用点不再裸解引用。
 func globalConfigOrEmpty() *config.Config {
-	if config.GlobalConfig == nil {
+	if config.Current() == nil {
 		return &config.Config{}
 	}
-	return config.GlobalConfig
+	return config.Current()
 }
 
 func NewIPInfoClient(httpClient *http.Client, db *maxminddb.Reader, ipList, geoList []string, groupISPCheck bool) (*ipinfo.Client, error) {
 	// 从当前项目 (subs-check-pro) 的全局配置中读取 ISP 设置
 	c := globalConfigOrEmpty()
 
-	// ISPTimeout 用局部变量归一化，绝不回写 GlobalConfig：
+	// ISPTimeout 用局部变量归一化，绝不回写全局配置：
 	// 三个调用点分属不同 goroutine，写共享配置是无锁数据竞态（-race 必报）。
 	ispTimeout := c.ISPTimeout
 	if ispTimeout <= 0 {
@@ -107,7 +107,7 @@ func GetProxyCountry(httpClient *http.Client, db *maxminddb.Reader, getAnalyzedC
 // GetProxyCountryWithMode 与 GetProxyCountry 相同，但显式指定 ISP 模式。
 //
 // 为什么需要它：isp-mode 支持组级继承，而全局配置只能表达全局值。
-// 若只在内部读 config.GlobalConfig.ISPMode，组级配置就会被静默忽略——
+// 若只在内部读全局配置.ISPMode，组级配置就会被静默忽略——
 // 用户改了组级 isp-mode 却看不到任何变化，是最难排查的那类问题。
 func GetProxyCountryWithMode(httpClient *http.Client, db *maxminddb.Reader, getAnalyzedCtx context.Context, cfLoc string, cfIP string, groupISPCheck bool, ispMode string) (loc, ip, countryCodeTag, ispTag string, err error) {
 	isOn := ISPModeOf(groupISPCheck, ispMode)

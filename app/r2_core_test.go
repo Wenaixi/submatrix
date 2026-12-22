@@ -18,14 +18,14 @@ import (
 
 // R2-1：SetPorts 空端口必须拒错且不改内存、不写盘（听/子端口任一为空同理）。
 func TestR2SetPortsRejectsEmpty(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	orig := "listen-port: ':8199'\nsub-store-port: ':8299'\n"
 	if err := os.WriteFile(cfgPath, []byte(orig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort = ":8199", ":8299"
+	config.Mutate(func(c *config.Config) { c.ListenPort, c.SubStorePort = ":8199", ":8299" })
 	app := New("", "", cfgPath)
 
 	// sub-store-port 已废弃：空串不再是错误（SetPorts("18080","") 见 r4 回归）。
@@ -36,8 +36,8 @@ func TestR2SetPortsRejectsEmpty(t *testing.T) {
 		if err := app.SetPorts(tc.http, tc.sub); err == nil {
 			t.Fatalf("SetPorts(%q,%q) 应返回 error，实际 nil", tc.http, tc.sub)
 		}
-		if config.GlobalConfig.ListenPort != ":8199" || config.GlobalConfig.SubStorePort != ":8299" {
-			t.Fatalf("SetPorts(%q,%q) 不得改内存：listen=%q sub=%q", tc.http, tc.sub, config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort)
+		if config.Current().ListenPort != ":8199" || config.Current().SubStorePort != ":8299" {
+			t.Fatalf("SetPorts(%q,%q) 不得改内存：listen=%q sub=%q", tc.http, tc.sub, config.Current().ListenPort, config.Current().SubStorePort)
 		}
 		raw, err := os.ReadFile(cfgPath)
 		if err != nil {
@@ -50,16 +50,16 @@ func TestR2SetPortsRejectsEmpty(t *testing.T) {
 }
 
 // R2-2：坏盘且已加载端口为空时，CheckPortConflict 必须以加载失败上抛
-// （error 非 nil），且不得整结构替换 *GlobalConfig（指针不变）。
+// （error 非 nil），且不得整结构替换全局配置快照（指针不变）。
 func TestR2CheckPortConflictLoadFailureKeepsPointer(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	// 非法 YAML：加载必失败；且无可用 .bak 自愈（TempDir 干净）。
 	if err := os.WriteFile(cfgPath, []byte("listen-port: [unclosed\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before := config.GlobalConfig
+	before := config.Current()
 	before.ListenPort = ""
 	app := New("", "", cfgPath)
 
@@ -70,21 +70,21 @@ func TestR2CheckPortConflictLoadFailureKeepsPointer(t *testing.T) {
 	if !strings.Contains(err.Error(), "加载") {
 		t.Fatalf("错误应明确为加载失败，实际 %v", err)
 	}
-	if config.GlobalConfig != before {
-		t.Fatal("CheckPortConflict 不得整结构替换 *GlobalConfig（指针已变）")
+	if config.Current() != before {
+		t.Fatal("CheckPortConflict 不得整结构替换全局配置快照（指针已变）")
 	}
 }
 
 // R2-6：GUI savePortsToYAML 无变化时不写盘、不备份（changed 门控）。
 // 同值写两次：第二次不应改 mtime，也不应新增 .bak 文件。
 func TestR2SavePortsNoChangeSkipsWriteAndBackup(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(cfgPath, []byte("listen-port: ':8199'\nsub-store-port: ':8299'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort = ":8199", ":8299"
+	config.Mutate(func(c *config.Config) { c.ListenPort, c.SubStorePort = ":8199", ":8299" })
 	app := New("", "", cfgPath)
 
 	if err := app.savePortsToYAML("8199", "8299"); err != nil {
@@ -105,19 +105,19 @@ func TestR2SavePortsNoChangeSkipsWriteAndBackup(t *testing.T) {
 // 策略、且 aborted 点之后确有可调替身没被调用（此前 sysSecond/
 // noSysFirst 两例实际打到末位「使用原始链接」，删守卫测仍绿，凑数）。
 // 这里用仓内既有接缝 utils.SetFindBestGhProxyForTest 注入 ghProxy
-// 命中，让 GitHub 代理策略真可达；GlobalConfig.GithubProxy 必须非空，
+// 命中，让 GitHub 代理策略真可达；全局配置.GithubProxy 必须非空，
 // 否则 GetGhProxy 在探测前提前返回 false、第二策略被跳过。
 // 每例断言：aborted 点之后的替身调用次数为 0、onSuccess 未调、返回 false。
 // 删任一非末位 aborted 守卫，对应子例的 calls 计数会变大并红。
 func TestR2UpdateStrategiesAbortOnWrappedAborted(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	// ghProxy 替身：命中并给出可用代理串（策略 2 拼接用）。
 	utils.SetFindBestGhProxyForTest(func(string, bool) utils.FindBestGhProxyResult {
 		return utils.FindBestGhProxyResult{OK: true, ProxyUsed: "https://gh.example/"}
 	})
 	t.Cleanup(func() { utils.SetFindBestGhProxyForTest(nil) })
 	// GetGhProxy 的前置门槛：GithubProxy 与 GithubProxyGroup 皆空时直接 false。
-	config.GlobalConfig.GithubProxy = "https://gh.example"
+	config.Mutate(func(c *config.Config) { c.GithubProxy = "https://gh.example" })
 
 	latest := &selfupdate.Release{AssetURL: "https://example.com/a", ValidationAssetURL: "https://example.com/v"}
 
@@ -210,18 +210,17 @@ func TestR2RunCancelAfterDefers(t *testing.T) {
 	}
 }
 
-// R2-5（生产接线）：直调 triggerCheck 生产入口，令 checkProxies
-// 必 panic（GlobalConfig=nil 后其首行读字段空指针），断言 deferRecoverCheck
+// R2-5（生产接线）：直调 triggerCheck 生产入口，通过入口钩子令
+// checkProxies 必 panic，断言 deferRecoverCheck
 // 日志栈含 panic 点生产函数名（checkProxies/triggerCheck）且 checking
 // 已释放。栈由闭包内 debug.Stack() 传入助手——若改回助手内后取栈，
 // 栈中只剩助手帧，含 checkProxies 断言必红。
 // 同形闭包测 TestR2RecoverStackContainsPanicSite 只证助手栈传递本身，
 // 不冒充生产接线证据。
 func TestR2TriggerCheckRecoversProductionPanicStack(t *testing.T) {
-	restoreGlobalConfig(t)
-	saved := config.GlobalConfig
-	config.GlobalConfig = nil
-	t.Cleanup(func() { config.GlobalConfig = saved })
+	restoreConfigForTest(t)
+	checkProxiesPanicForTest = func() { panic("probe boom") }
+	t.Cleanup(func() { checkProxiesPanicForTest = nil })
 
 	// 捕获 slog 输出（全局默认，Cleanup 还原防污染后续用例）。
 	prev := slog.Default()

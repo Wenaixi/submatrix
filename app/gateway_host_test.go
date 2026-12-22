@@ -11,8 +11,8 @@ import (
 )
 
 func TestCanonicalBaseURLTrustsForwardedHeadersOnlyFromTrustedProxy(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{PublicURL: ""}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{PublicURL: ""})
 	t.Cleanup(func() { configureTrustedProxies(nil) })
 
 	newCtx := func(remote, xfh, xfp string) *gin.Context {

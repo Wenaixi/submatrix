@@ -61,9 +61,9 @@ func TestLoopbackLiteralNoDNS(t *testing.T) {
 
 // TestWarpURLPublicGitHubStillWarped 回归 PROXY-2：WarpURL 对公网 GitHub 正常加前缀。
 func TestWarpURLPublicGitHubStillWarped(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{GithubProxy: "https://ghproxy/"}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{GithubProxy: "https://ghproxy/"})
+	t.Cleanup(func() { config.Store(old) })
 
 	raw := "https://raw.githubusercontent.com/foo/bar/main/clash.yaml"
 	got := WarpURL(raw, true)

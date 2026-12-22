@@ -98,7 +98,7 @@ func (app *App) previewGroupHandler(c *gin.Context) {
 		return
 	}
 
-	resolved := config.ResolveGroup(g, *config.GlobalConfig)
+	resolved := config.ResolveGroup(g, *config.Current())
 	// 第二个返回值是跨源清洗去重后的总数，与 FetchGroupProxies 的返回长度同口径；
 	// 单条来源的 Nodes 只是源内可拉取数，不能直接相加当总数。
 	// 传入请求上下文：客户端断开或超时后不再继续逐条拉取。

@@ -190,23 +190,23 @@ func TestApplyConfigAfterSavePendingMessageWording(t *testing.T) {
 }
 
 // TestProxyEnvSerializedAndNoGlobalWrite appcore-5：
-// GetSysProxy 的 direct 分支不得回写 GlobalConfig.SystemProxy；
+// GetSysProxy 的 direct 分支不得回写全局配置.SystemProxy；
 // IsSysProxyAvailable 以 atomic 形态可 Load（编译期即拦旧 bool 用法）。
 func TestProxyEnvSerializedAndNoGlobalWrite(t *testing.T) {
 	// 编译期契约：atomic.Bool 才有 Load/Store（旧 bool 用法编译不过）。
 	_ = utils.IsSysProxyAvailable.Load()
 	_ = utils.IsGhProxyAvailable.Load()
 
-	old := config.GlobalConfig
+	old := config.Current()
 	cfg := *config.OriginDefaultConfig
 	cfg.SystemProxy = "direct"
 	// 保留引用身份：GetSysProxy 修复后不得改写该字段
-	config.GlobalConfig = &cfg
-	t.Cleanup(func() { config.GlobalConfig = old })
-	before := config.GlobalConfig.SystemProxy
+	config.Store(&cfg)
+	t.Cleanup(func() { config.Store(old) })
+	before := config.Current().SystemProxy
 	_ = utils.GetSysProxy() // direct 分支：不触发网络探测（直接返回）
-	if after := config.GlobalConfig.SystemProxy; after != before {
-		t.Errorf("GetSysProxy 不得回写 GlobalConfig.SystemProxy：%q → %q", before, after)
+	if after := config.Current().SystemProxy; after != before {
+		t.Errorf("GetSysProxy 不得回写全局配置.SystemProxy：%q → %q", before, after)
 	}
 	if utils.IsSysProxyAvailable.Load() {
 		t.Error("direct 分支应置 IsSysProxyAvailable=false")

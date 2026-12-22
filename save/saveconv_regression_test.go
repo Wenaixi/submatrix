@@ -14,12 +14,12 @@ import (
 // 且模板失败时降级写裸节点 mihomo（与新 all 同代），禁止保留跨代旧 mihomo 与新 all 矛盾，
 // 不得把 url:"" 的坏产物写出去。
 func TestEmptyProviderURLRejectsWrite(t *testing.T) {
-	old := config.GlobalConfig
-	defer func() { config.GlobalConfig = old }()
+	old := config.Current()
+	defer func() { config.Store(old) }()
 
 	dir := t.TempDir()
 	// public-url 含空格不合规 → validPublicBase 拒绝 → groupProviderURL 返回空串
-	config.GlobalConfig = &config.Config{PublicURL: "https://bad host.example.com", OutputDir: dir}
+	config.Store(&config.Config{PublicURL: "https://bad host.example.com", OutputDir: dir})
 
 	groupDir := filepath.Join(dir, "groups", "g1")
 	if err := os.MkdirAll(groupDir, 0o755); err != nil {

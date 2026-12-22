@@ -16,8 +16,8 @@ import (
 )
 
 func TestLegacyShareDirectoriesRestrictFiles(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{SharePassword: "test-share-password"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{SharePassword: "test-share-password"})
 
 	dir := t.TempDir()
 	for name, content := range map[string]string{

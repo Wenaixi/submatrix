@@ -156,10 +156,7 @@ func ValidPublicBaseURL(raw string) bool {
 // 显式回环刻意等同未配置，而不是更糟的拒绝：调用方应回退 LocalBaseURL
 // 或按请求推导，让「想配公网却填了 127.0.0.1」的误配仍能自拉跑通并有警告。
 func ExternalBaseURL() (string, bool) {
-	if GlobalConfig == nil {
-		return "", false
-	}
-	raw := strings.TrimSpace(GlobalConfig.PublicURL)
+	raw := strings.TrimSpace(Current().PublicURL)
 	if !ValidPublicBaseURL(raw) || IsLoopbackBaseURL(raw) {
 		return "", false
 	}
@@ -169,10 +166,7 @@ func ExternalBaseURL() (string, bool) {
 // LocalBaseURL 返回后台自拉本机订阅时使用的基准地址（无尾部斜杠）。
 // 供 public-url 未配置时的组间引用回退，以及本地导入场景的 provider 直链兜底。
 func LocalBaseURL() string {
-	port := DefaultListenPort
-	if GlobalConfig != nil {
-		port = ListenPortNumber(GlobalConfig.ListenPort)
-	}
+	port := ListenPortNumber(Current().ListenPort)
 	return "http://127.0.0.1:" + port
 }
 
@@ -190,27 +184,27 @@ func LocalBaseURL() string {
 // 在启动与热重载时自动生成并写回配置，空值期间订阅端点按「凭据未配置」
 // 失败关闭（503），不做任何静默降级。
 func SubscriptionToken() string {
-	if GlobalConfig == nil {
-		return ""
-	}
-	return strings.TrimSpace(GlobalConfig.SubscriptionKey)
+	return strings.TrimSpace(Current().SubscriptionKey)
 }
 
 // IsSubscriptionOnlyKey 判断某个 key 是否只被授权用于订阅。
 //
 // 用于 /api 管理中间件的拒绝分支：若用户把同一串值同时写进
-// api-key 与 subscription-key，这里返回 false（它是管理凭据，
-// 用户显式选择了两者等同，不再强行拆分）。
+// api-key 与 subscription-key，这里返回 false，等值期间不授予任何管理权限。
+// 注意等值只是「尚未拆分」的瞬时状态：app 层的 ensureCredentials 会在启动与
+// 热重载时把等值配置拆成两个不同凭据并写回磁盘（见 app/server.go 的
+// ensureSubscriptionKey），不会永久保持等同。
 // 只有「subscription-key 与 api-key 不同」时才认定它低权限。
 func IsSubscriptionOnlyKey(key string) bool {
-	if GlobalConfig == nil || key == "" {
+	if key == "" {
 		return false
 	}
-	sub := strings.TrimSpace(GlobalConfig.SubscriptionKey)
+	cfg := Current()
+	sub := strings.TrimSpace(cfg.SubscriptionKey)
 	if sub == "" {
 		return false
 	}
-	return sub == key && strings.TrimSpace(GlobalConfig.APIKey) != sub
+	return sub == key && strings.TrimSpace(cfg.APIKey) != sub
 }
 
 // 规则集预设标识符定义
@@ -406,7 +400,7 @@ const (
 	// NameBlockPlatform 是旧版聚合平台块：按全局 platforms 清单在一个位置输出全部标签。
 	// 与厂商块（platform-<厂商>）同时出现时会被归一移除，仅剩聚合块时保持旧语义。
 	NameBlockPlatform = "platform"
-	NameBlockISP      = "isp"    // 出口 ISP 类型，如 家宽 / 机房
+	NameBlockISP      = "isp"    // 出口 ISP 类型，如家宽 / 机房
 	NameBlockIndex    = "index"  // 去重序号，由 save 层按块位置填入
 	NameBlockCustom   = "custom" // 用户自定义文本（Text 字段）
 )

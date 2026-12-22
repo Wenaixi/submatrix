@@ -30,7 +30,7 @@ type WebDAVUploader struct {
 
 // NewWebDAVUploader 创建新的 WebDAV 上传器
 func NewWebDAVUploader() *WebDAVUploader {
-	webdavURL := config.GlobalConfig.WebDAVURL
+	webdavURL := config.Current().WebDAVURL
 	if _, err := url.Parse(webdavURL); err != nil {
 		slog.Error("WebDAV URL 配置错误，无法解析", "url", webdavURL, "error", err)
 		return nil
@@ -38,7 +38,7 @@ func NewWebDAVUploader() *WebDAVUploader {
 
 	transport := &http.Transport{}
 	if proxyURL := webdavProxy(webdavURL, utils.GetSysProxy, func() string {
-		return config.GlobalConfig.SystemProxy
+		return config.Current().SystemProxy
 	}); proxyURL != nil {
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}
@@ -50,9 +50,9 @@ func NewWebDAVUploader() *WebDAVUploader {
 
 	return &WebDAVUploader{
 		client:   client,
-		baseURL:  config.GlobalConfig.WebDAVURL,
-		username: config.GlobalConfig.WebDAVUsername,
-		password: config.GlobalConfig.WebDAVPassword,
+		baseURL:  config.Current().WebDAVURL,
+		username: config.Current().WebDAVUsername,
+		password: config.Current().WebDAVPassword,
 	}
 }
 
@@ -103,13 +103,13 @@ func UploadToWebDAV(yamlData []byte, filename string) error {
 
 // ValiWebDAVConfig 验证WebDAV配置
 func ValiWebDAVConfig() error {
-	if config.GlobalConfig.WebDAVURL == "" {
+	if config.Current().WebDAVURL == "" {
 		return fmt.Errorf("webdav URL未配置")
 	}
-	if config.GlobalConfig.WebDAVUsername == "" {
+	if config.Current().WebDAVUsername == "" {
 		return fmt.Errorf("webdav 用户名未配置")
 	}
-	if config.GlobalConfig.WebDAVPassword == "" {
+	if config.Current().WebDAVPassword == "" {
 		return fmt.Errorf("webdav 密码未配置")
 	}
 	return nil

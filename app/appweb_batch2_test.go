@@ -16,12 +16,12 @@ import (
 // appweb-9 / r8appweb-3,4：/group/* 与 auth 响应须带 Cache-Control: no-store；
 // export 全部导出文件统一 no-store（all.yaml 含节点凭据），不再分档。
 func TestAppWeb9NoStoreHeaders(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{
+	restoreConfigForTest(t)
+	config.Store(&config.Config{
 		APIKey:          "admin-key",
 		SubscriptionKey: "sub-key",
 		ListenPort:      ":8199",
-	}
+	})
 	tmpDir := t.TempDir()
 	groupDir := filepath.Join(tmpDir, "groups", "g1")
 	if err := os.MkdirAll(groupDir, 0o755); err != nil {
@@ -99,12 +99,12 @@ func TestAppWeb9NoStoreHeaders(t *testing.T) {
 // appweb-6：用错端点的凭据与普通无效凭据回文案必须一致（状态码同为 401），
 // 不能靠文案区分凭据类型（oracle）。
 func TestAppWeb6CredentialOracleUnified(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{
+	restoreConfigForTest(t)
+	config.Store(&config.Config{
 		APIKey:          "admin-key",
 		SubscriptionKey: "sub-key",
 		ListenPort:      ":8199",
-	}
+	})
 	gin.SetMode(gin.TestMode)
 
 	// 订阅端：错误钥 / 无钥 / 管理钥三种回文案须一致，且不点名凭据类型。

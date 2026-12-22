@@ -18,16 +18,16 @@ import (
 //  1. 旧错被清（轮次入口重置）；
 //  2. 本轮刚写入的新错保留（轮末不得再清，否则本轮失败留痕也被抹掉）。
 func TestSingleGroupRoundResetsSubStats(t *testing.T) {
-	oldCfg := config.GlobalConfig
+	oldCfg := config.Current()
 	enabled := true
-	config.GlobalConfig = &config.Config{Groups: []config.GroupConfig{{
+	config.Store(&config.Config{Groups: []config.GroupConfig{{
 		Name:    "sg",
 		Enabled: &enabled,
 		// 回环字面量在 URL 展开阶段即被拒，不发起任何网络请求；
 		// 但失败仍按真实口径写进 SubStats，正好用来验证「新错保留」。
 		URLs: []string{"http://127.0.0.1:1/sub.yaml"},
-	}}}
-	t.Cleanup(func() { config.GlobalConfig = oldCfg })
+	}}})
+	t.Cleanup(func() { config.Store(oldCfg) })
 
 	proxyutils.SubStatsMutex.Lock()
 	oldStats := proxyutils.SubStats

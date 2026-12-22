@@ -1,6 +1,9 @@
 package app
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -56,49 +59,44 @@ func TestEnsureSpeedTestURL(t *testing.T) {
 	})
 }
 
-// TestEnsureSubStorePath 覆盖固定 Sub-Store 路径的行为：
-// 未启用不动、已指定不动、留空时写入可复用的固定值。
-func TestEnsureSubStorePath(t *testing.T) {
-	t.Run("Sub-Store 未启用时不写", func(t *testing.T) {
-		out, changed := ensureSubStorePath("api-key: k\n", "")
-		if changed {
-			t.Errorf("未启用不应写路径，实际:\n%s", out)
-		}
-	})
+// TestNoSubStorePathAfterMigration 固化 app-core-6：
+// Sub-Store 已整体移除（CLAUDE.md 第 26 节），迁移不得再写 sub-store-path。
+// 旧实现在 sub-store-port 非空时会补一条随机路径，等于给已不存在的功能
+// 留下一条永远无人消费、又会误导人的配置。
+func TestNoSubStorePathAfterMigration(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	src := "api-key: k\nsub-store-port: \":8299\"\n"
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := New("", "", path)
+	if err := app.migrateConfig(); err != nil {
+		t.Fatalf("migrateConfig: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "sub-store-path") {
+		t.Fatalf("迁移不得再写入 sub-store-path，实际:\n%s", raw)
+	}
+}
 
-	t.Run("缺少该键时写入", func(t *testing.T) {
-		before := "api-key: k\r\n"
-		out, changed := ensureSubStorePath(before, ":8299")
-		if !changed {
-			t.Fatal("启用但缺路径时应写入")
-		}
-		if !strings.Contains(out, "sub-store-path:") {
-			t.Errorf("应写入 sub-store-path，实际:\n%s", out)
-		}
-		if !strings.HasSuffix(strings.TrimSuffix(out, "\n"), "\r") {
-			t.Errorf("CRLF 文件追加行应带 \\r")
-		}
-		// 再次执行必须不再变化，保证路径跨重启稳定
-		again, changedAgain := ensureSubStorePath(out, ":8299")
-		if changedAgain || again != out {
-			t.Errorf("已写入固定路径后不应再次生成，changed=%v", changedAgain)
-		}
-	})
-
-	t.Run("键存在但值为空时写入", func(t *testing.T) {
-		out, changed := ensureSubStorePath("sub-store-path: \"\"\napi-key: k\n", ":8299")
-		if !changed {
-			t.Fatal("空值应写入固定路径")
-		}
-		if !strings.Contains(out, "sub-store-path: \"/") {
-			t.Errorf("应写入带斜杠的路径，实际:\n%s", out)
-		}
-	})
-
-	t.Run("已指定路径不动", func(t *testing.T) {
-		in := "sub-store-path: /myfixedpath\n"
-		if out, changed := ensureSubStorePath(in, ":8299"); changed || out != in {
-			t.Errorf("用户指定路径不应改动，实际:\n%s", out)
-		}
-	})
+// TestDefaultConfigHasNoSubStorePath 固化 app-core-6 的另一半：
+// 首次启动生成默认配置时也不得写 sub-store-path。
+func TestDefaultConfigHasNoSubStorePath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	app := New("", "", path)
+	if err := app.createDefaultConfig(); !errors.Is(err, ErrFirstRun) {
+		t.Fatalf("createDefaultConfig 应返回 ErrFirstRun，实际 %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "sub-store-path") {
+		t.Fatalf("默认配置不得包含 sub-store-path，实际:\n%s", raw)
+	}
 }

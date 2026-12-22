@@ -102,10 +102,10 @@ var (
 	errTooLarge = errors.New("订阅文件过大")
 )
 
-// currentMaxSubscriptionBytes 直接从全局配置中读取文件大小限制
+// currentMaxSubscriptionBytes 从当前配置快照读取文件大小限制
 func currentMaxSubscriptionBytes() int64 {
-	if config.GlobalConfig != nil && config.GlobalConfig.SubUrlMaxSizeMB > 0 {
-		return int64(config.GlobalConfig.SubUrlMaxSizeMB) << 20
+	if mb := config.Current().SubUrlMaxSizeMB; mb > 0 {
+		return int64(mb) << 20
 	}
 	// 兜底安全值：如果配置未正常初始化，则默认使用 50MB
 	return 50 << 20
@@ -374,10 +374,10 @@ func overrideProxyKey(useProxy bool, proxyOverride string) string {
 		return p
 	}
 	if useProxy {
-		if config.GlobalConfig == nil {
+		if config.Current() == nil {
 			return ""
 		}
-		return strings.TrimSpace(config.GlobalConfig.SystemProxy)
+		return strings.TrimSpace(config.Current().SystemProxy)
 	}
 	return "direct"
 }
@@ -418,7 +418,7 @@ func fetchSubsDataWithProxy(ctx context.Context, rawURL string, proxyOverride st
 	// 用 stripQuery 脱敏：rawURL 可能含 ?token=<APIKey>，开 debug 会明文落日志
 	slog.Debug("正在下载订阅", "URL", stripQuery(rawURL))
 
-	conf := config.GlobalConfig
+	conf := config.Current()
 	if conf == nil {
 		conf = &config.Config{}
 	}
@@ -683,8 +683,8 @@ func isLiteralLoopbackHostPort(rawHost, rawPort string, allowedHosts map[string]
 	if hp := net.JoinHostPort(host, rawPort); allowedHosts[hp] {
 		return true
 	}
-	if config.GlobalConfig != nil {
-		if p := config.ListenPortNumber(config.GlobalConfig.ListenPort); p != "" && p == rawPort {
+	if config.Current() != nil {
+		if p := config.ListenPortNumber(config.Current().ListenPort); p != "" && p == rawPort {
 			return true
 		}
 	}
@@ -714,8 +714,8 @@ func denyNonLiteralLoopbackDial(rawHost, rawPort string, resolvedIP net.IP, allo
 	}
 	// 域名解析到内网且端口为监听口：拒（防域名指向本机内网监听服务）。
 	lp := ""
-	if config.GlobalConfig != nil {
-		lp = config.ListenPortNumber(config.GlobalConfig.ListenPort)
+	if config.Current() != nil {
+		lp = config.ListenPortNumber(config.Current().ListenPort)
 	}
 	if lp != "" && rawPort == lp && utils.IsInternalIP(resolvedIP) {
 		return true
@@ -971,8 +971,8 @@ func dialGuardAllowlist(proxyAddr string) map[string]bool {
 
 	// 本机 API 端口：组间引用（/group/<name>/all.yaml）走这里。
 	// 只放行配置里的监听端口，不再放行 127.0.0.1 的全部端口。
-	if config.GlobalConfig != nil {
-		port := config.ListenPortNumber(config.GlobalConfig.ListenPort)
+	if config.Current() != nil {
+		port := config.ListenPortNumber(config.Current().ListenPort)
 		if port != "" {
 			for _, host := range []string{"127.0.0.1", "::1", "localhost"} {
 				allowed[net.JoinHostPort(host, port)] = true
@@ -1032,17 +1032,17 @@ func normalizeProxyAddr(s string) string {
 	return "http://" + trimmed
 }
 
-// githubToken 是 GlobalConfig.GithubToken 的 nil 安全 getter（与同文件既有守卫同口径）。
+// githubToken 是全局配置.GithubToken 的 nil 安全 getter（与同文件既有守卫同口径）。
 func githubToken() string {
-	if config.GlobalConfig == nil {
+	if config.Current() == nil {
 		return ""
 	}
-	return config.GlobalConfig.GithubToken
+	return config.Current().GithubToken
 }
 
 // allowInsecureSubURL 读取「订阅拉取跳过证书校验」开关，默认关闭。
 func allowInsecureSubURL() bool {
-	return config.GlobalConfig != nil && config.GlobalConfig.AllowInsecureSubURL
+	return config.Current().AllowInsecureSubURL
 }
 
 var insecureSubURLWarnOnce sync.Once
@@ -1095,8 +1095,8 @@ func redactErrURL(err error) error {
 func clientCacheKey(proxyAddr string) string {
 	insecure := allowInsecureSubURL()
 	port := ""
-	if config.GlobalConfig != nil {
-		port = config.ListenPortNumber(config.GlobalConfig.ListenPort)
+	if config.Current() != nil {
+		port = config.ListenPortNumber(config.Current().ListenPort)
 	}
 	return fmt.Sprintf("%s|insecure=%v|listen=%s", proxyAddr, insecure, port)
 }
@@ -1641,11 +1641,9 @@ func isLocalRequest(u *url.URL) bool {
 	}
 	// 端口必须与本机监听端口一致：只有本程序自己起的 HTTP 服务才是「本机产物」。
 	// 端口为空时不放行（http://127.0.0.1/path 指向 80，不是本服务）。
-	// GlobalConfig 为 nil（测试/启动前）判非本机，不裸解引用。
-	if config.GlobalConfig == nil {
-		return false
-	}
-	if u.Port() != config.ListenPortNumber(config.GlobalConfig.ListenPort) {
+	// 配置未加载时 Current 返回零值配置，ListenPortNumber 按默认端口解释，
+	// 与服务器实际绑定的默认端口一致，不会裸解引用。
+	if u.Port() != config.ListenPortNumber(config.Current().ListenPort) {
 		return false
 	}
 	return strings.Contains(u.Fragment, "Keep") ||

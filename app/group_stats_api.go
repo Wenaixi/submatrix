@@ -201,7 +201,8 @@ func aggregateGroupStat(outputPath string, grp config.GroupConfig) groupStat {
 // 不读历史池、不返回节点明细，供分组表格与抽屉/节点面板轻量轮询。
 func (app *App) getGroupStats(c *gin.Context) {
 	out := make(map[string]groupStat)
-	if config.GlobalConfig == nil || len(config.GlobalConfig.Groups) == 0 {
+	cfg := config.Current()
+	if len(cfg.Groups) == 0 {
 		c.JSON(http.StatusOK, gin.H{"groups": out})
 		return
 	}
@@ -210,7 +211,7 @@ func (app *App) getGroupStats(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取输出目录失败"})
 		return
 	}
-	for _, grp := range config.GlobalConfig.Groups {
+	for _, grp := range cfg.Groups {
 		// 组名来自配置，仍校验字符集：拼路径前挡住手工改配置写出的 ../ 之类路径。
 		if !groupNamePattern.MatchString(grp.Name) {
 			continue

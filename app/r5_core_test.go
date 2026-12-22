@@ -17,8 +17,8 @@ import (
 // 若 SetPorts 放行就会写内存又写盘，用户以为已换端口。这里要求入口即拒，
 // 且内存与磁盘都保持原样；8199 则必须成功落盘。
 func TestR5SetPortsRejectsOutOfRangePort(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{ListenPort: ":18199", SubStorePort: ":18299"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{ListenPort: ":18199", SubStorePort: ":18299"})
 
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
@@ -36,9 +36,9 @@ func TestR5SetPortsRejectsOutOfRangePort(t *testing.T) {
 		if !strings.Contains(err.Error(), "1-65535") {
 			t.Fatalf("SetPorts(%q) 错误应说明范围，实际 %v", bad, err)
 		}
-		if config.GlobalConfig.ListenPort != ":18199" || config.GlobalConfig.SubStorePort != ":18299" {
+		if config.Current().ListenPort != ":18199" || config.Current().SubStorePort != ":18299" {
 			t.Fatalf("SetPorts(%q) 不得改内存：listen=%q sub=%q", bad,
-				config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort)
+				config.Current().ListenPort, config.Current().SubStorePort)
 		}
 		raw, rerr := os.ReadFile(cfgPath)
 		if rerr != nil {
@@ -52,11 +52,11 @@ func TestR5SetPortsRejectsOutOfRangePort(t *testing.T) {
 	if err := app.SetPorts("8199", ""); err != nil {
 		t.Fatalf("合法端口 8199 应成功: %v", err)
 	}
-	if config.GlobalConfig.ListenPort != "8199" {
-		t.Fatalf("成功后内存 listen-port 应为 8199，实际 %q", config.GlobalConfig.ListenPort)
+	if config.Current().ListenPort != "8199" {
+		t.Fatalf("成功后内存 listen-port 应为 8199，实际 %q", config.Current().ListenPort)
 	}
-	if config.GlobalConfig.SubStorePort != ":18299" {
-		t.Fatalf("空 sub-store 不得改内存，实际 %q", config.GlobalConfig.SubStorePort)
+	if config.Current().SubStorePort != ":18299" {
+		t.Fatalf("空 sub-store 不得改内存，实际 %q", config.Current().SubStorePort)
 	}
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
@@ -97,8 +97,8 @@ func TestR5NormalizeListenAddrKeepsHost(t *testing.T) {
 // 与 claimGroupCheck 的 shuttingDown 守卫同一口径。没有守卫时 CAS 仍会成功，
 // checkProxies 照常启动（日志「启动检测任务」），并与 Run 的 defer 清理并发。
 func TestR5TriggerCheckRefusesAfterShutdown(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{})
 
 	// 捕获 slog，用于证明 checkProxies 根本没被进入：
 	// 只断言 checking/lastCheck 的话，若 checkProxies 中途 panic，

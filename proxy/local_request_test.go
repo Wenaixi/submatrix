@@ -58,9 +58,9 @@ func TestIsLocalRequestAcceptsOwnEndpoint(t *testing.T) {
 // 主机名为空时旧实现直接跳过主机检查，只剩「端口等于监听口 + 路径含 all/history」，
 // 于是 http://:8199/all 会被注入订阅凭据。空主机名不代表本机。
 func TestIsLocalRequestRejectsEmptyHost(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{ListenPort: ":8199"}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{ListenPort: ":8199"})
+	t.Cleanup(func() { config.Store(old) })
 
 	for _, raw := range []string{
 		"http://:8199/all",

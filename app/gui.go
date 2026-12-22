@@ -128,12 +128,12 @@ func (app *App) setTheme(c *gin.Context) {
 // err := app.InitConfigLoad()
 //
 // 返回 (可用, 加载错误)：加载失败时 error 非 nil，调用方必须据此报
-// 「加载失败」而非「端口占用」。本路径禁止整结构替换 *GlobalConfig
+// 「加载失败」而非「端口占用」。本路径禁止整结构替换全局配置快照
 // （rollbackConfigFromDisk 会把全局配置整份换掉），只允许：
 //   - 已加载配置的 ListenPort 非空 → 直接探端口；
 //   - 为空 → 在临时副本上判 loadConfig 结果（不回写全局）。
 func (app *App) CheckPortConflict() (httpPortAvailable bool, err error) {
-	port := config.GlobalConfig.ListenPort
+	port := config.Current().ListenPort
 	if port == "" {
 		loaded, lerr := app.loadConfigIntoTemp()
 		if lerr != nil {
@@ -168,8 +168,10 @@ func (app *App) SetPorts(httpPort, subStorePort string) error {
 		return fmt.Errorf("listen-port 不能为空")
 	}
 
-	oldHTTP := config.GlobalConfig.ListenPort
-	oldSubStore := config.GlobalConfig.SubStorePort
+	// 一次 Load 取同一版本的旧值，避免两次读取之间恰好热重载导致回滚错值。
+	prev := config.Current()
+	oldHTTP := prev.ListenPort
+	oldSubStore := prev.SubStorePort
 
 	// 持久化到 YAML 文件（保留注释和格式）
 	if err := app.savePortsToYAML(httpPort, subStorePort); err != nil {
@@ -179,17 +181,21 @@ func (app *App) SetPorts(httpPort, subStorePort string) error {
 		// 重启后回到旧端口」的分裂状态，且 SetPorts 仍返回 nil，
 		// 调用方（GUI 外壳）根本不知道失败。既然已经返回 error 的签名，
 		// 就应当让失败可见并回滚。
-		config.GlobalConfig.ListenPort = oldHTTP
-		config.GlobalConfig.SubStorePort = oldSubStore
+		config.Mutate(func(c *config.Config) {
+			c.ListenPort = oldHTTP
+			c.SubStorePort = oldSubStore
+		})
 		return err
 	}
 
-	config.GlobalConfig.ListenPort = listenAddrWithPort(oldHTTP, httpPort)
-	// 空 sub-store-port 是「不涉及」而非「清空」：内存保持旧值，
-	// 与不写盘同一口径，避免调用方误以为废弃字段被重置。
-	if subStorePort != "" {
-		config.GlobalConfig.SubStorePort = subStorePort
-	}
+	config.Mutate(func(c *config.Config) {
+		c.ListenPort = listenAddrWithPort(oldHTTP, httpPort)
+		// 空 sub-store-port 是「不涉及」而非「清空」：内存保持旧值，
+		// 与不写盘同一口径，避免调用方误以为废弃字段被重置。
+		if subStorePort != "" {
+			c.SubStorePort = subStorePort
+		}
+	})
 	return nil
 }
 

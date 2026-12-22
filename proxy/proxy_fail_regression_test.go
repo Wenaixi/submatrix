@@ -15,9 +15,9 @@ import (
 
 // P-4 非标准回环字面量（inet_aton 兼容）表驱动
 func TestIsLocalRequestInetAtonLoopback(t *testing.T) {
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{ListenPort: ":8199"}
-		defer func() { config.GlobalConfig = nil }()
+	if config.Current() == nil {
+		config.Store(&config.Config{ListenPort: ":8199"})
+		defer func() { config.Store(nil) }()
 	}
 	yes := []string{
 		"http://127.1:8199/group/x/all.yaml",
@@ -87,19 +87,23 @@ func TestProbeLocalAllInvalidNotOK(t *testing.T) {
 	}
 }
 
-// P-5 isLocalRequest 在 GlobalConfig=nil 时判非本机且不 panic
-func TestIsLocalRequestNilConfig(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = nil
-	defer func() { config.GlobalConfig = old }()
+// P-5 isLocalRequest 在配置为未加载的零值时按默认端口判定且不 panic
+func TestIsLocalRequestZeroConfig(t *testing.T) {
+	old := config.Current()
+	config.Store(nil)
+	defer func() { config.Store(old) }()
 	defer func() {
 		if r := recover(); r != nil {
-			t.Fatalf("GlobalConfig=nil 时 isLocalRequest panic: %v", r)
+			t.Fatalf("零值配置时 isLocalRequest panic: %v", r)
 		}
 	}()
 	u, _ := url.Parse("http://127.0.0.1:8199/group/x/all.yaml")
-	if isLocalRequest(u) {
-		t.Fatal("GlobalConfig=nil 时应判非本机")
+	if !isLocalRequest(u) {
+		t.Fatal("零值配置时默认端口 8199 应判本机")
+	}
+	other, _ := url.Parse("http://127.0.0.1:9999/group/x/all.yaml")
+	if isLocalRequest(other) {
+		t.Fatal("非监听端口不应判本机")
 	}
 }
 
@@ -428,11 +432,11 @@ func TestGuardedDialResolveFailureNoFallback(t *testing.T) {
 	}
 }
 
-// P5 nil 不 panic：GlobalConfig=nil 时 expand 相对路径走凭据未配置报错而非 panic。
+// P5 nil 不 panic：零值配置时 expand 相对路径走凭据未配置报错而非 panic。
 func TestExpandGroupRelativeURLEmptyTokenAndNilNoPanic(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = nil
-	defer func() { config.GlobalConfig = old }()
+	old := config.Current()
+	config.Store(nil)
+	defer func() { config.Store(old) }()
 	defer func() {
 		if r := recover(); r != nil {
 			t.Fatalf("nil 时 expand panic: %v", r)
@@ -444,14 +448,14 @@ func TestExpandGroupRelativeURLEmptyTokenAndNilNoPanic(t *testing.T) {
 	}
 }
 
-// P-5 InitMemory 在 GlobalConfig=nil 时不 panic
+// P-5 InitMemory 在零值配置时不 panic
 func TestInitMemoryNilConfig(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = nil
-	defer func() { config.GlobalConfig = old }()
+	old := config.Current()
+	config.Store(nil)
+	defer func() { config.Store(old) }()
 	defer func() {
 		if r := recover(); r != nil {
-			t.Fatalf("GlobalConfig=nil 时 InitMemory panic: %v", r)
+			t.Fatalf("零值配置时 InitMemory panic: %v", r)
 		}
 	}()
 	restore := InitMemory()

@@ -16,8 +16,8 @@ func TestUnifiedAuthMiddleware(t *testing.T) {
 	// 隔离全局配置：中间件只认 SubscriptionToken()，不再有入参兜底，
 	// 因此必须显式给配置一个订阅凭据，否则全部请求都会 503。
 	// 不隔离就依赖「执行顺序恰好」这一隐含前提，见测试审计 A9。
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{SubscriptionKey: "test-secret"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{SubscriptionKey: "test-secret"})
 
 	gin.SetMode(gin.TestMode)
 
@@ -60,8 +60,8 @@ func TestUnifiedAuthMiddleware(t *testing.T) {
 
 func TestGroupRoutesDelivery(t *testing.T) {
 	// 同上：显式给订阅凭据，避免依赖测试执行顺序
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{SubscriptionKey: "secret"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{SubscriptionKey: "secret"})
 
 	gin.SetMode(gin.TestMode)
 	tmpDir := t.TempDir()

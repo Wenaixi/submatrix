@@ -319,6 +319,19 @@ func openFromBytes(path string) (*maxminddb.Reader, error) {
 	return reader, nil
 }
 
+// mmdbAssetDownloadURL 从 release 资产中挑选 GeoLite2-Country.mmdb 并生成下载地址。
+// 启用 GitHub 代理时统一走 utils.WarpURL：优先探测命中的归一化值，未探测时回退
+// 配置值，并补齐 scheme 与尾斜杠。原先直接拼全局配置.GithubProxy，
+// 在「只配 ghproxy-group」「代理串缺 scheme 或尾斜杠」时会拼出错误地址（glue-1）。
+func mmdbAssetDownloadURL(rel githubRelease, isGhProxy bool) string {
+	for _, asset := range rel.Assets {
+		if asset.Name == "GeoLite2-Country.mmdb" {
+			return utils.WarpURL(asset.BrowserDownloadURL, isGhProxy)
+		}
+	}
+	return ""
+}
+
 // UpdateGeoLite2DB 检查并更新 GeoLite2 数据库
 func UpdateGeoLite2DB() error {
 	dbPath, err := resolveDBPath()
@@ -335,7 +348,7 @@ func UpdateGeoLite2DB() error {
 		return fmt.Errorf("创建请求失败: %w", err)
 	}
 
-	token := config.GlobalConfig.GithubToken
+	token := config.Current().GithubToken
 
 	// GitHub 域名：使用 Token 提升速率限制 (未认证 60次/h → 认证 5000次/h)
 	utils.InjectGitHubToken(req, token)
@@ -355,17 +368,8 @@ func UpdateGeoLite2DB() error {
 		return fmt.Errorf("解析 release JSON 失败: %w", err)
 	}
 
-	var downloadURL string
 	isGhProxy := utils.GetGhProxy()
-	for _, asset := range rel.Assets {
-		if asset.Name == "GeoLite2-Country.mmdb" {
-			downloadURL = asset.BrowserDownloadURL
-			if isGhProxy {
-				downloadURL = config.GlobalConfig.GithubProxy + asset.BrowserDownloadURL
-			}
-			break
-		}
-	}
+	downloadURL := mmdbAssetDownloadURL(rel, isGhProxy)
 	if downloadURL == "" {
 		return errors.New("未找到 GeoLite2-Country.mmdb 下载地址")
 	}
@@ -395,7 +399,7 @@ func UpdateGeoLite2DB() error {
 	slog.Info("GeoLite2-Country.mmdb 更新完成")
 	version := rel.TagName
 
-	if config.GlobalConfig.MaxMindDBUpdateNotify {
+	if config.Current().MaxMindDBUpdateNotify {
 		// 使用配置控制通知开关
 		utils.SendNotifyGeoDBUpdate(version)
 	}

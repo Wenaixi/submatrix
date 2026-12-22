@@ -13,11 +13,11 @@ import (
 // 真正驱动 fetchMihomoTemplate：回环字面量走本地分支读文件，
 // 公网 .invalid 域名不得被旧 IsLocalURL 的保守判定误入本地分支。
 func TestTemplateBranchLoopbackLiteralOnly(t *testing.T) {
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	orig := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = orig })
+	orig := config.Current()
+	t.Cleanup(func() { config.Store(orig) })
 	cfg := *orig
 	outDir := t.TempDir()
 	content := []byte("mixed-port: 7890\n")
@@ -26,7 +26,7 @@ func TestTemplateBranchLoopbackLiteralOnly(t *testing.T) {
 	}
 	cfg.OutputDir = outDir
 	cfg.MihomoOverwriteURL = "http://127.0.0.1:8199/Mihomo-Rules-CDN.yaml"
-	config.GlobalConfig = &cfg
+	config.Store(&cfg)
 
 	// 回环字面量：走本地分支，返回临时目录里的已知模板内容。
 	for _, u := range []string{
@@ -35,7 +35,7 @@ func TestTemplateBranchLoopbackLiteralOnly(t *testing.T) {
 		"http://[::1]:8199/Mihomo-Rules-CDN.yaml",
 	} {
 		cfg.MihomoOverwriteURL = u
-		config.GlobalConfig = &cfg
+		config.Store(&cfg)
 		data, err := fetchMihomoTemplate()
 		if err != nil {
 			t.Fatalf("回环 URL %s 应走本地分支读本地文件，实际错误 %v", u, err)
@@ -48,7 +48,7 @@ func TestTemplateBranchLoopbackLiteralOnly(t *testing.T) {
 	// 公网 .invalid：必须走远程路径，不得误入本地分支。
 	// 旧 IsLocalURL 会保守返回 true → 误读本地文件（返回成功）或报"本地模板不可达"。
 	cfg.MihomoOverwriteURL = "https://no-such-host.invalid/Mihomo-Rules-CDN.yaml"
-	config.GlobalConfig = &cfg
+	config.Store(&cfg)
 	data, err := fetchMihomoTemplate()
 	if err == nil && string(data) == string(content) {
 		t.Fatal("公网 .invalid URL 不得被判为本地而读到本地文件内容")

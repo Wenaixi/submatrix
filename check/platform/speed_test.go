@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wenaixi/submatrix/config"
 	"github.com/juju/ratelimit"
 )
 
@@ -37,11 +36,8 @@ func TestCheckSpeedConcurrently(t *testing.T) {
 	const maxConcurrent = 32
 	sem := make(chan struct{}, maxConcurrent)
 
-	// Align client timeout with config; provide sane default when unset
-	tmo := time.Duration(config.GlobalConfig.DownloadTimeout) * time.Second
-	if tmo <= 0 {
-		tmo = 10 * time.Second
-	}
+	// 下载超时已改为组级配置，测试里固定 10s 保持轻量。
+	const tmo = 10 * time.Second
 	client := &http.Client{Timeout: tmo}
 
 	var (
@@ -122,6 +118,25 @@ func TestCheckSpeedConcurrently(t *testing.T) {
 	}
 
 	wg.Wait()
+
+	// 每个 URL 恰好产出一条结果（所有分支都 append 且 wg.Wait 已收敛）。
+	// 数量不等说明有下载路径漏了结果，不能静默通过。
+	if len(list) != len(SpeedTestURLs) {
+		t.Errorf("测速结果数 %d 与 URL 数 %d 不一致", len(list), len(SpeedTestURLs))
+	}
+	// 至少一条成功才算通过：全部失败时旧版本零断言照样通过。
+	// 单条失败只记日志，外网波动不应让整条测试假红。
+	okCount := 0
+	for _, r := range list {
+		if r.Err == nil {
+			okCount++
+			continue
+		}
+		t.Logf("测速失败 %s: %v", r.URL, r.Err)
+	}
+	if okCount == 0 {
+		t.Errorf("全部 %d 条测速 URL 均下载失败", len(list))
+	}
 
 	// Sort by speed (desc), putting errors at the bottom
 	sort.SliceStable(list, func(i, j int) bool {

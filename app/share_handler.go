@@ -362,7 +362,7 @@ func isPrivateIP(ip string) bool {
 // 与 ensureAPIKey 里「subscription-key 与 api-key 相同」的警告同一范式：
 // 只提示后果与解法，不阻断启动，也不擅自替用户改配置。
 func warnTrustedProxyMissing() {
-	if len(config.GlobalConfig.TrustedProxyIPs) > 0 {
+	if len(config.Current().TrustedProxyIPs) > 0 {
 		return
 	}
 	// 仅公网形态才警告：未配置或显式回环都不算反代部署。
@@ -524,9 +524,31 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 	if stripped {
 		slog.Warn("分享出口已剥离凭据参数", "file", fileName, "share", maskShareCode(code))
 	}
+	// Content-Type 必须按实际文件名（扩展名）给：c.String 默认恒为
+	// text/plain，singbox.json 也会被标成 text/plain，sing-box 客户端
+	// 按 MIME 判断时直接拒绝导入（app-web-6）。
+	//
+	// 不能按订阅目标（target）传：serveShareAuto 在分享范围回退时会换成
+	// 另一个文件，target 与真实文件已不对应，按 target 会给出错配的类型。
+	c.Header("Content-Type", shareFileContentType(fileName))
 	// 用 c.String 而不是 c.Data：后者要先 []byte(cleaned) 整份复制一次，
-	// 而 String 渲染走 io.WriteString（默认 Content-Type 同为 text/plain; charset=utf-8）。
+	// 而 String 渲染走 io.WriteString；已显式设置 Content-Type，它不会覆盖。
 	c.String(http.StatusOK, cleaned)
+}
+
+// shareFileContentType 按分享文件扩展名返回 MIME 类型。
+//
+// 分享白名单内的产物都是文本（yaml/json/conf），只需区分这三种；
+// 未知扩展名退回 text/plain，保持与旧行为一致。
+func shareFileContentType(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".yaml", ".yml":
+		return "text/yaml; charset=utf-8"
+	default:
+		return "text/plain; charset=utf-8"
+	}
 }
 
 // shareProviderSource 选出分享 mihomo.yaml 内 provider 应指向的节点列表文件。

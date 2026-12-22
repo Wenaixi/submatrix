@@ -56,7 +56,7 @@ func groupFileAllowed(name string) bool {
 //
 // 【安全修复 2026-12-13】删除了入参 expectedKey 兜底分支。
 // 原实现在 SubscriptionToken() 为空时用入参比对，而生产调用点传的正是
-// config.GlobalConfig.APIKey —— 于是配置为空的那一刻，管理凭据可以直接
+// 全局配置.APIKey —— 于是配置为空的那一刻，管理凭据可以直接
 // 把订阅端点打开，这正是「订阅链接 = 管理凭据」的第二条通道。
 // 现在订阅端只认 config.SubscriptionToken()：该凭据缺失时 app 层会自动生成
 // 并写回配置（见 App.ensureCredentials），此处只做「未配置即失败关闭」。

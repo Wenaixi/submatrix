@@ -23,14 +23,11 @@ func (app *App) triggerGroupCheckHandler(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "组名非法"})
 		return
 	}
-	if config.GlobalConfig == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "配置尚未加载"})
-		return
-	}
+	cfg := config.Current()
 	var grp *config.GroupConfig
-	for i := range config.GlobalConfig.Groups {
-		if config.GlobalConfig.Groups[i].Name == name {
-			grp = &config.GlobalConfig.Groups[i]
+	for i := range cfg.Groups {
+		if cfg.Groups[i].Name == name {
+			grp = &cfg.Groups[i]
 			break
 		}
 	}

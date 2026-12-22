@@ -25,9 +25,9 @@ func TestReviewValidatePublicBaseURLRejectsBadPort(t *testing.T) {
 	}
 
 	// 坏端口不得成为对外基址。
-	old := GlobalConfig
-	defer func() { GlobalConfig = old }()
-	GlobalConfig = &Config{PublicURL: "https://sub.example.com:99999"}
+	old := Current()
+	defer func() { Store(old) }()
+	Store(&Config{PublicURL: "https://sub.example.com:99999"})
 	if got, ok := ExternalBaseURL(); ok {
 		t.Errorf("越界端口不得作为外部基址，实际 (%q,%v)", got, ok)
 	}

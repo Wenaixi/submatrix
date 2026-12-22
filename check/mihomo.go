@@ -6,15 +6,15 @@ import (
 
 	_ "github.com/metacubex/mihomo/config"
 
+	"github.com/Wenaixi/submatrix/config"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/dns"
-	"github.com/Wenaixi/submatrix/config"
 )
 
 // SetupMihomoDNS 初始化并注入底层的 mihomo DNS 解析器
 func SetupMihomoDNS() {
 	// 全局 IPv6 禁用控制
-	resolver.DisableIPv6 = !config.GlobalConfig.EnableIPv6
+	resolver.DisableIPv6 = !config.Current().EnableIPv6
 
 	// 如果没有任何自定义 DNS，保持默认解析器不动。
 	//
@@ -28,7 +28,9 @@ func SetupMihomoDNS() {
 	// 由 mihomo 的 init() 保证非 nil；而 resolver 各 Lookup/Resolve 入口在
 	// DefaultResolver 为 nil 时会自动回退到 SystemResolver。因此无自定义 DNS 时
 	// 不需要任何重建动作。
-	hasCustom := len(config.GlobalConfig.NameServer) > 0 || len(config.GlobalConfig.ProxyServerNameserver) > 0 || len(config.GlobalConfig.ProxyServerNameserverPolicy) > 0
+	// 同一快照内取三个 DNS 相关字段，避免混合版本
+	gcfg := config.Current()
+	hasCustom := len(gcfg.NameServer) > 0 || len(gcfg.ProxyServerNameserver) > 0 || len(gcfg.ProxyServerNameserverPolicy) > 0
 
 	if !hasCustom {
 		return
@@ -36,7 +38,7 @@ func SetupMihomoDNS() {
 
 	// 构造 mihomo 核心的 DNS 配置对象
 	cfg := dns.Config{
-		IPv6: config.GlobalConfig.EnableIPv6,
+		IPv6: config.Current().EnableIPv6,
 	}
 
 	// 1. 固化 DefaultNameserver (兜底解析 DoH 等基础域名)
@@ -47,8 +49,8 @@ func SetupMihomoDNS() {
 	}
 
 	// 2. 解析 nameserver (主 DNS)
-	if len(config.GlobalConfig.NameServer) > 0 {
-		if parsedMain, err := dns.ParseNameServer(config.GlobalConfig.NameServer); err == nil {
+	if len(config.Current().NameServer) > 0 {
+		if parsedMain, err := dns.ParseNameServer(config.Current().NameServer); err == nil {
 			cfg.Main = parsedMain
 		} else {
 			slog.Warn("解析 nameserver 失败", "error", err)
@@ -56,8 +58,8 @@ func SetupMihomoDNS() {
 	}
 
 	// 3. 解析 proxy-server-nameserver (节点专属域名解析 DNS)
-	if len(config.GlobalConfig.ProxyServerNameserver) > 0 {
-		if parsedProxy, err := dns.ParseNameServer(config.GlobalConfig.ProxyServerNameserver); err == nil {
+	if len(config.Current().ProxyServerNameserver) > 0 {
+		if parsedProxy, err := dns.ParseNameServer(config.Current().ProxyServerNameserver); err == nil {
 			cfg.ProxyServer = parsedProxy
 		} else {
 			slog.Warn("解析 proxy-server-nameserver 失败", "error", err)
@@ -65,8 +67,8 @@ func SetupMihomoDNS() {
 	}
 
 	// 4. 解析 proxy-server-nameserver-policy
-	if len(config.GlobalConfig.ProxyServerNameserverPolicy) > 0 {
-		for domainStr, v := range config.GlobalConfig.ProxyServerNameserverPolicy {
+	if len(config.Current().ProxyServerNameserverPolicy) > 0 {
+		for domainStr, v := range config.Current().ProxyServerNameserverPolicy {
 			// 兼容单条 string 或 多条 []string
 			var servers []string
 			switch val := v.(type) {

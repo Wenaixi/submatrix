@@ -198,10 +198,10 @@ func TestValidateMRSPackReplay(t *testing.T) {
 // 空直链检查仅当模板含 {{ProviderURL}} 时执行 fail-fast。
 // 模板不含占位符时，坏 public-url 不应拦下渲染。
 func TestEmptyProviderURLOnlyWhenPlaceholder(t *testing.T) {
-	oldCfg := config.GlobalConfig
-	defer func() { config.GlobalConfig = oldCfg }()
+	oldCfg := config.Current()
+	defer func() { config.Store(oldCfg) }()
 	// public-url 含空格不合规 → groupProviderURL 返回空串
-	config.GlobalConfig = &config.Config{PublicURL: "https://bad host.example.com", OutputDir: t.TempDir()}
+	config.Store(&config.Config{PublicURL: "https://bad host.example.com", OutputDir: t.TempDir()})
 
 	grp := config.ResolvedGroupConfig{Name: "g1", RulePreset: config.RulePresetDirectPure}
 	proxies := []map[string]any{{

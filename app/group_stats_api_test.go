@@ -58,12 +58,12 @@ func writeStatsFixture(t testing.TB, dir, group string, body string) {
 //   - 旧版无 source 的节点只保留分组总量，sourcesKnown=false；
 //   - 响应绝不含配置里的查询串 token。
 func TestGroupStatsAggregatesSources(t *testing.T) {
-	old := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	t.Cleanup(func() { config.Store(old) })
 	gin.SetMode(gin.TestMode)
 
 	dir := t.TempDir()
-	config.GlobalConfig = &config.Config{
+	config.Store(&config.Config{
 		OutputDir:  dir,
 		ListenPort: ":18199",
 		Groups: []config.GroupConfig{
@@ -73,7 +73,7 @@ func TestGroupStatsAggregatesSources(t *testing.T) {
 			{Name: "g4", URLs: []string{"https://corrupt.example.com/feed"}},
 			{Name: "g5", URLs: []string{"https://legacy.example.com/feed"}},
 		},
-	}
+	})
 	// 必须在设置测试用 ListenPort 之后计算：站内相对引用的净键包含当前监听入口。
 	relKey := proxies.CanonicalSourceKey("/group/upstream/all.yaml")
 

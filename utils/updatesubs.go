@@ -80,7 +80,7 @@ func makeRequest(ctx context.Context, client httpClient, method, rawURL string) 
 		return nil, fmt.Errorf("创建请求失败: %w", err)
 	}
 
-	req.Header.Set("Authorization", "Bearer "+config.GlobalConfig.MihomoAPISecret)
+	req.Header.Set("Authorization", "Bearer "+config.Current().MihomoAPISecret)
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -133,7 +133,7 @@ func UpdateSubsWithContext(parent context.Context) error {
 	if parent == nil {
 		parent = context.Background()
 	}
-	if config.GlobalConfig.MihomoAPIURL == "" {
+	if config.Current().MihomoAPIURL == "" {
 		return nil
 	}
 
@@ -169,7 +169,7 @@ func UpdateSubsWithContext(parent context.Context) error {
 }
 
 func getVersion(ctx context.Context, client httpClient) (string, error) {
-	url := config.GlobalConfig.MihomoAPIURL + "/version"
+	url := config.Current().MihomoAPIURL + "/version"
 	body, err := makeRequest(ctx, client, http.MethodGet, url)
 	if err != nil {
 		return "", err
@@ -183,7 +183,7 @@ func getVersion(ctx context.Context, client httpClient) (string, error) {
 }
 
 func getNeedUpdateNames(ctx context.Context, client httpClient) ([]string, error) {
-	url := config.GlobalConfig.MihomoAPIURL + "/providers/proxies"
+	url := config.Current().MihomoAPIURL + "/providers/proxies"
 	body, err := makeRequest(ctx, client, http.MethodGet, url)
 	if err != nil {
 		return nil, err
@@ -232,7 +232,7 @@ func updateSubs(ctx context.Context, client httpClient, names []string) error {
 		for j, seg := range segments {
 			segments[j] = url.PathEscape(seg)
 		}
-		url := config.GlobalConfig.MihomoAPIURL + "/providers/proxies/" + strings.Join(segments, "/")
+		url := config.Current().MihomoAPIURL + "/providers/proxies/" + strings.Join(segments, "/")
 		_, err := makeRequest(putCtx, client, http.MethodPut, url)
 		cancel()
 		if err != nil {

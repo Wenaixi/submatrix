@@ -25,9 +25,9 @@ func (errRoundTripper) RoundTrip(_ *http.Request) (*http.Response, error) {
 // 驱动真实路径，断言三态=locQueryFailed、消费方不写 _state（放行按存活），
 // 并锁「失败放行节点计 Unknown 一次」的 sum(geography)==alive_count 不变式。
 func TestR8CheckJobLocationRealQueryFailed(t *testing.T) {
-	prevNodeLoc := config.GlobalConfig.NodeLoc
-	config.GlobalConfig.NodeLoc = []string{"US"}
-	defer func() { config.GlobalConfig.NodeLoc = prevNodeLoc }()
+	prevNodeLoc := config.Current().NodeLoc
+	config.Mutate(func(c *config.Config) { c.NodeLoc = []string{"US"} })
+	defer func() { config.Mutate(func(c *config.Config) { c.NodeLoc = prevNodeLoc }) }()
 
 	grp := config.ResolvedGroupConfig{Name: "g", MediaCheckTimeout: 1}
 	job := &ProxyJob{Client: &ProxyClient{Client: &http.Client{Transport: errRoundTripper{}}}}
@@ -86,14 +86,14 @@ func TestR4CheckJobLocationThreeState(t *testing.T) {
 		t.Fatalf("无地区过滤应放行，实际 %v", got)
 	}
 	// 带过滤名单 + 不可达的 CfIP：GetProxyCountry 失败/空国家 → locQueryFailed。
-	origCfg := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = origCfg })
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	origCfg := config.Current()
+	t.Cleanup(func() { config.Store(origCfg) })
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	cfg := *config.GlobalConfig
+	cfg := config.Current().Clone()
 	cfg.NodeLoc = []string{"HK"}
-	config.GlobalConfig = &cfg
+	config.Store(cfg)
 	job.CfIP = "198.51.100.1"
 	job.Result = Result{Proxy: map[string]any{"name": "probe"}}
 	if got := job.checkJobLocationSafe(grp, nil, context.Background(), nil); got != locQueryFailed {

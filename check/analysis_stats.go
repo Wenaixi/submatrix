@@ -163,6 +163,19 @@ func isAliveResult(r Result) bool {
 	return st == "alive"
 }
 
+// CountAlive 统计结果集中「真正可用」的节点数，判据与 isAliveResult 完全一致：
+// slow、skipped（_state 或 skipped:bool）与地区过滤节点都不计入。
+// save 层 countAlive 与 app 层的可用数日志统一委托这里，避免多处口径分叉。
+func CountAlive(results []Result) int {
+	n := 0
+	for _, r := range results {
+		if isAliveResult(r) {
+			n++
+		}
+	}
+	return n
+}
+
 // GlobalAliveCount 返回当前全局去重后的可用节点数。
 func GlobalAliveCount() int {
 	globalAliveMu.Lock()
@@ -425,7 +438,7 @@ func (pc *ProxyChecker) GenerateAnalysisReport() {
 
 	// 获取最终处理的节点总数 (直接复用上面报告里计算 checkCount 的逻辑)
 	checkCount := Progress.Load()
-	if config.GlobalConfig.ProgressMode == "stage" || ForceClose.Load() || Successlimited.Load() {
+	if config.Current().ProgressMode == "stage" || ForceClose.Load() || Successlimited.Load() {
 		checkCount = AliveCount.Load()
 	}
 
@@ -740,7 +753,7 @@ func saveDetailedAnalysis(global *AnalysisStats,
 	sb.WriteString("\n\n")
 
 	checkCount := Progress.Load()
-	if config.GlobalConfig.ProgressMode == "stage" || ForceClose.Load() || Successlimited.Load() {
+	if config.Current().ProgressMode == "stage" || ForceClose.Load() || Successlimited.Load() {
 		checkCount = AliveCount.Load()
 	}
 	// 全局报告用调用方给的「全组累加值」，避免与 alive_count 口径不一致
@@ -1200,7 +1213,7 @@ func getSum(m map[string]int) int {
 
 // checkSubsSuccessRate 将成功率筛选与协议统计整合输出
 func checkSubsSuccessRate(subs map[string]*AnalysisStats, sortedURLs []string) {
-	threshold := config.GlobalConfig.SuccessRate
+	threshold := config.Current().SuccessRate
 	var goodPart, lowPart, zeroPart strings.Builder
 
 	// 1. 遍历并分类

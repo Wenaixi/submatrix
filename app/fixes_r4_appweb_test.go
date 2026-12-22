@@ -33,8 +33,8 @@ func shareThrottleTestRouter(t *testing.T, app *App, dir string) *gin.Engine {
 func TestSubVerifyThrottleLocksAfterFiveFails(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	dir := t.TempDir()
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{SharePassword: "strong-password-123"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{SharePassword: "strong-password-123"})
 
 	prev := globalShareThrottle
 	globalShareThrottle = &shareThrottle{entries: make(map[string]*shareThrottleEntry)}
@@ -104,13 +104,13 @@ func TestUpdateConfigRejectsShortSharePassword(t *testing.T) {
 
 func TestSaveGroupsTrimsNameAndToggleTrims(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(cfgPath, []byte("listen-port: \":8299\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	config.GlobalConfig = &config.Config{}
+	config.Store(&config.Config{})
 	useTestStore(t, newMemStore(t))
 
 	app := &App{ctx: context.Background(), configPath: cfgPath}

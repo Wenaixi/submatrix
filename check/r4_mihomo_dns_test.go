@@ -7,18 +7,18 @@ import (
 	"github.com/metacubex/mihomo/component/resolver"
 )
 
-func mustGlobalConfig(t *testing.T) {
+func mustConfigForTest(t *testing.T) {
 	t.Helper()
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
 }
 
 // CHECK-06：SetupMihomoDNS 不得覆盖 SystemResolver。
 func TestR4SetupMihomoDNSKeepsSystemResolver(t *testing.T) {
-	mustGlobalConfig(t)
-	orig := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = orig })
+	mustConfigForTest(t)
+	orig := config.Current()
+	t.Cleanup(func() { config.Store(orig) })
 	oldSys, oldDef := resolver.SystemResolver, resolver.DefaultResolver
 	t.Cleanup(func() { resolver.SystemResolver, resolver.DefaultResolver = oldSys, oldDef })
 
@@ -27,7 +27,7 @@ func TestR4SetupMihomoDNSKeepsSystemResolver(t *testing.T) {
 
 	cfg := *orig
 	cfg.NameServer = []string{"not-a-valid-server!!"}
-	config.GlobalConfig = &cfg
+	config.Store(&cfg)
 	SetupMihomoDNS()
 	if resolver.SystemResolver != oldSys {
 		t.Fatal("自定义 DNS 路径覆盖了 SystemResolver（旧实现红）")
@@ -44,7 +44,7 @@ func TestR4SetupMihomoDNSKeepsSystemResolver(t *testing.T) {
 	cfg2 := *orig
 	cfg2.NameServer, cfg2.ProxyServerNameserver = nil, nil
 	cfg2.ProxyServerNameserverPolicy = nil
-	config.GlobalConfig = &cfg2
+	config.Store(&cfg2)
 	SetupMihomoDNS()
 	if resolver.SystemResolver != oldSys {
 		t.Fatal("无自定义 DNS 时不应改 SystemResolver")
@@ -58,9 +58,9 @@ func TestR4SetupMihomoDNSKeepsSystemResolver(t *testing.T) {
 // mihomo 不会创建 ProxyResolver，policy 被静默丢弃；修复后应用主 DNS 兜底，
 // 让 policy 真正挂到节点专属解析器上。
 func TestR4ProxyNameserverPolicyWithoutBase(t *testing.T) {
-	mustGlobalConfig(t)
-	orig := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = orig })
+	mustConfigForTest(t)
+	orig := config.Current()
+	t.Cleanup(func() { config.Store(orig) })
 	oldProxyResolver, oldDef := resolver.ProxyServerHostResolver, resolver.DefaultResolver
 	t.Cleanup(func() {
 		resolver.ProxyServerHostResolver = oldProxyResolver
@@ -71,7 +71,7 @@ func TestR4ProxyNameserverPolicyWithoutBase(t *testing.T) {
 	cfg.NameServer = []string{"223.5.5.5"}
 	cfg.ProxyServerNameserver = nil
 	cfg.ProxyServerNameserverPolicy = map[string]any{"example.com": "1.1.1.1"}
-	config.GlobalConfig = &cfg
+	config.Store(&cfg)
 	resolver.DefaultResolver = nil
 	SetupMihomoDNS()
 	if resolver.DefaultResolver == nil {

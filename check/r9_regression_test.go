@@ -89,8 +89,8 @@ func TestCollectGroupAliveNodesBackfillsSpeedAndName(t *testing.T) {
 
 // 4) abandonJob 按待补阶段配对计数。
 func TestAbandonJobCountsByStage(t *testing.T) {
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
 	pc := &ProxyChecker{pt: NewProgressTracker(10)}
 	pc.historyChan = make(chan map[string]any, 4)
@@ -138,12 +138,12 @@ func TestDecrementAvailableNonNegative(t *testing.T) {
 
 // 6) Processed 只由计数器单写，refreshDynamic 只写 Progress。
 func TestProcessedSingleWriter(t *testing.T) {
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	oldMode := config.GlobalConfig.ProgressMode
-	config.GlobalConfig.ProgressMode = "dynamic"
-	defer func() { config.GlobalConfig.ProgressMode = oldMode }()
+	oldMode := config.Current().ProgressMode
+	config.Mutate(func(c *config.Config) { c.ProgressMode = "dynamic" })
+	defer func() { config.Mutate(func(c *config.Config) { c.ProgressMode = oldMode }) }()
 	Processed.Store(5)
 	pt := NewProgressTracker(100)
 	pt.aliveDone.Store(40)
@@ -191,17 +191,17 @@ func TestSaveDetailedAnalysisUsesParamNotGlobalSpeed(t *testing.T) {
 
 // 9) ETA 读组级生效限额与恒定 totalJobs，stage 分母与恒定总数分开。
 func TestETAUsesConstantTotalAndGroupLimit(t *testing.T) {
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	oldLimit := config.GlobalConfig.SuccessLimit
-	oldMode := config.GlobalConfig.ProgressMode
+	oldLimit := config.Current().SuccessLimit
+	oldMode := config.Current().ProgressMode
 	defer func() {
-		config.GlobalConfig.SuccessLimit = oldLimit
-		config.GlobalConfig.ProgressMode = oldMode
+		config.Mutate(func(c *config.Config) { c.SuccessLimit = oldLimit })
+		config.Mutate(func(c *config.Config) { c.ProgressMode = oldMode })
 		ResetETA()
 	}()
-	config.GlobalConfig.SuccessLimit = 999999 // 全局大值不应干扰组级限额
+	config.Mutate(func(c *config.Config) { c.SuccessLimit = 999999 }) // 全局大值不应干扰组级限额
 	SetETATotalJobs(100, 2)
 	ProxyCount.Store(3) // stage 动态分母（测速阶段规模）
 	Progress.Store(1)
@@ -219,7 +219,7 @@ func TestETAUsesConstantTotalAndGroupLimit(t *testing.T) {
 		t.Fatalf("ETA 应为约 10 秒（恒定总数 100 口径），实得 %d", got)
 	}
 	// stage 显示分母与恒定总数分开维护。
-	config.GlobalConfig.ProgressMode = "stage"
+	config.Mutate(func(c *config.Config) { c.ProgressMode = "stage" })
 	pt := NewProgressTracker(100)
 	pt.currentStage.Store(1)
 	pt.aliveSuccess.Store(3)
@@ -291,12 +291,12 @@ func TestApplyOpenAIResultKeepsPartialOnErr(t *testing.T) {
 
 // 12a) 驱动真实 runAliveStage：喂 job + 取消 ctx，断言计数与回收。
 func TestRunAliveStageCountsOnCancel(t *testing.T) {
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	oldMode := config.GlobalConfig.ProgressMode
-	config.GlobalConfig.ProgressMode = "stage"
-	defer func() { config.GlobalConfig.ProgressMode = oldMode }()
+	oldMode := config.Current().ProgressMode
+	config.Mutate(func(c *config.Config) { c.ProgressMode = "stage" })
+	defer func() { config.Mutate(func(c *config.Config) { c.ProgressMode = oldMode }) }()
 	prevSpeed := speedON
 	speedON = false
 	defer func() { speedON = prevSpeed }()
@@ -325,12 +325,12 @@ func TestRunAliveStageCountsOnCancel(t *testing.T) {
 
 // 12b) 驱动真实 distributeJobs：skipped 直通 + 取消半边都要断言。
 func TestDistributeJobsSkippedAndCancel(t *testing.T) {
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	oldMode := config.GlobalConfig.ProgressMode
-	config.GlobalConfig.ProgressMode = "stage"
-	defer func() { config.GlobalConfig.ProgressMode = oldMode }()
+	oldMode := config.Current().ProgressMode
+	config.Mutate(func(c *config.Config) { c.ProgressMode = "stage" })
+	defer func() { config.Mutate(func(c *config.Config) { c.ProgressMode = oldMode }) }()
 	Processed.Store(0)
 	AliveCount.Store(0)
 	grp := config.ResolvedGroupConfig{Name: "g", CheckAlive: true, FilterProtocols: []string{"vless"}}

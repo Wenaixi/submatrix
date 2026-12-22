@@ -31,9 +31,9 @@ type guardedDialer struct {
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
-// allowPrivateDialTargets 与预检同一口径：配置缺失按不允许处理。
+// allowPrivateDialTargets 与预检同一口径：未配置时按不允许处理。
 func allowPrivateDialTargets() bool {
-	return config.GlobalConfig != nil && config.GlobalConfig.AllowPrivateTargets
+	return config.Current().AllowPrivateTargets
 }
 
 // lookupHostAddrs 解析域名。守卫通过 lookup 字段调用它，测试可注入替身。

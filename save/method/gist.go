@@ -44,8 +44,8 @@ type GistUploader struct {
 
 // NewGistUploader 创建新的 Gist 上传器
 func NewGistUploader() *GistUploader {
-	if config.GlobalConfig.GithubAPIMirror != "" {
-		gistAPIURL = config.GlobalConfig.GithubAPIMirror + "/gists"
+	if config.Current().GithubAPIMirror != "" {
+		gistAPIURL = config.Current().GithubAPIMirror + "/gists"
 	}
 
 	transport := &http.Transport{}
@@ -54,7 +54,7 @@ func NewGistUploader() *GistUploader {
 	useProxy := utils.GetSysProxy()
 
 	if useProxy {
-		proxyStr := config.GlobalConfig.SystemProxy
+		proxyStr := config.Current().SystemProxy
 		proxyURL, perr := url.Parse(proxyStr)
 		if perr != nil {
 			slog.Error("解析配置中的代理 URL 失败，将不使用代理", "proxy_url", proxyStr, "error", perr)
@@ -73,8 +73,8 @@ func NewGistUploader() *GistUploader {
 
 	return &GistUploader{
 		client:   client,
-		token:    config.GlobalConfig.GithubToken,
-		id:       config.GlobalConfig.GithubGistID,
+		token:    config.Current().GithubToken,
+		id:       config.Current().GithubGistID,
 		isPublic: false,
 	}
 }
@@ -87,13 +87,13 @@ func UploadToGist(yamlData []byte, filename string) error {
 
 // ValiGistConfig 验证Gist配置
 func ValiGistConfig() error {
-	token := config.GlobalConfig.GithubToken
+	token := config.Current().GithubToken
 	hasValidToken := utils.IsValidGitHubToken(token)
 
 	if !hasValidToken {
 		return fmt.Errorf("github token 未配置或格式错误")
 	}
-	if config.GlobalConfig.GithubGistID == "" {
+	if config.Current().GithubGistID == "" {
 		return fmt.Errorf("gist id未配置")
 	}
 	return nil

@@ -37,7 +37,7 @@ func TestReviewMediaTagStripGeminiMinus(t *testing.T) {
 // 落盘点是 checkSubsSuccessRate（subs-filter.yaml）与
 // saveDetailedAnalysis（subs-analysis.yaml），测试用 saveStats 注入捕获。
 func TestReviewAbortedRoundKeepsAnalysisReport(t *testing.T) {
-	mustGlobalConfig(t)
+	mustConfigForTest(t)
 
 	origSave := saveStats
 	t.Cleanup(func() { saveStats = origSave })

@@ -1,8 +1,10 @@
 package utils
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,9 +26,9 @@ var TestURLs = []string{
 
 // helper: 设置全局配置并在测试结束后恢复
 func withTestConfig() {
-	config.GlobalConfig.AppriseAPIServer = TestAPI
-	config.GlobalConfig.RecipientURL = TestURLs
-	config.GlobalConfig.NotifyTitle = "🔔 节点状态更新 [测试]"
+	config.Mutate(func(c *config.Config) { c.AppriseAPIServer = TestAPI })
+	config.Mutate(func(c *config.Config) { c.RecipientURL = TestURLs })
+	config.Mutate(func(c *config.Config) { c.NotifyTitle = "🔔 节点状态更新 [测试]" })
 }
 
 func TestNotify(t *testing.T) {
@@ -68,16 +70,16 @@ func newCaptureServer(t *testing.T) *captureServer {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(c.srv.Close)
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	orig := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = orig })
+	orig := config.Current()
+	t.Cleanup(func() { config.Store(orig) })
 	cfg := *orig
 	cfg.AppriseAPIServer = c.srv.URL
 	cfg.RecipientURL = []string{"json://receiver"}
 	cfg.NotifyTitle = "🔔 节点状态更新 [测试]"
-	config.GlobalConfig = &cfg
+	config.Store(&cfg)
 	return c
 }
 
@@ -274,5 +276,30 @@ func TestNotifyDecorateURLPreservesUserParamsAndFragment(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// GLUE-2 回归：配置了接收者却没配置 apprise-api-server 时通知不会发送，
+// 必须留下一条说明原因的错误日志，而不是静默失效让用户以为已开启通知。
+func TestBroadcastNotifyLogsMissingServer(t *testing.T) {
+	var buf bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+
+	if config.Current() == nil {
+		config.Store(&config.Config{})
+	}
+	orig := config.Current()
+	t.Cleanup(func() { config.Store(orig) })
+	cfg := *orig
+	cfg.AppriseAPIServer = ""
+	cfg.RecipientURL = []string{"json://receiver"}
+	config.Store(&cfg)
+
+	broadcastNotifySync(NotifyNodeStatus, "标题", "内容", "")
+
+	if !strings.Contains(buf.String(), "apprise-api-server") {
+		t.Fatalf("应记录一条说明缺少 apprise-api-server 的错误日志，实际日志: %q", buf.String())
 	}
 }

@@ -78,10 +78,10 @@ func TestMakeRequestRejectsOversizedBody(t *testing.T) {
 func TestUpdateSubsGivesUpOnHungAPI(t *testing.T) {
 	srv := hangServer(t)
 
-	origCfg := *config.GlobalConfig
-	t.Cleanup(func() { *config.GlobalConfig = origCfg })
-	config.GlobalConfig.MihomoAPIURL = srv.URL
-	config.GlobalConfig.MihomoAPISecret = "test-secret"
+	origCfg := config.Current().Clone()
+	t.Cleanup(func() { config.Store(origCfg) })
+	config.Mutate(func(c *config.Config) { c.MihomoAPIURL = srv.URL })
+	config.Mutate(func(c *config.Config) { c.MihomoAPISecret = "test-secret" })
 
 	shortenSubsTimeouts(t)
 
@@ -111,7 +111,7 @@ func newStubResponse(status int, body string) *http.Response {
 
 func withMihomoAPIURL(t *testing.T, apiURL string) {
 	t.Helper()
-	orig := config.GlobalConfig
+	orig := config.Current()
 	cfg := &config.Config{}
 	if orig != nil {
 		c := *orig
@@ -119,8 +119,8 @@ func withMihomoAPIURL(t *testing.T, apiURL string) {
 	}
 	cfg.MihomoAPIURL = apiURL
 	cfg.MihomoAPISecret = "test-secret"
-	config.GlobalConfig = cfg
-	t.Cleanup(func() { config.GlobalConfig = orig })
+	config.Store(cfg)
+	t.Cleanup(func() { config.Store(orig) })
 }
 
 func TestUpdateSubsGetNeedUpdateNamesSorted(t *testing.T) {

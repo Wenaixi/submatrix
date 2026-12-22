@@ -18,8 +18,8 @@ import (
 func TestShareThrottleReleaseSettlesPending(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	dir := t.TempDir()
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{SharePassword: "strong-password-123"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{SharePassword: "strong-password-123"})
 
 	prev := globalShareThrottle
 	globalShareThrottle = &shareThrottle{entries: make(map[string]*shareThrottleEntry)}

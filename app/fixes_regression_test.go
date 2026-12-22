@@ -25,7 +25,7 @@ import (
 // TestUpdateConfigRejectsEmptyContent 覆盖 H-1b：
 // 空 content 在 YAML 里是合法文档，若放行会把整份配置写成 0 字节。
 func TestUpdateConfigRejectsEmptyContent(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	original := "api-key: 'test-key'\nlisten-port: ':8199'\ngroups: []\n"
@@ -66,7 +66,7 @@ func TestUpdateConfigRejectsEmptyContent(t *testing.T) {
 // TestUpdateConfigRejectsInvalidYAML 覆盖 H-1c：
 // 非法 YAML 写入磁盘后，下次启动解析失败、进程退出，且无自动回滚。
 func TestUpdateConfigRejectsInvalidYAML(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	original := "api-key: 'test-key'\ngroups: []\n"
@@ -97,7 +97,7 @@ func TestUpdateConfigRejectsInvalidYAML(t *testing.T) {
 // TestUpdateConfigRejectsOversizedBody 覆盖 H-1b 的大输入分支：
 // 10MB 内容曾被原样写入，重启后服务即以默认配置启动、所有分组消失。
 func TestUpdateConfigRejectsOversizedBody(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	original := "api-key: 'test-key'\n"
@@ -129,7 +129,7 @@ func TestUpdateConfigRejectsOversizedBody(t *testing.T) {
 
 // TestUpdateConfigCreatesBackup 验证写入前留了备份（H-1c 的兜底前提）。
 func TestUpdateConfigCreatesBackup(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(cfgPath, []byte("api-key: 'old-key'\ngroups: []\n"), 0o644); err != nil {
@@ -165,7 +165,7 @@ func TestUpdateConfigCreatesBackup(t *testing.T) {
 // TestLoadConfigRecoversFromBackup 覆盖 H-1c 的兜底：
 // 配置文件已损坏时，loadConfig 应能从备份恢复并成功返回。
 func TestLoadConfigRecoversFromBackup(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 
@@ -194,10 +194,81 @@ func TestLoadConfigRecoversFromBackup(t *testing.T) {
 	}
 }
 
+// TestRecoverLockedAbortsWhenDiskConfigValid 覆盖 app-core-2：
+// loadConfig 在锁外读到损坏内容后，并发保存可能已把合法配置写回磁盘。
+// 锁内必须重读复查：已经可解析就放弃自愈，绝不能把刚保存的配置归档、
+// 再用更旧的备份覆盖它。
+func TestRecoverLockedAbortsWhenDiskConfigValid(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+
+	// 模拟并发保存刚写好的合法配置
+	valid := "api-key: 'fresh-key'\ngroups: []\n"
+	if err := os.WriteFile(cfgPath, []byte(valid), 0o644); err != nil {
+		t.Fatalf("准备配置失败: %v", err)
+	}
+
+	app := &App{configPath: cfgPath}
+	// 轮询者手里那份「解析失败的旧内容」对应的备份
+	raw := []byte("api-key: 'stale-backup-key'\ngroups: []\n")
+	corruptPath := cfgPath + ".corrupt.20260101-000000"
+
+	recovered, err := app.recoverLocked(corruptPath, raw)
+	if err != nil {
+		t.Fatalf("放弃自愈不应返回错误，实际: %v", err)
+	}
+	if recovered {
+		t.Fatal("磁盘上已是合法配置，不应执行自愈")
+	}
+
+	got, _ := os.ReadFile(cfgPath)
+	if string(got) != valid {
+		t.Errorf("合法配置被改动，期望=%q 实际=%q", valid, string(got))
+	}
+	if _, statErr := os.Stat(corruptPath); !os.IsNotExist(statErr) {
+		t.Errorf("不应产生 .corrupt 归档，实际存在: %s", corruptPath)
+	}
+}
+
+// TestRecoverLockedStillRecoversCorruptDisk 覆盖另一分支：
+// 锁内复查发现磁盘仍是损坏内容时，照常改名留档并写回备份。
+func TestRecoverLockedStillRecoversCorruptDisk(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	broken := "groups: [ { unclosed\n"
+	if err := os.WriteFile(cfgPath, []byte(broken), 0o644); err != nil {
+		t.Fatalf("准备损坏配置失败: %v", err)
+	}
+
+	app := &App{configPath: cfgPath}
+	raw := []byte("api-key: 'backup-key'\ngroups: []\n")
+	corruptPath := cfgPath + ".corrupt.20260101-000001"
+
+	recovered, err := app.recoverLocked(corruptPath, raw)
+	if err != nil {
+		t.Fatalf("自愈失败: %v", err)
+	}
+	if !recovered {
+		t.Fatal("磁盘仍是损坏配置，应执行自愈")
+	}
+
+	got, _ := os.ReadFile(cfgPath)
+	if string(got) != string(raw) {
+		t.Errorf("配置应已写回备份内容，实际=%q", string(got))
+	}
+	archived, readErr := os.ReadFile(corruptPath)
+	if readErr != nil {
+		t.Fatalf("损坏现场应被留档: %v", readErr)
+	}
+	if string(archived) != broken {
+		t.Errorf("留档内容应是原损坏内容，实际=%q", string(archived))
+	}
+}
+
 // ---------- M-3：Windows 保留设备名 ----------
 
 func TestValidateGroupName(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	cases := []struct {
 		name  string
 		input string
@@ -227,7 +298,7 @@ func TestValidateGroupName(t *testing.T) {
 // ---------- H-2：加密分享不回显密码 ----------
 
 func TestSubShareCookieValueDoesNotLeakPassword(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	password := "BB-PASS-2026"
 	v := subShareCookieValue(password)
 
@@ -250,7 +321,7 @@ func TestSubShareCookieValueDoesNotLeakPassword(t *testing.T) {
 // ---------- 免费回归：原子写 ----------
 
 func TestWriteFileAtomicReplacesContent(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "target.txt")
 
@@ -276,7 +347,7 @@ func TestWriteFileAtomicReplacesContent(t *testing.T) {
 // expire/next_reset 必须用同一钳制后口径，否则客户端看到的
 // 重置时间与真实下次检测对不上。
 func TestSubInfoNextResetUsesClampedInterval(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	oldEnd := check.GetCheckEndTime()
 	t.Cleanup(func() { check.SetCheckEndTime(oldEnd) })
 	check.SetCheckEndTime(time.Time{})
@@ -293,7 +364,7 @@ func TestSubInfoNextResetUsesClampedInterval(t *testing.T) {
 		{2880, 2880 * time.Minute},
 	}
 	for _, tc := range cases {
-		config.GlobalConfig = &config.Config{CheckInterval: tc.interval}
+		config.Store(&config.Config{CheckInterval: tc.interval})
 		got := calcNextResetTime(now)
 		if want := now.Add(tc.want); !got.Equal(want) {
 			t.Errorf("CheckInterval=%d 时期望下次重置 %v，实际 %v", tc.interval, want, got)
@@ -306,17 +377,17 @@ func TestSubInfoNextResetUsesClampedInterval(t *testing.T) {
 // 此前内存先改、写盘失败只记 Warn，结果进程在新端口跑、重启回旧端口，
 // 且调用方收不到失败信号。
 func TestSavePortsToYAMLFailureRollsBackMemory(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{ListenPort: ":8199", SubStorePort: ":8299"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{ListenPort: ":8199", SubStorePort: ":8299"})
 	dir := t.TempDir()
 	app := &App{configPath: filepath.Join(dir, "missing-dir", "config.yaml")}
 
 	if err := app.SetPorts("18080", "18299"); err == nil {
 		t.Fatal("配置文件不可达时 SetPorts 必须返回 error")
 	}
-	if config.GlobalConfig.ListenPort != ":8199" || config.GlobalConfig.SubStorePort != ":8299" {
+	if config.Current().ListenPort != ":8199" || config.Current().SubStorePort != ":8299" {
 		t.Errorf("写盘失败后内存端口必须回滚，实际 ListenPort=%q SubStorePort=%q",
-			config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort)
+			config.Current().ListenPort, config.Current().SubStorePort)
 	}
 }
 
@@ -333,7 +404,7 @@ func TestSavePortsToYAMLFailureRollsBackMemory(t *testing.T) {
 // 注：这里刻意不用 savePortsToYAML 做第二写者——它的 replaceLinePortNum
 // 对带引号端口值（':8199' 形态）替换不命中，是既有行为，不在本条断言范围。
 func TestConfigWritesAreSerialized(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	for iter := 0; iter < 20; iter++ {
 		dir := t.TempDir()
 		cfgPath := filepath.Join(dir, "config.yaml")

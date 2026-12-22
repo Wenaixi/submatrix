@@ -24,7 +24,7 @@ var (
 	histRateMu sync.RWMutex
 	histRate   float64 // 上次检测速率（节点/秒），冷启动参考
 
-	etaTotalJobs atomic.Int32 // 恒定总任务数，ETA 的分母只读此值
+	etaTotalJobs    atomic.Int32 // 恒定总任务数，ETA 的分母只读此值
 	etaSuccessLimit atomic.Int64 // 组级生效 SuccessLimit；-1=显式不限制，0=未设置
 	rateWindowReset atomic.Bool  // 本轮发生过阶段切换：禁用整轮平均兜底（CC-07）
 )
@@ -79,8 +79,8 @@ func etaLimit() int64 {
 	if n := etaSuccessLimit.Load(); n != 0 {
 		return n // -1 = 显式不限制，调用方按 >0 判定
 	}
-	if config.GlobalConfig != nil {
-		return int64(config.GlobalConfig.SuccessLimit)
+	if config.Current() != nil {
+		return int64(config.Current().SuccessLimit)
 	}
 	return 0
 }

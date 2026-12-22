@@ -27,8 +27,8 @@ import (
 // 【安全修复 2026-12-13】此前留空会退回 api-key，使订阅链接内嵌管理凭据。
 // 现要求该情形必须明确拒绝，不能有任何凭据能通过。
 func TestSubscriptionKeyDisabledFailsClosed(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "admin-key"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "admin-key"})
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -58,11 +58,11 @@ func TestSubscriptionKeyDisabledFailsClosed(t *testing.T) {
 // 一旦配置了独立的 subscription-key，订阅端点就不再接受 api-key，
 // 即使 api-key 仍然有效（它只在 /api 管理端生效）。
 func TestSubscriptionKeyOverridesAPIKey(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{
+	restoreConfigForTest(t)
+	config.Store(&config.Config{
 		APIKey:          "admin-key",
 		SubscriptionKey: "sub-only-key",
-	}
+	})
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -93,11 +93,11 @@ func TestSubscriptionKeyOverridesAPIKey(t *testing.T) {
 // TestSubscriptionKeyCannotAccessAPI 是隔离的核心断言：
 // 订阅凭据泄露之后，攻击者拿着它去调管理接口必须被拒。
 func TestSubscriptionKeyCannotAccessAPI(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{
+	restoreConfigForTest(t)
+	config.Store(&config.Config{
 		APIKey:          "admin-key",
 		SubscriptionKey: "sub-only-key",
-	}
+	})
 
 	app, _ := middlewareTestApp(t)
 
@@ -131,7 +131,7 @@ func TestSubscriptionKeyCannotAccessAPI(t *testing.T) {
 // TestSubscriptionTokenUsedByGenerator 锁定「下发给客户端的 token」的取值：
 // 配置了 subscription-key 就必须用它，否则订阅链接会带上管理员钥匙。
 func TestSubscriptionTokenUsedByGenerator(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 
 	cases := []struct {
 		name string
@@ -143,7 +143,7 @@ func TestSubscriptionTokenUsedByGenerator(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			config.GlobalConfig = &tc.cfg
+			config.Store(&tc.cfg)
 			if got := config.SubscriptionToken(); got != tc.want {
 				t.Fatalf("SubscriptionToken() = %q, want %q", got, tc.want)
 			}

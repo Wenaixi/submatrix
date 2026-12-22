@@ -262,7 +262,7 @@ func (app *App) Initialize() error {
 		slog.Error("启动时补齐默认分享失败", "err", err)
 	}
 	// 初始化可信代理白名单（分享限速/统计的 XFF 信任依据）
-	configureTrustedProxies(config.GlobalConfig.TrustedProxyIPs)
+	configureTrustedProxies(config.Current().TrustedProxyIPs)
 	// 隧道部署但没配白名单时提示后果（只警告，不阻断）
 	warnTrustedProxyMissing()
 
@@ -271,8 +271,8 @@ func (app *App) Initialize() error {
 		return fmt.Errorf("端口冲突预探失败（加载配置失败）: %w", portErr)
 	}
 
-	if config.GlobalConfig.ListenPort != "" {
-		listenAddr := normalizeListenAddr(config.GlobalConfig.ListenPort)
+	if config.Current().ListenPort != "" {
+		listenAddr := normalizeListenAddr(config.Current().ListenPort)
 		if err := resolvePortConflict(listenAddr, httpPortAvailable); err != nil {
 			return err
 		}
@@ -283,9 +283,9 @@ func (app *App) Initialize() error {
 		return fmt.Errorf("初始化配置文件监听失败: %w", err)
 	}
 
-	app.interval = clampCheckInterval(config.GlobalConfig.CheckInterval)
+	app.interval = clampCheckInterval(config.Current().CheckInterval)
 
-	if config.GlobalConfig.ListenPort != "" {
+	if config.Current().ListenPort != "" {
 		if err := app.initHTTPServer(); err != nil {
 			return fmt.Errorf("初始化HTTP服务器失败: %w", err)
 		}
@@ -457,7 +457,7 @@ func clampCheckInterval(v int) int {
 // 检测耗时超过一个周期时那个时间已经过去，日志会把"过去"当成"下次"。
 // 这里统一按当前时刻重新求解，两种模式共用一套口径。
 func (app *App) nextRunTime(from time.Time) time.Time {
-	if expr := strings.TrimSpace(config.GlobalConfig.CronExpression); expr != "" {
+	if expr := strings.TrimSpace(config.Current().CronExpression); expr != "" {
 		if next, ok := nextCronTime(expr, from); ok {
 			return next
 		}
@@ -525,10 +525,10 @@ func (app *App) setTimer() bool {
 	app.timerMu.Unlock()
 
 	// 检查是否设置了cron表达式
-	if config.GlobalConfig.CronExpression != "" {
-		slog.Info("设置 cron 定时计划", "cron", config.GlobalConfig.CronExpression)
+	if config.Current().CronExpression != "" {
+		slog.Info("设置 cron 定时计划", "cron", config.Current().CronExpression)
 		c := cron.New(cron.WithParser(cronParser))
-		if _, err := c.AddFunc(config.GlobalConfig.CronExpression, func() {
+		if _, err := c.AddFunc(config.Current().CronExpression, func() {
 			// app-core-9：标记 job 正在执行，供 setTimer 判断「停止旧 cron 时
 			// 是否可能正在等自己」。
 			app.cronJobDepth.Add(1)
@@ -538,7 +538,7 @@ func (app *App) setTimer() bool {
 			// NEW-2：此处 c 刚 New 且 AddFunc 失败、从未 Start，无在跑 job，
 			// 无需 stopCronAndWait 等待（<ctx.Done() 立即返回）；直接弃用该实例，
 			// 不再裸 Stop，避免与「全部裸 Stop 已替换」口径漂移。
-			slog.Error("cron 表达式 '" + config.GlobalConfig.CronExpression + "' 解析失败: " + err.Error() + "，将使用检测间隔时间")
+			slog.Error("cron 表达式 '" + config.Current().CronExpression + "' 解析失败: " + err.Error() + "，将使用检测间隔时间")
 			// 使用间隔时间
 			app.useIntervalTimer()
 			return false
@@ -632,6 +632,11 @@ func deferRecoverCheck(app *App, released *bool, r any, stack []byte) {
 // shuttingDown 之前调用，用来构造「两步之间 Shutdown 置位」的窗口。
 // 生产恒为 nil（与 startupProbeForTest 等同一约定）。
 var checkingCASForTest func()
+
+// checkProxiesPanicForTest 仅测试替换：非 nil 时在 checkProxies 入口注入 panic，
+// 用于验证 triggerCheck / runGroupCheck 的 defer 恢复确实覆盖真实生产调用链。
+// 生产恒为 nil（与 checkingCASForTest 等同一约定）。
+var checkProxiesPanicForTest func()
 
 // errAppShuttingDown 是关闭窗口内拒绝启动检测的统一错误。
 var errAppShuttingDown = errors.New("应用正在关闭，无法启动检测")
@@ -737,11 +742,11 @@ func (app *App) triggerCheck() {
 	//
 	// 【修复 2026-12-12】应用配置必须在 checking 仍为 true 时进行，跑完才归零。
 	//
-	// checking 同时承担两个语义：「检测互斥」与「现在允许覆盖 GlobalConfig」。
+	// checking 同时承担两个语义：「检测互斥」与「现在允许覆盖全局配置」。
 	// 原顺序是「先 Store(false) → 再 applyPendingReload()」，从归零到
 	// applyPendingReload 结束之间 checking 为假，于是这段窗口里任何触发
 	// （手动按钮 / ticker / cron）都能 CAS 成功，新一轮检测会在
-	// applyPendingReload 执行 `*config.GlobalConfig = newConfig` 的同时
+	// applyPendingReload 执行 `一次原子快照发布` 的同时
 	// 读同一结构体 —— 正是这段代码想避免的「半新半旧配置」，且是无锁数据竞争。
 	//
 	// 反过来做需要 applyPendingReload 能在 checking 为真时也应用变更，
@@ -833,6 +838,10 @@ func (app *App) checkAborted() bool {
 // （单组启动复用同一条流水线：收尾的全量报告合并、SubStats 清空与
 // lastCheck 全量计数只在全量轮执行，单组轮只更新目标组产物，见下方分流）。
 func (app *App) checkProxies(onlyGroup string) error {
+	// 仅测试替换：在入口注入 panic，验证调用方 defer 的恢复确实覆盖生产链路。
+	if checkProxiesPanicForTest != nil {
+		checkProxiesPanicForTest()
+	}
 	// 【修复 2026-11-30】在这里初始化代理环境，否则 system-proxy 永不生效。
 	//
 	// proxy.InitEnvironment 会设置 utils.IsSysProxyAvailable / IsGhProxyAvailable，
@@ -842,7 +851,7 @@ func (app *App) checkProxies(onlyGroup string) error {
 	// 放在 checkProxies 入口（每轮检测开始时）执行一次，与 InitMemory 同一时机。
 	proxyutils.InitEnvironment()
 
-	if config.GlobalConfig.PrintProgress {
+	if config.Current().PrintProgress {
 		slog.Info("启动检测任务", "终端进度条", "显示")
 	} else {
 		slog.Info("启动检测任务", "终端进度条", "隐藏")
@@ -881,7 +890,7 @@ func (app *App) checkProxies(onlyGroup string) error {
 	defer check.StopProgress()
 
 	// 组循环：按 priority 小→大串行检测各组，组间失败互不影响
-	groups := config.ResolveAllGroups(*config.GlobalConfig)
+	groups := config.ResolveAllGroups(*config.Current())
 	slog.Info("开始按组检测", "组数", len(groups))
 
 	var (
@@ -932,7 +941,10 @@ func (app *App) checkProxies(onlyGroup string) error {
 		}
 
 		activeGroups++
-		totalResults += len(results)
+		// results 混含 slow / skipped / 地区过滤节点，可用数必须走 check.CountAlive，
+		// 与 save 落盘及 analysis_stats 同一判据；直接 len 会让监控可用率虚高。
+		aliveResults := check.CountAlive(results)
+		totalResults += aliveResults
 		// CheckGroup 内部会把 ProxyCount 重置为「本组节点数」，
 		// 必须在每组结束后立刻取走再累加，否则多组会把前组的量覆盖掉。
 		totalPulled += int(check.ProxyCount.Load())
@@ -944,7 +956,7 @@ func (app *App) checkProxies(onlyGroup string) error {
 
 		// 组落盘（all.yaml + mihomo.yaml + history.yaml）
 		save.SaveGroup(grp, results, historyNodes)
-		slog.Info("组检测完成", "组", grp.Name, "可用节点", len(results))
+		slog.Info("组检测完成", "组", grp.Name, "可用节点", aliveResults)
 	}
 
 	// 整轮只通知 mihomo 重拉一次：组产物已全部落盘，mihomo 一次拉齐即可
@@ -991,7 +1003,7 @@ func (app *App) checkProxies(onlyGroup string) error {
 	check.CurrentStepName.Store("发送通知")
 	utils.SendNotifyCheckResult(totalResults, check.CheckTrafficTotal)
 
-	if config.GlobalConfig.CallbackScript != "" {
+	if config.Current().CallbackScript != "" {
 		check.CurrentStepName.Store("执行回调脚本")
 	}
 	utils.ExecuteCallback(totalResults)
@@ -1057,7 +1069,16 @@ func cleanupMihomo() {
 		resolver.DefaultHostMapper = nil
 	}
 
-	// 动清理 DNS 解析器的内部缓存和长连接，并断开引用
+	// 节点专属解析器由 SetupMihomoDNS 按自定义 DNS 注入，必须与 DefaultResolver
+	// 成对清理：只清后者会让旧实例（含 proxy-server-nameserver-policy 规则）
+	// 在热重载后继续驻留。置 nil 后 resolver 各入口安全回退 SystemResolver。
+	if resolver.ProxyServerHostResolver != nil {
+		resolver.ProxyServerHostResolver.ClearCache()
+		resolver.ProxyServerHostResolver.ResetConnection()
+		resolver.ProxyServerHostResolver = nil
+	}
+
+	// 清理 DNS 解析器的内部缓存和长连接，并断开引用
 	if resolver.DefaultResolver != nil {
 		// 释放内部的 LRU/Map 缓存，断开大量的内存引用
 		resolver.DefaultResolver.ClearCache()
@@ -1159,7 +1180,7 @@ func (app *App) shutdownOnceBody() error {
 			slog.Error("关闭 HTTP 服务器失败", "err", err)
 		} else {
 			// R7：与启动日志同一口径，host:port 写法下只展示纯端口号。
-			slog.Info("HTTP 服务器关闭", "port", config.ListenPortNumber(config.GlobalConfig.ListenPort))
+			slog.Info("HTTP 服务器关闭", "port", config.ListenPortNumber(config.Current().ListenPort))
 		}
 	}
 

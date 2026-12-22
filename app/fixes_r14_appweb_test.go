@@ -59,8 +59,8 @@ func TestGroupsBodyLimitConstants(t *testing.T) {
 	if maxLocalContentBytes > groupsBodyBytes {
 		t.Fatal("本地内容上限不得超过 groups 上限")
 	}
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "admin-key-r5", SubscriptionKey: "sub-r5"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "admin-key-r5", SubscriptionKey: "sub-r5"})
 	app := &App{configPath: filepath.Join(t.TempDir(), "config.yaml")}
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -128,8 +128,8 @@ func ioReadFull(r interface{ Read([]byte) (int, error) }, buf []byte) (int, erro
 
 // R6：首页高频限流 429（与文件路由同桶 share）。
 func TestShareHomeRateLimited(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{})
 	configureTrustedProxies(nil)
 	t.Cleanup(func() { configureTrustedProxies(nil) })
 	s := newMemStore(t)
@@ -275,8 +275,8 @@ func TestPersistGeneratedSecretCreatesBackup(t *testing.T) {
 // 依赖的正是「保存/预检放行、运行期拒绝」这条已修复的口径分裂。
 // 空壳来源（0 节点 0 失败 → ok:false）的语义仍由 TestPreviewLocalEmptyShellNotOK 覆盖。
 func TestPreviewLoopbackURLRejected(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{SubscriptionKey: "probe-key", APIKey: "admin-key"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{SubscriptionKey: "probe-key", APIKey: "admin-key"})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("proxies: []\n"))
 	}))
@@ -300,8 +300,8 @@ func TestPreviewLoopbackURLRejected(t *testing.T) {
 // failedNodes/Error 可见，totalNodes 含好节点；不纯绿。
 // 走本地内容避免远程回环被 expandGroupRelativeURL 误配拦截（与 ThreeStates 同手法）。
 func TestPreviewPartialBadStillOK(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{SubscriptionKey: "probe-key", APIKey: "admin-key"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{SubscriptionKey: "probe-key", APIKey: "admin-key"})
 	app := &App{}
 	r := previewTestRouter(app)
 	good := "proxies:\n  - name: ok-1\n    type: http\n    server: 1.1.1.1\n    port: 80\n"
@@ -337,9 +337,9 @@ func TestPreviewPartialBadStillOK(t *testing.T) {
 // 隔离手法：outputDir() 读全局配置，故把 OutputDir 指到 t.TempDir()，
 // 绝不写仓库真实 output；cleanup 在任何写盘之前注册，写失败也能清干净。
 func TestServeShareFileStripsToken(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	outDir := t.TempDir()
-	config.GlobalConfig = &config.Config{OutputDir: outDir}
+	config.Store(&config.Config{OutputDir: outDir})
 	s := newMemStore(t)
 	useTestStore(t, s)
 	sh, err := s.Create("r14grp", "", time.Time{}, nil) // 与下方 dir 一致
@@ -394,8 +394,8 @@ func TestServeShareFileStripsToken(t *testing.T) {
 
 // 本地空壳残余：0 节点 0 失败的本地内容应 OK=false（与远程空壳口径一致）。
 func TestPreviewLocalEmptyShellNotOK(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{SubscriptionKey: "probe-key", APIKey: "admin-key"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{SubscriptionKey: "probe-key", APIKey: "admin-key"})
 	app := &App{}
 	r := previewTestRouter(app)
 	// 纯空白本地内容经直连 handler：validateLocalContent 空合法、Probe 以 TrimSpace 跳过

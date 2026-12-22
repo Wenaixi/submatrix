@@ -13,8 +13,8 @@ import (
 )
 
 func TestAPIKeyGuessingIsThrottled(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "correct-admin-key", SubscriptionKey: "sub-key"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "correct-admin-key", SubscriptionKey: "sub-key"})
 
 	app := &App{}
 	gin.SetMode(gin.TestMode)
@@ -61,8 +61,8 @@ func TestAPIKeyGuessingIsThrottled(t *testing.T) {
 }
 
 func TestGroupTokenGuessingIsThrottled(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "admin-key", SubscriptionKey: "sub-secret"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "admin-key", SubscriptionKey: "sub-secret"})
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

@@ -184,7 +184,7 @@ func (app *App) initHTTPServer() error {
 	app.ensureCredentials()
 
 	// APPWEB-3：启动路径仅 Warn（已有弱密码不阻断启动，给运维迁移窗口）。
-	if pw := strings.TrimSpace(config.GlobalConfig.SharePassword); pw != "" && len([]rune(pw)) < 12 {
+	if pw := strings.TrimSpace(config.Current().SharePassword); pw != "" && len([]rune(pw)) < 12 {
 		slog.Warn("share-password 强度不足：至少需要 12 位，请尽快修改", "当前长度", len([]rune(pw)))
 	}
 
@@ -200,8 +200,8 @@ func (app *App) initHTTPServer() error {
 	app.registerGroupShareRoutes(router)
 
 	// 注册WebUI 路由
-	if !config.GlobalConfig.EnableWebUI {
-		if config.GlobalConfig.APIKey == "" {
+	if !config.Current().EnableWebUI {
+		if config.Current().APIKey == "" {
 			// WebUI 禁用 + APIKey 未设置
 			slog.Info("Web控制面板已禁用, 且未设置 api-key")
 			router.GET(AdminPath, func(c *gin.Context) {
@@ -242,7 +242,7 @@ func (app *App) initHTTPServer() error {
 
 	// 面板页面与静态资源挂在根路径，用 NoRoute 兜底（主程序路由优先）。
 
-	listenAddr := normalizeListenAddr(config.GlobalConfig.ListenPort)
+	listenAddr := normalizeListenAddr(config.Current().ListenPort)
 	srv := &http.Server{
 		Addr:    listenAddr,
 		Handler: router,
@@ -295,8 +295,8 @@ func (app *App) initHTTPServer() error {
 	displayHost, displayPort := displayHostPort(listenAddr)
 	webUIURL := "http://" + net.JoinHostPort(displayHost, displayPort) + AdminPath
 
-	if config.GlobalConfig.EnableWebUI {
-		slog.Info("启用Web管理界面", "path", webUIURL, "api-key", maskSecret(config.GlobalConfig.APIKey))
+	if config.Current().EnableWebUI {
+		slog.Info("启用Web管理界面", "path", webUIURL, "api-key", maskSecret(config.Current().APIKey))
 		slog.Info("远程Web管理就绪", "info", "公网域名访问建议使用Cloudflare隧道映射")
 	} else {
 		slog.Info("HTTP 服务器启动", "port", displayPort)
@@ -331,26 +331,27 @@ func (app *App) ensureCredentials() {
 // 结果是所有依赖该凭据的客户端访问集体失效；日志又用 maskSecret 打码，
 // 用户拿不到新值，只能手动翻配置文件。
 //
-// 落盘与 ensureSubStorePath 是同一类处理（内存态随机值必须持久化才稳定），
+// 落盘是「内存态随机值必须持久化才稳定」的处理，
 // 同样走 YAML 预检 + 原子写，避免把配置写坏。
 // 环境变量 API_KEY 是部署者显式提供的稳定来源，走该分支时不落盘。
 func (app *App) ensureAPIKey() {
-	if config.GlobalConfig.APIKey != "" {
+	if config.Current().APIKey != "" {
 		return
 	}
 	if apiKey := os.Getenv("API_KEY"); apiKey != "" {
-		config.GlobalConfig.APIKey = apiKey
+		config.Mutate(func(c *config.Config) { c.APIKey = apiKey })
 		return
 	}
-	config.GlobalConfig.APIKey = utils.GenerateRandomString(10)
+	generated := utils.GenerateRandomString(10)
+	config.Mutate(func(c *config.Config) { c.APIKey = generated })
 	// GUI_KEY_IS_RANDOM 是给 Wails 桌面版的约定信号（主页据此提示
 	// 「key 是随机生成的，请去看终端」）。Go 侧不消费它，但删掉会改变
 	// 桌面版行为，因此保留。
 	os.Setenv("GUI_KEY_IS_RANDOM", "1")
 	// 打码输出：日志会落盘、被轮转备份与导出，而 /api/logs 恰恰由该 key 保护，
 	// 明文写进日志属自我循环的凭据暴露。与同文件启动日志的 maskSecret 口径一致。
-	slog.Warn("未设置api-key，已随机生成", "api-key", maskSecret(config.GlobalConfig.APIKey))
-	app.persistGeneratedSecret(config.GlobalConfig.APIKey, ensureAPIKeyPersisted)
+	slog.Warn("未设置api-key，已随机生成", "api-key", maskSecret(generated))
+	app.persistGeneratedSecret(generated, ensureAPIKeyPersisted)
 }
 
 // ensureSubscriptionKey 保证订阅凭据存在且不等于管理凭据。
@@ -361,31 +362,41 @@ func (app *App) ensureAPIKey() {
 //     既然本函数的存在意义就是「订阅链接不等于管理凭据」，这里一并拆开，
 //     避免部署者以为自己已经安全而实际没有。
 func (app *App) ensureSubscriptionKey() {
-	sub := strings.TrimSpace(config.GlobalConfig.SubscriptionKey)
-	if sub != "" && sub != strings.TrimSpace(config.GlobalConfig.APIKey) {
+	sub := strings.TrimSpace(config.Current().SubscriptionKey)
+	api := strings.TrimSpace(config.Current().APIKey)
+	// 判据与写回端共用 needReplaceSubscriptionKey（config_migrate.go），
+	// 避免「生成判等值、写回只判空」两套口径再次分叉。
+	if !needReplaceSubscriptionKey(sub, api) {
 		return
 	}
 	// 生成 16 字符：它是长期有效的订阅链接内嵌值，比 10 位的 api-key 更长，
 	// 且与管理凭据不同字符集随机源，不会撞值。
-	config.GlobalConfig.SubscriptionKey = utils.GenerateRandomString(16)
-	slog.Warn("subscription-key 缺失或与 api-key 相同，已自动生成独立凭据并写回配置",
-		"subscription-key", maskSecret(config.GlobalConfig.SubscriptionKey),
+	generated := utils.GenerateRandomString(16)
+	config.Mutate(func(c *config.Config) { c.SubscriptionKey = generated })
+	// 只声明「已生成」：写盘是否成功由 persistGeneratedSecret 的返回值决定，
+	// 失败时它自己会 Warn，不能在生成时就把「已写回配置」说出去。
+	slog.Warn("subscription-key 缺失或与 api-key 相同，已自动生成独立订阅凭据",
+		"subscription-key", maskSecret(generated),
 		"影响", "现有订阅链接需重新分发（旧 token 已失效）")
-	app.persistGeneratedSecret(config.GlobalConfig.SubscriptionKey, ensureSubscriptionKeyPersisted)
+	if app.persistGeneratedSecret(generated, ensureSubscriptionKeyPersisted) {
+		slog.Info("订阅凭据已写回配置", "path", app.configPath)
+	}
 }
 
-// persistGeneratedSecret 把随机生成的凭据写回配置文件。
+// persistGeneratedSecret 把随机生成的凭据写回配置文件，返回是否真的写盘。
 //
-// 只做「把空值填上」这一件事，不改用户已写的任何内容。
+// 写不写由 persist 决定（见 ensureAPIKeyPersisted / ensureSubscriptionKeyPersisted）：
+// 只填空值、或订阅凭据与 api-key 等值的行，不改用户已写的独立值。
 // 失败不致命：内存里的值仍然可用，只是下次重启会再换一个
 // （与修复前的行为一致），因此记 Warn 而不是让启动失败。
 //
 // persist 是 ensureAPIKeyPersisted / ensureSubscriptionKeyPersisted 之一，
 // 两者共用同一套行级文本改写实现（见 config_migrate.go）。
-func (app *App) persistGeneratedSecret(key string, persist func(string, string) (string, bool)) {
+func (app *App) persistGeneratedSecret(key string, persist func(string, string) (string, bool)) bool {
 	if app.configPath == "" {
-		return
+		return false
 	}
+	wrote := false
 	// 整段「读-改-写」进 withConfigWrite：与并发的 WebUI 保存串行，
 	// 否则两边各读一份原文、后写者会静默覆盖先写者的改动（丢更新）。
 	_ = app.withConfigWrite(func() error {
@@ -414,8 +425,10 @@ func (app *App) persistGeneratedSecret(key string, persist func(string, string) 
 			slog.Warn("凭据持久化失败，重启后会换新值", "err", werr)
 			return nil
 		}
+		wrote = true
 		return nil
 	})
+	return wrote
 }
 
 // silentLoggerMiddleware 让程序自身发出的内部请求不写访问日志。
@@ -956,11 +969,8 @@ func (app *App) authMiddleware() gin.HandlerFunc {
 			}
 		}
 
-		// 配置可能尚未加载（测试与启动早期），此时没有任何 api-key 可比对。
-		apiKey := ""
-		if config.GlobalConfig != nil {
-			apiKey = config.GlobalConfig.APIKey
-		}
+		// 快照访问器保证永远有配置：尚未加载时是零值配置，api-key 为空。
+		apiKey := config.Current().APIKey
 		// 凭据来源与 /group 保持同一口径：X-API-Key 或 Authorization: Bearer。
 		// 改造前只认 X-API-Key，而 /group 认 Bearer，同一把 key 在两种入口
 		// 表现不一致，脚本作者反复踩坑。解析走 extractBearerToken 后两处共用。
@@ -1090,15 +1100,15 @@ func displayHostPort(addr string) (host, port string) {
 
 // currentConfig 返回当前全局配置；尚未加载时返回零值配置。
 //
-// APPWEB-13：请求路径上多处直接解引用 config.GlobalConfig，配置未加载时
+// APPWEB-13：请求路径上多处直接解引用全局配置，配置未加载时
 // 会 panic（gin Recovery 只把它变成 500，且丢掉具体位置）。生产装配先加载
 // 配置再监听，正常请求不会走到零值分支；但测试与早期装配可能遇到 nil。
 // 零值语义就是「没有配置」：空分享密码 → 分享关闭，空组列表 → 空结果，
 // 空监听端口 → 默认端口，全部是安全且可解释的降级。
 // 只读调用点用它；需要区分配置未加载并返回 503 的地方仍显式判 nil。
 func currentConfig() *config.Config {
-	if config.GlobalConfig != nil {
-		return config.GlobalConfig
+	if config.Current() != nil {
+		return config.Current()
 	}
 	return &config.Config{}
 }
@@ -1256,8 +1266,6 @@ func restoreRedactedSecrets(submitted, onDisk string) (string, error) {
 	return restoreListSecrets(out, onDisk)
 }
 
-
-
 // collectScalarValues 按出现顺序取出某个标量键的所有真实值（去行尾注释）。
 func collectScalarValues(content string, re *regexp.Regexp) []string {
 	var vals []string
@@ -1352,6 +1360,21 @@ func (app *App) updateConfig(c *gin.Context) {
 			return err
 		}
 
+		// ④-空文档闸：注释、空白、`{}`、`null` 都是合法 YAML，但顶层键为空。
+		// 放行会把整份配置覆盖成空文档：重载后组列表清空、凭据重新生成，
+		// 响应却是 200。必须在写盘前拦住；解析进 map 失败同样是 400（不是 500）。
+		var doc map[string]any
+		if err := yaml.Unmarshal([]byte(content), &doc); err != nil {
+			writeErr = err
+			writeIsYAML = true
+			return err
+		}
+		if len(doc) == 0 {
+			writeErr = errors.New("配置内容为空（只有注释、空白或空文档），已拒绝写入")
+			writeIsReject = true
+			return writeErr
+		}
+
 		// ④a share-password 强度校验（APPWEB-3）：非空具体值须 ≥12 位，存量弱密码经保存拦截。
 		// probe.SharePassword 已由 restoreRedactedSecrets 还原：占位符原样带回时还原成磁盘值，
 		// 故磁盘本就是弱密码时同样会被拦——这是有意收紧，文案须点明至少 12 位。
@@ -1361,25 +1384,15 @@ func (app *App) updateConfig(c *gin.Context) {
 			return writeErr
 		}
 
-		// ④b 订阅源 scheme 校验（与迁移写入同口径，只看组级 URLs）。
-		for _, grp := range probe.Groups {
-			for _, u := range grp.URLs {
-				if !isValidSubURL(u) {
-					writeErr = fmt.Errorf("分组 %q 的订阅地址不合法（只允许 http/https 或 /group/<组>/<产物>.yaml 站内引用）: %s", grp.Name, u)
-					writeIsReject = true
-					return writeErr
-				}
-			}
-			if msg := validateLocalContent(grp.LocalContent); msg != "" {
-				writeErr = fmt.Errorf("分组 %q %s", grp.Name, msg)
-				writeIsReject = true
-				return writeErr
-			}
-			if !config.IsKnownRulePreset(grp.RulePreset) {
-				writeErr = fmt.Errorf("分组 %q 规则预设不合法：%s（合法取值：%s）", grp.Name, grp.RulePreset, strings.Join(config.KnownRulePresets(), "/"))
-				writeIsReject = true
-				return writeErr
-			}
+		// ④b 组配置校验：与 saveGroupsHandler 共用 validateGroupEntries
+		// （组名、大小写不敏感判重、Windows 保留名、订阅来源、URL scheme、
+		// 本地内容、规则预设）。此前这里只查 URL/本地内容/预设，组名完全
+		// 没校验：经整份配置保存可写入 "../x" 或大小写重复的组名，
+		// 落盘后 output/groups/<name>/ 与分享联动都会指向错误目录。
+		if msg := validateGroupEntries(probe.Groups); msg != "" {
+			writeErr = errors.New(msg)
+			writeIsReject = true
+			return writeErr
 		}
 
 		// ④c public-url 只允许根路径（save-converter-07 裁决）：
@@ -1637,6 +1650,13 @@ func (app *App) getNodesView(c *gin.Context) {
 	var allNodes []any
 	total, alive, skipped, slow := 0, 0, 0, 0
 	for _, g := range currentConfig().Groups {
+		// 组名直接参与路径拼接：非法名（如 ../escape）会让 filepath.Join
+		// 清理到组目录之外，读到任意位置的 nodes-view.json。
+		// 单组模式上面已有同一道闸，全部组模式必须同口径。
+		if !groupNamePattern.MatchString(g.Name) {
+			slog.Warn("跳过非法组名的节点视图", "组", g.Name)
+			continue
+		}
 		payload, ok := readOne(g.Name)
 		if !ok {
 			continue
@@ -2117,6 +2137,45 @@ func validateGroupName(name string) string {
 	return ""
 }
 
+// validateGroupEntries 校验一份组列表的全部字段约束，两个保存入口共用。
+//
+// 覆盖：组名（字符集、Windows 保留名、大小写不敏感判重）、至少一个订阅
+// 来源（URL 或本地内容）、订阅 URL 协议、本地内容大小、规则预设。
+// 组名必须由调用方先修剪：saveGroupsHandler 会落盘修剪值，所以它先修剪；
+// updateConfig 原样写回用户文本，因此带首尾空白的组名应当被拒绝。
+//
+// 返回空字符串表示通过，否则是给用户看的错误原因。
+func validateGroupEntries(groups []config.GroupConfig) string {
+	seen := make(map[string]bool, len(groups))
+	for i := range groups {
+		g := groups[i]
+		if msg := validateGroupName(g.Name); msg != "" {
+			return msg
+		}
+		nameKey := strings.ToLower(g.Name)
+		if seen[nameKey] {
+			return "组名不能重复（大小写不敏感）: " + g.Name
+		}
+		seen[nameKey] = true
+
+		if len(g.URLs) == 0 && strings.TrimSpace(g.LocalContent) == "" {
+			return "组必须包含至少一个订阅来源（URL 或本地内容）: " + g.Name
+		}
+		for _, u := range g.URLs {
+			if !isValidSubURL(u) {
+				return "订阅 URL 必须以 http:// 或 https:// 开头，或以 /group/<组>/<产物>.yaml 系统内引用: " + u
+			}
+		}
+		if msg := validateLocalContent(g.LocalContent); msg != "" {
+			return msg
+		}
+		if !config.IsKnownRulePreset(g.RulePreset) {
+			return "规则预设不合法: " + g.RulePreset + "（合法取值：" + strings.Join(config.KnownRulePresets(), "/") + "）"
+		}
+	}
+	return ""
+}
+
 // saveGroupsHandler 全量更新分组列表并保存到配置文件
 func (app *App) saveGroupsHandler(c *gin.Context) {
 	var req struct {
@@ -2143,60 +2202,18 @@ func (app *App) saveGroupsHandler(c *gin.Context) {
 		return
 	}
 
-	// 校验组名唯一性且非空
-	// 【APPWEB-14】带下标迭代并在校验通过后写回修剪值：
-	// 此前副本 range 从不写回，落盘原值、分享联动用修剪值、toggle 精确匹配三处错位。
+	// 组配置统一校验（与 updateConfig 共用同一实现）：
+	// 组名（字符集、Windows 保留名、大小写不敏感判重）、
+	// 至少一个订阅来源、订阅 URL 协议、本地内容、规则预设。
 	//
-	// 判重按小写归一（与 cmd/subctl validate 同口径）：output/groups/<name>/
-	// 在 Windows 与默认 macOS 上大小写不敏感，A 与 a 会互相覆盖产物，
-	// 字面量比较会放进一对「看起来不同、实际同一目录」的组。
-	seen := make(map[string]bool)
+	// 【APPWEB-14】先修剪组名再校验并写回：此前副本 range 从不写回，
+	// 落盘原值、分享联动用修剪值、toggle 精确匹配三处错位。
 	for i := range req.Groups {
-		g := &req.Groups[i]
-		trimmed := strings.TrimSpace(g.Name)
-		g.Name = trimmed
-		// 组名参与文件路径（output/groups/<name>/），需限制字符集防路径穿越，
-		// 并排除 Windows 保留设备名（CON/PRN/AUX 等在 Windows 上无法作为目录名）。
-		if msg := validateGroupName(trimmed); msg != "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
-			return
-		}
-		nameKey := strings.ToLower(trimmed)
-		if seen[nameKey] {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "组名不能重复（大小写不敏感）: " + trimmed})
-			return
-		}
-		seen[nameKey] = true
-
-		// 完整性守卫：组必须至少一个订阅来源（URL 或本地内容）。
-		// 防「只发部分字段的 payload」把整个 groups 列表覆盖成空壳（渗透确认的高危）。
-		if len(g.URLs) == 0 && strings.TrimSpace(g.LocalContent) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "组必须包含至少一个订阅来源（URL 或本地内容）: " + trimmed})
-			return
-		}
-
-		// 订阅源协议白名单（M-4）：执行层 expandGroupRelativeURL 已经拦得住
-		// file:// 等危险 scheme，但那要等到检测时才看到一条间接错误。
-		// 在保存入口就拒绝，反馈更直接；也避免将来某个新调用点绕过执行层时
-		// 直接变成本地文件读取。
-		for _, u := range g.URLs {
-			if !isValidSubURL(u) {
-				c.JSON(http.StatusBadRequest, gin.H{
-					"error": "订阅 URL 必须以 http:// 或 https:// 开头，或以 /group/<组>/<产物>.yaml 系统内引用: " + u,
-				})
-				return
-			}
-		}
-		if msg := validateLocalContent(g.LocalContent); msg != "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
-			return
-		}
-		if !config.IsKnownRulePreset(g.RulePreset) {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "规则预设不合法: " + g.RulePreset + "（合法取值：" + strings.Join(config.KnownRulePresets(), "/") + "）",
-			})
-			return
-		}
+		req.Groups[i].Name = strings.TrimSpace(req.Groups[i].Name)
+	}
+	if msg := validateGroupEntries(req.Groups); msg != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+		return
 	}
 
 	// 读取现有 yaml
@@ -2324,7 +2341,7 @@ func (app *App) toggleGroupHandler(c *gin.Context) {
 	// APPWEB-14：入参名先 TrimSpace 再匹配，与 saveGroupsHandler 写回修剪值同口径。
 	req.Name = strings.TrimSpace(req.Name)
 
-	// 【修复 2026-12-12】绝不原地改 config.GlobalConfig：那是进程级共享结构，
+	// 【修复 2026-12-12】绝不原地改全局配置：那是进程级共享结构，
 	// loadConfig 整份替换且无锁，原地写就是 data race；内存态写盘后由
 	// ApplyConfigAfterSave → loadConfig 从磁盘整体替换。
 	// 【第 9 轮 r8frontviews-01】快照+翻转必须在锁内对已读盘 data 解析后做：

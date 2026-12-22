@@ -23,7 +23,7 @@ import (
 // 修复前：defer 里按 defer 时刻的当前 mtime 推进，C 被记成已消费，
 // 轮询见 mtime 无前进不再重试，C 的内容永久丢失（本用例三条断言全红）。
 func TestR5ApplyConfigAfterSaveDoesNotSwallowConcurrentWrite(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte("listen-port: \"8199\"\n"), 0o644); err != nil {
@@ -35,7 +35,7 @@ func TestR5ApplyConfigAfterSaveDoesNotSwallowConcurrentWrite(t *testing.T) {
 	}
 	// 与 R9 用例同法：先对齐 interval，避免 onConfigChange 重建定时器。
 	app.timerMu.Lock()
-	app.interval = clampCheckInterval(config.GlobalConfig.CheckInterval)
+	app.interval = clampCheckInterval(config.Current().CheckInterval)
 	app.timerMu.Unlock()
 	app.configModMu.Lock()
 	app.lastConfigMod = time.Time{}

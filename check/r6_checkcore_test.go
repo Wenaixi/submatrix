@@ -9,15 +9,15 @@ import (
 // setupProgressStage 固定 stage 进度模式与阶段开关，测试结束还原全局状态。
 func setupProgressStage(t *testing.T, speed, media bool) {
 	t.Helper()
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	oldMode := config.GlobalConfig.ProgressMode
-	config.GlobalConfig.ProgressMode = "stage"
+	oldMode := config.Current().ProgressMode
+	config.Mutate(func(c *config.Config) { c.ProgressMode = "stage" })
 	prevSpeed, prevMedia := speedON, mediaON
 	speedON, mediaON = speed, media
 	t.Cleanup(func() {
-		config.GlobalConfig.ProgressMode = oldMode
+		config.Mutate(func(c *config.Config) { c.ProgressMode = oldMode })
 		speedON, mediaON = prevSpeed, prevMedia
 	})
 }
@@ -57,5 +57,22 @@ func TestR6FinishAliveStageFinalizesWithoutAlive(t *testing.T) {
 	}
 	if got := pt.currentStage.Load(); got != 0 {
 		t.Fatalf("零活节点不应进入测速阶段，stage 实得 %d", got)
+	}
+
+	// Finalize 是终态：进度必须与显示总数一致（满值），且后续 refresh 不得回退。
+	// 旧实现 Finalize 写满后又调 refresh，refreshStage 不认 finalized，
+	// 把 Progress 改回阶段内的 0（auto 模式经 refreshDynamic 转派同样受影响）。
+	if got, want := Progress.Load(), ProxyCount.Load(); got != want {
+		t.Fatalf("Finalize 后 Progress(%d) 应与 ProxyCount(%d) 一致", got, want)
+	}
+	if got := Progress.Load(); got != 2 {
+		t.Fatalf("Finalize 应把进度写满为 2，实得 %d", got)
+	}
+	pt.refresh()
+	if got, want := Progress.Load(), ProxyCount.Load(); got != want {
+		t.Fatalf("Finalize 后 refresh 回退：Progress(%d) ProxyCount(%d)", got, want)
+	}
+	if got := Progress.Load(); got != 2 {
+		t.Fatalf("Finalize 后 refresh 不应改变进度，实得 %d", got)
 	}
 }

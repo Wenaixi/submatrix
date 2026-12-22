@@ -10,9 +10,9 @@ import (
 // withGlobalOpts 临时设置全局配置并在测试结束后还原。
 func withGlobalOpts(t *testing.T, cfg config.Config) {
 	t.Helper()
-	old := config.GlobalConfig
-	config.GlobalConfig = &cfg
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&cfg)
+	t.Cleanup(func() { config.Store(old) })
 }
 
 func TestExpandGroupRelativeURL(t *testing.T) {

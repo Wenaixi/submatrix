@@ -104,10 +104,10 @@ func TestNextCronTimeRejectsBadFieldCount(t *testing.T) {
 // TestNextRunTimeUsesCurrentMoment cron 模式下下次运行时间必须按当前时刻重算，
 // 不能沿用已经过去的计划时刻（检测跑久了会把"过去"报成"下次"）。
 func TestNextRunTimeUsesCurrentMoment(t *testing.T) {
-	old := config.GlobalConfig
-	defer func() { config.GlobalConfig = old }()
+	old := config.Current()
+	defer func() { config.Store(old) }()
 
-	config.GlobalConfig = &config.Config{CronExpression: "0 2 * * *"}
+	config.Store(&config.Config{CronExpression: "0 2 * * *"})
 	app := &App{interval: 2880}
 
 	// 取一个"检测刚在 13:00 结束"的时刻：下一次必须是次日 02:00，而不是当天的 02:00
@@ -124,10 +124,10 @@ func TestNextRunTimeUsesCurrentMoment(t *testing.T) {
 
 // TestNextRunTimeFallsBackToInterval cron 为空时按检测间隔计算。
 func TestNextRunTimeFallsBackToInterval(t *testing.T) {
-	old := config.GlobalConfig
-	defer func() { config.GlobalConfig = old }()
+	old := config.Current()
+	defer func() { config.Store(old) }()
 
-	config.GlobalConfig = &config.Config{CronExpression: ""}
+	config.Store(&config.Config{CronExpression: ""})
 	app := &App{interval: 60}
 
 	from := time.Date(2026, 11, 21, 13, 0, 0, 0, time.Local)

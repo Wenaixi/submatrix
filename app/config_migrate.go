@@ -10,7 +10,6 @@ import (
 	"log/slog"
 
 	"github.com/Wenaixi/submatrix/config"
-	"github.com/Wenaixi/submatrix/utils"
 	"github.com/goccy/go-yaml"
 )
 
@@ -40,7 +39,7 @@ type migrateConfigView struct {
 
 	MihomoOverwriteURL string `yaml:"mihomo-overwrite-url"`
 	CronExpression     string `yaml:"cron-expression"`
-	// 迁移期判断 Sub-Store 是否启用用它，不能用 GlobalConfig：
+	// 迁移期判断 Sub-Store 是否启用用它，不能用全局配置：
 	// migrateConfig 在 loadConfig 之前执行，那时全局配置还是空的。
 	SubStorePort string `yaml:"sub-store-port"`
 
@@ -303,15 +302,6 @@ func (app *App) migrateConfigLocked() error {
 		needWrite = true
 		migrated = append(migrated, "speed-test-url")
 		slog.Info("speed-test-url 缺省，已补为 random（内置测速地址随机挑选）")
-	}
-
-	// 固定 Sub-Store 访问路径：留空时每次重启都会随机生成新路径，
-	// 之前发出去的订阅链接会全部失效。子进程用的就是这份配置里的值。
-	if newContent, changed := ensureSubStorePath(content, view.SubStorePort); changed {
-		content = newContent
-		needWrite = true
-		migrated = append(migrated, "sub-store-path")
-		slog.Info("sub-store-path 缺省，已写入固定路径")
 	}
 
 	// 写回文件
@@ -615,14 +605,16 @@ func rewriteMihomoOverwriteURL(content, newURL string) string {
 // SubscriptionToken() 直接回退到 api-key —— **所有订阅链接随每次重启集体失效**。
 // 日志又用 maskSecret 打码，用户拿不到新 key，只能手动去翻配置文件。
 //
-// 这与 ensureSubStorePath 是同一类问题（内存态随机值必须落盘才稳定），
-// 因此放在同一条迁移链里，共享 YAML 预检 + 原子写的保护。
+// 这类「内存态随机值必须落盘才稳定」的问题仍走同一条迁移链，
+// 共享 YAML 预检 + 原子写的保护。
 //
 // 只处理「键存在但值为空」与「键完全缺失」两种情况；
 // 用户显式写了非空值、或通过环境变量 API_KEY 提供时都不动
 // （env 是部署者显式提供的稳定来源，不需要也不应该写进配置文件）。
 func ensureAPIKeyPersisted(content, generatedKey string) (string, bool) {
-	return ensureTopLevelSecretPersisted(content, "api-key", generatedKey)
+	return ensureTopLevelSecretPersisted(content, "api-key", generatedKey, func(existing string) bool {
+		return existing != ""
+	})
 }
 
 // ensureSubscriptionKeyPersisted 与 ensureAPIKeyPersisted 同构：把自动生成的
@@ -631,13 +623,48 @@ func ensureAPIKeyPersisted(content, generatedKey string) (string, bool) {
 // 【安全修复 2026-12-13】此前 subscription-key 留空时 SubscriptionToken()
 // 回退到 api-key，于是每份订阅产物都内嵌管理凭据。现在留空即自动生成独立值
 // 并落盘，跨重启稳定，且永不与管理凭据同值。
+//
+// 【修复 APPWEB-1】判据必须与生成端一致，且读的是磁盘值：api-key 与
+// subscription-key 相等时同样要替换。旧实现只判空，等值配置下生成端每次
+// 启动/热重载都换新值、磁盘却永远保持旧值，此前分发的订阅链接全部 401。
 func ensureSubscriptionKeyPersisted(content, generatedKey string) (string, bool) {
-	return ensureTopLevelSecretPersisted(content, "subscription-key", generatedKey)
+	apiKey := topLevelScalarValue(content, "api-key")
+	return ensureTopLevelSecretPersisted(content, "subscription-key", generatedKey, func(existing string) bool {
+		return !needReplaceSubscriptionKey(existing, apiKey)
+	})
+}
+
+// needReplaceSubscriptionKey 是订阅凭据「是否需要重新生成/写回」的唯一判据。
+//
+// 生成端（server.go 的 ensureSubscriptionKey）判内存值，写回端
+// （ensureSubscriptionKeyPersisted）判磁盘值，两处必须一致：
+// 曾经生成端判「空或等于 api-key」、写回端只判空，于是两者相等时
+// 内存每轮被换成新值、磁盘永远是旧值，/group 鉴权、provider 直链与导出接口
+// 读的都是内存值，重启或保存后此前分发的订阅链接全部失效。
+//
+// 非空且与 api-key 不同的独立值一律保留：那是用户自己的选择。
+func needReplaceSubscriptionKey(sub, api string) bool {
+	sub = strings.TrimSpace(sub)
+	return sub == "" || sub == strings.TrimSpace(api)
+}
+
+// topLevelScalarValue 取顶层键的标量值（剥引号与行尾注释）；键缺失返回空串。
+func topLevelScalarValue(content, key string) string {
+	for _, line := range strings.Split(content, "\n") {
+		if hasTopLevelKey(line, key) {
+			_, value, _ := topLevelScalar(line, key)
+			return value
+		}
+	}
+	return ""
 }
 
 // ensureTopLevelSecretPersisted 是上面两个函数的共同实现：定位顶层键，
-// 值为空（或只有行尾注释）时用生成值重写，键完全缺失时追加到文件末尾。
-func ensureTopLevelSecretPersisted(content, key, generatedKey string) (string, bool) {
+// keep(existing) 为假时用生成值重写，键完全缺失时追加到文件末尾。
+//
+// keep 由调用方给出策略（api-key 只填空值；subscription-key 还要拆开与
+// api-key 等值的配置），本函数只做文本改写，不自行决定是否覆盖用户的值。
+func ensureTopLevelSecretPersisted(content, key, generatedKey string, keep func(existing string) bool) (string, bool) {
 	if strings.TrimSpace(generatedKey) == "" {
 		return content, false
 	}
@@ -658,14 +685,14 @@ func ensureTopLevelSecretPersisted(content, key, generatedKey string) (string, b
 	}
 
 	if foundIdx >= 0 {
-		// 【修复 2026-12-12】判空必须剥行尾注释与引号（见 topLevelScalar）。
+		// 【修复 2026-12-12】取值必须剥行尾注释与引号（见 topLevelScalar）。
 		// 配置写成 [api-key: # 待填]（键 + 行尾注释，YAML 解析结果是 null）时，
 		// 旧实现取到 "# 待填" 判非空、认定用户已配置直接返回；而内存里的
 		// APIKey 是空的，于是 ensureAPIKey 每次热重载/重启都生成新的随机值，
 		// 全量订阅链接与外部脚本凭证集体失效，日志又用 maskSecret 打码。
 		_, value, _ := topLevelScalar(lines[foundIdx], key)
-		if value != "" {
-			return content, false // 用户已指定该键，保持原样
+		if keep(value) {
+			return content, false // 调用方的策略要求保留现值
 		}
 		lines[foundIdx] = setTopLevelScalar(lines[foundIdx], key, generatedKey, cr)
 		return strings.Join(lines, "\n"), true
@@ -675,50 +702,6 @@ func ensureTopLevelSecretPersisted(content, key, generatedKey string) (string, b
 		content += "\n"
 	}
 	return content + key + `: "` + generatedKey + `"` + cr + "\n", true
-}
-
-// ensureSubStorePath 在 Sub-Store 已启用但路径留空时，写入一条固定路径。
-//
-// 留空时 substore 层会在启动时随机生成路径，但这个值只存在内存、不回写配置，
-// 因此每次重启路径都会变，之前发出去的订阅链接全部失效。
-// 这里在配置里落一条固定路径，让订阅地址跨重启稳定。
-// Sub-Store 未启用（sub-store-port 为空）时不做任何处理。
-func ensureSubStorePath(content, subStorePort string) (string, bool) {
-	if strings.TrimSpace(subStorePort) == "" {
-		return content, false
-	}
-
-	lines := strings.Split(content, "\n")
-	cr := ""
-	if strings.HasSuffix(content, "\r\n") || strings.Contains(content, "\r\n") {
-		cr = "\r"
-	}
-
-	foundIdx := -1
-	for i, line := range lines {
-		// 只认顶格键：组内同名子键不属于这一层配置。
-		if hasTopLevelKey(line, "sub-store-path") {
-			foundIdx = i
-			break
-		}
-	}
-
-	newPath := "/" + utils.GenerateRandomString(20)
-
-	if foundIdx >= 0 {
-		// 与 api-key 同口径：剥掉行尾注释后再判空，避免 [键: # 说明] 被当成已配置。
-		_, value, _ := topLevelScalar(lines[foundIdx], "sub-store-path")
-		if value != "" {
-			return content, false // 用户已指定路径，保持原样
-		}
-		lines[foundIdx] = setTopLevelScalar(lines[foundIdx], "sub-store-path", newPath, cr)
-		return strings.Join(lines, "\n"), true
-	}
-
-	if !strings.HasSuffix(content, "\n") {
-		content += "\n"
-	}
-	return content + `sub-store-path: "` + newPath + `"` + cr + "\n", true
 }
 
 // ensureSpeedTestURL 保证顶层 speed-test-url 有可用值。
@@ -1243,7 +1226,7 @@ func replaceTopLevelSection(content, key, newBlock string) string {
 // NameBlocks/FilterProtocols 三态须在落盘层保住：nil（未配，继承默认）省略键、
 // 显式空写 `name-blocks: []` / `filter-protocols: []`、非空写列表。
 // 字段 tag 无 omitempty 时 goccy 把 nil 写成 `[]`，重载后 nil 变非 nil 空，
-// 静默冲掉默认继承（name-blocks 的默认七块、filter-protocols 的默认 [http]）。
+// 静默冲掉默认继承（name-blocks 的默认块列表、filter-protocols 的默认 [http]）。
 // tag 加 omitempty 会连显式空一并省略，同样压平三态，故只在此处按 nil 与否删键，
 // 其余字段照常整段序列化。
 func marshalGroupsBlock(groups []config.GroupConfig) (string, error) {
@@ -1373,7 +1356,7 @@ type legacyNameValues struct {
 	prefix, suffix  string
 }
 
-// parseYAMLNullableString 解析可能为 null/~/空的字符串键：null/~/空 视为未设（继承），
+// parseYAMLNullableString 解析可能为 null/~/空的字符串键：null/~/空视为未设（继承），
 // 带引号的空串 "" / ” 算显式空串覆盖。
 func parseYAMLNullableString(raw string) (val string, set bool) {
 	t := strings.TrimSpace(raw)
@@ -1677,20 +1660,16 @@ func unquoteYAML(raw string) string {
 	return raw
 }
 
-// quoteYAMLScalar 给可能含特殊字符的标量加双引号，避免 YAML 解析歧义。
+// quoteYAMLScalar 把标量一律输出为双引号形式，避免 YAML 解析歧义。
+//
+// 不枚举「需要引号的字符」白名单：YAML 的指示符
+// （- ? : , [ ] { } # & * ! | > ' " % @ `）与隐式类型
+// （null/~/true/数字/十六进制）都会改变裸标量的解析结果。漏一个不是语法
+// 错误，而是静默改值或解析失败后永久卡住迁移（app-core-4）。
+//
+// 双引号标量只解释转义序列，因此反斜杠、双引号、换行、回车、制表符必须
+// 逐一转义，否则 `C:\new` 会被读成 `C:` + 换行 + `ew`。
 func quoteYAMLScalar(s string) string {
-	if s == "" {
-		return `""`
-	}
-	// 含冒号、井号、引号、反斜杠、控制字符或首尾空白的值一律加引号
-	need := strings.ContainsAny(s, ":#\"'\\\n\r\t") || strings.TrimSpace(s) != s
-	// 中文和一般文本不需要引号
-	if !need {
-		return s
-	}
-	// 双引号标量会解释转义序列：反斜杠必须自身先转义，否则 `C:\new` 迁移后
-	// 被 YAML 读成 `C:` + 换行 + `ew`（app-core-6）。换行/回车同理，
-	// 原样嵌进双引号会被折叠成空格。
 	escaped := strings.NewReplacer(
 		`\`, `\\`,
 		`"`, `\"`,

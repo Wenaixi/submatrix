@@ -44,24 +44,24 @@ func TestIsForbiddenDialTargetTable(t *testing.T) {
 }
 
 func TestCreateClientDialGuardSwitch(t *testing.T) {
-	old := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	t.Cleanup(func() { config.Store(old) })
 	mk := func(server string) map[string]any {
 		return map[string]any{"name": "t", "type": "ss", "server": server, "port": 8388, "cipher": "aes-128-gcm", "password": "x"}
 	}
-	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
+	config.Store(&config.Config{AllowPrivateTargets: false})
 	if c := CreateClient(mk("127.0.0.1"), 500); c != nil {
 		c.Close()
 		t.Fatal("开关 false 时 server=127.0.0.1 应被拒（nil）")
 	}
-	config.GlobalConfig = &config.Config{AllowPrivateTargets: true}
+	config.Store(&config.Config{AllowPrivateTargets: true})
 	c := CreateClient(mk("127.0.0.1"), 500)
 	if c == nil {
 		t.Fatal("开关 true 时 server=127.0.0.1 应放行建客户端")
 	}
 	c.Close()
 
-	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
+	config.Store(&config.Config{AllowPrivateTargets: false})
 	pc := CreateClient(mk("8.8.8.8"), 500)
 	if pc == nil {
 		t.Fatal("公网 server 应建客户端成功")
@@ -74,7 +74,7 @@ func TestCreateClientDialGuardSwitch(t *testing.T) {
 		t.Fatalf("DialContext 层应拒回环，err=%v", err)
 	}
 
-	config.GlobalConfig = &config.Config{AllowPrivateTargets: true}
+	config.Store(&config.Config{AllowPrivateTargets: true})
 	pc2 := CreateClient(mk("8.8.8.8"), 500)
 	if pc2 == nil {
 		t.Fatal("公网 server 应建客户端成功（true）")
@@ -141,9 +141,9 @@ func (stubPacketConn) SetWriteDeadline(time.Time) error          { return nil }
 // 第一次解析给公网、第二次给私网，守卫必须只解析一次并把第一次的 IP 交给内层，
 // 绝不把域名交给代理/内层二次解析（否则两次解析之间就是 rebinding 窗口）。
 func TestGuardedDialerPinsResolvedIP(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{AllowPrivateTargets: false})
+	t.Cleanup(func() { config.Store(old) })
 
 	lookups := 0
 	rec := &recordingDialer{}
@@ -174,9 +174,9 @@ func TestGuardedDialerPinsResolvedIP(t *testing.T) {
 // TestGuardedDialerRejectsPrivateResolution 锁定拨号点的私网拦截：
 // 域名字面上不是 IP，但解析结果是内网，必须拒绝且不触达内层拨号器。
 func TestGuardedDialerRejectsPrivateResolution(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{AllowPrivateTargets: false})
+	t.Cleanup(func() { config.Store(old) })
 
 	rec := &recordingDialer{}
 	d := &guardedDialer{
@@ -195,9 +195,9 @@ func TestGuardedDialerRejectsPrivateResolution(t *testing.T) {
 
 // TestGuardedDialerRejectsMixedResolution：解析出公网+内网混合时必须整体拒绝（fail-closed）。
 func TestGuardedDialerRejectsMixedResolution(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{AllowPrivateTargets: false})
+	t.Cleanup(func() { config.Store(old) })
 
 	d := &guardedDialer{
 		inner: &recordingDialer{},
@@ -216,9 +216,9 @@ func TestGuardedDialerRejectsMixedResolution(t *testing.T) {
 // TestGuardedDialerAllowPrivatePassesThrough：显式允许私网时不做改写，
 // 保留「域名交给内层解析」的原语义（内网域名可能只有代理侧能解析）。
 func TestGuardedDialerAllowPrivatePassesThrough(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{AllowPrivateTargets: true}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{AllowPrivateTargets: true})
+	t.Cleanup(func() { config.Store(old) })
 
 	rec := &recordingDialer{}
 	d := &guardedDialer{
@@ -239,9 +239,9 @@ func TestGuardedDialerAllowPrivatePassesThrough(t *testing.T) {
 // TestGuardedDialerListenPacketValidatesResolvedAddr 锁定 UDP 拨号点：
 // mihomo 已把远端解析成 rAddrPort，守卫直接校验它；私网拒绝、公网放行。
 func TestGuardedDialerListenPacketValidatesResolvedAddr(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{AllowPrivateTargets: false})
+	t.Cleanup(func() { config.Store(old) })
 
 	rec := &recordingDialer{}
 	d := &guardedDialer{inner: rec, lookup: func(context.Context, string) ([]netip.Addr, error) {
@@ -266,9 +266,9 @@ func TestGuardedDialerListenPacketValidatesResolvedAddr(t *testing.T) {
 // TestGuardedDialerListenPacketThroughGroupProxyFailsClosed：
 // 配了组代理时 UDP 没有可用的代理承载，必须报错而不是本地直连（与 CC-01 同一约束）。
 func TestGuardedDialerListenPacketThroughGroupProxyFailsClosed(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{AllowPrivateTargets: false})
+	t.Cleanup(func() { config.Store(old) })
 
 	gd, err := NewGroupProxyDialer("http://127.0.0.1:10808")
 	if err != nil {
@@ -313,9 +313,9 @@ func (r *racingDialer) attemptedSnapshot() []string {
 // 首个解析地址黑洞（阻塞到 ctx 结束）时，第二个地址仍必须在 ctx 截止前成功。
 // 顺序尝试的旧实现会把整个 ctx 耗在第一个地址上，最终超时判失败。
 func TestGuardedDialerRacesAddresses(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{AllowPrivateTargets: false})
+	t.Cleanup(func() { config.Store(old) })
 
 	inner := &racingDialer{blockAddr: "93.184.216.34:443"}
 	d := &guardedDialer{
@@ -385,9 +385,9 @@ func (d *lateSuccessDialer) ListenPacket(context.Context, string, string, netip.
 // 落败地址在 ctx 取消后才返回的成功连接必须被关闭，否则每次双栈竞速都泄漏一个连接。
 // 只断言「两地址都被尝试且成功返回」抓不到这类泄漏。
 func TestGuardedDialerClosesLateSuccess(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{AllowPrivateTargets: false}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{AllowPrivateTargets: false})
+	t.Cleanup(func() { config.Store(old) })
 
 	late := &trackedConn{}
 	inner := &lateSuccessDialer{blockAddr: "93.184.216.34:443", lateConn: late}

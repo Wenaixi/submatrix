@@ -337,7 +337,7 @@ func Notify(req NotifyRequest, proxy string) error {
 		return fmt.Errorf("构建请求体失败: %w", err)
 	}
 
-	apiServer := config.GlobalConfig.AppriseAPIServer
+	apiServer := config.Current().AppriseAPIServer
 	if apiServer == "" {
 		return fmt.Errorf("通知服务器地址未配置")
 	}
@@ -349,9 +349,9 @@ func Notify(req NotifyRequest, proxy string) error {
 func buildProxyList() []string {
 	proxies := []string{""} // 首选直连
 
-	sysProxy := config.GlobalConfig.SystemProxy
+	sysProxy := config.Current().SystemProxy
 	// appcore-5：IsSysProxyAvailable 改 atomic 后统一 Load；GetSysProxy 仍
-	// 可能触发一次探测，但只返回不回写 GlobalConfig（见 GetSysProxy 注释）。
+	// 可能触发一次探测，但只返回不回写全局配置（见 GetSysProxy 注释）。
 	if sysProxy != "" && (IsSysProxyAvailable.Load() || GetSysProxy()) {
 		proxies = append(proxies, sysProxy)
 	}
@@ -424,11 +424,14 @@ func broadcastNotify(kind NotifyKind, title, body, downloadURL string) {
 }
 
 func broadcastNotifySync(kind NotifyKind, title, body, downloadURL string) {
-	apiServer := config.GlobalConfig.AppriseAPIServer
+	apiServer := config.Current().AppriseAPIServer
 	if apiServer == "" {
+		if len(config.Current().RecipientURL) > 0 {
+			slog.Error("已配置 recipient-url 但未配置 apprise-api-server，通知不会发送")
+		}
 		return
 	}
-	if len(config.GlobalConfig.RecipientURL) == 0 {
+	if len(config.Current().RecipientURL) == 0 {
 		slog.Error("请配置通知目标: recipient-url")
 		return
 	}
@@ -444,7 +447,7 @@ func broadcastNotifySync(kind NotifyKind, title, body, downloadURL string) {
 
 	var wg sync.WaitGroup
 
-	for _, u := range config.GlobalConfig.RecipientURL {
+	for _, u := range config.Current().RecipientURL {
 		wg.Go(func() {
 			name, _, _ := strings.Cut(u, "://")
 
@@ -468,7 +471,7 @@ func GetCurrentTime() string {
 
 // SendNotifyCheckResult 发送节点检查结果通知
 func SendNotifyCheckResult(length int, checkTrafficTotal string) {
-	title := config.GlobalConfig.NotifyTitle
+	title := config.Current().NotifyTitle
 	var body string
 	if checkTrafficTotal != "" {
 		body = "✅ 可用节点：" + strconv.Itoa(length) +

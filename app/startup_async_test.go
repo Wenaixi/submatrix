@@ -18,12 +18,12 @@ import (
 // 若把 runStartupUpdateCheck 改回同步等待（子 goroutine 跑完再 <-done），
 // 本条必然超时变红——慢替身不放行，入口就回不来。
 func TestStartupUpdateCheckIsAsyncWithTimeout(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	if err := os.Unsetenv("START_FROM_GUI"); err != nil {
 		t.Fatalf("清理 START_FROM_GUI 失败: %v", err)
 	}
 	// 走 else 分支（仅探测不更新）：关掉自更新或不要求启动更新。
-	config.GlobalConfig = &config.Config{EnableSelfUpdate: false, UpdateOnStartup: false}
+	config.Store(&config.Config{EnableSelfUpdate: false, UpdateOnStartup: false})
 
 	release := make(chan struct{})
 	entered := make(chan context.Context, 1)

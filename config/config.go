@@ -3,6 +3,7 @@ package config
 
 import (
 	_ "embed"
+	"sync/atomic"
 )
 
 type SingBoxConfig struct {
@@ -69,13 +70,10 @@ type Config struct {
 	// 不再参与任何超时计算；请改用每个 group 的 timeout。
 	Timeout              int     `yaml:"timeout"`
 	SpeedTestURL         string  `yaml:"speed-test-url"`
-	DownloadTimeout      int     `yaml:"download-timeout"`
-	DownloadMB           int     `yaml:"download-mb"`
 	TotalSpeedLimit      int     `yaml:"total-speed-limit"`
 	Threshold            float32 `yaml:"threshold"`
 	GCThreshold          int64   `yaml:"gc-threshold"`
 	MinSpeed             int     `yaml:"min-speed"`
-	MediaCheckTimeout    int     `yaml:"media-check-timeout"`
 	FilterRegex          string  `yaml:"filter-regex"`
 	SaveMethod           string  `yaml:"save-method"`
 	WebDAVURL            string  `yaml:"webdav-url"`
@@ -281,7 +279,6 @@ var OriginDefaultConfig = &Config{
 		"gemini",
 		"youtube",
 	},
-	DownloadMB: 20,
 	// 自更新默认关闭。
 	//
 	// 原因：自更新依赖 GitHub Release 资产（<prefix>_<version>_checksums.txt 与
@@ -348,8 +345,74 @@ var OriginDefaultConfig = &Config{
 	ISPTimeout: 5, // 默认 5 秒，最高 15 秒
 }
 
-// GlobalConfig 指向当前生效配置
-var GlobalConfig = &Config{} // 初始化为空，首次加载后赋值
+// globalConfig 保存当前生效配置的不可变快照。
+//
+// 读取方一律通过 Current 取一次快照，写入方通过 Store/Update 原子发布新快照。
+// 已发布的快照绝不再原地修改：热重载、WebUI 保存、端口变更都走 copy-on-write，
+// 否则并发读者会读到半新半旧的字段（string/切片头撕裂可致越界读甚至崩溃）。
+var globalConfig atomic.Pointer[Config]
+
+func init() {
+	// 保证 Current 永远返回非 nil：未加载时是零值配置，
+	// 与旧实现（初始为空配置而非 nil）的语义一致。
+	globalConfig.Store(&Config{})
+}
+
+// Current 返回当前生效配置的一致快照。
+//
+// 每次调用原子地取一次当前版本，同一份快照内的字段互相一致。
+// 返回的 *Config 只读：要修改必须用 Update/Mutate 在副本上进行，
+// 不得直接改它的字段或它引用的切片/map 元素。
+func Current() *Config { return globalConfig.Load() }
+
+// Store 原子发布一份完整配置快照。
+//
+// 调用方必须保证 cfg 已完全构造并归一化，发布后不再修改它
+// （含它引用的切片与 map）。nil 视为零值配置。
+func Store(cfg *Config) {
+	if cfg == nil {
+		cfg = &Config{}
+	}
+	globalConfig.Store(cfg)
+}
+
+// Update 基于当前快照做 copy-on-write 修改并原子发布，返回新快照。
+//
+// fn 收到的是副本，可以随意改；返回 nil 表示发布零值配置。
+// 若并发有其他写者先发布，本轮修改作废并基于最新快照重试（CAS）。
+func Update(fn func(*Config) *Config) *Config {
+	for {
+		cur := Current()
+		next := fn(cur.Clone())
+		if next == nil {
+			next = &Config{}
+		}
+		if globalConfig.CompareAndSwap(cur, next) {
+			return next
+		}
+	}
+}
+
+// Mutate 是 Update 的便捷形态：直接修改传入的副本，无需自己返回。
+func Mutate(fn func(*Config)) *Config {
+	return Update(func(c *Config) *Config {
+		fn(c)
+		return c
+	})
+}
+
+// Clone 返回配置的浅拷贝。
+//
+// 浅拷贝意味着切片/map 与原件共享底层数据：调用方只能整体替换字段
+// （c.Groups = ...），绝不能按元素修改（c.Groups[i] = ...），
+// 否则会改到已发布的快照。需要按元素改时先复制该切片再替换。
+func (c *Config) Clone() *Config {
+	if c == nil {
+		return &Config{}
+	}
+	cp := *c
+	return &cp
+}
 
 //go:embed config.yaml.example
 var DefaultConfigTemplate []byte

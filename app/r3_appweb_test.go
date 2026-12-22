@@ -152,8 +152,8 @@ func TestClientIPResolveHandlesPortAndBrackets(t *testing.T) {
 // B2：groupsSave 组挂 no-store；preview 请求体超 *http.MaxBytesError 时
 // 应返回 413 而非通用 400。
 func TestPreviewBodyLimit413AndGroupsSaveNoStore(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "admin-key-r3", SubscriptionKey: "sub-r3"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "admin-key-r3", SubscriptionKey: "sub-r3"})
 	app := &App{configPath: filepath.Join(t.TempDir(), "config.yaml")}
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

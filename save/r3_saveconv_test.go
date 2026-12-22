@@ -201,15 +201,15 @@ func TestR3HistoryScoreNumericTypes(t *testing.T) {
 
 // R3-06：lookup 空集直接报错不再落 hostname 二次拨号；按序尝试全部已校验 IP。
 func TestR3GuardedDialEmptyAndSequentialIPs(t *testing.T) {
-	oldCfg := config.GlobalConfig
+	oldCfg := config.Current()
 	oldLookup := lookupIPAddr
 	oldDial := dialGuardedAddr
 	t.Cleanup(func() {
-		config.GlobalConfig = oldCfg
+		config.Store(oldCfg)
 		lookupIPAddr = oldLookup
 		dialGuardedAddr = oldDial
 	})
-	config.GlobalConfig = &config.Config{ListenPort: ":8199"}
+	config.Store(&config.Config{ListenPort: ":8199"})
 
 	// 空集：直接报错且不发起任何拨号。
 	lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
@@ -262,15 +262,15 @@ func TestR3GuardedDialEmptyAndSequentialIPs(t *testing.T) {
 
 // R3-09：IPv6 zone 在守卫解析前剥除，保留原值输出。
 func TestR3IPv6ZoneGuard(t *testing.T) {
-	oldCfg := config.GlobalConfig
+	oldCfg := config.Current()
 	oldLookup := lookupIPAddr
 	oldDial := dialGuardedAddr
 	t.Cleanup(func() {
-		config.GlobalConfig = oldCfg
+		config.Store(oldCfg)
 		lookupIPAddr = oldLookup
 		dialGuardedAddr = oldDial
 	})
-	config.GlobalConfig = &config.Config{ListenPort: ":8199"}
+	config.Store(&config.Config{ListenPort: ":8199"})
 	lookupCalled := 0
 	lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
 		lookupCalled++

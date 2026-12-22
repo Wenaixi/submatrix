@@ -61,8 +61,8 @@ func TestEncryptedShareFileDownloadReturnsContent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{SharePassword: "share-pw-123"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{SharePassword: "share-pw-123"})
 
 	app := &App{}
 	router := newShareRouter(app, dir)
@@ -99,8 +99,8 @@ func TestEncryptedShareBareDirStillShowsListing(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	dir := t.TempDir()
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{SharePassword: "share-pw-123"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{SharePassword: "share-pw-123"})
 
 	app := &App{}
 	router := newShareRouter(app, dir)
@@ -129,8 +129,8 @@ func TestEncryptedShareWithoutCookieStillBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{SharePassword: "share-pw-123"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{SharePassword: "share-pw-123"})
 
 	app := &App{}
 	router := newShareRouter(app, dir)
@@ -160,11 +160,11 @@ func captureSlog(t *testing.T) *bytes.Buffer {
 // 配了公网 public-url 但没配 trusted-proxy-ips → 必须警告。
 // 这是 Cloudflare Tunnel 部署下「一人输错密码全体被封」的唯一提示。
 func TestWarnTrustedProxyMissingOnPublicTunnel(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{
+	restoreConfigForTest(t)
+	config.Store(&config.Config{
 		PublicURL:       "https://sub-s.wenxi.dev",
 		TrustedProxyIPs: nil,
-	}
+	})
 
 	buf := captureSlog(t)
 	warnTrustedProxyMissing()
@@ -176,11 +176,11 @@ func TestWarnTrustedProxyMissingOnPublicTunnel(t *testing.T) {
 
 // 已配白名单 → 不警告。
 func TestWarnTrustedProxySilentWhenConfigured(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{
+	restoreConfigForTest(t)
+	config.Store(&config.Config{
 		PublicURL:       "https://sub-s.wenxi.dev",
 		TrustedProxyIPs: []string{"173.245.48.0/20"},
-	}
+	})
 
 	buf := captureSlog(t)
 	warnTrustedProxyMissing()
@@ -205,8 +205,8 @@ func TestWarnTrustedProxySilentOnLocalDeploy(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			restoreGlobalConfig(t)
-			config.GlobalConfig = &config.Config{PublicURL: c.publicURL}
+			restoreConfigForTest(t)
+			config.Store(&config.Config{PublicURL: c.publicURL})
 
 			buf := captureSlog(t)
 			warnTrustedProxyMissing()
@@ -229,10 +229,10 @@ func TestIsLoopbackHostname(t *testing.T) {
 		{"127.0.0.1", true},
 		{"::1", true},
 		{"0.0.0.0", true},
-		{"127.0.0.5", true},   // 整个 127/8 都是回环
+		{"127.0.0.5", true}, // 整个 127/8 都是回环
 		{"sub-s.wenxi.dev", false},
 		{"101.33.78.136", false},
-		{"10.8.0.6", false},   // 内网不是回环
+		{"10.8.0.6", false}, // 内网不是回环
 	}
 	for _, c := range cases {
 		if got := isLoopbackHostname(c.host); got != c.want {

@@ -159,10 +159,10 @@ func TestR2S9BadPortSixFilesRemoved(t *testing.T) {
 // lookupIPAddr 第一次返回公网 IP、第二次返回私网 IP；旧实现校验后以 hostname 二次
 // DialContext 会连到私网，新实现直拨首个已校验 IP（公网假 IP 连接失败，但绝不连私网）。
 func TestR2S5RebindingRejected(t *testing.T) {
-	old := config.GlobalConfig
+	old := config.Current()
 	oldLookup := lookupIPAddr
-	defer func() { config.GlobalConfig = old; lookupIPAddr = oldLookup }()
-	config.GlobalConfig = &config.Config{ListenPort: ":8199"}
+	defer func() { config.Store(old); lookupIPAddr = oldLookup }()
+	config.Store(&config.Config{ListenPort: ":8199"})
 	calls := 0
 	lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
 		calls++
@@ -191,9 +191,9 @@ func TestR2S5RebindingRejected(t *testing.T) {
 }
 
 func TestR2S5DomainToPrivateRejected(t *testing.T) {
-	old := config.GlobalConfig
-	defer func() { config.GlobalConfig = old }()
-	config.GlobalConfig = &config.Config{ListenPort: ":8199"}
+	old := config.Current()
+	defer func() { config.Store(old) }()
+	config.Store(&config.Config{ListenPort: ":8199"})
 	// 直接调 DialContext：域名解析到 127.0.0.1 应拒（用 localhost 解析路径）。
 	_, client := guardedTransport("")
 	dial := client.Transport.(*http.Transport).DialContext

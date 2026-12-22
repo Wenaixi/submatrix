@@ -22,15 +22,15 @@ import (
 // saveGroupTestEnv 隔离输出目录，避免污染真实 output/。
 func saveGroupTestEnv(t *testing.T) string {
 	t.Helper()
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	original := *config.GlobalConfig
-	t.Cleanup(func() { *config.GlobalConfig = original })
+	original := config.Current().Clone()
+	t.Cleanup(func() { config.Store(original) })
 	outDir := t.TempDir()
-	config.GlobalConfig.OutputDir = outDir
-	config.GlobalConfig.ConfigDir = t.TempDir()
-	config.GlobalConfig.RenameNode = false
+	config.Mutate(func(c *config.Config) { c.OutputDir = outDir })
+	config.Mutate(func(c *config.Config) { c.ConfigDir = t.TempDir() })
+	config.Mutate(func(c *config.Config) { c.RenameNode = false })
 	return outDir
 }
 

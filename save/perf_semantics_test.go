@@ -18,13 +18,13 @@ import (
 // ghproxy 不可用时 WarpURL 返回原地址，两次 attempt 的 client 与 URL 完全相同，
 // 去重键必须能认出它们，不能因为 label 不同而各拉一次。
 func TestFetchAnyDedupesSameURLAndClient(t *testing.T) {
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	orig := *config.GlobalConfig
+	orig := config.Current().Clone()
 	oldLog := slog.Default()
 	t.Cleanup(func() {
-		*config.GlobalConfig = orig
+		config.Store(orig)
 		slog.SetDefault(oldLog)
 	})
 	var buf bytes.Buffer

@@ -57,9 +57,9 @@ func setTestPasswordLowCost(a *AuthConfig, plain string) error {
 // 或在密码校验处回不同文案——只要断言钉的是「请求格式错误」这个
 // 超限独有信号，删限额行必红。
 func TestSessGroupBodyLimit(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	app, dir := middlewareTestApp(t)
-	config.GlobalConfig = &config.Config{APIKey: "k"}
+	config.Store(&config.Config{APIKey: "k"})
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -85,9 +85,9 @@ func TestSessGroupBodyLimit(t *testing.T) {
 // api-key 会明文写进订阅产物，拿到订阅的人就持有它，
 // 因此它绝不能成为网页登录凭据。
 func TestPageAuthRejectsAPIKey(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	app, _ := middlewareTestApp(t)
-	config.GlobalConfig = &config.Config{APIKey: "the-api-key"}
+	config.Store(&config.Config{APIKey: "the-api-key"})
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -126,9 +126,9 @@ func TestPageAuthRejectsAPIKey(t *testing.T) {
 
 // TestPageAuthAcceptsSession 验证有效会话仍能正常打开页面。
 func TestPageAuthAcceptsSession(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	app, _ := middlewareTestApp(t)
-	config.GlobalConfig = &config.Config{APIKey: "the-api-key"}
+	config.Store(&config.Config{APIKey: "the-api-key"})
 	a := app.currentAuth()
 	session, _, err := a.IssueSession(a.Username)
 	if err != nil {
@@ -153,9 +153,9 @@ func TestPageAuthAcceptsSession(t *testing.T) {
 // TestAPIMiddlewareAcceptsSessionAndAPIKey 锁定 /api 的双凭据模型：
 // 网页 Ajax 用会话，脚本与外部工具用 X-API-Key，其余一律拒绝。
 func TestAPIMiddlewareAcceptsSessionAndAPIKey(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	app, _ := middlewareTestApp(t)
-	config.GlobalConfig = &config.Config{APIKey: "the-api-key"}
+	config.Store(&config.Config{APIKey: "the-api-key"})
 	a := app.currentAuth()
 	session, _, err := a.IssueSession(a.Username)
 	if err != nil {
@@ -202,12 +202,12 @@ func TestAPIMiddlewareAcceptsSessionAndAPIKey(t *testing.T) {
 	}
 }
 
-// TestAPIMiddlewareSurvivesNilGlobalConfig 覆盖配置尚未加载的场景：
-// 测试环境常不设 GlobalConfig，中间件不得因此 panic。
-func TestAPIMiddlewareSurvivesNilGlobalConfig(t *testing.T) {
-	restoreGlobalConfig(t)
+// TestAPIMiddlewareSurvivesZeroConfig 覆盖配置尚未加载的场景：
+// 测试环境常不设全局配置，中间件不得因此 panic。
+func TestAPIMiddlewareSurvivesZeroConfig(t *testing.T) {
+	restoreConfigForTest(t)
 	app, _ := middlewareTestApp(t)
-	config.GlobalConfig = nil
+	config.Store(nil)
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -227,11 +227,11 @@ func TestAPIMiddlewareSurvivesNilGlobalConfig(t *testing.T) {
 // 订阅端点只认 token，网页会话是浏览器凭据，不该能拉订阅。
 // 该中间件本任务不改，此测试只验证它没有被顺手改坏。
 func TestUnifiedAuthStillRejectsSession(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	app, _ := middlewareTestApp(t)
 	// 显式给订阅凭据：否则中间件在「凭据未配置」时返回 503，
 	// 本用例会因为不是 200 而假通过，实际却没验证到「会话被拒」。
-	config.GlobalConfig = &config.Config{APIKey: "the-api-key", SubscriptionKey: "the-sub-token"}
+	config.Store(&config.Config{APIKey: "the-api-key", SubscriptionKey: "the-sub-token"})
 	a := app.currentAuth()
 	session, _, err := a.IssueSession(a.Username)
 	if err != nil {
@@ -258,7 +258,7 @@ func TestUnifiedAuthStillRejectsSession(t *testing.T) {
 // 加载真实模板而不是绕开渲染：这样「有会话 → 200」同时验证了
 // setup.html 本身可被解析与渲染，模板损坏会在这里暴露。
 func TestSetupPageRequiresSession(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	app, _ := middlewareTestApp(t)
 
 	gin.SetMode(gin.TestMode)

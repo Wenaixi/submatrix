@@ -128,8 +128,8 @@ func TestLogoutSaveFailureReturns500NotOK(t *testing.T) {
 // 且旧密码校验在锁内对当前凭据做——第二个改密的旧密码必须仍是先改后的
 // 当前密码才通过，否则 401。修复前各持旧快照落盘会互相覆盖（先能红）。
 func TestChangePasswordConcurrentNoLostUpdate(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "k"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "k"})
 	app, _ := newAuthTestApp(t)
 	if err := app.currentAuth().SetPassword("start-123456"); err != nil {
 		t.Fatalf("SetPassword 失败: %v", err)
@@ -211,8 +211,8 @@ func TestChangePasswordConcurrentNoLostUpdate(t *testing.T) {
 // TestChangePasswordOldPasswordThrottled 锁定改密旧密码复用登录限流：
 // 同一来源连续猜错旧密码达到阈值后，后续请求 429 且不跑旧密码校验。
 func TestChangePasswordOldPasswordThrottled(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "k"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "k"})
 	app, _ := newAuthTestApp(t)
 	if err := app.currentAuth().SetPassword("start-123456"); err != nil {
 		t.Fatalf("SetPassword 失败: %v", err)
@@ -251,8 +251,8 @@ func TestChangePasswordOldPasswordThrottled(t *testing.T) {
 // TestShareSaveFailureReturns500 锁定分享写失败回 500 且内存回滚：
 // shares.json 路径被目录占住时 Create/Toggle/Delete 必须报错且不改变内存态。
 func TestShareSaveFailureReturns500(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "k", Groups: []config.GroupConfig{{Name: "grp"}}}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "k", Groups: []config.GroupConfig{{Name: "grp"}}})
 	s := newMemStore(t)
 	sh, err := s.Create("grp", "n", time.Time{}, nil)
 	if err != nil {

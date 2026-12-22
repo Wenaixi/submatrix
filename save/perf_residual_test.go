@@ -21,7 +21,7 @@ import (
 // 规则目标/策略组成员写节点名会被误判不存在，整份模板校验失败并降级为裸节点列表。
 func TestGroupNamesFromProductionPath(t *testing.T) {
 	outDir := saveGroupTestEnv(t)
-	config.GlobalConfig.PublicURL = "https://sub.example.com"
+	config.Mutate(func(c *config.Config) { c.PublicURL = "https://sub.example.com" })
 	tpl := "proxy-groups:\n  - name: G1\n    type: select\n    proxies: [DIRECT]\nrules:\n  - MATCH,node-a\n"
 	if err := os.WriteFile(filepath.Join(outDir, "Mihomo-Rules-126.yaml"), []byte(tpl), 0o644); err != nil {
 		t.Fatal(err)
@@ -46,7 +46,7 @@ func TestGroupNamesFromProductionPath(t *testing.T) {
 func TestValidateRenderedTemplateNormalizesGoSlices(t *testing.T) {
 	// 生产路径：策略组成员写节点名必须放行，不能被误判成悬空。
 	outDir := saveGroupTestEnv(t)
-	config.GlobalConfig.PublicURL = "https://sub.example.com"
+	config.Mutate(func(c *config.Config) { c.PublicURL = "https://sub.example.com" })
 	tpl := "proxy-groups:\n  - name: G1\n    type: select\n    proxies: [node-a]\nrules:\n  - MATCH,G1\n"
 	if err := os.WriteFile(filepath.Join(outDir, "Mihomo-Rules-126.yaml"), []byte(tpl), 0o644); err != nil {
 		t.Fatal(err)

@@ -169,7 +169,7 @@ func findPlaceholderString(v any) (string, string, bool) {
 }
 
 func fetchMihomoTemplate() ([]byte, error) {
-	source := strings.TrimSpace(config.GlobalConfig.MihomoOverwriteURL)
+	source := strings.TrimSpace(config.Current().MihomoOverwriteURL)
 	if source == "" {
 		// 默认模板同样按实际 listen-port 拼，硬编码 8199 在改端口后会失配。
 		source = config.LocalBaseURL() + "/Mihomo-Rules-CDN.yaml"
@@ -254,8 +254,8 @@ func guardedDialContext(allowPrivate bool) func(ctx context.Context, network, ad
 			_, port, _ := net.SplitHostPort(addr)
 			h := strings.TrimSpace(strings.ToLower(host))
 			listenPort := ""
-			if config.GlobalConfig != nil {
-				listenPort = config.ListenPortNumber(config.GlobalConfig.ListenPort)
+			if config.Current() != nil {
+				listenPort = config.ListenPortNumber(config.Current().ListenPort)
 			}
 			var ips []net.IP
 			var dialTargets []string
@@ -359,7 +359,7 @@ func guardedTransport(proxyStr string) (*http.Transport, *http.Client) {
 }
 
 func newProxyClient(timeout time.Duration) *http.Client {
-	_, cl := guardedTransport(config.GlobalConfig.SystemProxy)
+	_, cl := guardedTransport(config.Current().SystemProxy)
 	cl.Timeout = timeout
 	return cl
 }
@@ -805,6 +805,26 @@ func fetchLocalOrAssetTemplate(filename string) ([]byte, error) {
 		slog.Warn("规则模板命中 assets 磁盘副本（遮蔽内置 embed）", "file", filename, "source", assetCandidate)
 		return data, nil
 	}
+	// 显式配置的 mihomo-overwrite-url 优先于内置 embed：
+	// 用户显式配置就是想覆盖内置模板；此前 embed 先行，四个内置模板名全部命中，
+	// 该键实际永不生效（fetchMihomoTemplate 只有 embed 未命中时才被调用）。
+	// 拉取失败只告警并继续回退 embed，坏 URL 不能让整份规则消失。
+	if source := strings.TrimSpace(config.Current().MihomoOverwriteURL); source != "" {
+		data, err := fetchMihomoTemplate()
+		if err == nil && len(data) > 0 {
+			return data, nil
+		}
+		if err == nil {
+			err = fmt.Errorf("模板内容为空")
+		}
+		// 回环 URL 指向本机自身（默认配置就是它）：本地模板文件不存在属正常形态，
+		// 降到 Debug 避免默认部署每次落盘都告警；真正的远程失败必须可见。
+		if utils.IsLoopbackLiteralURL(source) {
+			slog.Debug("mihomo-overwrite-url 不可用，回退内置模板", "file", filename, "url", source, "err", err)
+		} else {
+			slog.Warn("mihomo-overwrite-url 拉取失败，回退内置模板", "file", filename, "url", source, "err", err)
+		}
+	}
 	// 再次用 go:embed 的二进制内嵌副本：容器镜像里没有 assets/ 目录，
 	// 这条路径是容器环境下唯一能拿到内置模板的来源。
 	if embedded, ok := embeddedTemplate(filename); ok {
@@ -950,7 +970,7 @@ func stripProviderTokens(content string) (string, bool) {
 
 // groupProviderURL 计算组 mihomo.yaml 中 proxy-providers 指向的本组产物地址。
 func groupProviderURL(grp config.ResolvedGroupConfig) string {
-	baseRaw := strings.TrimSpace(config.GlobalConfig.PublicURL)
+	baseRaw := strings.TrimSpace(config.Current().PublicURL)
 	base, external := config.ExternalBaseURL()
 	if !external {
 		if baseRaw != "" && !config.IsLoopbackBaseURL(baseRaw) {
@@ -1404,29 +1424,13 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	// 成功日志已在调用 writeGroupYAML 之后打印（据其返回值决定），此处不再重复
 }
 
-// countAlive 统计结果集中「真正 alive」的节点数，与下方落盘循环同一套口径：
+// countAlive 统计结果集中「真正 alive」的节点数，判据唯一真源在 check.CountAlive：
 // _state 优先；缺失时回退看 skipped:bool；两者都缺省视为 alive。
 //
 // 存在的理由：SaveGroup 的零节点守卫必须看这个数，而不是 len(results)。
 // results 里可以全是 slow / skipped，那种情况下 len 非零但产物会是空的。
 func countAlive(results []check.Result) int {
-	n := 0
-	for _, r := range results {
-		if r.Proxy == nil {
-			continue
-		}
-		st, _ := r.Proxy["_state"].(string)
-		if st == "" {
-			if skipped, _ := r.Proxy["skipped"].(bool); skipped {
-				continue
-			}
-			// 两个标记都没有 → alive
-		} else if st != "alive" {
-			continue
-		}
-		n++
-	}
-	return n
+	return check.CountAlive(results)
 }
 
 // validProxyPort 复用 converter/model.ParsePort 唯一真源，保证主产物与六格式端口闸一致。
@@ -1714,6 +1718,11 @@ func toStringField(v any) string {
 // 生产路径永远是 os.Link，与 readGroupArtifact 的注入模式一致。
 var linkGroupArtifact = os.Link
 
+// syncGroupArtifact 是 rename 前刷盘的入口。
+// 单独成变量只为了让测试注入 Sync 失败（磁盘满、断电无法在单测里真实构造）：
+// 生产路径永远是文件句柄自己的 Sync。
+var syncGroupArtifact = func(f *os.File) error { return f.Sync() }
+
 // writeGroupFile 落盘单个组文件并检查写入结果。
 // 原先一律 `_ = os.WriteFile`，磁盘满/权限不足时静默失败，日志却照打「已落盘」，
 // 对外长期提供陈旧产物且无法定位。返回是否成功，供调用方决定是否打印成功日志。
@@ -1764,16 +1773,8 @@ func writeGroupFile(path string, data []byte) bool {
 		// 读失败但不是「文件不存在」：不阻断主写入，留一条线索。
 		slog.Warn("组产物旧内容读取失败，跳过备份", "path", path, "err", readErr)
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d", path, rand.Uint64())
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		// r8saveconv-9：WriteFile 失败也可能留下半截 tmp，一并删掉。
-		_ = os.Remove(tmp)
+	if err := writeGroupFileTmp(path, data); err != nil {
 		slog.Error("组产物写入失败", "path", path, "err", err)
-		return false
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		slog.Error("组产物重命名失败", "path", path, "err", err)
-		_ = os.Remove(tmp)
 		return false
 	}
 	return true
@@ -1782,19 +1783,43 @@ func writeGroupFile(path string, data []byte) bool {
 // writeGroupFileAtomic 与 writeGroupFile 相同，只是把失败记成 Warn 而非 Error。
 // 给「增强产物」用：多格式配置写失败不影响主产物，不该在日志里冒充致命错误。
 func writeGroupFileAtomic(path string, data []byte) bool {
-	tmp := fmt.Sprintf("%s.tmp.%d", path, rand.Uint64())
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		// r8saveconv-9：WriteFile 失败也可能留下半截 tmp，一并删掉。
-		_ = os.Remove(tmp)
+	if err := writeGroupFileTmp(path, data); err != nil {
 		slog.Warn("增强产物写入失败", "path", path, "err", err)
 		return false
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		slog.Warn("增强产物重命名失败", "path", path, "err", err)
-		_ = os.Remove(tmp)
-		return false
-	}
 	return true
+}
+
+// writeGroupFileTmp 把 data 写成同目录唯一临时文件，刷盘并关闭后再原子 rename 到 path。
+// 协议与 save/method/stats.go 的 writeFileAtomic 一致：写 → Sync → Close（检查错误）→ rename。
+// 缺了 rename 前的 Sync，崩溃时序下文件名可能指向尚未落定的空/半截内容；
+// Close 的错误同样必须检查，它可能携带延迟报告的写入失败。
+func writeGroupFileTmp(path string, data []byte) error {
+	tmp := fmt.Sprintf("%s.tmp.%d", path, rand.Uint64())
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	// rename 之前先把数据刷盘，否则崩溃时序下文件名可能指向空内容。
+	if err := syncGroupArtifact(f); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // buildGroupYAMLData 在内存中构建 all 与 mihomo 两份产物字节（不落盘）。

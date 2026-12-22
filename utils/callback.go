@@ -43,7 +43,7 @@ var callbackGOOS = runtime.GOOS
 // 返回 error 而不是静默失败：脚本超时/失败是「本轮结果没有投递出去」，
 // 调用方即使忽略返回值，也能在日志里看到与非零退出对应的原因。
 func ExecuteCallback(successCount int) error {
-	callbackScript := config.GlobalConfig.CallbackScript
+	callbackScript := config.Current().CallbackScript
 	if callbackScript == "" {
 		return nil
 	}
@@ -256,11 +256,12 @@ func buildCallbackCmd(ctx context.Context, script string) *exec.Cmd {
 // 会被白名单拒绝（安全方向，但功能静默失效）。
 func resolveCallbackOutputDir() string {
 	defaultConfigDir := filepath.Join(GetPrivateStorageDir(), "config")
+	cfg := config.Current()
 	switch {
-	case config.GlobalConfig.OutputDir != "":
-		return config.GlobalConfig.OutputDir
-	case config.GlobalConfig.ConfigDir != "" && config.GlobalConfig.ConfigDir != defaultConfigDir:
-		return filepath.Join(config.GlobalConfig.ConfigDir, "output")
+	case cfg.OutputDir != "":
+		return cfg.OutputDir
+	case cfg.ConfigDir != "" && cfg.ConfigDir != defaultConfigDir:
+		return filepath.Join(cfg.ConfigDir, "output")
 	default:
 		return filepath.Join(GetExternalStorageDir(), "output")
 	}

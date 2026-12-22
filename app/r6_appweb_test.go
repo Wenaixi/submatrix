@@ -74,8 +74,8 @@ func TestR6RewriteOwnProviderTokensSingleQuoted(t *testing.T) {
 // TestR6NoStoreOnConfigAndShareRoutes 锁定三条含凭据/分享信息的 GET 路由
 // 必须 no-store，并用 /api/status 反证没有一刀切扩散到整个 /api 组。
 func TestR6NoStoreOnConfigAndShareRoutes(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "admin-key-r6", SubscriptionKey: "sub-r6-1234567890abcd"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "admin-key-r6", SubscriptionKey: "sub-r6-1234567890abcd"})
 	useTestStore(t, newMemStore(t))
 
 	cfgPath := filepath.Join(t.TempDir(), "config.yaml")

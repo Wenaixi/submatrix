@@ -8,7 +8,7 @@ import (
 )
 
 func overrideGrp() config.ResolvedGroupConfig {
-	config.GlobalConfig = &config.Config{PublicURL: "https://sub.example.com", SubscriptionKey: "k", APIKey: "a"}
+	config.Store(&config.Config{PublicURL: "https://sub.example.com", SubscriptionKey: "k", APIKey: "a"})
 	return config.ResolvedGroupConfig{
 		Name:       "ovr",
 		RulePreset: config.RulePresetMRS,

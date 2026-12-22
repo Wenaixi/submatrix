@@ -21,7 +21,7 @@ import (
 // 修复前第二条断言失败：checking 分支 advanceTo=loadMod 在 defer 里推进
 // lastConfigMod。
 func TestR6ApplyConfigAfterSaveWhileCheckingKeepsMtime(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	base := "api-key: k\nsubscription-key: sub-1234567890abcd\nlisten-port: \"8199\"\n"
@@ -34,7 +34,7 @@ func TestR6ApplyConfigAfterSaveWhileCheckingKeepsMtime(t *testing.T) {
 	}
 	// 对齐 interval，避免 onConfigChange 因调度变化重建定时器。
 	app.timerMu.Lock()
-	app.interval = clampCheckInterval(config.GlobalConfig.CheckInterval)
+	app.interval = clampCheckInterval(config.Current().CheckInterval)
 	app.timerMu.Unlock()
 	app.configModMu.Lock()
 	app.lastConfigMod = time.Time{}
@@ -59,8 +59,8 @@ func TestR6ApplyConfigAfterSaveWhileCheckingKeepsMtime(t *testing.T) {
 	if ok := app.tryReloadByModTime(); !ok {
 		t.Fatal("检测结束后轮询必须能重载这次保存")
 	}
-	if config.GlobalConfig.MinSpeed != 2222 {
-		t.Fatalf("保存内容未生效：min-speed=%d, want 2222", config.GlobalConfig.MinSpeed)
+	if config.Current().MinSpeed != 2222 {
+		t.Fatalf("保存内容未生效：min-speed=%d, want 2222", config.Current().MinSpeed)
 	}
 }
 
@@ -85,19 +85,19 @@ func TestR6NormalizeListenAddrBareHost(t *testing.T) {
 // 修复前内存被写成裸端口，normalizeListenAddr 补成 ":18080"（全网卡），
 // 同进程的端口探测与重绑与磁盘配置不一致。
 func TestR6SetPortsKeepsListenHost(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(cfgPath, []byte("listen-port: '127.0.0.1:8199'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	config.GlobalConfig = &config.Config{ListenPort: "127.0.0.1:8199"}
+	config.Store(&config.Config{ListenPort: "127.0.0.1:8199"})
 	app := New("", "", cfgPath)
 
 	if err := app.SetPorts("18080", ""); err != nil {
 		t.Fatalf("SetPorts 不应失败: %v", err)
 	}
-	if got := config.GlobalConfig.ListenPort; got != "127.0.0.1:18080" {
+	if got := config.Current().ListenPort; got != "127.0.0.1:18080" {
 		t.Fatalf("内存 ListenPort 丢了主机前缀：got %q, want %q", got, "127.0.0.1:18080")
 	}
 	raw, err := os.ReadFile(cfgPath)

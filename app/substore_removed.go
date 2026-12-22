@@ -25,7 +25,7 @@ const (
 // singboxLatestVersion 返回当前生效的 sing-box 最新版版本号。
 // 配置里写了就用配置的，否则用默认值。
 func singboxLatestVersion() string {
-	if config.GlobalConfig == nil {
+	if config.Current() == nil {
 		return defaultLatestSingboxVer
 	}
 	if v := currentConfig().SingboxLatest.Version; v != "" {
@@ -36,7 +36,7 @@ func singboxLatestVersion() string {
 
 // singboxExtraVersion 返回当前生效的 sing-box iOS 兼容版版本号。
 func singboxExtraVersion() string {
-	if config.GlobalConfig == nil {
+	if config.Current() == nil {
 		return defaultExtraSingboxVer
 	}
 	if v := currentConfig().SingboxExtra.Version; v != "" {

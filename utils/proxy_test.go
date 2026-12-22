@@ -182,21 +182,21 @@ func runGhProxyDetection(t *testing.T, proxies []string, listFile, detailFile st
 	// ponytail: 全局配置用完即还原，避免污染同进程其它用例。
 	// 指针与字段都要还原：origCfg 非 nil 时下面是对同一对象的原地字段改写，
 	// 只把指针指回去等于没还原，后续用例仍会读到 best.proxy。
-	origCfg := config.GlobalConfig
+	origCfg := config.Current()
 	origGithubProxy := ""
 	if origCfg != nil {
 		origGithubProxy = origCfg.GithubProxy
 	}
 	if origCfg == nil {
-		config.GlobalConfig = &config.Config{}
+		config.Store(&config.Config{})
 	}
 	t.Cleanup(func() {
 		if origCfg != nil {
 			origCfg.GithubProxy = origGithubProxy
 		}
-		config.GlobalConfig = origCfg
+		config.Store(origCfg)
 	})
-	config.GlobalConfig.GithubProxy = best.proxy
+	config.Mutate(func(c *config.Config) { c.GithubProxy = best.proxy })
 	slog.Info("最佳GitHub代理",
 		"githubproxy", best.proxy,
 		"耗时", fmt.Sprintf("%dms", best.cost.Milliseconds()),

@@ -15,15 +15,15 @@ import (
 func TestSaveGroupAllSkipped(t *testing.T) {
 	// 极端：全部节点 skipped=true（被过滤协议），
 	// all-raw.yaml 应保留全部，all.yaml 应为空
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	original := *config.GlobalConfig
-	t.Cleanup(func() { *config.GlobalConfig = original })
+	original := config.Current().Clone()
+	t.Cleanup(func() { config.Store(original) })
 	outDir := t.TempDir()
-	config.GlobalConfig.OutputDir = outDir
-	config.GlobalConfig.ConfigDir = t.TempDir()
-	config.GlobalConfig.RenameNode = false
+	config.Mutate(func(c *config.Config) { c.OutputDir = outDir })
+	config.Mutate(func(c *config.Config) { c.ConfigDir = t.TempDir() })
+	config.Mutate(func(c *config.Config) { c.RenameNode = false })
 
 	// 用 check.Result 构造真实结果
 	results := []check.Result{
@@ -70,14 +70,14 @@ func TestSaveGroupAllSkipped(t *testing.T) {
 func TestSaveGroupSuccessLimitTakesRaw(t *testing.T) {
 	// 极端：SuccessLimit=1 但所有节点 skipped ——
 	// all-raw 不受限全量，all 为空
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	original := *config.GlobalConfig
-	t.Cleanup(func() { *config.GlobalConfig = original })
+	original := config.Current().Clone()
+	t.Cleanup(func() { config.Store(original) })
 	outDir := t.TempDir()
-	config.GlobalConfig.OutputDir = outDir
-	config.GlobalConfig.ConfigDir = t.TempDir()
+	config.Mutate(func(c *config.Config) { c.OutputDir = outDir })
+	config.Mutate(func(c *config.Config) { c.ConfigDir = t.TempDir() })
 
 	results := []check.Result{
 		{Proxy: map[string]any{"name": "a", "type": "http", "server": "1.1.1.1", "port": 80, "skipped": true}},

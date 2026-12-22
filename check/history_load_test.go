@@ -20,14 +20,14 @@ import (
 // writeHistoryFixture 在临时产物目录下写一份 history.yaml。
 func writeHistoryFixture(t *testing.T, groupName, body string) {
 	t.Helper()
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	original := *config.GlobalConfig
-	t.Cleanup(func() { *config.GlobalConfig = original })
+	original := config.Current().Clone()
+	t.Cleanup(func() { config.Store(original) })
 
 	outDir := t.TempDir()
-	config.GlobalConfig.OutputDir = outDir
+	config.Mutate(func(c *config.Config) { c.OutputDir = outDir })
 
 	dir := filepath.Join(outDir, "groups", groupName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -99,12 +99,12 @@ func TestLoadGroupHistoryRestoresRawName(t *testing.T) {
 // TestLoadGroupHistoryMissingFileIsNotAnError 锁定「没有历史文件」是正常情况：
 // 首次检测、上一轮零可用时都不该产生错误或 panic。
 func TestLoadGroupHistoryMissingFileIsNotAnError(t *testing.T) {
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	original := *config.GlobalConfig
-	t.Cleanup(func() { *config.GlobalConfig = original })
-	config.GlobalConfig.OutputDir = t.TempDir()
+	original := config.Current().Clone()
+	t.Cleanup(func() { config.Store(original) })
+	config.Mutate(func(c *config.Config) { c.OutputDir = t.TempDir() })
 
 	if got := loadGroupHistory("no-such-group"); len(got) != 0 {
 		t.Errorf("缺失文件应返回空列表，实际 %d 条", len(got))
@@ -167,8 +167,8 @@ func TestHistoryChainLoadMergeDistributeKeepsScore(t *testing.T) {
 		t.Fatalf("应读到 1 个历史节点，实际 %d", len(hist))
 	}
 	grp := config.ResolvedGroupConfig{Name: "gchain", CheckAlive: false}
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
 	pc := NewProxyChecker(2, grp)
 	merged := mergeHistoryPoolWithGroupToken(nil, hist, grp, pc.trustedHistoryToken)

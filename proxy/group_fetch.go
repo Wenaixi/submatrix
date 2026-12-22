@@ -942,20 +942,20 @@ func isGroupArtifactURL(raw string) bool {
 	return groupArtifactPath.MatchString(parsed.Path)
 }
 
-// publicURL 是 GlobalConfig.PublicURL 的 nil 安全 getter（与同文件既有守卫同口径）。
+// publicURL 是全局配置.PublicURL 的 nil 安全 getter（与同文件既有守卫同口径）。
 func publicURL() string {
-	if config.GlobalConfig == nil {
+	if config.Current() == nil {
 		return ""
 	}
-	return config.GlobalConfig.PublicURL
+	return config.Current().PublicURL
 }
 
 // configuredPublicURL 仅用于错误文案：未配置时要说清楚「未配置」。
 func configuredPublicURL() string {
-	if config.GlobalConfig == nil {
+	if config.Current() == nil {
 		return "未配置"
 	}
-	if p := strings.TrimSpace(config.GlobalConfig.PublicURL); p != "" {
+	if p := strings.TrimSpace(config.Current().PublicURL); p != "" {
 		return p
 	}
 	return "未配置"
@@ -973,8 +973,8 @@ func sameOriginAsSelf(raw string) bool {
 		return false
 	}
 	origins := []string{config.LocalBaseURL()}
-	if config.GlobalConfig != nil {
-		if p := strings.TrimSpace(config.GlobalConfig.PublicURL); p != "" {
+	if config.Current() != nil {
+		if p := strings.TrimSpace(config.Current().PublicURL); p != "" {
 			origins = append(origins, p)
 		}
 	}

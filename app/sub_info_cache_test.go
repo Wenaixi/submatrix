@@ -28,8 +28,8 @@ func resetReportFallbackCacheForTest() {
 }
 
 func TestSubscriptionInfoNoStore(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{OutputDir: t.TempDir()}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{OutputDir: t.TempDir()})
 
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()

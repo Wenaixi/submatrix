@@ -146,7 +146,7 @@ type ProxyChecker struct {
 	threadCount int
 	available   atomic.Int32
 
-	// grp 是本组当前的参数化配置（组级字段在此读取，全局字段仍走 config.GlobalConfig）
+	// grp 是本组当前的参数化配置（组级字段在此读取，全局字段仍走全局配置）
 	grp config.ResolvedGroupConfig
 
 	aliveConcurrent int
@@ -237,33 +237,33 @@ func (job *ProxyJob) Close() {
 
 // calcSpeedConcurrency 根据总速度限制计算速度测试的最佳并发数。
 func calcSpeedConcurrency(proxyCount, minSpeed int) int {
-	if config.GlobalConfig.TotalSpeedLimit <= 0 {
-		threadCount := min(proxyCount, config.GlobalConfig.Concurrent)
+	if config.Current().TotalSpeedLimit <= 0 {
+		threadCount := min(proxyCount, config.Current().Concurrent)
 		fnSpeed := NewPowerDecay(32, 1.1, 32, 1)
-		return min(config.GlobalConfig.Concurrent, RoundInt(fnSpeed(float64(threadCount))))
+		return min(config.Current().Concurrent, RoundInt(fnSpeed(float64(threadCount))))
 	}
-	L := float64(config.GlobalConfig.TotalSpeedLimit) // 单位: MB/s
-	r := float64(minSpeed) / 1024                     // 目标每线程吞吐: MB/s
+	L := float64(config.Current().TotalSpeedLimit) // 单位: MB/s
+	r := float64(minSpeed) / 1024                  // 目标每线程吞吐: MB/s
 	// 【修复 2026-11-30】minSpeed <= 0 时 r 为 0，L/r 得 +Inf，
 	// int(+Inf) 在 Go 里是 MinInt（-9223372036854775808），经 max(...,1) 得到 1。
 	// 于是「组级 min-speed: 0（不限制）+ 全局 total-speed-limit > 0」这个组合
 	// 会把测速并发压到 1 —— 全部节点串行测速，耗时线性放大十几倍。
 	// 而 min-speed: 0 本来含义是「不限制单节点速度」，应使用满可用并发而非退化成串行。
 	if r <= 0 {
-		return min(proxyCount, config.GlobalConfig.Concurrent)
+		return min(proxyCount, config.Current().Concurrent)
 	}
 	c := max(int(L/r), 1)
-	c = min(c, config.GlobalConfig.Concurrent)
+	c = min(c, config.Current().Concurrent)
 	return c
 }
 
 // NewProxyChecker 创建新的检测器实例
 func NewProxyChecker(proxyCount int, grp config.ResolvedGroupConfig) *ProxyChecker {
-	threadCount := min(proxyCount, config.GlobalConfig.Concurrent)
+	threadCount := min(proxyCount, config.Current().Concurrent)
 
-	cAlive := config.GlobalConfig.AliveConcurrent
-	cSpeed := config.GlobalConfig.SpeedConcurrent
-	cMedia := config.GlobalConfig.MediaConcurrent
+	cAlive := config.Current().AliveConcurrent
+	cSpeed := config.Current().SpeedConcurrent
+	cMedia := config.Current().MediaConcurrent
 
 	// 分别设置测活\测速\媒体检测阶段并发数
 	// 使用衰减算法,简单防呆设计
@@ -357,7 +357,7 @@ func NewProxyChecker(proxyCount int, grp config.ResolvedGroupConfig) *ProxyCheck
 }
 
 // CheckGroup 按单个组的配置执行代理检测
-// 组级字段来自 grp，全局字段仍读 config.GlobalConfig；串行调用，无并发残留。
+// 组级字段来自 grp，全局字段仍读全局配置；串行调用，无并发残留。
 func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, error) {
 	proxyutils.ResetRenameCounter()
 	ForceClose.Store(false)
@@ -450,14 +450,14 @@ func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, err
 	CurrentStepName.Store("节点乱序")
 
 	// 假设有 15 个相似的 IP/域名
-	calcMinSpacing := max(config.GlobalConfig.Concurrent*5, len(proxies)/15)
+	calcMinSpacing := max(config.Current().Concurrent*5, len(proxies)/15)
 
 	// 随机乱序并根据 IP/域名/真实Host 打乱节点顺序, 减少测速直接测死的概率
 	cfg := proxyutils.ShuffleConfig{
-		Threshold:  float64(config.GlobalConfig.Threshold),
+		Threshold:  float64(config.Current().Threshold),
 		Passes:     3,
 		MinSpacing: calcMinSpacing,
-		ScanLimit:  config.GlobalConfig.Concurrent * 2,
+		ScanLimit:  config.Current().Concurrent * 2,
 	}
 
 	// 获取动态映射的 CIDR 和 域名层级 文本
@@ -507,7 +507,7 @@ func resultBufferSize(successLimit int32, mediaConcurrent int) int {
 func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]any, error) {
 	CurrentStepName.Store("初始化检测")
 	// 限速设置
-	limit := config.GlobalConfig.TotalSpeedLimit
+	limit := config.Current().TotalSpeedLimit
 	if limit <= 0 {
 		limit = 100 // 默认最大 100MB/s
 	}
@@ -520,7 +520,7 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	defer cancel()
 
 	// 如果 MaxMindDBPath 为空会自动使用 subs-check-pro 内置数据库
-	geoDB, err := assets.OpenMaxMindDB(config.GlobalConfig.MaxMindDBPath)
+	geoDB, err := assets.OpenMaxMindDB(config.Current().MaxMindDBPath)
 	if err != nil {
 		slog.Debug(fmt.Sprintf("打开 MaxMind 数据库失败: %v", err))
 		geoDB = nil
@@ -544,13 +544,14 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	args := []any{
 		"enable-speedtest", speedON,
 		"media-check", mediaON,
-		"drop-bad-cf-nodes", config.GlobalConfig.DropBadCfNodes,
+		"drop-bad-cf-nodes", config.Current().DropBadCfNodes,
 	}
 
-	// 流水线并发参数
-	if config.GlobalConfig.AliveConcurrent <= 0 || config.GlobalConfig.SpeedConcurrent <= 0 || config.GlobalConfig.MediaConcurrent <= 0 {
+	// 流水线并发参数（同一快照内判定，避免三项分别来自不同版本）
+	gcfg := config.Current()
+	if gcfg.AliveConcurrent <= 0 || gcfg.SpeedConcurrent <= 0 || gcfg.MediaConcurrent <= 0 {
 		args = append(args,
-			"auto-concurrent", true, "concurrent", config.GlobalConfig.Concurrent,
+			"auto-concurrent", true, "concurrent", gcfg.Concurrent,
 			":alive", pc.aliveConcurrent,
 		)
 		if speedON {
@@ -561,7 +562,7 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 		}
 	} else {
 		args = append(args,
-			"concurrent", config.GlobalConfig.Concurrent,
+			"concurrent", config.Current().Concurrent,
 			":alive", pc.aliveConcurrent)
 		if speedON {
 			args = append(args, ":speed", pc.speedConcurrent)
@@ -574,8 +575,8 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	if pc.grp.SuccessLimit > 0 {
 		args = append(args, "success-limit", pc.grp.SuccessLimit)
 	}
-	if config.GlobalConfig.TotalSpeedLimit > 0 && speedON {
-		args = append(args, "total-speed-limit", config.GlobalConfig.TotalSpeedLimit)
+	if config.Current().TotalSpeedLimit > 0 && speedON {
+		args = append(args, "total-speed-limit", config.Current().TotalSpeedLimit)
 	}
 
 	// 再追加剩余参数。timeout 优先取组级值，组级未配置时回退全局。
@@ -584,25 +585,21 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	)
 
 	if speedON {
-		args = append(args,
-			"min-speed", pc.grp.MinSpeed,
-			"download-timeout", config.GlobalConfig.DownloadTimeout,
-			"download-mb", pc.grp.DownloadMB,
-		)
+		args = append(args, speedStageArgs(pc.grp)...)
 	}
 
-	if config.GlobalConfig.UseLastResult {
+	if config.Current().UseLastResult {
 		args = append(args, "use-last-result", true)
 	}
 
-	if config.GlobalConfig.UseHistoryResult {
+	if config.Current().UseHistoryResult {
 		args = append(args, "use-history-result", true)
 	}
 
 	args = append(args, "analysis", "true")
 
 	// 添加 isp 检测参数
-	cfgISP := config.GlobalConfig
+	cfgISP := config.Current()
 
 	hasISPAPIKey := cfgISP.ISPCheckAPIKeyIPAPI != "" || cfgISP.ISPCheckAPIKeyIPData != "" || cfgISP.ISPCheckAPIKeyIPLocate != "" || cfgISP.ISPCheckAPIKeyProxyCheck != ""
 
@@ -610,19 +607,20 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 
 	args = append(args, "isp-check", isISPCheck)
 
-	if config.GlobalConfig.SuccessRate > 0 {
-		r := fmt.Sprintf("%.1f%%", config.GlobalConfig.SuccessRate*100)
+	if config.Current().SuccessRate > 0 {
+		r := fmt.Sprintf("%.1f%%", config.Current().SuccessRate*100)
 		args = append(args, "success-rate", r)
 	}
 
-	enableIPv6 := config.GlobalConfig.EnableIPv6
+	enableIPv6 := config.Current().EnableIPv6
 
 	args = append(args, "ipv6", enableIPv6)
 
 	// 设置 mihomo 变量及注入全局自定义 DNS
 	SetupMihomoDNS()
 
-	hasCustomDNS := len(config.GlobalConfig.NameServer) > 0 || len(config.GlobalConfig.ProxyServerNameserver) > 0 || len(config.GlobalConfig.ProxyServerNameserverPolicy) > 0
+	// 同一快照内取三个 DNS 相关字段，避免混合版本
+	hasCustomDNS := len(gcfg.NameServer) > 0 || len(gcfg.ProxyServerNameserver) > 0 || len(gcfg.ProxyServerNameserverPolicy) > 0
 
 	if hasCustomDNS {
 		args = append(args, "custom-dns", hasCustomDNS)
@@ -631,30 +629,14 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	// 最终日志调用
 	slog.Info("当前参数", args...)
 
-	// 监测 ForceClose
-	go func() {
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if ForceClose.Load() {
-					slog.Warn("用户手动结束检测,等待收集结果")
-					cancel()
-					return
-				}
-			}
-		}
-	}()
+	// 监测 ForceClose（派生与监视必须成对，见 startForceCloseWatcher）
 
 	// 	// 进度显示 —— 使用关闭信号并等待 showProgress 完成
 	// doneCh := make(chan struct{})
 	// finishedCh := make(chan struct{})
-	ctx, cancel = context.WithCancel(context.WithValue(ctx, cancelCtxKey{}, cancel))
+	ctx, cancel = startForceCloseWatcher(ctx, cancel)
 
-	// if config.GlobalConfig.PrintProgress {
+	// if 全局配置.PrintProgress {
 	// 	go func() {
 	// 		pc.showProgress(doneCh)
 	// 		close(finishedCh)
@@ -683,7 +665,7 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	// 使用独立 ctx，不随「达到成功数量限制」的 cancel 提前停止，检测收尾后统一关闭。
 	probeCtx, probeCancel := context.WithCancel(context.Background())
 	defer probeCancel()
-	netGuardOn := config.GlobalConfig.NetGuard
+	netGuardOn := config.Current().NetGuard
 	// 三个阶段各一个闸门，容量即各自配置的自然并发上限（网络健康时不产生任何额外限制）：
 	//   测活 = 测活并发；测速 = 测速并发；
 	//   媒体 = 媒体并发 × 平台数（每个节点会同时跑多个平台检测，闸门按「单平台任务」计）。
@@ -763,7 +745,7 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 
 	totalSubSizeStr := utils.FormatTraffic(totalSubSize)
 
-	slog.Info(fmt.Sprintf("可用节点数量: %d", len(pc.results)))
+	slog.Info(fmt.Sprintf("可用节点数量: %d", CountAlive(pc.results)))
 
 	totalBytes := TotalBytes.Load()
 
@@ -819,6 +801,44 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	return pc.results, pc.HistoryPool, nil
 }
 
+// startForceCloseWatcher 先派生检测上下文，再在其上启动 ForceClose 监视。
+//
+// 旧实现先起 goroutine 按引用捕获 ctx/cancel，随后又对同一对变量重新赋值，
+// 是对同一变量的无同步读写（数据竞争，-race 可复现）。把派生与监视封在一起后，
+// 调用方拿到的是最终上下文，无法再写回，竞争从结构上消失。
+func startForceCloseWatcher(parent context.Context, parentCancel context.CancelFunc) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithValue(parent, cancelCtxKey{}, parentCancel))
+	go func() {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if ForceClose.Load() {
+					slog.Warn("用户手动结束检测,等待收集结果")
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return ctx, cancel
+}
+
+// speedStageArgs 组装测速阶段的启动参数。
+// download-timeout 取组级生效值：ResolveGroup 已完成「nil 取内置默认、显式值生效」
+// 的三态解析，测速本体（platform.CheckSpeed）用的就是 grp.DownloadTimeout；
+// 日志与执行必须读同一个值。
+func speedStageArgs(grp config.ResolvedGroupConfig) []any {
+	return []any{
+		"min-speed", grp.MinSpeed,
+		"download-timeout", grp.DownloadTimeout,
+		"download-mb", grp.DownloadMB,
+	}
+}
+
 // distributeJobs 分发代理任务
 func (pc *ProxyChecker) distributeJobs(proxies []map[string]any, ctx context.Context) {
 	defer close(pc.aliveChan)
@@ -831,7 +851,7 @@ func (pc *ProxyChecker) distributeJobs(proxies []map[string]any, ctx context.Con
 	proxyIndex.Store(-1) // 初始化为 -1
 
 	// 定义主动 GC 的阈值
-	var gcThreshold = config.GlobalConfig.GCThreshold
+	var gcThreshold = config.Current().GCThreshold
 	if gcThreshold == 0 {
 		gcThreshold = 20000
 	}
@@ -964,7 +984,7 @@ func (pc *ProxyChecker) distributeJobs(proxies []map[string]any, ctx context.Con
 					Client: cli,
 					Result: Result{Proxy: mapping},
 				}
-				job.NeedCF = config.GlobalConfig.DropBadCfNodes ||
+				job.NeedCF = config.Current().DropBadCfNodes ||
 					(pc.grp.MediaCheck && needsCF(pc.grp.Platforms))
 
 				// 当 aliveChan 满时会阻塞
@@ -1096,7 +1116,7 @@ func (pc *ProxyChecker) runAliveStage(ctx context.Context, db *maxminddb.Reader)
 					if job.NeedCF {
 						ok, loc, ip := checkCloudflareSafe(ctx, job.Client.Client, nil)
 						job.IsCfAccessible, job.CfLoc, job.CfIP = ok, loc, ip
-						if config.GlobalConfig.DropBadCfNodes && !job.IsCfAccessible {
+						if config.Current().DropBadCfNodes && !job.IsCfAccessible {
 							// 记录丢弃
 							if job.aliveMarked.CompareAndSwap(false, true) {
 								pc.pt.CountAlive(false)
@@ -1121,7 +1141,7 @@ func (pc *ProxyChecker) runAliveStage(ctx context.Context, db *maxminddb.Reader)
 					if job.countedAvail.CompareAndSwap(false, true) {
 						if !pc.tryIncrementAvailable() {
 							job.countedAvail.Store(false)
-							pc.abandonJob(job, "达到成功节点数量限制", abandonStageMedia)
+							pc.abandonJob(job, "达到成功节点数量限制", pendingAbandonStage(speedON))
 							return
 						}
 						pc.tryCountAliveTrue(job)
@@ -1716,8 +1736,8 @@ func (pc *ProxyChecker) acquireMediaGateWithBudget(ctx context.Context, plat str
 // 配置未加载时按 0 处理（iprisk 下限 max(1,0)=1，预算仍为默认 9t+120s）。
 func mediaGateBudgetFromConfig(mediaTimeoutSec int) time.Duration {
 	retry := 0
-	if config.GlobalConfig != nil {
-		retry = config.GlobalConfig.SubUrlsReTry
+	if config.Current() != nil {
+		retry = config.Current().SubUrlsReTry
 	}
 	return mediaGateBudget(mediaTimeoutSec, retry)
 }
@@ -2466,7 +2486,7 @@ func CreateClient(mapping map[string]any, timeoutMS int) (client *ProxyClient) {
 	// 注意：这里只是快速失败。预检解析与真正拨号时的解析是两次，之间存在
 	// DNS rebinding 窗口，真正的拦截与「只拨校验过的 IP」在拨号点的
 	// guardedDialer（dialguard.go）里完成。
-	if config.GlobalConfig == nil || !config.GlobalConfig.AllowPrivateTargets {
+	if !config.Current().AllowPrivateTargets {
 		if srv, ok := mapping["server"].(string); ok && strings.TrimSpace(srv) != "" {
 			if isForbiddenDialTarget(srv) {
 				_, name := mapping["name"].(string)
@@ -2553,7 +2573,7 @@ func CreateClient(mapping map[string]any, timeoutMS int) (client *ProxyClient) {
 			// 拉取侧（proxy/fetch.go 的 guardDialer）早已有同等防护，
 			// 这里补齐连接侧，两侧口径一致。
 			// 自建内网中转节点可通过 allow-private-targets: true 放行。
-			if config.GlobalConfig == nil || !config.GlobalConfig.AllowPrivateTargets {
+			if !config.Current().AllowPrivateTargets {
 				if isForbiddenDialTarget(host) {
 					return nil, fmt.Errorf("拒绝连接到本机/内网地址: %s（如属自建内网节点请开启 allow-private-targets）", host)
 				}
@@ -2700,6 +2720,17 @@ const (
 	abandonStageSpeed abandonStage = iota
 	abandonStageMedia
 )
+
+// pendingAbandonStage 返回节点被回收时本应进入的下一阶段：
+// 测速开启时它正要交棒给测速，补计测速进度；否则补计媒体进度。
+// 旧实现在 alive 阶段无条件按 media 补计，speedON 时测速分母少一个、
+// 媒体分母多一个，进度条永远差一格。
+func pendingAbandonStage(speedON bool) abandonStage {
+	if speedON {
+		return abandonStageSpeed
+	}
+	return abandonStageMedia
+}
 
 // tryCountAliveTrue 在占名额成功后计 CountAlive(true) 恰一次（aliveCounted 旗防重复）。
 func (pc *ProxyChecker) tryCountAliveTrue(job *ProxyJob) bool {
@@ -2945,7 +2976,7 @@ func mergeRetryBool(acc, cur bool, err error) bool {
 // checkJobLocation 获取节点归属地并进行地区过滤。
 // 通过过滤后将归属地信息写入 job.Result；查询失败返回 locQueryFailed 放行（CHECK-04）。
 func (job *ProxyJob) checkJobLocation(grp config.ResolvedGroupConfig, db *maxminddb.Reader, ctx context.Context) locVerdict {
-	filterLocs := config.GlobalConfig.NodeLoc
+	filterLocs := config.Current().NodeLoc
 	if len(filterLocs) == 0 {
 		return locPass
 	}

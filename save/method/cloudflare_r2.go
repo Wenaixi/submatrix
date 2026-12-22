@@ -43,7 +43,7 @@ func NewR2Uploader() *R2Uploader {
 	useProxy := utils.GetSysProxy()
 
 	if useProxy {
-		proxyStr := config.GlobalConfig.SystemProxy
+		proxyStr := config.Current().SystemProxy
 		proxyURL, perr := url.Parse(proxyStr)
 		if perr != nil {
 			slog.Error("解析配置中的代理 URL 失败，将不使用代理", "proxy_url", proxyStr, "error", perr)
@@ -62,8 +62,8 @@ func NewR2Uploader() *R2Uploader {
 
 	return &R2Uploader{
 		client:    client,
-		workerURL: config.GlobalConfig.WorkerURL,
-		token:     config.GlobalConfig.WorkerToken,
+		workerURL: config.Current().WorkerURL,
+		token:     config.Current().WorkerToken,
 	}
 }
 
@@ -75,10 +75,10 @@ func UploadToR2Storage(yamlData []byte, filename string) error {
 
 // ValiR2Config 验证R2配置
 func ValiR2Config() error {
-	if config.GlobalConfig.WorkerURL == "" {
+	if config.Current().WorkerURL == "" {
 		return fmt.Errorf("worker url未配置")
 	}
-	if config.GlobalConfig.WorkerToken == "" {
+	if config.Current().WorkerToken == "" {
 		return fmt.Errorf("worker token未配置")
 	}
 	return nil

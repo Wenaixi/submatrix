@@ -30,11 +30,11 @@ func exportBaseURL(c *gin.Context, groupName string) string {
 // 后者是用户原始配置，Enabled 为 nil 表示启用、组列表为空时还隐含一个 default 组，
 // 这些语义 ResolveAllGroups 已经处理过，与检测流程 app.checkProxies 同口径。
 func (app *App) handleExportLinks(c *gin.Context) {
-	if config.GlobalConfig == nil {
+	if config.Current() == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "配置未加载"})
 		return
 	}
-	groups := config.ResolveAllGroups(*config.GlobalConfig)
+	groups := config.ResolveAllGroups(*config.Current())
 	out := make(map[string]gin.H, len(groups))
 	for _, g := range groups {
 		if !g.Enabled || g.Name == "" {

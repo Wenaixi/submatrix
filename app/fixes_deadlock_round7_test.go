@@ -61,11 +61,11 @@ func TestTogglePendingMessageWording(t *testing.T) {
 	app.configPath = cfgPath
 	gin.SetMode(gin.TestMode)
 
-	oldCfg := config.GlobalConfig
+	oldCfg := config.Current()
 	cfg := *config.OriginDefaultConfig
 	cfg.Groups = []config.GroupConfig{{Name: "g1", Enabled: boolPtr(true)}} // 已有 helper 同包共用
-	config.GlobalConfig = &cfg
-	t.Cleanup(func() { config.GlobalConfig = oldCfg })
+	config.Store(&cfg)
+	t.Cleanup(func() { config.Store(oldCfg) })
 
 	app.checking.Store(true)
 
@@ -92,13 +92,13 @@ func TestTogglePendingMessageWording(t *testing.T) {
 	}
 }
 
-func TestGetGhProxyDoesNotWriteGlobalConfig(t *testing.T) {
-	oldCfg := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = oldCfg; utils.SetFindBestGhProxyForTest(nil) })
+func TestGetGhProxyDoesNotWriteConfig(t *testing.T) {
+	oldCfg := config.Current()
+	t.Cleanup(func() { config.Store(oldCfg); utils.SetFindBestGhProxyForTest(nil) })
 	cfg := *config.OriginDefaultConfig
 	const sentinel = "https://sentinel.example.com/"
 	cfg.GithubProxy = sentinel
-	config.GlobalConfig = &cfg
+	config.Store(&cfg)
 	const want = "https://gh.example.com/"
 	utils.SetFindBestGhProxyForTest(func(string, bool) utils.FindBestGhProxyResult {
 		return utils.FindBestGhProxyResult{OK: true, ProxyUsed: want}
@@ -109,8 +109,8 @@ func TestGetGhProxyDoesNotWriteGlobalConfig(t *testing.T) {
 	if got := utils.GithubProxyUsed(); got != want {
 		t.Errorf("GithubProxyUsed()=%q，期望注入值 %q", got, want)
 	}
-	if config.GlobalConfig.GithubProxy != sentinel {
-		t.Errorf("GetGhProxy 不得回写 GlobalConfig.GithubProxy：%q -> %q", sentinel, config.GlobalConfig.GithubProxy)
+	if config.Current().GithubProxy != sentinel {
+		t.Errorf("GetGhProxy 不得回写全局配置.GithubProxy：%q -> %q", sentinel, config.Current().GithubProxy)
 	}
 }
 

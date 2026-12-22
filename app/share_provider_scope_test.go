@@ -32,13 +32,13 @@ const shareSubKey = "SUBKEY-9f3a2c-never-share"
 // shareScopeEnv 准备一个临时组目录（mihomo.yaml + all.yaml）与一条分享。
 func shareScopeEnv(t *testing.T, files []string) (*gin.Engine, *Share) {
 	t.Helper()
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 
 	dir := t.TempDir()
-	config.GlobalConfig = &config.Config{
+	config.Store(&config.Config{
 		OutputDir: dir,
 		PublicURL: "https://sub.example.com",
-	}
+	})
 	groupDir := filepath.Join(dir, "groups", "g1")
 	if err := os.MkdirAll(groupDir, 0o755); err != nil {
 		t.Fatalf("建目录失败: %v", err)
@@ -303,7 +303,7 @@ func TestShareProviderRewriteRequiresOwnHost(t *testing.T) {
 func TestShareProviderRewriteWithEmptyPublicURL(t *testing.T) {
 	r, sh := shareScopeEnv(t, nil)
 	// 模拟未配置 public-url（shareScopeEnv 默认配了公网地址）。
-	config.GlobalConfig.PublicURL = ""
+	config.Mutate(func(c *config.Config) { c.PublicURL = "" })
 	mihomo := "proxy-providers:\n" +
 		"  Own:\n" +
 		"    type: http\n" +
@@ -311,7 +311,7 @@ func TestShareProviderRewriteWithEmptyPublicURL(t *testing.T) {
 		"  Evil:\n" +
 		"    type: http\n" +
 		"    url: \"https://evil.example/group/g1/all.yaml\"\n"
-	if err := os.WriteFile(filepath.Join(config.GlobalConfig.OutputDir, "groups", "g1", "mihomo.yaml"), []byte(mihomo), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(config.Current().OutputDir, "groups", "g1", "mihomo.yaml"), []byte(mihomo), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

@@ -10,8 +10,8 @@ import (
 // 回环的 inet_aton、尾点写法以及空主机（http://:8199）一律等同未配置，
 // provider 直链回退本机自拉，绝不把指不到外部主机的地址写进产物。
 func TestPublicBaseUnusableFallsBackToLocal(t *testing.T) {
-	old := config.GlobalConfig
-	defer func() { config.GlobalConfig = old }()
+	old := config.Current()
+	defer func() { config.Store(old) }()
 
 	for _, pub := range []string{
 		"http://127.1:8199",
@@ -22,7 +22,7 @@ func TestPublicBaseUnusableFallsBackToLocal(t *testing.T) {
 		"http://localhost.:8199",
 		"http://:8199",
 	} {
-		config.GlobalConfig = &config.Config{PublicURL: pub, ListenPort: ":8899"}
+		config.Store(&config.Config{PublicURL: pub, ListenPort: ":8899"})
 		got := groupProviderURL(config.ResolvedGroupConfig{Name: "g"})
 		want := "http://127.0.0.1:8899/group/g/all.yaml"
 		if got != want {
@@ -34,15 +34,15 @@ func TestPublicBaseUnusableFallsBackToLocal(t *testing.T) {
 // 含会破坏 YAML/URL 的字符时保持 fail-fast：返回空串，由渲染期拒绝落盘，
 // 坏字符绝不进入客户端 YAML。
 func TestPublicBaseBadCharsNotInjected(t *testing.T) {
-	old := config.GlobalConfig
-	defer func() { config.GlobalConfig = old }()
+	old := config.Current()
+	defer func() { config.Store(old) }()
 
 	for _, pub := range []string{
 		`https://evil"host.example.com`,
 		"https://bad host.example.com",
 		"https://sub.example.com?x=1",
 	} {
-		config.GlobalConfig = &config.Config{PublicURL: pub, ListenPort: ":8899"}
+		config.Store(&config.Config{PublicURL: pub, ListenPort: ":8899"})
 		got := groupProviderURL(config.ResolvedGroupConfig{Name: "g"})
 		if got != "" {
 			t.Errorf("public-url=%q 不合规时应拒绝拼直链, got %q", pub, got)
@@ -52,10 +52,10 @@ func TestPublicBaseBadCharsNotInjected(t *testing.T) {
 
 // 正常公网地址仍原样作为基址。
 func TestPublicBaseValidUsedAsIs(t *testing.T) {
-	old := config.GlobalConfig
-	defer func() { config.GlobalConfig = old }()
+	old := config.Current()
+	defer func() { config.Store(old) }()
 
-	config.GlobalConfig = &config.Config{PublicURL: "https://sub.example.com/", ListenPort: ":8899"}
+	config.Store(&config.Config{PublicURL: "https://sub.example.com/", ListenPort: ":8899"})
 	got := groupProviderURL(config.ResolvedGroupConfig{Name: "g"})
 	want := "https://sub.example.com/group/g/all.yaml"
 	if got != want {

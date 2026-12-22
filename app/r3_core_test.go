@@ -261,8 +261,8 @@ func r3GroupCheckRouter(app *App) *gin.Engine {
 
 // C1：checking=true 时 POST 必须 409，且不得启动检测。
 func TestR3GroupCheckHandlerCheckingReturns409(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{Groups: []config.GroupConfig{{Name: "g1"}}}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{Groups: []config.GroupConfig{{Name: "g1"}}})
 
 	app := &App{}
 	app.checking.Store(true)
@@ -277,18 +277,20 @@ func TestR3GroupCheckHandlerCheckingReturns409(t *testing.T) {
 	}
 }
 
-// C1：启动前错误（配置未加载 / 应用正在关闭）必须 500，且不得占用 checking。
+// C1：启动前错误（应用正在关闭）必须 500，且不得占用 checking。
 func TestR3GroupCheckHandlerPreStartErrorsReturn500(t *testing.T) {
-	t.Run("config-nil", func(t *testing.T) {
-		restoreGlobalConfig(t)
-		config.GlobalConfig = nil
+	// 「配置未加载」的 nil 态已由快照访问器消除（Current 永远返回非 nil）：
+	// 零值配置下该组不存在，自然落到 404，不再有 500 分支。
+	t.Run("config-zero", func(t *testing.T) {
+		restoreConfigForTest(t)
+		config.Store(nil)
 		app := &App{}
 		r := r3GroupCheckRouter(app)
 		req := httptest.NewRequest(http.MethodPost, "/api/groups/g1/check", nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		if w.Code != http.StatusInternalServerError {
-			t.Fatalf("配置未加载应 500，实际 %d body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("零值配置下未知组应 404，实际 %d body=%s", w.Code, w.Body.String())
 		}
 		if app.checking.Load() {
 			t.Fatal("启动前错误不得占用 checking")
@@ -296,8 +298,8 @@ func TestR3GroupCheckHandlerPreStartErrorsReturn500(t *testing.T) {
 	})
 
 	t.Run("shutting-down", func(t *testing.T) {
-		restoreGlobalConfig(t)
-		config.GlobalConfig = &config.Config{Groups: []config.GroupConfig{{Name: "g1"}}}
+		restoreConfigForTest(t)
+		config.Store(&config.Config{Groups: []config.GroupConfig{{Name: "g1"}}})
 		app := &App{}
 		app.shuttingDown.Store(true)
 		r := r3GroupCheckRouter(app)
@@ -315,8 +317,8 @@ func TestR3GroupCheckHandlerPreStartErrorsReturn500(t *testing.T) {
 
 // C1：并发两个 POST 必须恰有一个 200、一个 409（claim 同步生效）。
 func TestR3GroupCheckHandlerConcurrentExactlyOneStarted(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{Groups: []config.GroupConfig{{Name: "g1"}}}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{Groups: []config.GroupConfig{{Name: "g1"}}})
 
 	app := &App{}
 	release := make(chan struct{})

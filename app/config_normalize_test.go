@@ -11,7 +11,7 @@ import (
 // R3-2 回归：手写 YAML/WebUI 的大写枚举在 loadConfig 解码后统一归一，
 // 保证 progress-mode: STAGE 走 stage、s3-bucket-lookup: DNS 走 dns。
 func TestLoadConfigNormalizesEnumCase(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	body := "listen-port: ':8199'\n" +
@@ -28,10 +28,10 @@ func TestLoadConfigNormalizesEnumCase(t *testing.T) {
 	if err := app.loadConfig(); err != nil {
 		t.Fatalf("loadConfig 失败: %v", err)
 	}
-	if got := config.GlobalConfig.ProgressMode; got != "stage" {
+	if got := config.Current().ProgressMode; got != "stage" {
 		t.Errorf("progress-mode: STAGE 应归一为 stage，实际 %q", got)
 	}
-	if got := config.GlobalConfig.S3BucketLookup; got != "dns" {
+	if got := config.Current().S3BucketLookup; got != "dns" {
 		t.Errorf("s3-bucket-lookup: DNS 应归一为 dns，实际 %q", got)
 	}
 

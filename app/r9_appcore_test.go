@@ -27,7 +27,7 @@ func mustMtime(t *testing.T, path string) time.Time {
 
 // r8appcore-4 成功出口须推进 lastConfigMod（否则轮询会重复重载同一变更）。
 func TestR9ApplyConfigAfterSaveAdvancesLastMod(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte("api-key: k\nlisten-port: \"8199\"\ncheck-interval: 2880\nsubscription-key: sub-1234567890abcd\n"), 0o644); err != nil {
@@ -65,8 +65,8 @@ func TestR9ApplyConfigAfterSaveAdvancesLastMod(t *testing.T) {
 // 用「缺 subscription-key → ensureCredentials 在重载中写回」制造第二次写盘，
 // 不再用字符串断言函数体（注释里出现关键字同样能骗过那种断言）。
 func TestR9ApplyPendingReloadKeepsNewerPending(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{})
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	content := []byte("api-key: k\nlisten-port: \"8199\"\ncheck-interval: 2880\n")
@@ -444,7 +444,7 @@ func r9ExprString(e ast.Expr) string {
 
 // r8appcore-7 CheckEndTime 原子快照 + sub_info 一次取快照三处共用。
 func TestR9CheckEndTimeSnapshotShared(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	old := check.GetCheckEndTime()
 	t.Cleanup(func() { check.SetCheckEndTime(old) })
 	want := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
@@ -475,5 +475,5 @@ func TestR9CheckEndTimeSnapshotShared(t *testing.T) {
 	if strings.Contains(src, "check.CheckEndTime") {
 		t.Error("sub_info.go 不得残留裸读 check.CheckEndTime")
 	}
-	_ = config.GlobalConfig
+	_ = config.Current()
 }

@@ -7,8 +7,8 @@ import (
 
 // R6：ExternalBaseURL 是 public-url 的唯一收敛口径：空或回环都视为未配置。
 func TestPublicBaseExternalBaseURL(t *testing.T) {
-	old := GlobalConfig
-	defer func() { GlobalConfig = old }()
+	old := Current()
+	defer func() { Store(old) }()
 
 	cases := []struct {
 		public string
@@ -37,7 +37,7 @@ func TestPublicBaseExternalBaseURL(t *testing.T) {
 		{"https://sub.example.com/", "https://sub.example.com", true},
 	}
 	for _, tc := range cases {
-		GlobalConfig = &Config{PublicURL: tc.public}
+		Store(&Config{PublicURL: tc.public})
 		got, ok := ExternalBaseURL()
 		if ok != tc.ok || got != tc.want {
 			t.Errorf("PublicURL=%q: got (%q,%v), want (%q,%v)", tc.public, got, ok, tc.want, tc.ok)

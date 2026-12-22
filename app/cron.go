@@ -54,8 +54,8 @@ func (app *App) SetupUpdateTasks() {
 }
 
 func (app *App) runStartupUpdateCheck() {
-	enableSelfUpdate := config.GlobalConfig.EnableSelfUpdate
-	updateOnStartup := config.GlobalConfig.UpdateOnStartup
+	enableSelfUpdate := config.Current().EnableSelfUpdate
+	updateOnStartup := config.Current().UpdateOnStartup
 	StartFromGUI := os.Getenv("START_FROM_GUI") != ""
 	isDockerEnv := isDocker()
 
@@ -132,12 +132,12 @@ func (app *App) UpdateSelfUpdateCron() {
 		uc.Remove(prevID)
 	}
 
-	schedule := config.GlobalConfig.CronCheckUpdate
+	schedule := config.Current().CronCheckUpdate
 	if schedule == "" {
 		schedule = "0 12 * * 5" // 默认每周五 12 点
 	}
 
-	enableSelfUpdate := config.GlobalConfig.EnableSelfUpdate
+	enableSelfUpdate := config.Current().EnableSelfUpdate
 	StartFromGUI := os.Getenv("START_FROM_GUI") != ""
 	isDockerEnv := isDocker()
 

@@ -19,9 +19,9 @@ func groupCheckRouter(app *App) *gin.Engine {
 
 // TestTriggerGroupCheckNotFound 组不存在应 404（不是静默 200）。
 func TestTriggerGroupCheckNotFound(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{Groups: []config.GroupConfig{{Name: "real-g"}}}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{Groups: []config.GroupConfig{{Name: "real-g"}}})
+	t.Cleanup(func() { config.Store(old) })
 
 	app := &App{}
 	r := groupCheckRouter(app)
@@ -49,9 +49,9 @@ func TestTriggerGroupCheckBadName(t *testing.T) {
 // checking 已为真时拒绝重复触发（409）。禁用组另见
 // TestTriggerGroupCheckDisabledGroup。
 func TestTriggerGroupCheckStartsSingleGroup(t *testing.T) {
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{Groups: []config.GroupConfig{{Name: "real-g", Enabled: boolPtr(true)}}}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{Groups: []config.GroupConfig{{Name: "real-g", Enabled: boolPtr(true)}}})
+	t.Cleanup(func() { config.Store(old) })
 
 	app := &App{}
 	app.checkChan = make(chan struct{}, 1)

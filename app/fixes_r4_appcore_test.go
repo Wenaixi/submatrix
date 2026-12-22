@@ -157,12 +157,12 @@ func TestR4DetectDoesNotClearProxyEnv(t *testing.T) {
 	os.Setenv("HTTP_PROXY", "http://127.0.0.1:10801")
 	os.Setenv("HTTPS_PROXY", "http://127.0.0.1:10801")
 	// 无有效 token 是修复前清 env 的那条分支。
-	oldCfg := config.GlobalConfig
+	oldCfg := config.Current()
 	if oldCfg != nil {
 		tc := *oldCfg
 		tc.GithubToken = ""
-		config.GlobalConfig = &tc
-		t.Cleanup(func() { config.GlobalConfig = oldCfg })
+		config.Store(&tc)
+		t.Cleanup(func() { config.Store(oldCfg) })
 	}
 	app := New("v0.0.1", "v0.0.1", filepath.Join(t.TempDir(), "config.yaml"))
 	ctx, cancel := context.WithCancel(context.Background())

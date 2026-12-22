@@ -10,14 +10,14 @@ import (
 // TestETAGroupZeroLimitMeansUnlimited 锁定 CC-10：
 // 组级显式 success-limit: 0 是「不限制」，不得回退到全局 success-limit。
 func TestETAGroupZeroLimitMeansUnlimited(t *testing.T) {
-	mustGlobalConfig(t)
-	oldLimit := config.GlobalConfig.SuccessLimit
+	mustConfigForTest(t)
+	oldLimit := config.Current().SuccessLimit
 	defer func() {
-		config.GlobalConfig.SuccessLimit = oldLimit
+		config.Mutate(func(c *config.Config) { c.SuccessLimit = oldLimit })
 		ResetETA()
 		SetHistoricalRate(0)
 	}()
-	config.GlobalConfig.SuccessLimit = 100
+	config.Mutate(func(c *config.Config) { c.SuccessLimit = 100 })
 	ResetETA()
 	SetETATotalJobs(1000, 0) // 组显式 0：不限制
 	SetHistoricalRate(10)
@@ -34,17 +34,17 @@ func TestETAGroupZeroLimitMeansUnlimited(t *testing.T) {
 // 阶段切换后 Progress 换成新阶段的小基数，速率窗口必须一起清零，
 // 且不得再用整轮平均兜底，否则 ETA 瞬间跳到荒谬值。
 func TestETANoJumpOnStageSwitch(t *testing.T) {
-	mustGlobalConfig(t)
-	oldMode := config.GlobalConfig.ProgressMode
+	mustConfigForTest(t)
+	oldMode := config.Current().ProgressMode
 	prevSpeed := speedON
 	speedON = true
 	defer func() {
-		config.GlobalConfig.ProgressMode = oldMode
+		config.Mutate(func(c *config.Config) { c.ProgressMode = oldMode })
 		speedON = prevSpeed
 		ResetETA()
 		SetHistoricalRate(0)
 	}()
-	config.GlobalConfig.ProgressMode = "stage"
+	config.Mutate(func(c *config.Config) { c.ProgressMode = "stage" })
 	ResetETA()
 	SetETATotalJobs(100, 0)
 	SetHistoricalRate(0)

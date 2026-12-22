@@ -1,6 +1,6 @@
 package app
 
-// APPWEB-13：请求路径直接解引用 config.GlobalConfig 时，配置未加载即 panic。
+// APPWEB-13：请求路径直接解引用全局配置时，配置未加载即 panic。
 // currentConfig 降级为零值语义，这里锁定三条代表性路径。
 
 import (
@@ -13,9 +13,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func TestRequestPathSurvivesNilGlobalConfig(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = nil
+func TestRequestPathSurvivesZeroConfig(t *testing.T) {
+	restoreConfigForTest(t)
+	config.Store(nil)
 
 	// 分组列表：空结果而不是 panic。
 	gin.SetMode(gin.TestMode)

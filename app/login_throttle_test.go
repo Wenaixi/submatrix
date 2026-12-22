@@ -165,8 +165,8 @@ func TestLoginHTTPFullChainSmoke(t *testing.T) {
 	if bcryptCost != 12 {
 		t.Fatalf("生产默认 bcrypt cost 不得改动，当前 %d", bcryptCost)
 	}
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{})
 	app, _ := middlewareTestApp(t)
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

@@ -53,11 +53,11 @@ func WarpURL(url string, isGhProxyAvailable bool) string {
 			(strings.Contains(url, "/raw/") ||
 				strings.Contains(url, "/releases/download") ||
 				strings.Contains(url, "archive"))) {
-		// 优先用探测命中的归一化值（只配 ghproxy-group 时 GlobalConfig.GithubProxy
+		// 优先用探测命中的归一化值（只配 ghproxy-group 时全局配置.GithubProxy
 		// 为空）；未探测过再回退配置值，并做与探测相同的归一化（config-utils-r4）。
 		prefix := GithubProxyUsed()
-		if prefix == "" && config.GlobalConfig != nil {
-			prefix = config.GlobalConfig.GithubProxy
+		if prefix == "" && config.Current() != nil {
+			prefix = config.Current().GithubProxy
 		}
 		if prefix = normalizeGhProxy(prefix); prefix == "" {
 			return url

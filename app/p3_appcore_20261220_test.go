@@ -18,10 +18,10 @@ import (
 // 此时 B 再调 setTimer。修复前 B 会直接走完并发布新的 ticker（A 之后又覆盖它，
 // B 的定时 goroutine 成为孤儿）；修复后 B 必须被挡在整段之外。
 func TestSetTimerAtomicTakeStopRebuildPublish(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	cfg := *config.OriginDefaultConfig
 	cfg.CronExpression = ""
-	config.GlobalConfig = &cfg
+	config.Store(&cfg)
 
 	app := &App{done: make(chan struct{}), interval: 60}
 	t.Cleanup(func() {
@@ -168,9 +168,9 @@ func TestStopReplacedCronSkipsWaitInsideJob(t *testing.T) {
 // setTimer 必须报告是否真正启用了 cron。表达式写错时它已退回间隔模式，
 // 若仍让 Run 以为「有 cron」就会跳过启动首检，首轮最长延迟一个间隔（48h）。
 func TestSetTimerReportsCronActive(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	cfg := *config.OriginDefaultConfig
-	config.GlobalConfig = &cfg
+	config.Store(&cfg)
 
 	app := &App{done: make(chan struct{}), interval: 60}
 	t.Cleanup(func() {
@@ -181,17 +181,17 @@ func TestSetTimerReportsCronActive(t *testing.T) {
 		}
 	})
 
-	config.GlobalConfig.CronExpression = "这不是 cron 表达式"
+	config.Mutate(func(c *config.Config) { c.CronExpression = "这不是 cron 表达式" })
 	if app.setTimer() {
 		t.Error("表达式解析失败退回间隔模式时必须返回 false，Run 据此做启动首检")
 	}
 
-	config.GlobalConfig.CronExpression = "0 2 * * *"
+	config.Mutate(func(c *config.Config) { c.CronExpression = "0 2 * * *" })
 	if !app.setTimer() {
 		t.Error("合法 cron 启动成功应返回 true")
 	}
 
-	config.GlobalConfig.CronExpression = ""
+	config.Mutate(func(c *config.Config) { c.CronExpression = "" })
 	if app.setTimer() {
 		t.Error("未配置表达式（间隔模式）必须返回 false")
 	}

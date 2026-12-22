@@ -107,8 +107,8 @@ func TestReadLastNLinesSkipsOversizedLine(t *testing.T) {
 // 产物里的 provider token 是上一轮检测时的订阅凭据快照；轮换后必须按当前值重写。
 // 修复前的替换以字面量 wenxi-admin 为前提，命中数恒为 0。
 func TestGroupMihomoRewritesOwnProviderToken(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "admin-key", SubscriptionKey: "sub-token"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "admin-key", SubscriptionKey: "sub-token"})
 
 	dir := t.TempDir()
 	groupDir := filepath.Join(dir, "groups", "g1")
@@ -243,17 +243,17 @@ func TestClientIPIgnoresXFFForDirectClient(t *testing.T) {
 // subscription-key 留空时必须自动生成独立凭据并写回配置，
 // 而不是继续让订阅凭据回退为 api-key —— 否则拿到订阅链接即拿到管理凭据。
 func TestEnsureSubscriptionKeyGeneratesWhenMissing(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "admin-key", SubscriptionKey: ""}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "admin-key", SubscriptionKey: ""})
 
 	app := &App{}
 	app.ensureCredentials()
 
-	sub := config.GlobalConfig.SubscriptionKey
+	sub := config.Current().SubscriptionKey
 	if sub == "" {
 		t.Fatal("subscription-key 缺失时应自动生成非空值")
 	}
-	if sub == config.GlobalConfig.APIKey {
+	if sub == config.Current().APIKey {
 		t.Fatal("自动生成的订阅凭据必须与管理凭据不同")
 	}
 	// 订阅端随即只认这把新钥匙，api-key 拉不到订阅。
@@ -265,12 +265,12 @@ func TestEnsureSubscriptionKeyGeneratesWhenMissing(t *testing.T) {
 // ---------- app-web-07 ----------
 
 // 写盘失败时内存状态不得偏离磁盘：
-// 修复前 handler 先原地改 GlobalConfig.Groups[i].Enabled 再去写盘，
+// 修复前 handler 先原地改全局配置.Groups[i].Enabled 再去写盘，
 // 写盘失败后的 loadConfig 回滚同样失败（配置路径不存在），脏值就留在内存里。
 func TestToggleGroupKeepsMemoryInSyncWhenWriteFails(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	enabled := false
-	config.GlobalConfig = &config.Config{Groups: []config.GroupConfig{{Name: "g1", Enabled: &enabled}}}
+	config.Store(&config.Config{Groups: []config.GroupConfig{{Name: "g1", Enabled: &enabled}}})
 
 	app := &App{configPath: filepath.Join(t.TempDir(), "missing.yaml")}
 	gin.SetMode(gin.TestMode)
@@ -286,7 +286,7 @@ func TestToggleGroupKeepsMemoryInSyncWhenWriteFails(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("配置读取失败应返回 500，实际 %d body=%s", w.Code, w.Body.String())
 	}
-	if config.GlobalConfig.Groups[0].Enabled == nil || *config.GlobalConfig.Groups[0].Enabled {
+	if config.Current().Groups[0].Enabled == nil || *config.Current().Groups[0].Enabled {
 		t.Fatal("写盘失败后内存里的 Enabled 被改成了 true，与磁盘不一致")
 	}
 }
@@ -296,13 +296,13 @@ func TestToggleGroupKeepsMemoryInSyncWhenWriteFails(t *testing.T) {
 // 检测进行中保存分组时，配置只会落盘并被标记为待应用，
 // 响应不得再宣称「已生效」。
 func TestSaveGroupsReportsPendingReload(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(cfgPath, []byte("listen-port: \":8299\"\n"), 0o644); err != nil {
 		t.Fatalf("准备配置文件失败: %v", err)
 	}
-	config.GlobalConfig = &config.Config{}
+	config.Store(&config.Config{})
 
 	app := &App{ctx: context.Background(), configPath: cfgPath}
 	app.checking.Store(true)
@@ -330,13 +330,13 @@ func TestSaveGroupsReportsPendingReload(t *testing.T) {
 // 第 1 层：空 groups 一律拒绝。修复前请求体不合法时 groups 会是 nil，
 // 分组列表被整段覆盖成空壳。
 func TestSaveGroupsRejectsEmptyGroups(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(cfgPath, []byte("listen-port: \":8299\"\n"), 0o644); err != nil {
 		t.Fatalf("准备配置文件失败: %v", err)
 	}
-	config.GlobalConfig = &config.Config{}
+	config.Store(&config.Config{})
 
 	app := &App{configPath: cfgPath}
 	gin.SetMode(gin.TestMode)

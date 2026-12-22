@@ -25,9 +25,9 @@ func TestOverrideProxyKeyDirectNotOverridden(t *testing.T) {
 	if got := overrideProxyKey(true, "http://proxy.invalid:1080"); got != "http://proxy.invalid:1080" {
 		t.Errorf("useProxy + fetch-proxy 应走该代理，实际 %q", got)
 	}
-	old := config.GlobalConfig
-	config.GlobalConfig = &config.Config{SystemProxy: "http://sysproxy.invalid:7890"}
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	config.Store(&config.Config{SystemProxy: "http://sysproxy.invalid:7890"})
+	t.Cleanup(func() { config.Store(old) })
 	if got := overrideProxyKey(false, ""); got != "direct" {
 		t.Errorf("!useProxy + system-proxy 应直连，实际 %q", got)
 	}

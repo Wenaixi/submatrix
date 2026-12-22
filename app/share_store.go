@@ -391,7 +391,7 @@ func (s *ShareStore) PruneDefaults(groups []string) (int, error) {
 // groupNames 返回当前配置里全部组的名称。
 // 用于默认分享的补齐、带外删除判定（组被删了，它的默认分享也该跟着走）。
 func groupNames() []string {
-	if config.GlobalConfig == nil {
+	if config.Current() == nil {
 		return nil
 	}
 	cfg := currentConfig()

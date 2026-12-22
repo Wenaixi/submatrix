@@ -58,11 +58,11 @@ func accessLogged(t *testing.T, build func(*http.Request)) bool {
 	return buf.Len() > 0
 }
 
-// withCreds 装一份独立配置，避免改动共享的 GlobalConfig 指针。
+// withCreds 装一份独立配置，避免改动共享的全局配置指针。
 func withCreds(t *testing.T, apiKey, subKey string) {
 	t.Helper()
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: apiKey, SubscriptionKey: subKey}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: apiKey, SubscriptionKey: subKey})
 }
 
 func markQuery(r *http.Request) {

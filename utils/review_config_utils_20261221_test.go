@@ -83,29 +83,29 @@ func TestReviewIsInternalIPUnwrapsTransitionNetworks(t *testing.T) {
 // config-utils-r4：探测侧补 scheme/尾斜杠、拼接侧却不补，会让
 // 「探测成功」与「实际可用」断链；只配 ghproxy-group 时还必须用命中值。
 func TestReviewWarpURLNormalizesGhProxy(t *testing.T) {
-	oldCfg := config.GlobalConfig
+	oldCfg := config.Current()
 	oldUsed := GithubProxyUsed()
 	t.Cleanup(func() {
-		config.GlobalConfig = oldCfg
+		config.Store(oldCfg)
 		ghProxyUsed.Store(oldUsed)
 	})
-	ghProxyUsed.Store("") // 隔离：先验证 GlobalConfig 回退
+	ghProxyUsed.Store("") // 隔离：先验证全局配置回退
 
 	raw := "https://raw.githubusercontent.com/foo/bar/main/clash.yaml"
 
-	config.GlobalConfig = &config.Config{GithubProxy: "https://gh.example"}
+	config.Store(&config.Config{GithubProxy: "https://gh.example"})
 	if got, want := WarpURL(raw, true), "https://gh.example/"+raw; got != want {
 		t.Fatalf("无尾斜杠代理应归一化，got %q want %q", got, want)
 	}
 
-	config.GlobalConfig = &config.Config{GithubProxy: "gh.example"}
+	config.Store(&config.Config{GithubProxy: "gh.example"})
 	if got, want := WarpURL(raw, true), "https://gh.example/"+raw; got != want {
 		t.Fatalf("无 scheme 代理应归一化，got %q want %q", got, want)
 	}
 
-	// 只配 ghproxy-group 时 GlobalConfig.GithubProxy 为空，
+	// 只配 ghproxy-group 时全局配置.GithubProxy 为空，
 	// 探测命中的归一化值在 GithubProxyUsed 里，拼接必须用它。
-	config.GlobalConfig = &config.Config{}
+	config.Store(&config.Config{})
 	ghProxyUsed.Store("https://group.example/")
 	if got, want := WarpURL(raw, true), "https://group.example/"+raw; got != want {
 		t.Fatalf("应使用探测命中的代理，got %q want %q", got, want)

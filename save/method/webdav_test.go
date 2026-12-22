@@ -14,14 +14,14 @@ import (
 )
 
 func TestUploadToWebDAVInvalidURLDoesNotPanic(t *testing.T) {
-	old := config.GlobalConfig
-	defer func() { config.GlobalConfig = old }()
+	old := config.Current()
+	defer func() { config.Store(old) }()
 	// 端口非数字会让 url.Parse 失败，构造函数据此返回 nil。
-	config.GlobalConfig = &config.Config{
+	config.Store(&config.Config{
 		WebDAVURL:      "http://[::1]:bad",
 		WebDAVUsername: "u",
 		WebDAVPassword: "p",
-	}
+	})
 	if err := UploadToWebDAV([]byte("a: b\n"), "x.yaml"); err == nil {
 		t.Fatal("非法 webdav URL 应返回错误")
 	}

@@ -88,15 +88,15 @@ func TestRegionFilterCountsAliveFalse(t *testing.T) {
 // TestDirectPassThroughLimitCountsAvailable 驱动真实 distributeJobs 的免检直通路径：
 // 达到 success-limit 时必须置 Successlimited、取消 ctx，且不再投递。
 func TestDirectPassThroughLimitCountsAvailable(t *testing.T) {
-	mustGlobalConfig(t)
-	oldMode := config.GlobalConfig.ProgressMode
-	config.GlobalConfig.ProgressMode = "stage"
+	mustConfigForTest(t)
+	oldMode := config.Current().ProgressMode
+	config.Mutate(func(c *config.Config) { c.ProgressMode = "stage" })
 	prevSpeed, prevMedia := speedON, mediaON
 	speedON, mediaON = false, false
 	prevLimited := Successlimited.Load()
 	prevAvail := Available.Load()
 	defer func() {
-		config.GlobalConfig.ProgressMode = oldMode
+		config.Mutate(func(c *config.Config) { c.ProgressMode = oldMode })
 		speedON, mediaON = prevSpeed, prevMedia
 		Successlimited.Store(prevLimited)
 		Available.Store(prevAvail)
@@ -130,15 +130,15 @@ func TestDirectPassThroughLimitCountsAvailable(t *testing.T) {
 
 // TestReportThresholdUsesParamsInsteadOfGlobal 报告门槛取入参而非全局配置。
 func TestReportThresholdUsesParamsInsteadOfGlobal(t *testing.T) {
-	oldMin, oldLimit := config.GlobalConfig.MinSpeed, config.GlobalConfig.SuccessLimit
+	oldMin, oldLimit := config.Current().MinSpeed, config.Current().SuccessLimit
 	prevSpeed, prevMedia := speedON, mediaON
 	speedON, mediaON = true, false
 	defer func() {
-		config.GlobalConfig.MinSpeed, config.GlobalConfig.SuccessLimit = oldMin, oldLimit
+		config.Mutate(func(c *config.Config) { c.MinSpeed, c.SuccessLimit = oldMin, oldLimit })
 		speedON, mediaON = prevSpeed, prevMedia
 	}()
-	config.GlobalConfig.MinSpeed = 999999
-	config.GlobalConfig.SuccessLimit = 777777
+	config.Mutate(func(c *config.Config) { c.MinSpeed = 999999 })
+	config.Mutate(func(c *config.Config) { c.SuccessLimit = 777777 })
 	global := newAnalysisStats()
 	applyNodeToStats(global, "🇭🇰HK_1", "vless", 0, false)
 	var captured []byte
@@ -167,4 +167,3 @@ func TestReportThresholdUsesParamsInsteadOfGlobal(t *testing.T) {
 		t.Fatalf("全局汇总限量应至少含组级 456，实得 %d", got)
 	}
 }
-

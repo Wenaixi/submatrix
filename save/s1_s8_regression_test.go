@@ -57,7 +57,7 @@ func TestS1MissingMihomoRebuiltWithoutTouchingAll(t *testing.T) {
 // S2：坏模板同代——模板失败时新 all 与降级 mihomo 同含本轮节点。
 func TestS2BadTemplateWritesSameGeneration(t *testing.T) {
 	outDir := saveGroupTestEnv(t)
-	config.GlobalConfig.PublicURL = "https://bad host.example.com"
+	config.Mutate(func(c *config.Config) { c.PublicURL = "https://bad host.example.com" })
 	grp := config.ResolvedGroupConfig{Name: "s2-direct", RulePreset: config.RulePresetProFull}
 	groupDir := filepath.Join(outDir, "groups", grp.Name)
 	SaveGroup(grp, []check.Result{
@@ -107,9 +107,9 @@ func TestS3DeepPlaceholderRejected(t *testing.T) {
 }
 
 func TestS3OverridePlaceholderRejected(t *testing.T) {
-	old := config.GlobalConfig
-	defer func() { config.GlobalConfig = old }()
-	config.GlobalConfig = &config.Config{PublicURL: "https://sub.example.com", SubscriptionKey: "k", APIKey: "a"}
+	old := config.Current()
+	defer func() { config.Store(old) }()
+	config.Store(&config.Config{PublicURL: "https://sub.example.com", SubscriptionKey: "k", APIKey: "a"})
 	grp := config.ResolvedGroupConfig{
 		Name: "s3-ovr", RulePreset: config.RulePresetMRS,
 		RuleOverrides: &config.RuleOverrides{

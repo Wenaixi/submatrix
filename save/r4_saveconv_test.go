@@ -14,7 +14,7 @@ import (
 // 误报会让 buildGroupMihomoYAML 失败并降级成裸节点列表，策略组与规则全丢。
 func TestR4NodeDataPlaceholderKeepsTemplate(t *testing.T) {
 	outDir := saveGroupTestEnv(t)
-	config.GlobalConfig.PublicURL = "https://sub.example.com"
+	config.Mutate(func(c *config.Config) { c.PublicURL = "https://sub.example.com" })
 	tpl := "proxy-providers:\n  ALL:\n    type: http\n    url: \"{{ProviderURL}}\"\n    path: all.yaml\n" +
 		"proxy-groups:\n  - name: G1\n    type: select\n    use: [ALL]\n    proxies: [DIRECT]\nrules:\n  - MATCH,G1\n"
 	if err := os.WriteFile(filepath.Join(outDir, "Mihomo-Rules-126.yaml"), []byte(tpl), 0o644); err != nil {

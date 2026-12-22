@@ -18,11 +18,11 @@ func TestZeroAliveKeepsDiskArtifactsWithoutToken(t *testing.T) {
 	grp := config.ResolvedGroupConfig{Name: "token-refresh", RulePreset: config.RulePresetDirectPure}
 	groupDir := filepath.Join(outDir, "groups", grp.Name)
 
-	config.GlobalConfig.PublicURL = "https://sub.example.com"
+	config.Mutate(func(c *config.Config) { c.PublicURL = "https://sub.example.com" })
 
 	// 订阅凭据独立于 api-key：轮换的是 subscription-key，盘上产物不应出现它。
-	config.GlobalConfig.SubscriptionKey = "old-token"
-	config.GlobalConfig.APIKey = "admin-key"
+	config.Mutate(func(c *config.Config) { c.SubscriptionKey = "old-token" })
+	config.Mutate(func(c *config.Config) { c.APIKey = "admin-key" })
 	SaveGroup(grp, []check.Result{
 		{Proxy: map[string]any{"name": "alive-1", "type": "http", "server": "1.1.1.1", "port": 80}},
 	}, nil)
@@ -37,7 +37,7 @@ func TestZeroAliveKeepsDiskArtifactsWithoutToken(t *testing.T) {
 	}
 
 	// 管理员轮换订阅凭据，恰好本轮零可用：旧产物整份保留，不降级。
-	config.GlobalConfig.SubscriptionKey = "new-token"
+	config.Mutate(func(c *config.Config) { c.SubscriptionKey = "new-token" })
 	SaveGroup(grp, nil, nil)
 
 	data, err := os.ReadFile(filepath.Join(groupDir, "mihomo.yaml"))

@@ -23,13 +23,13 @@ import (
 // 也不得只钳到 now——须从 now 重算 base 之后的下一个周期（与 nextRunTime 同口径）。
 // 修复前：base=CheckEndTime(过去 3 天前)+60 分钟仍在过去，直接返回过去时间。
 func TestCalcNextResetTimeExpiredRecomputesFromNow(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	oldEnd := check.GetCheckEndTime()
 	t.Cleanup(func() { check.SetCheckEndTime(oldEnd) })
 
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	check.SetCheckEndTime(now.Add(-72 * time.Hour))
-	config.GlobalConfig = &config.Config{CheckInterval: 5} // 钳制后 60 分钟
+	config.Store(&config.Config{CheckInterval: 5}) // 钳制后 60 分钟
 
 	got := calcNextResetTime(now)
 	if want := now.Add(60 * time.Minute); !got.Equal(want) {
@@ -45,7 +45,7 @@ func TestCalcNextResetTimeExpiredRecomputesFromNow(t *testing.T) {
 // 不得重建 ticker（done 通道身份不变）。
 // 修复前：60 != 5 每次重载都误判变化，走 setTimer 重建 done+ticker。
 func TestOnConfigChangeClampedIntervalNoRebuild(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte("check-interval: 5\napi-key: k\nsubscription-key: sub-key-long-enough-1234\n"), 0o644); err != nil {
@@ -57,7 +57,7 @@ func TestOnConfigChangeClampedIntervalNoRebuild(t *testing.T) {
 	app.done = make(chan struct{})
 	beforeDone := app.done
 	app.timerMu.Unlock()
-	old := config.GlobalConfig
+	old := config.Current()
 	_ = old
 
 	if err := app.onConfigChange(); err != nil {
@@ -283,16 +283,16 @@ func TestMigrateConfigMissingFileOK(t *testing.T) {
 // 本条把 EnableSelfUpdate+UpdateOnStartup 打开，断言替身在 2s 内被进入且入口不阻塞。
 // 修复前：分支直接 go app.CheckUpdateAndRestart(false)，测试无法替身只能真打 GitHub。
 func TestStartupUpdateBranchAsyncViaHook(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	if err := os.Unsetenv("START_FROM_GUI"); err != nil {
 		t.Fatalf("清理 START_FROM_GUI 失败: %v", err)
 	}
-	config.GlobalConfig = &config.Config{
+	config.Store(&config.Config{
 		EnableSelfUpdate: true,
 		UpdateOnStartup:  true,
 		APIKey:           "k",
 		SubscriptionKey:  "sub-key-long-enough-1234",
-	}
+	})
 
 	entered := make(chan bool, 1)
 	release := make(chan struct{})

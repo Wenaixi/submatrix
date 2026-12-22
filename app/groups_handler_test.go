@@ -52,12 +52,14 @@ func TestToggleGroupHandlerReportsWriteFailure(t *testing.T) {
 	// 必须先让目标组存在于全局配置，否则 handler 在找到组之前就返回 404，
 	// 测不到写盘失败这一分支。
 	enabled := true
-	config.GlobalConfig.Groups = []config.GroupConfig{{
-		Name:    "g1",
-		Enabled: &enabled,
-		URLs:    []string{"https://example.com/a.yaml"},
-	}}
-	t.Cleanup(func() { config.GlobalConfig.Groups = nil })
+	config.Mutate(func(c *config.Config) {
+		c.Groups = []config.GroupConfig{{
+			Name:    "g1",
+			Enabled: &enabled,
+			URLs:    []string{"https://example.com/a.yaml"},
+		}}
+	})
+	t.Cleanup(func() { config.Mutate(func(c *config.Config) { c.Groups = nil }) })
 
 	body := `{"name":"g1","enabled":true}`
 	w := httptest.NewRecorder()

@@ -205,17 +205,17 @@ func TestPublishAndRebuildInterleaveKeepsDB(t *testing.T) {
 
 	dir := t.TempDir()
 	// 真实入口 OpenMaxMindDB("") 走 resolveDBPath→method.NewLocalSaver，
-	// 它只读 config.GlobalConfig.OutputDir（OUTPUT_PATH 环境变量无效）。
-	// 把 OutputDir 指到 tempdir/output 并 Cleanup 还原整份 GlobalConfig，防污染真实 output、与并行测试串扰。
-	if config.GlobalConfig == nil {
-		config.GlobalConfig = &config.Config{}
+	// 它只读全局配置.OutputDir（OUTPUT_PATH 环境变量无效）。
+	// 把 OutputDir 指到 tempdir/output 并 Cleanup 还原整份全局配置，防污染真实 output、与并行测试串扰。
+	if config.Current() == nil {
+		config.Store(&config.Config{})
 	}
-	origCfg := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = origCfg })
+	origCfg := config.Current()
+	t.Cleanup(func() { config.Store(origCfg) })
 	cfg := *origCfg
 	outputDir := filepath.Join(dir, "output")
 	cfg.OutputDir = outputDir
-	config.GlobalConfig = &cfg
+	config.Store(&cfg)
 	if err := os.MkdirAll(filepath.Join(outputDir, "MaxMindData"), 0o755); err != nil {
 		t.Fatalf("准备 MaxMindData 目录失败: %v", err)
 	}

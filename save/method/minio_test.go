@@ -12,11 +12,11 @@ func TestUploadToS3(t *testing.T) {
 	if os.Getenv("MINIO_TEST") == "" {
 		t.Skip("跳过 MinIO 测试（设置 MINIO_TEST=1 且本机 9000 端口运行 MinIO 时启用）")
 	}
-	config.GlobalConfig.S3Endpoint = "127.0.0.1:9000"
-	config.GlobalConfig.S3AccessID = "123"
-	config.GlobalConfig.S3SecretKey = "123"
-	config.GlobalConfig.S3Bucket = "public"
-	config.GlobalConfig.S3UseSSL = false
+	config.Mutate(func(c *config.Config) { c.S3Endpoint = "127.0.0.1:9000" })
+	config.Mutate(func(c *config.Config) { c.S3AccessID = "123" })
+	config.Mutate(func(c *config.Config) { c.S3SecretKey = "123" })
+	config.Mutate(func(c *config.Config) { c.S3Bucket = "public" })
+	config.Mutate(func(c *config.Config) { c.S3UseSSL = false })
 	type args struct {
 		data     []byte
 		filename string

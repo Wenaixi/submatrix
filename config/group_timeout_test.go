@@ -9,7 +9,11 @@ package config
 //
 // 现在只有两层：组级值、内置默认值。本文件固化这条口径。
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/goccy/go-yaml"
+)
 
 func TestGroupTimeoutDefaults(t *testing.T) {
 	cases := []struct {
@@ -73,24 +77,40 @@ func TestGroupTimeoutDefaults(t *testing.T) {
 	}
 }
 
-// TestGroupTimeoutIgnoresGlobalConfig 锁定「不再从全局配置派生」。
-// 全局里写了值也不该影响组级生效值——这正是这轮改版要消除的那层隐式覆盖。
-func TestGroupTimeoutIgnoresGlobalConfig(t *testing.T) {
-	global := Config{
-		DownloadTimeout:   99,
-		MediaCheckTimeout: 99,
-		DownloadMB:        99,
-	}
-	res := ResolveGroup(GroupConfig{Name: "g"}, global)
+// TestGroupTimeoutUsesBuiltinDefaults 锁定「不从全局配置派生」。
+// 全局 DownloadTimeout/MediaCheckTimeout/DownloadMB 字段已删除，
+// 组级未配置时只能取内置默认值。
+func TestGroupTimeoutUsesBuiltinDefaults(t *testing.T) {
+	res := ResolveGroup(GroupConfig{Name: "g"}, Config{})
 
 	if res.DownloadTimeout != GroupDefaultDownloadTimeout {
-		t.Errorf("组级未配置时应取默认值 %d，不该继承全局的 %d", GroupDefaultDownloadTimeout, global.DownloadTimeout)
+		t.Errorf("组级未配置时应取默认值 %d，实得 %d", GroupDefaultDownloadTimeout, res.DownloadTimeout)
 	}
 	if res.MediaCheckTimeout != GroupDefaultMediaCheckTimeout {
-		t.Errorf("组级未配置时应取默认值 %d，不该继承全局的 %d", GroupDefaultMediaCheckTimeout, global.MediaCheckTimeout)
+		t.Errorf("组级未配置时应取默认值 %d，实得 %d", GroupDefaultMediaCheckTimeout, res.MediaCheckTimeout)
 	}
 	if res.DownloadMB != GroupDefaultDownloadMB {
-		t.Errorf("组级未配置时应取默认值 %d，不该继承全局的 %d", GroupDefaultDownloadMB, global.DownloadMB)
+		t.Errorf("组级未配置时应取默认值 %d，实得 %d", GroupDefaultDownloadMB, res.DownloadMB)
+	}
+}
+
+// 旧配置文件里仍可能写着已删除的顶层 download-timeout/download-mb/media-check-timeout。
+// YAML 未知键必须被忽略：整份配置照常加载，其它键不丢，组级默认值生效。
+func TestLegacyGlobalDownloadKeysStillLoad(t *testing.T) {
+	const legacy = "download-timeout: 99\ndownload-mb: 99\nmedia-check-timeout: 99\nmin-speed: 128\n"
+	var cfg Config
+	if err := yaml.Unmarshal([]byte(legacy), &cfg); err != nil {
+		t.Fatalf("含已删除全局键的旧配置必须仍能加载: %v", err)
+	}
+	if cfg.MinSpeed != 128 {
+		t.Errorf("同文件其它键不应受影响: MinSpeed = %d, want 128", cfg.MinSpeed)
+	}
+	res := ResolveGroup(GroupConfig{Name: "g"}, cfg)
+	if res.DownloadTimeout != GroupDefaultDownloadTimeout ||
+		res.MediaCheckTimeout != GroupDefaultMediaCheckTimeout ||
+		res.DownloadMB != GroupDefaultDownloadMB {
+		t.Errorf("旧全局键不得再影响组级生效值: timeout=%d media=%d mb=%d",
+			res.DownloadTimeout, res.MediaCheckTimeout, res.DownloadMB)
 	}
 }
 

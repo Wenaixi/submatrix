@@ -46,11 +46,11 @@ var (
 func InitMemory() (restore func()) {
 	gcPercent := 70
 	memLimitMB := 0
-	if config.GlobalConfig != nil {
-		if config.GlobalConfig.GCPercent != 0 {
-			gcPercent = config.GlobalConfig.GCPercent
+	if config.Current() != nil {
+		if config.Current().GCPercent != 0 {
+			gcPercent = config.Current().GCPercent
 		}
-		memLimitMB = config.GlobalConfig.MemoryLimitMB
+		memLimitMB = config.Current().MemoryLimitMB
 	}
 	prevGC := debug.SetGCPercent(gcPercent)
 	restore = func() { debug.SetGCPercent(prevGC) }

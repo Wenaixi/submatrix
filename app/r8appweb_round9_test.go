@@ -30,8 +30,8 @@ func skipOnWindows(t *testing.T) {
 // 修复前（回滚 shares）：Get 仍命中 → 红。修复后：Get 未命中（已删），
 // 统计孤儿仍在内存（待 Flush），且 shares.json 磁盘内容已不含该条。
 func TestR8AppWeb1DeleteStatsFailureKeepsSharesDeleted(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "k", Groups: []config.GroupConfig{{Name: "grp"}}}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "k", Groups: []config.GroupConfig{{Name: "grp"}}})
 	s := newMemStore(t)
 	sh, err := s.Create("grp", "n", time.Time{}, nil)
 	if err != nil {
@@ -107,13 +107,13 @@ func TestR8AppWeb2AllowExpiredWithPendingResetsInPlace(t *testing.T) {
 // export 走真实 registerAuthRoutes；preview 走真实 registerAPIRoutes，
 // 断言各自 200 响应带头。删掉 server.go 的两处挂载行即红。
 func TestR8AppWeb3ExportAndPreviewNoStore(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{
+	restoreConfigForTest(t)
+	config.Store(&config.Config{
 		APIKey:          "admin-key",
 		SubscriptionKey: "sub-key",
 		ListenPort:      ":8199",
 		Groups:          []config.GroupConfig{{Name: "g1"}},
-	}
+	})
 	tmpDir := t.TempDir()
 	groupDir := filepath.Join(tmpDir, "groups", "g1")
 	if err := os.MkdirAll(groupDir, 0o755); err != nil {
@@ -233,9 +233,9 @@ func (*fakeLoadErr) Error() string { return "fake load failure" }
 // → 409。删掉锁内复检段后 handler 会基于已初始化凭据再构一份 next 并落盘
 // （用户名被改成 loser99）→ 红且凭据被覆盖。
 func TestR8AppWeb7SetupRechecksInitializedUnderLock(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	app, _ := middlewareTestApp(t)
-	config.GlobalConfig = &config.Config{APIKey: "k"}
+	config.Store(&config.Config{APIKey: "k"})
 	cur0 := app.currentAuth()
 	if cur0.Initialized {
 		t.Fatal("前置：凭据应为未初始化")
@@ -273,13 +273,13 @@ func TestR8AppWeb7SetupRechecksInitializedUnderLock(t *testing.T) {
 // 此处补内容断言：(b) export 附件 mihomo 带当前 token；(c) preview JSON
 // mihomoYaml 带当前 token。删掉共用函数的注入或让 export 走 c.File 即红。
 func TestR8AppWeb8SharedMihomoRender(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{
+	restoreConfigForTest(t)
+	config.Store(&config.Config{
 		APIKey:          "admin-key",
 		SubscriptionKey: "sub-token-xyz",
 		PublicURL:       "https://pub.example",
 		ListenPort:      ":8199",
-	}
+	})
 	tmpDir := t.TempDir()
 	groupDir := filepath.Join(tmpDir, "groups", "g1")
 	if err := os.MkdirAll(groupDir, 0o755); err != nil {

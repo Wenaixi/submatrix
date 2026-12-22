@@ -21,13 +21,13 @@ import (
 // universalShareEnv 准备一个带产物的临时组目录与一条已启用的分享。
 func universalShareEnv(t *testing.T) (*gin.Engine, string) {
 	t.Helper()
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 
 	dir := t.TempDir()
-	config.GlobalConfig = &config.Config{
+	config.Store(&config.Config{
 		OutputDir: dir,
 		PublicURL: "https://sub.example.com",
-	}
+	})
 
 	group := "g1"
 	groupDir := filepath.Join(dir, "groups", group)

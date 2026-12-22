@@ -84,9 +84,9 @@ func TestSetPortsMissingKeysWritesThrough(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte("groups: []\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	origListen, origSub := config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort
-	t.Cleanup(func() { config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort = origListen, origSub })
-	config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort = ":8199", ":8299"
+	origListen, origSub := config.Current().ListenPort, config.Current().SubStorePort
+	t.Cleanup(func() { config.Mutate(func(c *config.Config) { c.ListenPort, c.SubStorePort = origListen, origSub }) })
+	config.Mutate(func(c *config.Config) { c.ListenPort, c.SubStorePort = ":8199", ":8299" })
 
 	app := New("", "", cfgPath)
 	if err := app.SetPorts("18080", "18299"); err != nil {
@@ -99,8 +99,8 @@ func TestSetPortsMissingKeysWritesThrough(t *testing.T) {
 	if got := readTopLevelPortValue(string(raw), "listen-port"); got != "18080" {
 		t.Fatalf("落盘后 listen-port 应为 18080，实际 %q", got)
 	}
-	if config.GlobalConfig.ListenPort != "18080" {
-		t.Fatalf("内存 ListenPort 应为 18080，实际 %q", config.GlobalConfig.ListenPort)
+	if config.Current().ListenPort != "18080" {
+		t.Fatalf("内存 ListenPort 应为 18080，实际 %q", config.Current().ListenPort)
 	}
 }
 
@@ -113,9 +113,9 @@ func TestSetPortsMissingKeysCRLF(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte("# 配置\r\ngroups: []\r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	origListen, origSub := config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort
-	t.Cleanup(func() { config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort = origListen, origSub })
-	config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort = ":8199", ":8299"
+	origListen, origSub := config.Current().ListenPort, config.Current().SubStorePort
+	t.Cleanup(func() { config.Mutate(func(c *config.Config) { c.ListenPort, c.SubStorePort = origListen, origSub }) })
+	config.Mutate(func(c *config.Config) { c.ListenPort, c.SubStorePort = ":8199", ":8299" })
 
 	app := New("", "", cfgPath)
 	if err := app.SetPorts("18080", "18299"); err != nil {
@@ -190,16 +190,16 @@ func TestSetPortsUnderscoreKeysNotRolledBack(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte("groups: []\nlisten_port: ':8199'\nsub_store_port: ':8299'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	origListen, origSub := config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort
-	t.Cleanup(func() { config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort = origListen, origSub })
-	config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort = ":8199", ":8299"
+	origListen, origSub := config.Current().ListenPort, config.Current().SubStorePort
+	t.Cleanup(func() { config.Mutate(func(c *config.Config) { c.ListenPort, c.SubStorePort = origListen, origSub }) })
+	config.Mutate(func(c *config.Config) { c.ListenPort, c.SubStorePort = ":8199", ":8299" })
 
 	app := New("", "", cfgPath)
 	if err := app.SetPorts("18080", "18299"); err != nil {
 		t.Fatalf("下划线键 SetPorts 不应误拒: %v", err)
 	}
-	if config.GlobalConfig.ListenPort != "18080" || config.GlobalConfig.SubStorePort != "18299" {
-		t.Fatalf("SetPorts 后内存端口应为新值，实际 listen=%q sub=%q（被回读误拒回滚）", config.GlobalConfig.ListenPort, config.GlobalConfig.SubStorePort)
+	if config.Current().ListenPort != "18080" || config.Current().SubStorePort != "18299" {
+		t.Fatalf("SetPorts 后内存端口应为新值，实际 listen=%q sub=%q（被回读误拒回滚）", config.Current().ListenPort, config.Current().SubStorePort)
 	}
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
@@ -253,8 +253,8 @@ func TestMigrateConfigBacksUpAndTypedProbes(t *testing.T) {
 }
 
 // R1-1 生产路径同构回归（子进程）：直走真实 triggerGroupCheck 入口
-// （defer 闭包与生产同形）。触发点：子进程内先把 config.GlobalConfig
-// 置 nil 再调入口——checkProxies 入口第一行读 GlobalConfig.PrintProgress必 panic（空指针解引用）。旧嵌套 defer 下 panic 穿透崩子进程、
+// （defer 闭包与生产同形）。触发点：子进程内先把全局配置
+// 置 nil 再调入口——checkProxies 入口第一行读全局配置.PrintProgress必 panic（空指针解引用）。旧嵌套 defer 下 panic 穿透崩子进程、
 // 标记永不出现；修复后入口闭包内 recover 兜住，checking 释放、
 // 父进程见标记即证恢复生效。强闭包同构证据另由
 // TestProbeRecoversPanicInClosureDefer（同形闭包+真 panic）承担。
@@ -262,9 +262,9 @@ func TestTriggerGroupCheckRecoversPanicSub(t *testing.T) {
 	if os.Getenv("R132_PANIC_PROBE") != "1" {
 		t.Skip("仅子进程模式触发")
 	}
-	saved := config.GlobalConfig
-	config.GlobalConfig = nil
-	defer func() { config.GlobalConfig = saved }()
+	saved := config.Current()
+	config.Store(nil)
+	defer func() { config.Store(saved) }()
 
 	app := New("", "", filepath.Join(t.TempDir(), "config.yaml"))
 	app.ctx = context.Background()

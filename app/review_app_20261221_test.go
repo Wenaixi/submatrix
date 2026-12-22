@@ -118,9 +118,9 @@ func TestMarshalGroupsBlockPreservesFilterProtocolsTristate(t *testing.T) {
 // TestPreviewRejectsTooManySources 预检来源条数必须封顶，超限在任何拉取之前 400。
 // 用回环 mock 地址：修复前会先走逐条 URL 校验并报「订阅 URL」，据此区分红绿。
 func TestPreviewRejectsTooManySources(t *testing.T) {
-	oldCfg := config.GlobalConfig
-	config.GlobalConfig = &config.Config{}
-	t.Cleanup(func() { config.GlobalConfig = oldCfg })
+	oldCfg := config.Current()
+	config.Store(&config.Config{})
+	t.Cleanup(func() { config.Store(oldCfg) })
 
 	srv := okSubServer(t)
 	defer srv.Close()

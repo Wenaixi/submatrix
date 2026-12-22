@@ -15,8 +15,8 @@ import (
 
 func TestUpdateConfigPublicURLPath(t *testing.T) {
 	// loadConfig 是整结构覆盖，只还原指针不够，按值备份再写回。
-	old := *config.GlobalConfig
-	t.Cleanup(func() { *config.GlobalConfig = old })
+	old := config.Current().Clone()
+	t.Cleanup(func() { config.Store(old) })
 
 	cases := []struct {
 		name   string

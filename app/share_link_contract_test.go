@@ -18,9 +18,9 @@ import (
 )
 
 func TestBuildShareSubscriptionLinkIsDirectFileURL(t *testing.T) {
-	orig := config.GlobalConfig.PublicURL
-	defer func() { config.GlobalConfig.PublicURL = orig }()
-	config.GlobalConfig.PublicURL = "https://sub.example.com/"
+	orig := config.Current().PublicURL
+	defer func() { config.Mutate(func(c *config.Config) { c.PublicURL = orig }) }()
+	config.Mutate(func(c *config.Config) { c.PublicURL = "https://sub.example.com/" })
 
 	sh := &Share{ID: "abc123", GroupName: "g1"}
 	got := buildShareSubscriptionLink(sh, "https://sub.example.com")
@@ -46,9 +46,9 @@ func TestBuildShareSubscriptionLinkIsDirectFileURL(t *testing.T) {
 }
 
 func TestBuildShareLinkStaysPageEntry(t *testing.T) {
-	orig := config.GlobalConfig.PublicURL
-	defer func() { config.GlobalConfig.PublicURL = orig }()
-	config.GlobalConfig.PublicURL = "https://sub.example.com"
+	orig := config.Current().PublicURL
+	defer func() { config.Mutate(func(c *config.Config) { c.PublicURL = orig }) }()
+	config.Mutate(func(c *config.Config) { c.PublicURL = "https://sub.example.com" })
 
 	sh := &Share{ID: "abc123"}
 	got := buildShareLink(sh, "https://sub.example.com")

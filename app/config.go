@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/Wenaixi/submatrix/config"
@@ -42,8 +41,12 @@ func (app *App) loadConfig() error {
 	}
 
 	// 为避免旧配置残留，反序列化到新的实例，然后替换全局配置
-	// 先拷贝一份默认值
+	// 先拷贝一份默认值；默认配置里的非空切片必须深拷贝，
+	// 否则发布出去的快照与 OriginDefaultConfig 共享底层数组，
+	// 之后任何按元素修改都会同时污染默认模板与其它快照。
 	newConfig := *config.OriginDefaultConfig
+	newConfig.Platforms = append([]string(nil), newConfig.Platforms...)
+	newConfig.NameBlocks = append([]config.NameBlock(nil), newConfig.NameBlocks...)
 	if err := yaml.Unmarshal(yamlFile, &newConfig); err != nil {
 		// 解析失败时尝试用上一次写入前的备份自愈。
 		// 此前这里是直接返回错误，于是「POST /api/config 写入了非法 YAML」
@@ -57,17 +60,22 @@ func (app *App) loadConfig() error {
 		}
 		return fmt.Errorf("解析配置文件失败: %w", err)
 	}
-	*config.GlobalConfig = newConfig
-
+	// 归一化必须在发布之前完成：一旦 Store 出去，快照即视为不可变，
+	// 再改就是并发读写的就地写（本轮修复的正是这一点）。
+	//
 	// 手写 YAML / WebUI 提交的枚举大小写不统一，而消费端（progress 的
 	// "stage" 分支、minio 的 "dns"/"path" 分支）按 canonical 小写精确匹配。
 	// 解码后统一归一一次，保证大写写法也走对应分支。
-	config.GlobalConfig.ProgressMode = config.NormalizeProgressMode(config.GlobalConfig.ProgressMode)
-	config.GlobalConfig.S3BucketLookup = config.NormalizeS3BucketLookup(config.GlobalConfig.S3BucketLookup)
+	newConfig.ProgressMode = config.NormalizeProgressMode(newConfig.ProgressMode)
+	newConfig.S3BucketLookup = config.NormalizeS3BucketLookup(newConfig.S3BucketLookup)
 
 	// 注入运行时字段：ConfigDir 用于 NewLocalSaver 计算默认输出路径。
 	// yaml:"-" 保证其不被反序列化覆盖，此处每次加载后手动填充。
-	config.GlobalConfig.ConfigDir = filepath.Dir(app.configPath)
+	newConfig.ConfigDir = filepath.Dir(app.configPath)
+
+	// 一次原子发布完整快照：读者要么看到旧版本、要么看到新版本，
+	// 绝不会读到「一半新一半旧」的字段。
+	config.Store(&newConfig)
 
 	slog.Info("配置文件读取成功")
 	return nil
@@ -82,7 +90,7 @@ func (app *App) rollbackConfigFromDisk() error {
 }
 
 // loadConfigIntoTemp 在临时副本上加载磁盘配置并返回结果，绝不触碰
-// *config.GlobalConfig（不整结构替换、不回写任何字段）。
+// *全局配置（不整结构替换、不回写任何字段）。
 // 供只需读取端口等少量字段的预探路径使用（如 CheckPortConflict）：
 // 加载失败时返回 error，调用方据此区分「加载失败」与「端口占用」。
 // 磁盘文件不存在时与 loadConfig 同口径返回默认配置副本（不写盘）。
@@ -145,17 +153,17 @@ func (app *App) tryRecoverFromBackup(parseErr error) (bool, string) {
 	// 这是配置自愈的写回，与其他写者串行才不会出现「恢复覆盖了刚
 	// 被并发保存写好的新配置」。本函数在 loadConfig 内被调用，
 	// 而 loadConfig 本身不持 configWriteMu，故无嵌套。
+	var recovered bool
 	recoverErr := app.withConfigWrite(func() error {
-		if err := os.Rename(app.configPath, corruptPath); err != nil {
-			return fmt.Errorf("保留损坏配置现场失败: %w", err)
-		}
-		if err := writeFileAtomic(app.configPath, raw, 0o600); err != nil {
-			return fmt.Errorf("从备份恢复配置失败: %w", err)
-		}
-		return nil
+		var err error
+		recovered, err = app.recoverLocked(corruptPath, raw)
+		return err
 	})
 	if recoverErr != nil {
 		slog.Error(recoverErr.Error())
+		return false, ""
+	}
+	if !recovered {
 		return false, ""
 	}
 
@@ -163,64 +171,52 @@ func (app *App) tryRecoverFromBackup(parseErr error) (bool, string) {
 	return true, bakPath
 }
 
+// recoverLocked 是配置自愈的锁内实现，调用方必须已持有 configWriteMu。
+//
+// 返回值有三种形态，放弃与失败必须分开表达：
+//   - (true, nil)：已把损坏文件改名留档并写回备份内容
+//   - (false, nil)：放弃，未做任何改动（文件不可读，或已能解析）
+//   - (false, err)：改动过程中失败
+//
+// 不能用 error 表示放弃：withConfigWrite 返回 nil 时，调用方会继续打出
+// 「已恢复备份」的假日志并返回 true。
+//
+// 锁内必须重读复查：进锁前 loadConfig 读到的是解析失败的内容，但并发保存
+// （updateConfig 整段持 configWriteMu）可能在这之间已写回一份合法配置。
+// 不复查就把刚保存的配置归档、再用更旧的备份覆盖，用户的新配置被静默丢弃。
+//
+// 已知边界：configWriteMu 只串行进程内的写者。外部编辑器、docker cp 等
+// 直接改文件的写者不持这把锁，锁内复查到 rename 之间仍有窗口；
+// 更宽的竞态本函数关不掉，被归档的配置会留在 .corrupt.<时间戳> 里兜底。
+func (app *App) recoverLocked(corruptPath string, raw []byte) (bool, error) {
+	current, err := os.ReadFile(app.configPath)
+	if err != nil {
+		// 文件已被删除或不可读：没有可归档的损坏现场，放弃自愈。
+		slog.Info("配置文件不可读，放弃自愈", "path", app.configPath, "err", err)
+		return false, nil
+	}
+	// 判据是「能否解析」而不是字节相等：并发写者若又写了一份损坏配置，
+	// 自愈仍应进行；只有已经可解析才说明合法配置已落盘，必须放弃。
+	probe := *config.OriginDefaultConfig
+	if yaml.Unmarshal(current, &probe) == nil {
+		slog.Info("配置文件已恢复为可解析状态，放弃自愈", "path", app.configPath)
+		return false, nil
+	}
+
+	if err := os.Rename(app.configPath, corruptPath); err != nil {
+		return false, fmt.Errorf("保留损坏配置现场失败: %w", err)
+	}
+	if err := writeFileAtomic(app.configPath, raw, 0o600); err != nil {
+		return false, fmt.Errorf("从备份恢复配置失败: %w", err)
+	}
+	return true, nil
+}
+
 // createDefaultConfig 创建默认配置文件
 func (app *App) createDefaultConfig() error {
 	slog.Info("配置文件不存在，创建默认配置文件")
 
 	tpl := string(config.DefaultConfigTemplate)
-
-	// 定位未被注释的 sub-store-path 键并设置默认值
-	lines := strings.Split(tpl, "\n")
-	found := false
-	for i, line := range lines {
-		// 跳过整行注释
-		ltrim := strings.TrimLeft(line, " \t")
-		if ltrim == "" || strings.HasPrefix(ltrim, "#") {
-			continue
-		}
-		if strings.HasPrefix(ltrim, "sub-store-path:") {
-			found = true
-			// 保留原有缩进与冒号后的空白
-			indent := line[:len(line)-len(ltrim)]
-			colonIdx := strings.Index(ltrim, ":")
-			after := ltrim[colonIdx+1:] // 含原有空白与值
-			afterTrimLeft := strings.TrimLeft(after, " \t")
-			afterSpaces := after[:len(after)-len(afterTrimLeft)]
-			raw := strings.TrimSpace(after)
-
-			// 根据原逻辑判定是否需要生成随机路径
-			needRandom := false
-			if raw == "" || strings.HasPrefix(raw, "#") || raw == "\"\"" || raw == "''" {
-				needRandom = true
-			}
-
-			val := strings.Trim(raw, "'\"")
-			if val == "/" {
-				needRandom = true
-			}
-
-			if needRandom {
-				val = "/" + utils.GenerateRandomString(20)
-			} else if !strings.HasPrefix(val, "/") {
-				val = "/" + val
-			}
-
-			lines[i] = indent + "sub-store-path:" + afterSpaces + "\"" + val + "\""
-			slog.Info("已设置 sub-store-path", "path", val)
-			break
-		}
-	}
-
-	if !found {
-		// 模板中没有该键，追加在文件末尾
-		if !strings.HasSuffix(tpl, "\n") {
-			tpl += "\n"
-		}
-		tpl += "sub-store-path: \"/" + utils.GenerateRandomString(20) + "\"\n"
-		lines = strings.Split(tpl, "\n")
-	}
-
-	tpl = strings.Join(lines, "\n")
 
 	// 首次创建也走原子写 + 同一把配置写锁（与 loadConfig 的自愈写回
 	// 共用同一临界区定义），不再裸 os.WriteFile 整份覆写。
@@ -399,7 +395,7 @@ func (app *App) reloadByModTimeInner(force bool) (bool, time.Time) {
 	app.configModMu.Unlock()
 	defer app.reloading.Store(false)
 
-	// 检测进行中时不要重载：loadConfig 是 `*config.GlobalConfig = newConfig` 的
+	// 检测进行中时不要重载：loadConfig 是 `一次原子快照发布` 的
 	// 逐字段整结构覆盖，正在跑的那轮检测会在中途读到「一半新一半旧」的配置
 	// （例如 URLs 已换成新订阅，超时还是旧值），且没有锁保护。
 	// 变更为「等检测空闲后再应用」，若超时未空闲则记入 pending 由下一轮 tick 重试。
@@ -528,7 +524,7 @@ func (app *App) applyPendingReload() {
 //   - pending 为 false 且 err 为 nil：已立即生效。
 //
 // 为什么抢 reloading 的 CAS：与轮询/inotify 重载互斥。loadConfig 做的是
-// 整结构覆盖（*config.GlobalConfig = newConfig）且无锁，两处并发执行会让
+// 整结构覆盖（一次原子快照发布）且无锁，两处并发执行会让
 // 检测线程、share handler、updater 读到撕裂的配置，并重复执行
 // setTimer/ensureAPIKey/configureTrustedProxies 这些副作用。
 // 抢不到不算失败：配置已落盘，交给正在跑的那一轮或 pending 机制应用。
@@ -646,14 +642,16 @@ func (app *App) reloadConfigAfterSave() error {
 // 返回 error 表示本次变更没有被应用（加载或解析失败）。调用方据此决定
 // 是否保留 pendingReload 等下一轮重试 —— 吞掉错误会让那次变更永久丢失。
 func (app *App) onConfigChange() error {
-	oldCronExpr := config.GlobalConfig.CronExpression
+	// 旧值取自同一快照，避免两次 Load 之间恰好热重载造成新旧混比。
+	oldSnapshot := config.Current()
+	oldCronExpr := oldSnapshot.CronExpression
 	// 【修复 2026-11-30】interval 有并发读写，读取也要在锁内。
 	app.timerMu.Lock()
 	oldInterval := app.interval
 	app.timerMu.Unlock()
 
-	oldUpdateSwitcher := config.GlobalConfig.EnableSelfUpdate
-	oldCronCheckUpdateExpr := config.GlobalConfig.CronCheckUpdate
+	oldUpdateSwitcher := oldSnapshot.EnableSelfUpdate
+	oldCronCheckUpdateExpr := oldSnapshot.CronCheckUpdate
 
 	if err := app.loadConfig(); err != nil {
 		slog.Error("重新加载配置文件失败", "error", err)
@@ -668,13 +666,16 @@ func (app *App) onConfigChange() error {
 	// 「不同凭据类型」进一步分裂成「不同密钥值」，脚本会一半 401 一半 200，极难排查。
 	app.ensureCredentials()
 
+	// 重载与凭据补齐之后取一次新快照，后续比较全部基于它。
+	newSnapshot := config.Current()
+
 	// 【修复 2026-11-30】热重载时刷新可信代理白名单。
 	//
 	// configureTrustedProxies 原先只在 app.Initialize()（启动）时调用一次，
 	// 于是运维在 WebUI 里改 trusted-proxy-ips、保存（热重载成功、日志显示已保存），
 	// 分享限速与日志来源判定仍沿用启动时的旧表 —— 必须重启才生效。
 	// 表象是「改完没反应」，极难排查。
-	configureTrustedProxies(config.GlobalConfig.TrustedProxyIPs)
+	configureTrustedProxies(newSnapshot.TrustedProxyIPs)
 
 	// Sub-Store 已于 2026-11-25 移除：端口冲突校验、服务启停、路径管理
 	// 全部不再需要。格式转换改由 save 包在本地完成。
@@ -682,8 +683,8 @@ func (app *App) onConfigChange() error {
 	// 检查测活/测速调度（主测速流程调度）是否发生变化
 	// appcore-10：两侧同为钳制后口径比较——app.interval 保存的是钳制值，
 	// 若与裸 CheckInterval 比，配 5 时 60 != 5 每次重载都误判变化重建定时器。
-	nextInterval := clampCheckInterval(config.GlobalConfig.CheckInterval)
-	if oldCronExpr != config.GlobalConfig.CronExpression || oldInterval != nextInterval {
+	nextInterval := clampCheckInterval(newSnapshot.CheckInterval)
+	if oldCronExpr != newSnapshot.CronExpression || oldInterval != nextInterval {
 		app.timerMu.Lock()
 		app.interval = nextInterval
 		app.timerMu.Unlock()
@@ -692,7 +693,7 @@ func (app *App) onConfigChange() error {
 	}
 
 	// 检查后台 主程序 更新任务是否发生变化
-	if oldCronCheckUpdateExpr != config.GlobalConfig.CronCheckUpdate || oldUpdateSwitcher != config.GlobalConfig.EnableSelfUpdate {
+	if oldCronCheckUpdateExpr != newSnapshot.CronCheckUpdate || oldUpdateSwitcher != newSnapshot.EnableSelfUpdate {
 		slog.Warn("版本更新设置变化，重新配置主程序定时更新任务")
 		app.UpdateSelfUpdateCron()
 	}

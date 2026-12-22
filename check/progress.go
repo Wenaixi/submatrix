@@ -53,14 +53,14 @@ type ProgressTracker struct {
 	finalized atomic.Bool
 
 	// renameActive 记录本轮检测是否有任一重命名子项生效（UnifyName/EnhancedTag/NodePrefix）。
-	// 替代旧的 config.GlobalConfig.RenameNode——那个读的是全局而非组级，不一致。
+	// 替代旧的全局配置.RenameNode——那个读的是全局而非组级，不一致。
 	renameActive atomic.Bool
 
 	finishAliveOnce sync.Once
 }
 
 // SetRenameActive 记录本轮是否有任一重命名子项生效。
-// 替代旧的 config.GlobalConfig.RenameNode（那是全局而非组级，不一致）。
+// 替代旧的全局配置.RenameNode（那是全局而非组级，不一致）。
 func (pt *ProgressTracker) SetRenameActive(active bool) {
 	pt.renameActive.Store(active)
 }
@@ -88,7 +88,7 @@ func NewProgressTracker(total int) *ProgressTracker {
 	progressWeight = getCheckWeight(speedON, mediaON)
 
 	// 默认阶段名（根据配置）
-	mode := config.GlobalConfig.ProgressMode
+	mode := config.Current().ProgressMode
 	if mode == "stage" {
 		CurrentStepName.Store("测活")
 	} else {
@@ -273,18 +273,27 @@ func (pt *ProgressTracker) FinishSpeedStage() {
 // Finalize 确保进度被标记为 100% 完成。
 func (pt *ProgressTracker) Finalize() {
 	pt.finalized.Store(true)
-	// 强制设置为 100%
-	total := ProxyCount.Load()
-	if total == 0 {
+	// 强制设置为 100%。终态写恒定总数：阶段刷新可能已把 ProxyCount 归零
+	// （例如零活节点直接进入测速阶段），沿用 ProxyCount 会留下
+	// Progress=1 而 ProxyCount=0 的矛盾终态。
+	total := int(pt.totalJobs.Load())
+	if total <= 0 {
 		total = 1 // 防止除以0
 	}
-	Progress.Store(total)
+	ProxyCount.Store(uint32(total))
+	pt.setDisplayTotal(int32(total))
+	Progress.Store(uint32(total))
 	pt.refresh()
 }
 
 // refresh 根据所选算法更新进度的统一入口。
 func (pt *ProgressTracker) refresh() {
-	switch config.GlobalConfig.ProgressMode {
+	// Finalize 之后进度已定格：refreshStage 不认 finalized，
+	// 继续刷新会把 100% 改回阶段内的小数值（阶段模式与动态模式都会走到）。
+	if pt.finalized.Load() {
+		return
+	}
+	switch config.Current().ProgressMode {
 	case "stage":
 		pt.refreshStage()
 	default:
@@ -487,7 +496,7 @@ var progressFinished chan struct{}
 
 // StartProgress 启动进度显示，暴露给外部以便统一管理进度条生命周期
 func StartProgress() {
-	if !config.GlobalConfig.PrintProgress {
+	if !config.Current().PrintProgress {
 		return
 	}
 	progressDone = make(chan struct{})
@@ -513,7 +522,7 @@ func StartProgress() {
 
 // StopProgress 停止进度显示
 func StopProgress() {
-	if !config.GlobalConfig.PrintProgress {
+	if !config.Current().PrintProgress {
 		return
 	}
 	if progressDone != nil {

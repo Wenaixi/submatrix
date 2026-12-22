@@ -53,9 +53,9 @@ var (
 var proxyEnvMu sync.Mutex
 
 // ghProxyUsed 是最近一次 GetGhProxy 命中的可用代理串（归一化后形态）。
-// appcore-5-1：原写点 config.GlobalConfig.GithubProxy = result.ProxyUsed 删去后，
+// appcore-5-1：原写点全局配置.GithubProxy = result.ProxyUsed 删去后，
 // 下载侧（updater 策略 2 拼 ghProxy+AssetURL、assets 下载）需要这份命中值。
-// 用 atomic.Value[string] 存，不回写无锁共享的 GlobalConfig。
+// 用 atomic.Value[string] 存，不回写无锁共享的全局配置。
 var ghProxyUsed atomic.Value
 
 // commonProxies 常见系统代理端口
@@ -268,7 +268,7 @@ func InjectGitHubToken(req *http.Request, token string) {
 // GetSysProxy 检测系统代理是否可用，并设置环境变量
 //
 // appcore-5：本函数只返回探测结论并落 env + atomic 标志，绝不再回写
-// GlobalConfig.SystemProxy——那是用户配置（加载/保存路径拥有），探测的
+// 全局配置.SystemProxy——那是用户配置（加载/保存路径拥有），探测的
 // 临时命中值写回全局会与保存/重载并发整结构覆盖互撞，且会在下次保存
 // 时被当成用户值持久化。调用方需要代理串请读 env 或本函数快照返回值对齐。
 func GetSysProxy() bool {
@@ -277,7 +277,7 @@ func GetSysProxy() bool {
 	proxyEnvMu.Unlock()
 
 	// "direct" 是显式禁用系统代理的硬开关，不再回退自动探测常见端口。
-	if isDirectProxyConfig(config.GlobalConfig.SystemProxy) {
+	if isDirectProxyConfig(config.Current().SystemProxy) {
 		slog.Info("系统代理已禁用", "strategy", "direct")
 		IsSysProxyAvailable.Store(false)
 		return false
@@ -286,7 +286,7 @@ func GetSysProxy() bool {
 	// 优先使用配置文件中的代理，其次检测常见端口
 	// ponytail: 探测在锁外跑（网络 IO 秒级），env 的 Unset/Setenv 序列各自
 	// 在 proxyEnvMu 内成段完成，探测期间 env 可见性由调用序保证而非锁。
-	proxy := findAvailableSysProxy(config.GlobalConfig.SystemProxy, commonProxies)
+	proxy := findAvailableSysProxy(config.Current().SystemProxy, commonProxies)
 	if proxy != "" {
 		proxyEnvMu.Lock()
 		os.Setenv("HTTP_PROXY", proxy)
@@ -316,7 +316,7 @@ func isDirectProxyConfig(proxy string) bool {
 // UnsetAllProxyEnvVars 清理所有可能的代理环境变量
 //
 // appcore-5：序列在 proxyEnvMu 内成段完成，与 GetSysProxy 的 Setenv 互斥。
-// 本批最小收口：不再碰 GlobalConfig（仅清 env + 标志由调用方负责），
+// 本批最小收口：不再碰全局配置（仅清 env + 标志由调用方负责），
 // 请求级传递仍是残留竞态面（见 proxyEnvMu 注释的 fix-later 说明）。
 func UnsetAllProxyEnvVars() {
 	proxyEnvMu.Lock()
@@ -429,16 +429,16 @@ func FindBestGhProxy(manualProxy string, isManual bool) FindBestGhProxyResult {
 			// 场景 B: 前端输入框被清空，说明用户对当前保存的值不满意
 			// 强制跳过单测，把原来保存的值放进组里，和组内代理一起并发赛跑！
 			ghProxy = ""
-			GhProxyGroup = append([]string{}, config.GlobalConfig.GithubProxyGroup...)
-			if config.GlobalConfig.GithubProxy != "" {
-				GhProxyGroup = append(GhProxyGroup, config.GlobalConfig.GithubProxy)
+			GhProxyGroup = append([]string{}, config.Current().GithubProxyGroup...)
+			if config.Current().GithubProxy != "" {
+				GhProxyGroup = append(GhProxyGroup, config.Current().GithubProxy)
 			}
 			GhProxyGroup = uniqueStrings(GhProxyGroup) // 去重
 		}
 	} else {
 		// 场景 C: 后端定时或自动发起的常规检测
-		ghProxy = config.GlobalConfig.GithubProxy
-		GhProxyGroup = config.GlobalConfig.GithubProxyGroup
+		ghProxy = config.Current().GithubProxy
+		GhProxyGroup = config.Current().GithubProxyGroup
 	}
 
 	if ghProxy == "" && len(GhProxyGroup) == 0 {
@@ -533,16 +533,16 @@ func SetFindBestGhProxyForTest(f func(manualProxy string, isManual bool) FindBes
 }
 
 // GetGhProxy 检测 github 代理是否可用。
-// appcore-5-1：与 GetSysProxy 同口径，不回写 GlobalConfig.GithubProxy——
-// GlobalConfig 是无锁整结构替换的共享态，并发回写会与 loadConfig 的
-// *GlobalConfig = newConfig 撞车（半新半旧）；可用代理只走 IsGhProxyAvailable
+// appcore-5-1：与 GetSysProxy 同口径，不回写全局配置.GithubProxy——
+// 全局配置是无锁整结构替换的共享态，并发回写会与 loadConfig 的
+// 一次原子快照发布撞车（半新半旧）；可用代理只走 IsGhProxyAvailable
 // 原子标记，下载侧需要代理串时经 FindBestGhProxyResult.ProxyUsed 取（
 // CheckUpdateAndRestart 的 ghProxy 拼接需同步改为取结果值，见 updater.go）。
 func GetGhProxy() bool {
 	// 配置未加载时直接判不可用：本函数会被 updater 的后台 goroutine 调用，
-	// 而 goroutine 可能晚于启动它的测试/请求执行，此时 GlobalConfig 可能已被
+	// 而 goroutine 可能晚于启动它的测试/请求执行，此时全局配置可能已被
 	// 置空（测试隔离或关闭流程）。与 authMiddleware 的 nil 保护同一模式。
-	cfg := config.GlobalConfig
+	cfg := config.Current()
 	if cfg == nil {
 		IsGhProxyAvailable.Store(false)
 		return false
@@ -561,7 +561,7 @@ func GetGhProxy() bool {
 	result := findBest("", false)
 
 	if result.OK {
-		// appcore-5-1：命中值存 atomic 快照供下载侧读取，不回写 GlobalConfig。
+		// appcore-5-1：命中值存 atomic 快照供下载侧读取，不回写全局配置。
 		ghProxyUsed.Store(result.ProxyUsed)
 
 		if result.FromGroup {
@@ -592,7 +592,7 @@ func GetGhProxy() bool {
 
 // GithubProxyUsed 返回最近一次 GetGhProxy 命中的可用代理串（归一化后，
 // 带尾斜杠）。未命中过返回空串。下载侧拼 ghProxy+AssetURL 时用它，
-// 不再读可能已被重载替换的 GlobalConfig.GithubProxy（appcore-5-1）。
+// 不再读可能已被重载替换的全局配置.GithubProxy（appcore-5-1）。
 func GithubProxyUsed() string {
 	if v := ghProxyUsed.Load(); v != nil {
 		if s, ok := v.(string); ok {
@@ -647,7 +647,7 @@ func checkGhProxyAvailable(githubProxy string) (bool, string, float64) {
 	}
 
 	// 2. 判断并安全注入 Token
-	token := config.GlobalConfig.GithubToken
+	token := config.Current().GithubToken
 	if IsValidGitHubToken(token) {
 		InjectGitHubToken(req, token)
 	}
@@ -887,7 +887,7 @@ func CheckProxy(proxyAddr string) CheckProxyResult {
 
 	// 空值 → 先看启动时是否已探测到，没有则现场探测一次
 	if proxyAddr == "" {
-		detected := config.GlobalConfig.SystemProxy
+		detected := config.Current().SystemProxy
 
 		// 已探测到且非 direct，直接用
 		if detected != "" && !isDirectProxyConfig(detected) {

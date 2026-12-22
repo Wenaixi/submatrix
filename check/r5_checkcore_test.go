@@ -59,18 +59,18 @@ func TestR5MediaGateBudgetExact(t *testing.T) {
 // TestR5MediaGateBudgetFromConfig 锁定生产入口真的读配置：
 // sub-urls-retry=6 时预算必须按 10 段算，写死默认值即红。
 func TestR5MediaGateBudgetFromConfig(t *testing.T) {
-	old := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	t.Cleanup(func() { config.Store(old) })
 
-	config.GlobalConfig = &config.Config{SubUrlsReTry: 6}
+	config.Store(&config.Config{SubUrlsReTry: 6})
 	if got, want := mediaGateBudgetFromConfig(10), 10*10*time.Second+120*time.Second; got != want {
 		t.Fatalf("N=6 配置下生产预算 %v，期望 %v", got, want)
 	}
-	config.GlobalConfig = &config.Config{SubUrlsReTry: 3}
+	config.Store(&config.Config{SubUrlsReTry: 3})
 	if got, want := mediaGateBudgetFromConfig(10), 9*10*time.Second+120*time.Second; got != want {
 		t.Fatalf("N=3 配置下生产预算 %v，期望 %v", got, want)
 	}
-	config.GlobalConfig = nil
+	config.Store(nil)
 	if got, want := mediaGateBudgetFromConfig(10), 9*10*time.Second+120*time.Second; got != want {
 		t.Fatalf("配置未加载时预算 %v，期望默认 %v", got, want)
 	}

@@ -82,7 +82,7 @@ func getArch() string {
 // 创建 GitHub 客户端
 func newGitHubClient(useToken bool) (*selfupdate.GitHubSource, error) {
 	cfg := selfupdate.GitHubConfig{}
-	token := config.GlobalConfig.GithubToken
+	token := config.Current().GithubToken
 	hasValidToken := utils.IsValidGitHubToken(token)
 
 	if useToken && hasValidToken {
@@ -97,7 +97,7 @@ func newUpdater(client *selfupdate.GitHubSource, checksumFile string, withValida
 		Source: client,
 		Arch:   arch,
 		// 是否检测与发布版本
-		Prerelease: config.GlobalConfig.Prerelease,
+		Prerelease: config.Current().Prerelease,
 	}
 	if withValidator {
 		// 验证 checksumFile file,适合goreleaser默认创建的验证文件
@@ -131,7 +131,7 @@ func detectSuccessNotify(currentVersion string, latest *selfupdate.Release) {
 
 	isGUI := os.Getenv("START_FROM_GUI") != ""
 	isDockerEnv := isDocker()
-	autoUpdate := config.GlobalConfig.EnableSelfUpdate
+	autoUpdate := config.Current().EnableSelfUpdate
 
 	// 是否需要提示（任一条件满足）
 	needNotify := !autoUpdate || isDockerEnv
@@ -329,9 +329,9 @@ func tryUpdateOnce(latest *selfupdate.Release,
 
 	// 设置下载新版本单个策略超时,如未在配置文件内设置,默认为2分钟
 	updateTimeout := 2 * time.Minute
-	if config.GlobalConfig.UpdateTimeout > 0 {
-		slog.Debug("设置更新超时", slog.Int("分钟", config.GlobalConfig.UpdateTimeout))
-		updateTimeout = time.Duration(config.GlobalConfig.UpdateTimeout) * time.Minute
+	if minutes := config.Current().UpdateTimeout; minutes > 0 {
+		slog.Debug("设置更新超时", slog.Int("分钟", minutes))
+		updateTimeout = time.Duration(minutes) * time.Minute
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), updateTimeout)
@@ -379,7 +379,7 @@ func tryUpdateOnce(latest *selfupdate.Release,
 // TCP 连接/响应读取上没有任何上限，调用方（启动路径）若同步等待就会
 // 被整段拖住。调用方传入的 ctx 必须有界，30s 为约定上限。
 func (app *App) detectLatestReleaseCtx(ctx context.Context) (*selfupdate.Release, bool, error) {
-	token := config.GlobalConfig.GithubToken
+	token := config.Current().GithubToken
 	hasValidToken := utils.IsValidGitHubToken(token)
 
 	// APPCORE-08：探测路径禁止改全局 env。无 token 时不再
@@ -574,7 +574,7 @@ func runUpdateStrategies(latest *selfupdate.Release, exe string, tryOnce updateS
 
 		// 策略 2：GitHub 代理 - 走第三方地址 -> 危险！必须禁用 Token (useToken: false)
 		if isGhProxy {
-			ghProxy := utils.GithubProxyUsed() // appcore-5-1：命中值走 atomic 快照，不读 GlobalConfig
+			ghProxy := utils.GithubProxyUsed() // appcore-5-1：命中值走 atomic 快照，不读全局配置
 			if err := tryOnce(latest, exe, ghProxy+latest.AssetURL, getProxyValURL(ghProxy, latest.ValidationAssetURL), true, "使用 GitHub 代理", false); err == nil {
 				onSuccess()
 				return true
@@ -604,7 +604,7 @@ func runUpdateStrategies(latest *selfupdate.Release, exe string, tryOnce updateS
 
 		// 策略 1：GitHub 代理 - 危险！禁用 Token (useToken: false)
 		if isGhProxy {
-			ghProxy := utils.GithubProxyUsed() // appcore-5-1：命中值走 atomic 快照，不读 GlobalConfig
+			ghProxy := utils.GithubProxyUsed() // appcore-5-1：命中值走 atomic 快照，不读全局配置
 			if err := tryOnce(latest, exe, ghProxy+latest.AssetURL, getProxyValURL(ghProxy, latest.ValidationAssetURL), true, "使用 GitHub 代理", false); err == nil {
 				onSuccess()
 				return true

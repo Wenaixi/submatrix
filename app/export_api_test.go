@@ -38,18 +38,18 @@ func stringsContains(haystack, needle string) bool {
 // nil 表示沿用默认（启用），显式 false 才是禁用。
 func boolPtr(v bool) *bool { return &v }
 
-// restoreGlobalConfig 备份并恢复全局配置。
-// 本测试会替换 config.GlobalConfig，若不还原会污染同包其他测试。
-func restoreGlobalConfig(t *testing.T) {
+// restoreConfigForTest 备份并恢复全局配置。
+// 本测试会替换全局配置，若不还原会污染同包其他测试。
+func restoreConfigForTest(t *testing.T) {
 	t.Helper()
-	old := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = old })
+	old := config.Current()
+	t.Cleanup(func() { config.Store(old) })
 }
 
 func TestExportLinksIncludesAllEnabledGroups(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
-	config.GlobalConfig = &config.Config{
+	config.Store(&config.Config{
 		PublicURL: "https://sub-s.wenxi.dev",
 		APIKey:    "admin-key-never-exported",
 		// 导出的链接必须带订阅凭据，而不是管理凭据。
@@ -59,7 +59,7 @@ func TestExportLinksIncludesAllEnabledGroups(t *testing.T) {
 			{Name: "disabled-group", Enabled: boolPtr(false)},
 			{Name: "free-b", Enabled: boolPtr(true)},
 		},
-	}
+	})
 	app := &App{configPath: filepath.Join(dir, "config.yaml")}
 	router := exportRouter(app, dir)
 
@@ -164,13 +164,13 @@ func TestExportFileRejectsIllegalGroupName(t *testing.T) {
 // R6：显式回环 public-url 等同未配置，导出链接按请求基址给出。
 // 此前 exportBaseURL 直读 PublicURL，会把 127.0.0.1 导出给远程用户。
 func TestExportLinksLoopbackPublicURLUsesRequestBase(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
-	config.GlobalConfig = &config.Config{
+	config.Store(&config.Config{
 		PublicURL:       "http://127.0.0.1:8199",
 		SubscriptionKey: "test-key-abc",
 		Groups:          []config.GroupConfig{{Name: "g1", Enabled: boolPtr(true)}},
-	}
+	})
 	app := &App{configPath: filepath.Join(dir, "config.yaml")}
 	router := exportRouter(app, dir)
 

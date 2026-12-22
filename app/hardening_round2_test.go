@@ -47,10 +47,10 @@ func TestValidateGroupURLScheme(t *testing.T) {
 // TestGroupURLSchemeRejectedOnSave 锁定保存入口真的会拒绝：
 // 上面的纯函数测试只证明判定正确，这里证明写入路径接上了。
 func TestGroupURLSchemeRejectedOnSave(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	app, dir := middlewareTestApp(t)
 	_ = dir
-	config.GlobalConfig = &config.Config{APIKey: "the-api-key"}
+	config.Store(&config.Config{APIKey: "the-api-key"})
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -74,9 +74,9 @@ func TestGroupURLSchemeRejectedOnSave(t *testing.T) {
 // 改造前：/api 只认 X-API-Key，/group 认 Bearer，同一把凭据在两种入口
 // 表现不一致，脚本作者反复踩坑。
 func TestAPIAcceptsBearerToken(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	app, _ := middlewareTestApp(t)
-	config.GlobalConfig = &config.Config{APIKey: "the-api-key"}
+	config.Store(&config.Config{APIKey: "the-api-key"})
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -114,12 +114,12 @@ func TestAPIAcceptsBearerToken(t *testing.T) {
 // TestSubscriptionKeyCannotAccessAPIViaBearer 是隔离的补充断言：
 // 开了 Bearer 之后，订阅凭据同样不能借 Bearer 溜进管理接口。
 func TestSubscriptionKeyCannotAccessAPIViaBearer(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	app, _ := middlewareTestApp(t)
-	config.GlobalConfig = &config.Config{
+	config.Store(&config.Config{
 		APIKey:          "admin-key",
 		SubscriptionKey: "sub-only-key",
-	}
+	})
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -141,20 +141,20 @@ func TestSubscriptionKeyCannotAccessAPIViaBearer(t *testing.T) {
 // 但热重载路径不会，于是 /api 全 401 而 /group 继续用启动快照的旧 key，
 // 两套口径分裂成「不同密钥值」。
 func TestEnsureAPIKeyOnReload(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{SubscriptionKey: "sub-key"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{SubscriptionKey: "sub-key"})
 
 	app := &App{}
 	app.ensureCredentials()
-	first := config.GlobalConfig.APIKey
+	first := config.Current().APIKey
 	if first == "" {
 		t.Fatal("ensureCredentials 应生成非空 api-key")
 	}
 
 	// 模拟热重载把 api-key 清空
-	config.GlobalConfig.APIKey = ""
+	config.Mutate(func(c *config.Config) { c.APIKey = "" })
 	app.ensureCredentials()
-	second := config.GlobalConfig.APIKey
+	second := config.Current().APIKey
 	if second == "" {
 		t.Fatal("热重载后 api-key 被清空时应重新生成，否则 /api 会全部 401")
 	}
@@ -169,12 +169,12 @@ func TestEnsureAPIKeyOnReload(t *testing.T) {
 // 若改成「任一命中即放行」，攻击者只要在 X-API-Key 里塞一个无效值、
 // 在 Bearer 里塞订阅凭据，就可能触发某个分支的错误放行。
 func TestDualCredentialHeadersNoBypass(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	app, _ := middlewareTestApp(t)
-	config.GlobalConfig = &config.Config{
+	config.Store(&config.Config{
 		APIKey:          "admin-key",
 		SubscriptionKey: "sub-only-key",
-	}
+	})
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -182,10 +182,10 @@ func TestDualCredentialHeadersNoBypass(t *testing.T) {
 	r.GET("/api/x", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
 
 	cases := []struct {
-		name  string
-		xkey  string
-		bear  string
-		want  int
+		name string
+		xkey string
+		bear string
+		want int
 	}{
 		{"订阅钥在 X-API-Key、管理钥在 Bearer：X-API-Key 优先故拒",
 			"sub-only-key", "Bearer admin-key", http.StatusUnauthorized},

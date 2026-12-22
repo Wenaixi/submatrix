@@ -39,9 +39,9 @@ func okSubServer(t *testing.T) *httptest.Server {
 //     用站内相对引用 /group/<名>/all.yaml + 本地 mock 路由，不连真实外网。
 func TestGroupPreviewThreeStates(t *testing.T) {
 	t.Run("回环来源整单 400", func(t *testing.T) {
-		oldCfg := config.GlobalConfig
-		config.GlobalConfig = &config.Config{PublicURL: "", SubscriptionKey: "probe-key", APIKey: "admin-key"}
-		t.Cleanup(func() { config.GlobalConfig = oldCfg })
+		oldCfg := config.Current()
+		config.Store(&config.Config{PublicURL: "", SubscriptionKey: "probe-key", APIKey: "admin-key"})
+		t.Cleanup(func() { config.Store(oldCfg) })
 
 		loopSrv := okSubServer(t)
 		defer loopSrv.Close()
@@ -68,8 +68,8 @@ func TestGroupPreviewThreeStates(t *testing.T) {
 	})
 
 	t.Run("合法来源按条回显", func(t *testing.T) {
-		oldCfg := config.GlobalConfig
-		t.Cleanup(func() { config.GlobalConfig = oldCfg })
+		oldCfg := config.Current()
+		t.Cleanup(func() { config.Store(oldCfg) })
 
 		mux := http.NewServeMux()
 		mux.HandleFunc("/group/ok/all.yaml", func(w http.ResponseWriter, r *http.Request) {
@@ -87,12 +87,12 @@ func TestGroupPreviewThreeStates(t *testing.T) {
 		defer srv.Close()
 		// 相对引用在未配 public-url 时回退本机监听口；把监听口指向 mock 服务，
 		// 三态即可在本地跑完，不触真实外网（回环在这里是预期的自拉行为）。
-		config.GlobalConfig = &config.Config{
+		config.Store(&config.Config{
 			PublicURL:       "",
 			SubscriptionKey: "probe-key",
 			APIKey:          "admin-key",
 			ListenPort:      ":" + srv.URL[strings.LastIndex(srv.URL, ":")+1:],
-		}
+		})
 
 		app := &App{}
 		r := previewTestRouter(app)

@@ -21,8 +21,8 @@ import (
 // 11MB 超限：保存与预览两端必须同为 413 + 中文提示。
 // 修复前保存端只回 400 并拼英文内部错误（http: request body too large）。
 func TestR4GroupsBodyLimit413Unified(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "admin-key-r4", SubscriptionKey: "sub-r4-1234567890abcd"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "admin-key-r4", SubscriptionKey: "sub-r4-1234567890abcd"})
 	app := &App{configPath: filepath.Join(t.TempDir(), "config.yaml")}
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -62,8 +62,8 @@ func TestR4GroupsBodyLimit413Unified(t *testing.T) {
 // GET /api/groups 的响应含订阅源与本地内容摘要，必须 no-store；
 // 其余 /api 路由不被一刀切（以 /api/status 无该头为反证）。
 func TestR4GetGroupsNoStore(t *testing.T) {
-	restoreGlobalConfig(t)
-	config.GlobalConfig = &config.Config{APIKey: "admin-key-r4", SubscriptionKey: "sub-r4-1234567890abcd"}
+	restoreConfigForTest(t)
+	config.Store(&config.Config{APIKey: "admin-key-r4", SubscriptionKey: "sub-r4-1234567890abcd"})
 	app := &App{configPath: filepath.Join(t.TempDir(), "config.yaml")}
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -150,7 +150,7 @@ func TestR4SubURLValidationUnified(t *testing.T) {
 // ApplyConfigAfterSave 失败时不得推进 lastConfigMod、必须置 pendingReload；
 // 修好文件后 3s 轮询路径能拿同一变更重试并成功。
 func TestR4ApplyConfigAfterSaveFailureKeepsMtimePending(t *testing.T) {
-	restoreGlobalConfig(t)
+	restoreConfigForTest(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	valid := "api-key: r4key\nlisten-port: \"8199\"\nsubscription-key: sub-r4-1234567890abcd\n"
