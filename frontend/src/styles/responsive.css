@@ -274,3 +274,46 @@ dialog.sheet-swipe::backdrop {
 @media (min-width: 640px) and (max-width: 1023px) {
   dialog.group-drawer-dialog:modal { width: min(560px, 92vw) !important; }
 }
+
+/* ═════════════════════════════════════════════════════════════════════
+   工具栏「更多」菜单（compact 档）
+   ═════════════════════════════════════════════════════════════════════ */
+
+.toolbar-more { position: relative; }
+
+.toolbar-more summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: var(--target-size);
+  padding: 6px 14px;
+  font-size: 13px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-primary);
+}
+
+/* 去掉 Safari 默认的三角标记，UI 已表明它可展开 */
+.toolbar-more summary::-webkit-details-marker { display: none; }
+
+.toolbar-more[open] summary { border-color: var(--border-black); }
+
+.toolbar-more-menu {
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 140px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.toolbar-more-menu button {
+  justify-content: flex-start;
+  border: 0;
+  min-block-size: var(--target-size);
+}

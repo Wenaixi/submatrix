@@ -136,6 +136,15 @@ export const App: React.FC = () => {
   // ref 同步置位，settle（成功或失败）才释放，保证在途只发一次。
   const quickCheckStartingRef = useRef(false);
   const [telemetry, setTelemetry] = useState<TelemetryStatus | null>(null);
+  // 顶栏状态的读屏播报：aria-live 每 2 秒最多更新一次，
+  // 避免 3 秒一次的遥测轮询反复打断读屏。视觉文本与播报文本分离。
+  const statusText = telemetry?.checking ? `检测中 (${telemetry.stepName || '处理中'})` : '空闲';
+  const [announcedStatus, setAnnouncedStatus] = useState(statusText);
+  useEffect(() => {
+    if (statusText === announcedStatus) return;
+    const t = window.setTimeout(() => setAnnouncedStatus(statusText), 2000);
+    return () => window.clearTimeout(t);
+  }, [statusText, announcedStatus]);
   /**
    * 上次检测的落盘结果。
    *
@@ -485,7 +494,9 @@ export const App: React.FC = () => {
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <span style={{ width: '7px', height: '7px', background: telemetry?.checking ? 'var(--danger, #dc2626)' : '#10b981', display: 'inline-block' }} />
               <span style={{ color: 'var(--text-secondary)' }}>状态:</span>
-              <span style={{ fontWeight: 500 }}>{telemetry?.checking ? `检测中 (${telemetry.stepName || '处理中'})` : '空闲'}</span>
+              <span style={{ fontWeight: 500 }} aria-hidden="true">{statusText}</span>
+              {/* 读屏播报节流后的状态；视觉文本已 aria-hidden，避免重复播报 */}
+              <span className="visually-hidden" aria-live="polite">{announcedStatus}</span>
             </div>
             {/* 总量与可用数：检测中显示实时进度，空闲时显示上次落盘的真实结果。
                 两者分开取值，避免进程重启后实时计数器归零导致顶栏显示 0，

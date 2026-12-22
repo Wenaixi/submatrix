@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Save } from 'lucide-react';
+import { useViewport } from '../../hooks/useViewport';
 import { GroupItem, GroupStat, getConfig, getGroupStats, saveGroups, toggleGroup, triggerGroupCheck } from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { GroupsTable } from './GroupsTable';
@@ -48,6 +49,9 @@ const DEMO_SAMPLE = {
 
 export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRefresh, onDirtyChange, groupsError, active }) => {
   const { showToast } = useToast();
+  const { compact } = useViewport();
+  // 窄屏工具栏的「更多」菜单：Esc 或选中一项后收起
+  const moreRef = useRef<HTMLDetailsElement | null>(null);
   const [saving, setSaving] = useState(false);
   const [detailIdx, setDetailIdx] = useState<number | null>(null);
   const [nodesIdx, setNodesIdx] = useState<number | null>(null);
@@ -597,8 +601,25 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <button className="btn-ghost" onClick={() => { void handleBatchEnabled(true); }}>全部启用</button>
-          <button className="btn-ghost" onClick={() => { void handleBatchEnabled(false); }}>全部停用</button>
+          {compact ? (
+            /* 窄屏：低频的批量操作收进「更多」，新增与保存保持可见 */
+            <details
+              ref={moreRef}
+              className="toolbar-more"
+              onKeyDown={(e) => { if (e.key === 'Escape') moreRef.current?.removeAttribute('open'); }}
+            >
+              <summary>更多</summary>
+              <div className="toolbar-more-menu">
+                <button className="btn-ghost" onClick={() => { moreRef.current?.removeAttribute('open'); void handleBatchEnabled(true); }}>全部启用</button>
+                <button className="btn-ghost" onClick={() => { moreRef.current?.removeAttribute('open'); void handleBatchEnabled(false); }}>全部停用</button>
+              </div>
+            </details>
+          ) : (
+            <>
+              <button className="btn-ghost" onClick={() => { void handleBatchEnabled(true); }}>全部启用</button>
+              <button className="btn-ghost" onClick={() => { void handleBatchEnabled(false); }}>全部停用</button>
+            </>
+          )}
           <button onClick={handleAdd}><Plus size={14} aria-hidden="true" /> 新增分组</button>
           <button onClick={handleSave} className="btn-primary" disabled={saving || !!groupsError}>
             <Save size={14} aria-hidden="true" /> {saving ? '正在保存...' : '保存配置'}

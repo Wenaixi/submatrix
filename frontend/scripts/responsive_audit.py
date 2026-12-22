@@ -249,6 +249,20 @@ def audit_view(page, where: str, min_target: int, expect_nav: str | None,
             ok(where, "堆叠表格 thead 已隐藏")
 
     if check_drawer:
+        # compact 工具栏「更多」菜单：键盘可开、Esc 可关
+        if expect_nav == "compact":
+            summary = page.locator(".toolbar-more summary").first
+            if summary.count() > 0:
+                summary.focus()
+                page.keyboard.press("Enter")
+                menu = page.locator(".toolbar-more-menu")
+                opened = menu.is_visible()
+                page.keyboard.press("Escape")
+                closed = not menu.is_visible()
+                if opened and closed:
+                    ok(where, "工具栏更多菜单键盘可开可关")
+                else:
+                    fail(where, "工具栏更多菜单键盘交互失败", f"opened={opened} closed={closed}")
         trigger = page.get_by_role("button", name=re.compile("详细编辑分组")).first
         if trigger.count() == 0:
             log(f"  skip [{where}] 抽屉检查（没有分组行）")
