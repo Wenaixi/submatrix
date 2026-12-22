@@ -13,7 +13,7 @@
  * - 复制链接不含分享码：验证状态由 HttpOnly Cookie 承载
  * - 服务端注入的 HTML 片段（HeaderIcon 等）是可信的模板产物，直接渲染
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { IsoGrid } from './IsoGrid'
 import { ThemeSwitch } from '../components/ThemeSwitch'
 import { absoluteShareURL } from '../shareUrl'
@@ -61,6 +61,19 @@ export function SharePage() {
   const data = useMemo(readShareData, [])
   const [code, setCode] = useState('')
   const [copied, setCopied] = useState('')
+  // 复制反馈共用一个定时器：连点多个按钮时只保留最后一次；重按与卸载都要清掉。
+  const copyTimer = useRef<number | null>(null)
+
+  const flashCopied = useCallback((key: string) => {
+    setCopied(key)
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+    copyTimer.current = window.setTimeout(() => setCopied(''), 2000)
+  }, [])
+
+  useEffect(() => () => {
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+  }, [])
+
   const [themePref, setThemePref] = useState<ThemePreference>(() => readPreference())
 
   // 访客也能选主题；「自动」时跟随系统变化。
@@ -116,19 +129,18 @@ export function SharePage() {
         document.execCommand('copy')
         document.body.removeChild(ta)
       }
-      setCopied(name)
-      setTimeout(() => setCopied(''), 2000)
+      flashCopied(name)
     } catch {
       // 复制失败时让用户手动取走，而不是静默失败
       window.prompt('请手动复制链接：', url)
     }
-  }, [])
+  }, [flashCopied])
 
   /**
    * 复制订阅直链。与 copy 分开是因为这里复制的是固定地址而不是文件名，
    * 且地址里含分享码，属于敏感内容，不做任何改写。
    */
-  const copyText = useCallback(async (url: string) => {
+  const copyText = useCallback(async (url: string, key: string) => {
     try {
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(url)
@@ -143,12 +155,11 @@ export function SharePage() {
         document.execCommand('copy')
         document.body.removeChild(ta)
       }
-      setCopied('__sub')
-      setTimeout(() => setCopied(''), 2000)
+      flashCopied(key)
     } catch {
       window.prompt('请手动复制订阅地址：', url)
     }
-  }, [])
+  }, [flashCopied])
 
   const hasFiles = Boolean(data.Files && data.Files.length > 0)
 
@@ -216,7 +227,7 @@ export function SharePage() {
               <button
                 className="auth-ghost share-copy"
                 type="button"
-                onClick={() => copyText(absoluteShareURL(data.UniversalURL!))}
+                onClick={() => copyText(absoluteShareURL(data.UniversalURL!), '__universal')}
               >
                 {copied === '__universal' ? '已复制' : '复制'}
               </button>
@@ -246,7 +257,7 @@ export function SharePage() {
               <button
                 className="auth-ghost share-copy"
                 type="button"
-                onClick={() => copyText(absoluteShareURL(data.SubscriptionURL!))}
+                onClick={() => copyText(absoluteShareURL(data.SubscriptionURL!), '__sub')}
               >
                 {copied === '__sub' ? '已复制' : '复制'}
               </button>

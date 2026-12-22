@@ -188,6 +188,10 @@ export const GroupNodesPanel: React.FC<{ groupName: string; stats?: GroupStat }>
         <>
           <div className="table-wrapper" tabIndex={0} role="region" aria-label={`分组 ${groupName} 的节点明细`}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
+              {/* 列名与表头保持一致：读屏用户先听到表格用途，再逐列导航 */}
+              <caption className="visually-hidden">
+                分组 {groupName} 的节点明细：状态、名称、原始名、协议、服务器、速度、来源
+              </caption>
               <thead>
                 <tr style={{ background: 'var(--surface-1)', color: 'var(--text-secondary)' }}>
                   {['状态', '名称', '原始名', '协议', '服务器', '速度', '来源'].map((h) => (

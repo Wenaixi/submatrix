@@ -3,11 +3,13 @@ import { X } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { useToast } from '../../components/Toast';
 
-// 八个可导出格式。文件名与后端 exportableFiles 白名单必须一一对应，
-// 任何一侧新增都要同步改另一侧，否则下载会 400。
+// 九个可导出格式。文件名与后端 exportableFiles 白名单必须一一对应，
+// 任何一侧新增都要同步改另一侧，否则下载会 400
+//（防漂移断言见 check-front-views-p3.mjs 的 FV-EXPORT-LIST）。
 const FORMATS = [
   { key: 'mihomo.yaml', label: 'Clash / mihomo' },
   { key: 'all.yaml', label: '纯节点池' },
+  { key: 'all-raw.yaml', label: '全量原始（含被过滤协议）' },
   { key: 'surge.conf', label: 'Surge' },
   { key: 'loon.conf', label: 'Loon' },
   { key: 'qx.conf', label: 'Quantumult X' },

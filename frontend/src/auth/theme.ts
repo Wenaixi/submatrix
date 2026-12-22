@@ -51,7 +51,7 @@ export function applyTheme(t: EffectiveTheme) {
   document.documentElement.setAttribute('data-theme', t)
 }
 
-/** 保存偏好并立即应用。会同步到服务端，让分享页等其它入口跟随。 */
+/** 保存偏好并立即应用。只写本地；服务端同步由已认证的主应用显式调用。 */
 export function savePreference(pref: ThemePreference) {
   try {
     localStorage.setItem(KEY, pref)
@@ -59,7 +59,6 @@ export function savePreference(pref: ThemePreference) {
     // 写不进去只影响下次打开，当前页面已生效
   }
   applyTheme(resolveTheme(pref))
-  syncPreferenceToServer(pref)
 }
 
 /**

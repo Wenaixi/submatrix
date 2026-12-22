@@ -353,7 +353,7 @@ check('国家为空时开启角标也不得输出孤立角标',
   '免费A');
 
 // 十七、显式空块列表走旧规则（FU-05 三态）：
-// undefined 未配 → 默认七块；[] 显式空 → 旧 switch 等价预览，绝不回填默认七块。
+// undefined 未配 → 默认块列表；[] 显式空 → 旧 switch 等价预览，绝不回填默认块列表。
 check('显式空块 [] + 全关开关 → 保持原始名',
   previewNameFromBlocks({ ...base, blocks: [] }, 1, false),
   'HK-hy2-01');

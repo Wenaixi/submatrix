@@ -110,7 +110,7 @@ export interface NamingGlobalConfig {
   ispCheck?: boolean;
 }
 
-/** 解析全局 config.yaml 原文里的命名配置（无全局值时 nameBlocks 为 undefined，预览回默认七块）。 */
+/** 解析全局 config.yaml 原文里的命名配置（无全局值时 nameBlocks 为 undefined，预览回默认块列表）。 */
 export function parseGlobalNaming(yaml: string): NamingGlobalConfig {
   return coreParseGlobalNaming(yaml);
 }
@@ -143,7 +143,7 @@ export function editorPreview(input: PreviewInput, n = 1): string {
   return coreEditorPreview(input, n);
 }
 
-/** 块列表规范化：接受字符串或对象，统一成类型数组。undefined 未配 → 默认七块；[] 显式空 → 空（走旧规则）。 */
+/** 块列表规范化：接受字符串或对象，统一成类型数组。undefined 未配 → 默认块列表；[] 显式空 → 空（走旧规则）。 */
 export function resolveBlockTypes(blocks: Array<EditorBlock | NameBlockKind> | undefined): NameBlockKind[] {
   if (blocks === undefined || blocks === null) {
     return coreResolveBlocks({ groupName: '', rawName: '', country: '', countryCodeTag: '', blocks: undefined });
@@ -262,7 +262,7 @@ export function namingFieldsFromDraft(
 /**
  * 从草稿里取块列表，双键兜底。
  *
- * 三态：字段缺失（undefined/null）→ 返回 undefined（未配，预览走默认七块）；
+ * 三态：字段缺失（undefined/null）→ 返回 undefined（未配，预览走默认块列表）；
  * 显式 [] → 返回 []（显式空，预览走旧规则，绝不回填默认块）；
  * 非空数组 → 规范化后的块列表。
  */

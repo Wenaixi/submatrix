@@ -628,7 +628,7 @@ await check('r3-E2-global-naming', '全局 name-blocks/separator/isp-mode 经现
   const np = read('src/views/groups/namingPreview.ts');
   assert(/export function parseGlobalNaming/.test(np), 'namingPreview 未导出全局解析');
   const pick = (own, global) => (own !== undefined ? own : global);
-  assert(pick(undefined, undefined) === undefined, '无全局值应保持 undefined（核心回默认七块）');
+  assert(pick(undefined, undefined) === undefined, '无全局值应保持 undefined（核心回默认块列表）');
   assert(pick(undefined, ['groupName', 'index']).length === 2, '未配组应继承全局块');
   assert(pick([], ['groupName']).length === 0, '组级显式空应覆盖全局');
 });
@@ -1092,6 +1092,138 @@ await check('p3-F8-prune-premise', 'prune 脚本注释与 emptyOutDir=true 的�
   const prune = read('scripts/prune-orphan-chunks.mjs');
   assert(!/emptyOutDir=false/.test(prune), '注释前提仍过时');
   assert(/emptyOutDir=true/.test(prune), '注释未写明当前 emptyOutDir=true');
+});
+
+// ---------- front-ui-1：/analysis 下切换标签不被 hashchange 弹回 ----------
+// 从 App.tsx 源码提取真实的 parseTab / handlePop，用假 window 执行，
+// 断言 (pathname, hash) 组合的解析结果，而不是再写一份等价逻辑。
+function makeParseTab(src) {
+  const m = src.match(/const parseTab = [^=]*=> \{([\s\S]*?)\n  \};/);
+  assert(m, '未能从 App.tsx 提取 parseTab');
+  return new Function('window', 'const parseTab = () => {' + m[1] + '}; return parseTab;');
+}
+function makeHandlePop(src, parseTab) {
+  const m = src.match(/const handlePop = \(\) => \{([\s\S]*?)\n    \};/);
+  assert(m, '未能从 App.tsx 提取 handlePop');
+  const factory = new Function('window', 'setActiveTab', 'parseTab', 'const handlePop = () => {' + m[1] + '}; return handlePop;');
+  return (win, setActiveTab) => factory(win, setActiveTab, parseTab(win))();
+}
+
+await check('front-ui-1a', '首次解析：显式 hash 优先，pathname 仅无 hash 时兜底', async () => {
+  const src = read('src/App.tsx');
+  const parseTab = makeParseTab(src);
+  const tab = (pathname, hash) => parseTab({ location: { pathname, hash } })();
+  assert(tab('/analysis', '#monitor') === 'monitor', '/analysis + #monitor 应为 monitor，实际 ' + tab('/analysis', '#monitor'));
+  assert(tab('/admin', '#config') === 'config', '/admin + #config 应为 config，实际 ' + tab('/admin', '#config'));
+  assert(tab('/analysis', '') === 'analysis', '/analysis 无 hash 应仍为 analysis');
+  assert(tab('/admin', '') === 'groups', '/admin 无 hash 应仍为 groups');
+});
+
+await check('front-ui-1b', 'pop 路径纯 hash 解析：/analysis 下四个标签都能切换', async () => {
+  const src = read('src/App.tsx');
+  const handlePop = makeHandlePop(src, makeParseTab(src));
+  const active = (pathname, hash) => {
+    let current = 'analysis'; // 模拟当前停在分析页
+    handlePop({ location: { pathname, hash } }, (t) => { current = t; });
+    return current;
+  };
+  assert(active('/analysis', '#monitor') === 'monitor', '/analysis 下切监控被弹回：' + active('/analysis', '#monitor'));
+  assert(active('/analysis', '') === 'groups', '/analysis 下切分组（空 hash）被弹回：' + active('/analysis', ''));
+  assert(active('/analysis', '#config') === 'config', '/analysis 下切设置被弹回：' + active('/analysis', '#config'));
+  assert(active('/analysis', '#analysis') === 'analysis', '分析 hash 应保持在分析页');
+  assert(active('/admin', '#config') === 'config', '/admin + #config 应为 config');
+  assert(active('/analysis', '#main') === 'analysis', '未知 hash 应保持当前标签');
+});
+
+// ---------- 2026-12-22 r2 front-ui P3：七条三重核实的缺陷 ----------
+
+// front-ui-2：通用订阅地址的「已复制」反馈永不显示，且会误点亮相邻按钮。
+await check('front-ui-2', '分享页复制反馈按按钮区分且定时器可清理', async () => {
+  const src = read('src/auth/SharePage.tsx');
+  assert(/const copyText = useCallback\(async \(url: string, key: string\)/.test(src), 'copyText 未接收反馈 key');
+  assert(/copyText\(absoluteShareURL\(data\.UniversalURL!\), '__universal'\)/.test(src), '通用订阅按钮未传 __universal');
+  assert(/copyText\(absoluteShareURL\(data\.SubscriptionURL!\), '__sub'\)/.test(src), '订阅地址按钮未传 __sub');
+  assert(/\{copied === '__universal' \? '已复制' : '复制'\}/.test(src), '通用订阅按钮仍未读 __universal');
+  assert(/const copyTimer = useRef<number \| null>\(null\)/.test(src), '缺少共享定时器 ref');
+  const clears = src.match(/clearTimeout\(copyTimer\.current\)/g) || [];
+  assert(clears.length >= 2, '定时器只在重按时清理，卸载时未清理');
+  assert(/window\.setTimeout\(\(\) => setCopied\(''\), 2000\)/.test(src), '缺少 2 秒后复位的定时器');
+});
+
+// front-ui-3：登录页挂载即发注定 401 的 POST /admin/theme。
+await check('front-ui-3', 'savePreference 只写本地，服务端同步由已认证页面调用', async () => {
+  const theme = read('src/auth/theme.ts');
+  const save = theme.slice(theme.indexOf('export function savePreference'), theme.indexOf('export function syncPreferenceToServer'));
+  assert(save.length > 0, '未能截取 savePreference');
+  assert(!/fetch\(/.test(save), 'savePreference 仍在发起 fetch');
+  assert(!/syncPreferenceToServer\(/.test(save), 'savePreference 仍调用服务端同步');
+  for (const f of ['src/auth/LoginPage.tsx', 'src/auth/SetupPage.tsx']) {
+    assert(!/syncPreferenceToServer/.test(read(f)), f + ' 不应同步服务端主题');
+  }
+  assert(/syncPreferenceToServer\(themePref\)/.test(read('src/App.tsx')), 'App.tsx 未负责服务端同步');
+});
+
+// front-ui-4：表单控件字号 < 16px 触发 iOS 聚焦放大。
+await check('front-ui-4', '表单控件不再被小字号规则压到 16px 以下', async () => {
+  const css = read('src/styles/index.css');
+  const auth = read('src/auth/auth.css');
+  const sizeIn = (text, selector) => {
+    const b = block(text, selector);
+    const m = b.match(/font-size:\s*([^;]+);/);
+    return m ? m[1].trim() : '';
+  };
+  const cases = [
+    [css, 'input[type="text"], input[type="number"], input[type="password"], textarea, select {', 'index.css 输入框'],
+    [css, '\ntextarea {', 'index.css textarea'],
+    [auth, '.auth-field > input {', 'auth.css 登录输入框'],
+    [auth, '.share-sub-row input {', 'auth.css 分享地址框'],
+  ];
+  for (const [text, sel, label] of cases) {
+    const v = sizeIn(text, sel);
+    if (v === '') continue;
+    const px = v.match(/^(\d+(?:\.\d+)?)px$/);
+    assert(!px || Number(px[1]) >= 16, label + ' 字号仍小于 16px：' + v);
+    assert(px !== null || /1rem/.test(v), label + ' 字号不是 rem 基线：' + v);
+  }
+});
+
+// front-ui-5：分享页徽章浅色主题对比度不达 AA。
+await check('front-ui-5', '分享页徽章改用已校准的语义色变量', async () => {
+  const css = read('src/auth/auth.css');
+  assert(!/#16a34a/i.test(css), '仍硬编码 #16a34a');
+  assert(!/#d97706/i.test(css), '仍硬编码 #d97706');
+  assert(/border-color: var\(--success,#15803d\); color: var\(--success,#15803d\);/.test(css), 'is-success 未改用 --success');
+  assert(/border-color: var\(--warning,#b45309\); color: var\(--warning,#b45309\);/.test(css), 'is-warning 未改用 --warning');
+});
+
+// front-ui-6：auth.css 注释与事实不符，且 .theme-square 与 index.css 逐字重复。
+await check('front-ui-6', 'auth.css 不再重复主题按钮且注释与事实一致', async () => {
+  const css = read('src/auth/auth.css');
+  assert(!/theme-square/.test(css), 'auth.css 仍含 .theme-square 规则或提及');
+  assert(!/登录页只加载 auth\.css/.test(css), '注释仍声称登录页只加载 auth.css');
+});
+
+// front-ui-7：kbIndex 是只写不读的死状态。
+await check('front-ui-7', 'WorldMap 的 kbIndex 死状态已删除', async () => {
+  const src = read('src/components/WorldMap.tsx');
+  const code = src.replace(/\/\/.*$/gm, '');
+  assert(!/\bkbIndex\b/.test(code), '仍存在 kbIndex state');
+  assert(!/setKbIndex\s*\(/.test(code), '仍有 setKbIndex 调用');
+  assert(/const kbIndexRef = useRef\(-1\)/.test(code), 'kbIndexRef 被误删');
+});
+
+// front-ui-8：force 请求与在途请求并发时，旧响应覆盖新缓存。
+await check('front-ui-8', '配置缓存的写入受请求序号门控', async () => {
+  const src = read('src/api/client.ts');
+  assert(/let configSeq = 0/.test(src), '缺少 configSeq');
+  const get = src.slice(src.indexOf('export async function getConfig'), src.indexOf('export async function saveConfig'));
+  assert(get.length > 0, '未能截取 getConfig');
+  assert(/const seq = \+\+configSeq/.test(get), 'getConfig 未取请求序号');
+  assert(/if \(seq === configSeq\) configCache =/.test(get), 'getConfig 的缓存写入未判序号');
+  const save = src.slice(src.indexOf('export async function saveConfig'), src.indexOf('// 7. 分享管理'));
+  assert(save.length > 0, '未能截取 saveConfig');
+  assert(/const seq = \+\+configSeq/.test(save), 'saveConfig 未纳入同一序号');
+  assert(/if \(seq === configSeq\) configCache =/.test(save), 'saveConfig 的缓存写入未判序号');
 });
 
 console.log('');

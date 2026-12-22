@@ -51,11 +51,8 @@ const QUICK_GROUPS: { title: string; items: QuickSetting[] }[] = [
         text: '同一时刻最多测几个节点，也用作拉取订阅和自动算测活并发的基准。',
         hint: '默认 10，最大 100；调太大会拖垮本机网络。',
       },
-      {
-        key: 'download-timeout', label: '测速超时', type: 'number', unit: '秒', fallback: '10',
-        text: '单个节点下载测速最多跑多久。',
-        hint: '默认 10 秒。',
-      },
+      // 探测类参数（download-timeout / download-mb / media-check-timeout）
+      // 已在组编辑抽屉里按组配置，这里不再提供全局表单项，避免两处入口口径不一。
     ],
   },
   {

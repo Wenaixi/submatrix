@@ -7,6 +7,8 @@
 
 import { readFileSync } from 'node:fs';
 import { numTextsFromDraft, parseNumField, resolveNumCommit } from '../src/views/groups/numFields.ts';
+// 新函数用命名空间引用：它尚不存在时是可读的断言失败，而不是模块加载期崩溃。
+import * as numFields from '../src/views/groups/numFields.ts';
 
 let failed = 0;
 
@@ -116,6 +118,31 @@ check('num-15', '新建分组模板显式写入 min-speed 0', () => {
   const tmpl = src.slice(src.indexOf('export function newGroupTemplate'));
   assert(/MinSpeed:\s*0,\s*min_speed:\s*0,\s*minSpeed:\s*0/.test(tmpl), 'newGroupTemplate 未显式写入 MinSpeed 0');
   return 'MinSpeed=0';
+});
+
+check('num-16', '全局门槛迟到：未触碰的 min-speed 文本与基线一起同步', () => {
+  const sync = numFields.syncMinSpeedGlobal;
+  assert(typeof sync === 'function', 'numFields.ts 缺少 syncMinSpeedGlobal');
+  const r = sync({}, '0', '0', 128);
+  assert(r, '未触碰字段应返回同步结果');
+  assert(r.text === '128' && r.baseline === '128', `期望 128/128，实际 ${r && r.text}/${r && r.baseline}`);
+  return '0/0 -> 128/128';
+});
+
+check('num-17', '全局门槛迟到：已触碰的 min-speed 保持不变', () => {
+  const sync = numFields.syncMinSpeedGlobal;
+  assert(typeof sync === 'function', 'numFields.ts 缺少 syncMinSpeedGlobal');
+  const r = sync({}, '50', '0', 128);
+  assert(r === null, '已触碰字段不应被同步覆盖');
+  return '50/0 不动';
+});
+
+check('num-18', '全局门槛迟到：已相等或组级显式值时不操作', () => {
+  const sync = numFields.syncMinSpeedGlobal;
+  assert(typeof sync === 'function', 'numFields.ts 缺少 syncMinSpeedGlobal');
+  assert(sync({}, '128', '128', 128) === null, '已相等应返回 null');
+  assert(sync({ MinSpeed: 50 }, '50', '50', 128) === null, '组级显式值不应被全局值覆盖');
+  return '无操作';
 });
 
 if (failed > 0) {

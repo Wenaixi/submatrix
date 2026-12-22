@@ -152,7 +152,7 @@ function pushFlowBlock(out, raw) {
 
 // 从全局 config.yaml 原文解析命名预览需要的全局配置：
 //   name-blocks：未写该键或只有空段（注释/空行/~）→ undefined（等同未配，
-//                后端 OriginDefaultConfig 默认七块）；
+//                后端 OriginDefaultConfig 默认块列表）；
 //                显式 [] → []（回退旧命名规则）；非空 → 有序块列表。
 //   separator/isp-mode：只认顶层键，不碰 groups 里缩进的同名键。
 export function parseGlobalNaming(yaml) {
@@ -829,8 +829,8 @@ export function previewBranch(input) {
 }
 
 // 旧规则等价预览（与后端 check/check.go 的 switch + 标签拼接对齐）。
-// 后端三态：显式空块 → 走旧 switch；未配块 → 继承 OriginDefaultConfig 默认七块（迁移已写块的配置整体覆盖）。
-// 前端 undefined 未配 → 默认块预览；[] 显式空 → 本函数，绝不回填默认七块。
+// 后端三态：显式空块 → 走旧 switch；未配块 → 继承 OriginDefaultConfig 默认块列表（迁移已写块的配置整体覆盖）。
+// 前端 undefined 未配 → 默认块预览；[] 显式空 → 本函数，绝不回填默认块列表。
 // legacy 字段（unifyName/enhancedTag/nodePrefix/suffix）由 namingFieldsFromDraft 从草稿补齐；
 // 直接调用本模块的脚本未传时按全关处理（保持原始名）。
 export function legacyName(input, n, showPlaceholders) {

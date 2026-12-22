@@ -60,9 +60,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [tooltip, setTooltip] = useState<{ x: number; y: number; text: string } | null>(null);
   // 键盘轮显的当前点位：聚焦 canvas 后用方向键逐个点位浏览，aria-live 同步播报。
-  const [kbIndex, setKbIndex] = useState(-1);
-  // kbIndex 同步镜像：keydown 须在 updater 外算 next（updater 内调 setState/画布是副作用），
-  // 闭包里的 state 是挂载时旧值，故用 ref 持最新下标供 handler 同步读取。
+  // 只用 ref 保存：keydown 须在 updater 外算 next，且闭包里的 state 是挂载时旧值。
   const kbIndexRef = useRef(-1);
   const [kbAnnouncement, setKbAnnouncement] = useState('');
 
@@ -220,7 +218,6 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       else if (e.key === 'Home') next = 0;
       else next = arcs.length - 1;
       kbIndexRef.current = next;
-      setKbIndex(next);
       showKeyboardArc(next);
       // reduced-motion 下无持续循环，补一帧才看得到高亮；动画模式下既有循环下一帧自然重绘。
       if (reducedMotion) draw(0, false);
@@ -228,7 +225,6 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
     const handleBlur = () => {
       delete canvas.dataset.kbCode;
       kbIndexRef.current = -1;
-      setKbIndex(-1);
       setKbAnnouncement('');
       setTooltip(null);
       // reduced-motion 下没有持续绘制循环，需补一帧把高亮圈擦掉。
@@ -503,7 +499,6 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       // distribution 变化触发本 effect 重跑：先复位键盘轮显状态，避免新点位沿用旧下标/旧高亮代码。
       delete canvas.dataset.kbCode;
       kbIndexRef.current = -1;
-      setKbIndex(-1);
       setKbAnnouncement('');
       stopRaf();
       io.disconnect();

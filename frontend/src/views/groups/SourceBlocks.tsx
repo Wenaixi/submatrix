@@ -99,11 +99,37 @@ export const GroupSourceList: React.FC<GroupSourceListProps> = ({ urls, onChange
   };
 
   const copyUrl = async (url: string) => {
+    // http 明文访问下 navigator.clipboard 为 undefined，直接调用是同步 TypeError，
+    // 不在 Promise 里，try/catch 捕不到。本仓默认明文 HTTP 部署，这是常态路径。
+    if (navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast('订阅链接已复制');
+      } catch {
+        showToast('复制失败，请手动选择文本复制', true);
+      }
+      return;
+    }
+    // 非安全上下文兜底：临时隐藏 input + execCommand。
+    const inp = document.createElement('input');
+    inp.value = url;
+    inp.setAttribute('readonly', '');
+    inp.style.position = 'fixed';
+    inp.style.opacity = '0';
+    document.body.appendChild(inp);
+    inp.select();
+    // execCommand 返回布尔值：不支持的环境里它是 false 而不是抛错，
+    // 不检查就会把「没复制成功」也提示成已复制，用户粘出来的是旧内容。
     try {
-      await navigator.clipboard.writeText(url);
-      showToast('订阅链接已复制');
+      if (document.execCommand('copy')) {
+        showToast('订阅链接已复制');
+      } else {
+        showToast('当前环境不支持自动复制，请手动选中', true);
+      }
     } catch {
-      showToast('复制失败，请手动选择文本复制', true);
+      showToast('当前环境不支持自动复制，请手动选中', true);
+    } finally {
+      inp.remove();
     }
   };
 

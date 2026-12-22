@@ -19,6 +19,7 @@ import {
   readPreference,
   resolveTheme,
   savePreference,
+  syncPreferenceToServer,
   watchSystemTheme,
 } from './auth/theme';
 import {
@@ -99,13 +100,15 @@ export const App: React.FC = () => {
   const { showToast } = useToast();
 
   // 分享已并入「节点分组」页的行内面板，旧的 #shares 书签统一回落到分组页。
+  // 首次解析：显式 hash 优先，pathname 只在无 hash 时兜底。
+  // 不能先判 pathname：/analysis 下页内切标签写出的 hash 会被路径弹回分析页。
   const parseTab = (): 'groups' | 'monitor' | 'analysis' | 'config' => {
-    const p = window.location.pathname;
     const h = window.location.hash;
-    if (p.includes('/analysis') || h === '#analysis') return 'analysis';
     if (h === '#monitor') return 'monitor';
+    if (h === '#analysis') return 'analysis';
     if (h === '#config') return 'config';
-    return 'groups';
+    if (h !== '') return 'groups';
+    return window.location.pathname.includes('/analysis') ? 'analysis' : 'groups';
   };
 
   const [activeTab, setActiveTab] = useState<'groups' | 'monitor' | 'analysis' | 'config'>(parseTab);
@@ -154,22 +157,21 @@ export const App: React.FC = () => {
     return watchSystemTheme(t => applyTheme(t))
   }, [themePref]);
 
-  // 把偏好写回存储与服务端（服务端同步失败不影响本地生效）
+  // 把偏好写回存储，并同步到服务端（分享页等入口跟随）；同步失败不影响本地生效
   useEffect(() => {
     savePreference(themePref)
+    syncPreferenceToServer(themePref)
   }, [themePref]);
 
   // 监听浏览器前进/后退/Hash变化
   useEffect(() => {
     const handlePop = () => {
-      // 未知 hash（页内锚点、旧书签）保持当前标签：parseTab 对任何非
-      // analysis/monitor/config 的 hash 都返回 groups，锚点会把用户踢回分组页。
-      const p = window.location.pathname;
+      // 纯 hash 解析，不再看 pathname：/analysis 下切标签写出的 hash 不能被路径弹回。
+      // 未知 hash（页内锚点、旧书签）保持当前标签。
       const h = window.location.hash;
-      const known = p.includes('/analysis') || h === '#analysis' || h === '#monitor'
-        || h === '#config' || h === '';
+      const known = h === '#analysis' || h === '#monitor' || h === '#config' || h === '';
       if (!known) return;
-      setActiveTab(parseTab());
+      setActiveTab(h === '#analysis' ? 'analysis' : h === '#monitor' ? 'monitor' : h === '#config' ? 'config' : 'groups');
     };
     window.addEventListener('popstate', handlePop);
     window.addEventListener('hashchange', handlePop);

@@ -1,4 +1,6 @@
-import { GroupItem } from '../../api/client';
+// GroupItem 只作类型使用：写成 import type 后本模块无运行时依赖，
+// 断言脚本（check-front-views-p3.mjs）可直接 import 真实实现。
+import type { GroupItem } from '../../api/client';
 
 // 双键映射：后端 JSON tag 为下划线风格，Pascal 键会被 ShouldBindJSON 丢弃。
 // 写入必须同时覆盖三种键，读取走 ?? 兜底链。
@@ -182,6 +184,27 @@ export function rollbackEnabled(ack: boolean | undefined, checked: boolean): boo
 }
 
 /**
+ * 批量启停的最终集合：全部组统一成目标值，并重建 ack 基线。
+ *
+ * 调用方必须先在 savingRef 锁内排空在途 toggle 再调用：在途请求的 finally
+ * 会按旧 ack 重写 UI，批量结果若先落地就会被静默反转。
+ * ack 不能只清空：它是失败回滚的基线，排空后重建为目标值，
+ * 后续单组切换失败才有确定的回滚目标。
+ */
+export function planBatchEnabled(list: GroupItem[], enabled: boolean): {
+  groups: GroupItem[];
+  ack: Map<string, boolean>;
+} {
+  const groups = list.map((g) => patchGroup([g], 0, { enabled })[0]);
+  const ack = new Map<string, boolean>();
+  for (const g of groups) {
+    const name = getGroupName(g);
+    if (name) ack.set(name, enabled);
+  }
+  return { groups, ack };
+}
+
+/**
  * 判断一条新改名是否与已记录的改名链共享节点。
  *
  * 链以「起点 → 终点」存储，正常延伸（终点等于旧名）会合并成一条。
@@ -249,13 +272,26 @@ export function describeGroup(g: GroupItem): string[] {
 
 const NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 
+// Windows 保留设备名（不区分大小写）。
+// 权威清单在 app/server.go 的 windowsReservedNames：后端负责拒绝，前端只做提前提示，
+// 避免用户填完必然 400 的组名。Go 与 TS 无法共用常量，两处必须一同维护；
+// 清单一致性由 check-front-views-p3.mjs 的 FV-VALIDATE-PARITY-reserved 断言。
+const WINDOWS_RESERVED_NAMES = new Set([
+  'CON', 'PRN', 'AUX', 'NUL',
+  'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+  'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+]);
+
 export function validateGroupName(name: string, list: GroupItem[], selfIdx: number): string | null {
   const trimmed = name.trim();
   if (!trimmed) return '组名不能为空';
   if (!NAME_PATTERN.test(trimmed)) return '组名只允许字母、数字、下划线和连字符';
+  if (WINDOWS_RESERVED_NAMES.has(trimmed.toUpperCase())) return '组名不能使用 Windows 保留设备名';
+  // 判重与后端一致：大小写不敏感（output/groups 在 Windows 上不分大小写）。
+  const lower = trimmed.toLowerCase();
   for (let i = 0; i < list.length; i++) {
     if (i === selfIdx) continue;
-    if (getGroupName(list[i]) === trimmed) return '组名不能重复';
+    if (getGroupName(list[i]).trim().toLowerCase() === lower) return '组名不能重复（大小写不敏感）';
   }
   return null;
 }
@@ -271,7 +307,7 @@ export function newGroupTemplate(name: string): GroupItem {
   //     MinSpeed=0(默认不过滤，自动填具体值), SuccessLimit=null(继承全局), ISPMode=null,
   //     NodePrefix/Suffix='' (全局默认空), Separator=null (继承全局，避免被当成显式空分隔符),
   //     NameBlocks=undefined(继承全局, null 与 undefined 在保存 JSON 里
-  //     同样省略/变 null, 后端 nil 继承——不写默认七块免得把全局块压死)。
+  //     同样省略/变 null, 后端 nil 继承——不写默认块列表免得把全局块压死)。
   //   其余字符串/列表按后端零值默认显式写满，避免保存后组级字段缺键回落不一致。
   // 注：RulePreset 取 'pro_full' 与既有行为一致（ResolveGroup 空值回落 acl4ssr，
   // 此处显式 pro_full 是产品默认选择，不是后端默认）。

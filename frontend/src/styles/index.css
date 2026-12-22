@@ -276,7 +276,6 @@ button:hover {
 input[type="text"], input[type="number"], input[type="password"], textarea, select {
   width: 100%;
   font-family: inherit;
-  font-size: 13px;
   color: var(--text-primary);
   background: var(--surface-0);
   border: 1px solid var(--border);
@@ -291,7 +290,6 @@ input:focus, textarea:focus, select:focus {
 
 textarea {
   font-family: var(--font-mono);
-  font-size: 12px;
   line-height: 1.5;
   resize: vertical;
 }

@@ -8,6 +8,7 @@ import { GroupSourceList } from './SourceBlocks';
 import {
   getGroupName, getGroupUrls, getLocalContent, hasLocalContent, validateGroupName, patchGroup, getRulePreset,
 } from './model';
+import { validateGroupUrlList } from './sourceUtils';
 import {
   previewNodeNames, namingFieldsFromDraft, sampleTags,
   editorPreview, resolveEffectiveBlocks, resolveDraftBlocks, BLOCK_LABELS,
@@ -16,7 +17,7 @@ import {
   EditorBlock, NameBlockKind, PreviewSample,
 } from './namingPreview';
 import {
-  NUM_FIELD_PATCH, numTextsFromDraft, resolveNumCommit,
+  NUM_FIELD_PATCH, numTextsFromDraft, resolveNumCommit, syncMinSpeedGlobal,
   DEFAULT_DOWNLOAD_TIMEOUT_SEC, DEFAULT_MEDIA_TIMEOUT_SEC, DEFAULT_DOWNLOAD_MB,
   DEFAULT_MIN_SPEED, DEFAULT_SUCCESS_LIMIT,
 } from './numFields';
@@ -261,6 +262,18 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     };
   }, [open, selfIdx, openNameProp]);
 
+  // 全局最低速度门槛晚到（getConfig 异步返回）时同步未触碰的 min-speed：
+  // 上面的初始化 effect 不依赖 globalMinSpeed，不会重跑；而保存时
+  // buildCommittedDraft 会用新全局值重算基线，不同步就会把未触碰的字段
+  // 误判成用户改动，写成显式 0 静默覆盖全局门槛。已触碰的字段保持用户输入。
+  useEffect(() => {
+    if (!open) return;
+    const r = syncMinSpeedGlobal(draft, numTexts.minSpeed, baselineNumTexts.minSpeed, globalMinSpeed);
+    if (!r) return;
+    setNumTexts((t) => ({ ...t, minSpeed: r.text }));
+    setBaselineNumTexts((b) => ({ ...b, minSpeed: r.baseline }));
+  }, [open, globalMinSpeed, draft, numTexts.minSpeed, baselineNumTexts.minSpeed]);
+
   // 原生 dialog 打开：showModal() 自带顶层渲染、背景 inert、焦点限制与 Esc 关闭，
   // 无需手写遮罩、焦点陷阱或 z-index 竞争。
   useEffect(() => {
@@ -360,7 +373,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   // 命名块编辑器：草稿里的块列表是唯一事实来源。
   // 没配块时用默认顺序展开（与后端默认块/全局 platforms 一致），但**不写回草稿**——
   // 只在用户真的动了块之后才把列表落到配置里，避免每个组都被填上默认块。
-  // 三态（FU-05）：undefined 未配 → 默认预览；[] 显式空 → 旧规则等价预览，不回填默认七块。
+  // 三态（FU-05）：undefined 未配 → 默认预览；[] 显式空 → 旧规则等价预览，不回填默认块列表。
   // 旧聚合 platform 块按 platforms 展开成厂商独立块；旧 countryTag 块被丢弃。
   // 关闭的探测开关对应块不参与展示与保存（继承来的默认块也按开关过滤），
   // 打开时由开关联动函数按默认位置补回。
@@ -675,6 +688,13 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     }
     if (getGroupUrls(committed).length === 0 && !hasLocalContent(committed)) {
       setFormErr('订阅源不能为空，至少保留一条订阅链接或一段本地节点文本');
+      document.querySelector<HTMLTextAreaElement>('#sec-sources textarea')?.focus();
+      return;
+    }
+    // 与后端同一 URL 判据：行内改成 ftp://x、localhost:1234 等保存时必然 400，这里先拦。
+    const urlErr = validateGroupUrlList(cleanUrls);
+    if (urlErr) {
+      setFormErr(urlErr);
       document.querySelector<HTMLTextAreaElement>('#sec-sources textarea')?.focus();
       return;
     }

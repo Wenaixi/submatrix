@@ -94,6 +94,17 @@ export function isValidSubUrl(line) {
   }
 }
 
+// 保存前校验一组订阅链接：与后端 validateGroupEntries 的逐条 isValidSubURL 同口径，
+// 返回第一条非法链接的原因（空数组合法，空来源由调用方另行判断）。
+export function validateGroupUrlList(urls) {
+  for (const u of (Array.isArray(urls) ? urls : [])) {
+    if (!isValidSubUrl(u)) {
+      return `订阅链接不合法（只支持 http(s) 或 /group/<组名>/<all|all-raw|mihomo>.yaml 站内引用）：${u}`;
+    }
+  }
+  return '';
+}
+
 // 解析导入区的订阅链接：每行一个，至少一条。
 //   - 返回 { inputCount, added, duplicates, invalid, error }；
 //   - added 保留用户输入的原始链接（含 token 查询串，拉取需要它），不做脱敏；

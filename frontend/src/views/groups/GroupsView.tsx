@@ -9,8 +9,9 @@ import { GroupSharesPanel } from './GroupSharesPanel';
 import { ExportDialog } from './ExportDialog';
 import {
   patchGroup, getGroupName, getGroupUrls, hasLocalContent, newGroupTemplate, validateGroupName,
-  parsePlatforms, shouldRollback, isGroupEnabled, rollbackEnabled, renameChainConflict,
+  parsePlatforms, shouldRollback, isGroupEnabled, rollbackEnabled, renameChainConflict, planBatchEnabled,
 } from './model';
+import { validateGroupUrlList } from './sourceUtils';
 import { parseGlobalNaming, type NamingGlobalConfig } from './namingPreview';
 
 interface GroupsViewProps {
@@ -346,6 +347,29 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     }
   };
 
+  // 批量启停与保存共用同一把锁：先上锁再排空在途 toggle。
+  // 否则在途 toggle 成功后会把 ack 写回旧值，finally 再按 ack 重写 UI，
+  // 批量结果被静默反转。排空后在锁内应用结果并重建 ack 基线。
+  const handleBatchEnabled = async (enabled: boolean) => {
+    if (savingRef.current) {
+      showToast('正在保存配置，请稍候再批量切换启用状态', true);
+      return;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const pending = Array.from(pendingTogglesRef.current);
+      if (pending.length > 0) await Promise.allSettled(pending);
+      const plan = planBatchEnabled(groupsRef.current, enabled);
+      applyGroups(() => plan.groups);
+      ackEnabledByGroup.current = plan.ack;
+      markDirty();
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
   const handleToggleCheckAlive = (idx: number, checked: boolean) => {
     applyGroups((prev) => patchGroup(prev, idx, { check_alive: checked }));
     markDirty();
@@ -489,6 +513,10 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
           showToast(`第 ${i + 1} 组：订阅源不能为空，至少保留一条订阅链接或一段本地节点文本`, true);
           return;
         }
+        // URL scheme 与后端同一判据（sourceUtils 的 isValidSubUrl 对齐 config.ValidateSubURL），
+        // 行内编辑成 ftp://x、localhost:1234 这类必然 400 的条目在这里就拦下。
+        const urlErr = validateGroupUrlList(getGroupUrls(latestGroups[i]));
+        if (urlErr) { showToast(`第 ${i + 1} 组：${urlErr}`, true); return; }
       }
       // 收集本次改名清单，判据与后端 validRename（app/share_store.go）严格对齐：
       //   ① 新组必须存在      —— 改完又删的条目丢弃，分享该随组消失，不该迁移到任何地方
@@ -590,8 +618,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <button className="btn-ghost" onClick={() => { ackEnabledByGroup.current.clear(); applyGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: true })[0])); markDirty(); }}>全部启用</button>
-          <button className="btn-ghost" onClick={() => { ackEnabledByGroup.current.clear(); applyGroups((prev) => prev.map((g) => patchGroup([g], 0, { enabled: false })[0])); markDirty(); }}>全部停用</button>
+          <button className="btn-ghost" onClick={() => { void handleBatchEnabled(true); }}>全部启用</button>
+          <button className="btn-ghost" onClick={() => { void handleBatchEnabled(false); }}>全部停用</button>
           <button onClick={handleAdd}><Plus size={14} aria-hidden="true" /> 新增分组</button>
           <button onClick={handleSave} className="btn-primary" disabled={saving || !!groupsError}>
             <Save size={14} aria-hidden="true" /> {saving ? '正在保存...' : '保存配置'}

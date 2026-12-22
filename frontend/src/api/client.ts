@@ -410,14 +410,18 @@ export interface ConfigResponse {
 const CONFIG_CACHE_TTL_MS = 30_000;
 let configCache: { content: string; at: number } | null = null;
 let configInflight: Promise<ConfigResponse> | null = null;
+// 请求序号：只有最新一次请求允许写缓存。旧响应晚到一步就会把新内容覆盖回旧的。
+let configSeq = 0;
 
 export async function getConfig(opts: { force?: boolean } = {}): Promise<ConfigResponse> {
   if (!opts.force && configCache && Date.now() - configCache.at < CONFIG_CACHE_TTL_MS) {
     return { content: configCache.content };
   }
   if (!opts.force && configInflight) return configInflight;
+  const seq = ++configSeq;
   const req = apiRequest<ConfigResponse>("/api/config").then((res) => {
-    configCache = { content: res?.content ?? "", at: Date.now() };
+    // 只门控缓存写入，返回值照旧交给调用方
+    if (seq === configSeq) configCache = { content: res?.content ?? "", at: Date.now() };
     return res;
   });
   configInflight = req;
@@ -429,12 +433,14 @@ export async function getConfig(opts: { force?: boolean } = {}): Promise<ConfigR
 }
 
 export async function saveConfig(content: string) {
+  // 取号即宣告此前在途的读取作废：它们晚到的响应不得覆盖保存后的缓存。
+  const seq = ++configSeq;
   const res = await apiRequest("/api/config", {
     method: "POST",
     body: JSON.stringify({ content })
   });
-  // 保存成功后磁盘就是这份内容，缓存直接对齐，后续 getConfig 不会读到旧值。
-  configCache = { content, at: Date.now() };
+  // 保存成功后磁盘就是这份内容；期间若有更新的请求，交给它写。
+  if (seq === configSeq) configCache = { content, at: Date.now() };
   return res;
 }
 

@@ -10,6 +10,10 @@
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// 纯逻辑直接 import 真实实现（Node 原生剥离 TS 类型），不复制第二份：
+// 批量启停的最终集合与来源校验都在这里断言行为，组件结构仍按源码断言。
+import * as model from '../src/views/groups/model.ts';
+import * as sourceUtils from '../src/views/groups/sourceUtils.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(join(root, rel), 'utf8');
@@ -111,6 +115,142 @@ check('FV-10-comment-matches-code', '调度注释与「保留间隔值」的实�
   assert(!/并清空 check-interval/.test(src), '注释仍声称切时刻调度会清空 check-interval');
   const apply = src.slice(src.indexOf('const applySchedule'), src.indexOf('// 自定义模式显示草稿'));
   assert(/if \(!cron\)/.test(apply), '间隔只在 cron 为空时写回，注释应描述这一行为');
+});
+
+// front-views-2：批量启停必须与在途行内开关互斥；排空后在锁内应用结果并重建 ack 基线。
+check('FV-BATCH-MUTEX-model', '批量启停的计划把所有组统一成目标值并重建 ack 基线', () => {
+  const input = [
+    { Name: 'a', Enabled: true },
+    { name: 'b', enabled: false },
+  ];
+  const on = model.planBatchEnabled(input, true);
+  assert(on.groups.every((g) => (g.Enabled ?? g.enabled) === true), '批量启用后仍有组是停用');
+  assert(on.ack.size === 2 && [...on.ack.values()].every((v) => v === true), '启用后 ack 基线未按目标值重建');
+  const off = model.planBatchEnabled(input, false);
+  assert(off.groups.every((g) => (g.Enabled ?? g.enabled) === false), '批量停用后仍有组是启用');
+  assert([...off.ack.values()].every((v) => v === false), '停用后 ack 基线不对');
+  assert(input[0].Enabled === true, '纯函数不得原地修改入参');
+});
+
+check('FV-BATCH-MUTEX-source', '批量按钮先上锁再排空在途 toggle，锁内应用并重建 ack', () => {
+  const src = read('src/views/groups/GroupsView.tsx');
+  const start = src.indexOf('const handleBatchEnabled');
+  assert(start >= 0, '缺少批量启停处理函数');
+  const fn = src.slice(start, src.indexOf('\n  };', start));
+  const lock = fn.indexOf('savingRef.current');
+  const drain = fn.indexOf('await Promise.allSettled(pending)');
+  assert(lock >= 0 && drain > lock, '未先上锁再等待在途 toggle');
+  assert(/const pending = Array\.from\(pendingTogglesRef\.current\)/.test(fn), '未取在途 toggle 快照');
+  assert(/ackEnabledByGroup\.current = plan\.ack/.test(fn), '批量后未重建 ack 基线');
+  assert(/applyGroups\(\(\) => plan\.groups\)/.test(fn), '批量结果未应用');
+  assert(/handleBatchEnabled\(true\)/.test(src) && /handleBatchEnabled\(false\)/.test(src), '按钮未接到批量处理函数');
+  assert(!/ackEnabledByGroup\.current\.clear\(\)/.test(src), '仍有「只清 ack 并本地改值」的旧写法');
+});
+
+// front-views-3：节点明细表补 caption，列名与表头一致。
+check('FV-NODES-CAPTION', '节点明细表有与表头列名一致的 caption', () => {
+  const src = read('src/views/groups/GroupNodesPanel.tsx');
+  const cap = src.match(/<caption[^>]*>([^<]*)<\/caption>/);
+  assert(cap, '缺少 caption');
+  const head = src.match(/\{\[([^\]]+)\]\.map\(\(h\)/);
+  assert(head, '找不到表头数组');
+  const cols = [...head[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert(cols.length >= 7, '表头列数异常');
+  for (const col of cols) assert(cap[1].includes(col), `caption 缺列名 ${col}`);
+});
+
+// front-views-4：导出清单必须与后端 exportableFiles 一一对应。
+check('FV-EXPORT-LIST', '前端导出清单与后端 exportableFiles 完全一致', () => {
+  const src = read('src/views/groups/ExportDialog.tsx');
+  const begin = src.indexOf('const FORMATS = [');
+  assert(begin >= 0, '找不到 FORMATS');
+  const arr = src.slice(begin, src.indexOf('];', begin));
+  const front = new Set([...arr.matchAll(/key: '([^']+)'/g)].map((m) => m[1]));
+  const go = read('../app/export_api.go');
+  const gs = go.indexOf('var exportableFiles = map[string]bool{');
+  assert(gs >= 0, '找不到 exportableFiles');
+  const garr = go.slice(gs, go.indexOf('\n}', gs));
+  const back = new Set([...garr.matchAll(/"([^"]+)":\s*true/g)].map((m) => m[1]));
+  assert(front.has('all-raw.yaml'), '前端清单缺 all-raw.yaml');
+  for (const f of back) assert(front.has(f), `前端清单缺后端允许导出的 ${f}`);
+  for (const f of front) assert(back.has(f), `前端清单多出后端不认识的 ${f}`);
+});
+
+// front-views-5：明文 HTTP 下复制必须判空并回退 execCommand，且检查返回值。
+check('FV-CLIPBOARD-FALLBACK', 'SourceBlocks 复制有判空与 execCommand 兜底', () => {
+  const src = read('src/views/groups/SourceBlocks.tsx');
+  const start = src.indexOf('const copyUrl =');
+  assert(start >= 0, '找不到 copyUrl');
+  const fn = src.slice(start, src.indexOf('\n  };', start));
+  const guard = fn.indexOf('if (navigator.clipboard)');
+  const call = fn.indexOf('navigator.clipboard.writeText');
+  assert(guard >= 0, '未判空 navigator.clipboard');
+  assert(call > guard, '判空之前就调用了 clipboard');
+  assert(/document\.createElement\('input'\)/.test(fn), '缺少隐藏 input 兜底');
+  assert(/if \(document\.execCommand\('copy'\)\)/.test(fn), '未检查 execCommand 返回值');
+  assert(/inp\.remove\(\)/.test(fn), '兜底 input 未清理');
+  assert(/手动选中/.test(fn), '失败分支未提示手动复制');
+});
+
+// front-views-6：前端预校验必须覆盖后端的保留设备名、大小写判重与 URL scheme。
+check('FV-VALIDATE-PARITY-name', '组名校验覆盖 Windows 保留名与大小写不敏感判重', () => {
+  assert(model.validateGroupName('CON', [], 0), 'CON 未被拒绝');
+  assert(model.validateGroupName('con', [], 0), '小写 con 未被拒绝');
+  assert(model.validateGroupName('COM1', [], 0), 'COM1 未被拒绝');
+  assert(model.validateGroupName('console', [], 0) === null, 'console 被误判为保留名');
+  assert(model.validateGroupName('MTF', [{ Name: 'mtf' }], -1), '只有大小写不同的重名未被拒绝');
+  assert(model.validateGroupName('ok-1', [], 0) === null, '合法组名被拒绝');
+});
+
+check('FV-VALIDATE-PARITY-url', '订阅链接校验复用 isValidSubUrl 并拦下必然 400 的行', () => {
+  assert(sourceUtils.validateGroupUrlList(['ftp://x']), 'ftp:// 未被拒绝');
+  assert(sourceUtils.validateGroupUrlList(['localhost:1234']), 'localhost:1234 未被拒绝');
+  assert(sourceUtils.validateGroupUrlList(['https://example.com/sub?token=1']) === '', '合法 https 被拒绝');
+  assert(sourceUtils.validateGroupUrlList(['/group/free-a/all.yaml']) === '', '合法站内引用被拒绝');
+  assert(sourceUtils.validateGroupUrlList(['/group/free-a/history.yaml']), 'history.yaml 站内引用应被拒绝');
+  const gv = read('src/views/groups/GroupsView.tsx');
+  assert(/validateGroupUrlList\(getGroupUrls\(latestGroups\[i\]\)\)/.test(gv), '保存预校验未接 URL 校验');
+  const drawer = read('src/views/groups/GroupDetailDrawer.tsx');
+  assert(/validateGroupUrlList\(cleanUrls\)/.test(drawer), '抽屉保存未接 URL 校验');
+});
+
+check('FV-VALIDATE-PARITY-reserved', '前端保留名清单与 app/server.go 的权威清单一致', () => {
+  const modelSrc = read('src/views/groups/model.ts');
+  const s = modelSrc.indexOf('const WINDOWS_RESERVED_NAMES');
+  assert(s >= 0, '找不到前端保留名常量');
+  const farr = modelSrc.slice(s, modelSrc.indexOf(']);', s));
+  const front = new Set([...farr.matchAll(/'([A-Z0-9]+)'/g)].map((m) => m[1]));
+  const go = read('../app/server.go');
+  const gs = go.indexOf('var windowsReservedNames = map[string]bool{');
+  assert(gs >= 0, '找不到后端保留名清单');
+  const garr = go.slice(gs, go.indexOf('\n}', gs));
+  const back = new Set([...garr.matchAll(/"([A-Z0-9]+)":\s*true/g)].map((m) => m[1]));
+  assert(back.size >= 20, '后端清单解析异常');
+  for (const n of back) assert(front.has(n), `前端缺保留名 ${n}`);
+  for (const n of front) assert(back.has(n), `前端多出保留名 ${n}`);
+});
+
+// front-views-7：默认块列表的注释不再写死数字，防止默认值调整后再次漂移。
+check('FV-DEFAULT-BLOCKS-COMMENT', '默认块列表的注释不再写死「七块」', () => {
+  const files = [
+    'src/views/groups/namingPreviewCore.js',
+    'src/views/groups/namingPreview.ts',
+    'src/views/groups/model.ts',
+    'src/views/groups/GroupDetailDrawer.tsx',
+    'scripts/check-naming-preview.mjs',
+    'scripts/check-front-fixes.mjs',
+    '../app/config_migrate.go',
+  ];
+  for (const f of files) assert(!read(f).includes('七块'), f + ' 仍写「七块」');
+});
+
+// glue-10（前端部分）：全局探测参数的表单入口已删除，组级配置是唯一生效入口。
+check('GLUE-10-global-probe-fields', 'ConfigView 不再提供全局探测参数表单项', () => {
+  const src = read('src/views/ConfigView.tsx');
+  for (const k of ['download-timeout', 'download-mb', 'media-check-timeout']) {
+    assert(!src.includes(`key: '${k}'`), `仍有全局表单项 ${k}`);
+  }
+  assert(src.includes("key: 'concurrent'"), '误删了并发数表单项');
 });
 
 console.log('');

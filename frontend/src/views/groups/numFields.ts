@@ -75,3 +75,20 @@ export function resolveNumCommit(key: NumKey, rawText: string, baseText: string)
   if (rawText === baseText) return null;
   return parseNumField(key, rawText);
 }
+
+// 全局最低速度门槛可能晚于抽屉打开才到达（getConfig 异步返回）：
+// 打开时用当时的全局值生成文本与基线，而初始化 effect 不会因全局值变化重跑。
+// 若不同步，保存时 buildCommittedDraft 会用新全局值重算基线，
+// 把未触碰的字段误判成用户改动，写成显式 0 覆盖全局门槛。
+// 只在文本仍等于基线（未触碰）时同步，同步值为当前生效值（组级显式值优先）。
+export function syncMinSpeedGlobal(
+  d: GroupItem,
+  text: string,
+  baseline: string,
+  globalMinSpeed: number = DEFAULT_MIN_SPEED,
+): { text: string; baseline: string } | null {
+  if (text !== baseline) return null;
+  const next = numTextsFromDraft(d, globalMinSpeed).minSpeed;
+  if (text === next) return null;
+  return { text: next, baseline: next };
+}

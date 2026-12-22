@@ -14,6 +14,8 @@ export function sourceMatches(rawUrl: string, sourceKey: string): boolean;
 export function findSourceStat(rawUrl: string, sources?: GroupSourceStat[]): GroupSourceStat | undefined;
 /** 与后端 config.ValidateSubURL 主要判据对齐的前端导入校验。 */
 export function isValidSubUrl(line: string): boolean;
+/** 保存前逐条校验订阅链接，返回第一条非法链接的原因；空串表示全部合法。 */
+export function validateGroupUrlList(urls: string[]): string;
 export function parseSourceImport(text: string, existing?: string[]): SourceImportResult;
 export function aggregateNodeSources(nodes: NodeViewItem[]): GroupSourceStat[];
 export function sourceShort(source: string): string;
