@@ -8,6 +8,7 @@ import (
 	"net/http"
 	_ "net/http/pprof"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Wenaixi/submatrix/app"
@@ -59,7 +60,7 @@ func init() {
 	fmt.Println("3. 统一端口：:8199 (WebUI 管理、订阅分发与多格式转换同端口)")
 	fmt.Println("===================================================")
 
-	if strings.ToLower(os.Getenv("SUB_CHECK_PPROF")) != "" {
+	if pprofEnabled(os.Getenv("SUB_CHECK_PPROF")) {
 		// 在调试模式下启动 pprof 服务器
 		go func() {
 			slog.Info("Starting pprof server on :61000")
@@ -70,20 +71,20 @@ func init() {
 	}
 }
 
-func getLogLevel() slog.Level {
-	levelStr := strings.ToLower(os.Getenv("LOG_LEVEL")) // 读取环境变量
-	switch levelStr {
-	case "debug":
-		return slog.LevelDebug
-	case "info":
-		return slog.LevelInfo
-	case "warn":
-		return slog.LevelWarn
-	case "error":
-		return slog.LevelError
-	default:
-		return slog.LevelInfo // 默认 INFO 级别
+// pprofEnabled 解析 SUB_CHECK_PPROF：仅 Go 布尔真值（1/true 等）开启。
+// 空值与 false/0 一律关闭；无法解析的值按关闭处理并告警，
+// 避免把垃圾值误当成「开启」而在 :61000 无鉴权暴露 pprof。
+func pprofEnabled(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
 	}
+	enabled, err := strconv.ParseBool(s)
+	if err != nil {
+		slog.Warn("SUB_CHECK_PPROF 值无法解析，按关闭处理", "value", s)
+		return false
+	}
+	return enabled
 }
 
 // 多输出处理器 - 简化版本
