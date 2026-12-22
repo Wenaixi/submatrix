@@ -353,3 +353,12 @@ dialog.sheet-swipe::backdrop {
 .worldmap {
   height: clamp(220px, 32vh, 420px);
 }
+
+/* ═════════════════════════════════════════════════════════════════════
+   运行日志：高度随视口流体变化，滚动不链到页面
+   ═════════════════════════════════════════════════════════════════════ */
+
+.monitor-log {
+  height: clamp(260px, 50dvh, 560px);
+  overscroll-behavior: contain;
+}

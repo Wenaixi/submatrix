@@ -61,6 +61,15 @@ export const MonitorView: React.FC = () => {
     }
   }, [logs, autoScroll]);
 
+  // 滚动感知：用户手动滚离底部即暂停自动滚屏，回到底部附近自动恢复。
+  // 距离底部 24px 内算「在底部」，避免亚像素误差把正常滚屏判成手动上滚。
+  const handleLogScroll = () => {
+    const el = logBoxRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+    if (autoScroll !== nearBottom) setAutoScroll(nearBottom);
+  };
+
   const runAction = async (fn: () => Promise<void>) => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -258,8 +267,9 @@ export const MonitorView: React.FC = () => {
             且不会在深色界面里突兀地出现一块白色区域。 */}
         <div
           ref={logBoxRef}
+          className="monitor-log"
+          onScroll={handleLogScroll}
           style={{
-            height: '480px',
             overflowY: 'auto',
             padding: '12px 16px',
             background: 'var(--log-bg)',
