@@ -8,7 +8,7 @@
 <a href="https://github.com/Wenaixi/submatrix/wiki"><img src="https://img.shields.io/website?url=https%3A%2F%2Fgithub.com%2FWenaixi%2Fsubmatrix%2Fwiki&down_color=red&logo=github&label=Wiki" /></a>
 </p>
 
-高性能代理订阅检测器：测活、测速、媒体解锁，PC / 移动端友好的 WebUI，按组生成 Mihomo / Clash、sing-box、Surge、Loon、Quantumult X 等多格式订阅，支持分享与自动更新。
+高性能代理订阅检测器：测活、测速、媒体解锁，PC / 平板 / 手机全自适应的 WebUI（支持触屏操作），按组生成 Mihomo / Clash、sing-box、Surge、Loon、Quantumult X 等多格式订阅，支持分享与自动更新。
 
 另有基于 Wails 的跨平台本地图形界面客户端 [subs-free](https://github.com/sinspired/subs-free)（独立项目），已支持 Android 手机与 Windows、Linux、macOS。
 
