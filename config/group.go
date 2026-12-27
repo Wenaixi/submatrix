@@ -225,7 +225,14 @@ const (
 
 // DefaultRulePreset 是 rule-preset 缺省值，全仓唯一出处：ResolveGroup、
 // ResolveAllGroups 与 subctl 展示共用它，禁止再手写字面量各说各话。
-const DefaultRulePreset = RulePresetACL4SSR
+//
+// 2026-12-27 由 acl4ssr 改为 mrs：acl4ssr 把 GoogleCN 直连排在 AI 规则之前，
+// www.gstatic.com / fonts.gstatic.com / update.googleapis.com 被提前直连，
+// 导致 AI Studio 页面框架出来了但资源全挂；且它把 GitHub/Steam 混进中文组。
+// mrs 是骨架 + 规则包，AI 专项排在通用 google 与直连之前，品牌组各自独立。
+//
+// 显式写了 acl4ssr 的老配置不受影响（EffectiveRulePreset 只对空值回落）。
+const DefaultRulePreset = RulePresetMRS
 
 // EffectiveRulePreset 返回 preset 的生效值：去空白转小写，空值回落 DefaultRulePreset。
 func EffectiveRulePreset(preset string) string {

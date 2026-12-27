@@ -12,7 +12,8 @@ func TestResolveAllGroups_DefaultAndProtocols(t *testing.T) {
 		SubUrls:  []string{"http://legacy.url"},
 	}
 
-	// 1. 测试未定义任何 groups 时，默认组自动继承 filter_protocols = ["http"] 与 rule_preset = "acl4ssr"
+	// 1. 测试未定义任何 groups 时，默认组自动继承 filter_protocols = ["http"]
+	//    与 rule_preset = DefaultRulePreset（2026-12-27 起为 mrs）
 	groups := ResolveAllGroups(global)
 	if len(groups) != 1 {
 		t.Fatalf("expected 1 default group, got %d", len(groups))
@@ -21,8 +22,8 @@ func TestResolveAllGroups_DefaultAndProtocols(t *testing.T) {
 	if !reflect.DeepEqual(def.FilterProtocols, []string{"http"}) {
 		t.Errorf("expected default FilterProtocols = [http], got %v", def.FilterProtocols)
 	}
-	if def.RulePreset != RulePresetACL4SSR {
-		t.Errorf("expected default RulePreset = acl4ssr, got %s", def.RulePreset)
+	if def.RulePreset != DefaultRulePreset {
+		t.Errorf("expected default RulePreset = %s, got %s", DefaultRulePreset, def.RulePreset)
 	}
 	if !def.MatchesProtocol("http") || !def.MatchesProtocol("HTTP") {
 		t.Errorf("expected MatchesProtocol(http) to be true")
@@ -65,8 +66,8 @@ func TestResolveAllGroups_DefaultAndProtocols(t *testing.T) {
 	}
 
 	gb := groups[1]
-	if gb.RulePreset != RulePresetACL4SSR {
-		t.Errorf("expected custom-b fallback RulePreset acl4ssr, got %s", gb.RulePreset)
+	if gb.RulePreset != DefaultRulePreset {
+		t.Errorf("expected custom-b fallback RulePreset %s, got %s", DefaultRulePreset, gb.RulePreset)
 	}
 }
 

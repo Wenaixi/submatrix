@@ -20,12 +20,30 @@ rule-providers:
     path: ./ruleset/ads.mrs
     interval: 86400
 
-  privacy:
+  # privacy 已删除：它与 ads 同指 category-ads-all，等于同一份数据
+  # 下载两次、匹配两次，属纯冗余（2026-12-27 修正）。广告拦截由 ads 单条承担。
+
+  # ---------- AI 专项（必须排在通用 google 之前） ----------
+  # google-gemini 取自 MetaCubeX 官方 geosite，含 aistudio.google.com、
+  # antigravity.google、antigravity*.googleapis.com、cloudcode-pa.googleapis.com。
+  # 只用后缀匹配，不碰 google.com 泛后缀，因此不影响日常谷歌服务。
+  google-gemini:
     type: http
     behavior: domain
     format: mrs
-    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ads-all.mrs
-    path: ./ruleset/privacy.mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/google-gemini.mrs
+    path: ./ruleset/google-gemini.mrs
+    interval: 86400
+
+  # ai-providers 取自 VPSDance/ai-proxy-rules（MIT，每日构建）的 google-ai 产物。
+  # 必须 classical：该文件含 PROCESS-NAME,Antigravity 三行
+  # （仅 TUN 模式生效），MRS 的 domain/ipcidr 两种 behavior 装不下进程规则。
+  ai-providers:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://cdn.jsdelivr.net/gh/VPSDance/ai-proxy-rules@main/rules/clash/google-ai.yaml
+    path: ./ruleset/ai-providers.yaml
     interval: 86400
 
   # ---------- 服务类（domain 类，MRS） ----------
@@ -178,32 +196,38 @@ rule-providers:
 rules:
   # ---------- 第一段：拦截（非 IP） ----------
   - RULE-SET,ads,🚫 广告拦截
-  - RULE-SET,privacy,🚫 广告拦截
   - RULE-SET,bilibili,DIRECT
-  - RULE-SET,apple,🍎 苹果
 
-  # ---------- 第二段：服务分流（非 IP） ----------
+  # ---------- 第二段：AI 专项（必须抢在通用 google 与直连之前） ----------
+  # 为什么顺序在这里最关键：acl4ssr 把 GoogleCN 直连放在 AI 之前，
+  # www.gstatic.com / fonts.gstatic.com / update.googleapis.com 被提前直连，
+  # 导致 AI Studio 页面框架出来了但资源全挂。这里 AI 专项先命中，再谈其它。
+  - RULE-SET,ai-providers,🤖 AI服务
+  - RULE-SET,google-gemini,🤖 AI服务
+  - RULE-SET,openai,🤖 AI服务
+
+  # ---------- 第三段：品牌与服务分流（非 IP） ----------
   - RULE-SET,google,🔍 谷歌
   - RULE-SET,youtube,🎬 流媒体
   - RULE-SET,netflix,🎬 流媒体
   - RULE-SET,disney,🎬 流媒体
   - RULE-SET,spotify,🎬 流媒体
   - RULE-SET,tiktok,🎬 流媒体
-  - RULE-SET,openai,🤖 AI服务
   - RULE-SET,twitter,节点选择
   - RULE-SET,telegram,📲 电报
+  - RULE-SET,github,GitHub
+  - RULE-SET,steam,Steam
+  - RULE-SET,apple,🍎 苹果
   - RULE-SET,microsoft,🪟 微软
   - RULE-SET,onedrive,🪟 微软
-  - RULE-SET,github,🐙 代码托管
-  - RULE-SET,steam,🎮 游戏
 
-  # ---------- 第三段：直连判断（非 IP 在前） ----------
+  # ---------- 第四段：直连判断（非 IP 在前） ----------
   - RULE-SET,cn,DIRECT
 
-  # ---------- 第四段：IP 类（必须最后，兜底前） ----------
+  # ---------- 第五段：IP 类（必须最后，兜底前） ----------
   - RULE-SET,private_ip,DIRECT
   - RULE-SET,cnip,DIRECT
   - GEOIP,CN,DIRECT
 
-  # ---------- 第五段：兜底 ----------
+  # ---------- 第六段：兜底 ----------
   - MATCH,节点选择

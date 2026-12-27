@@ -163,16 +163,19 @@ function SwitchField({ label, tip, checked, onChange }: {
 }
 
 const RULE_PRESETS = [
-  // 新版「骨架 + 规则包」预设（2026-12-13）：与旧模板相比，产物不含
-  // proxy-providers 直链，因此没有任何内嵌凭据，且体积只有旧版的约 1/5。
-  { id: 'mrs', name: '官方 MRS（推荐，加载最快）' },
+  // 三套「骨架 + 规则包」预设都由本项目自组装：共用 Mihomo-Base 骨架，
+  // 只替换 rule-providers 与 rules 两段，因此产物不含 proxy-providers 直链、
+  // 没有内嵌凭据，体积也只有旧模板的约 1/5。三套都含 AI 专项（AI Studio、
+  // Gemini、反重力）并把 GitHub / Steam 独立成品牌组。
+  { id: 'mrs', name: '官方 MRS（默认推荐，加载最快）' },
   { id: 'sukka', name: 'SukkA 高质量规则' },
   { id: 'minimal', name: '极简（零外部依赖）' },
-  // 旧模板保留可选（文件未删除），但它们会产出体积大、且部分版本内嵌
-  // provider 直链的配置；新部署建议直接选上面的 MRS。
+  // 旧模板保留可选（文件未删除）。注意 acl4ssr 的把 GoogleCN 直连排在 AI
+  // 规则之前，AI Studio 的 gstatic 资源会被提前直连，页面可能加载不全；
+  // 它还把 GitHub / Steam 混进中文合并组。非特殊需要不建议新部署使用。
   { id: 'pro_full', name: '完整规则（旧 126 模板）' },
   { id: 'pro_lite', name: '精简规则（旧 Lite）' },
-  { id: 'acl4ssr', name: 'ACL4SSR 经典' },
+  { id: 'acl4ssr', name: 'ACL4SSR 经典（AI Studio 可能加载不全）' },
   { id: 'direct_pure', name: '纯节点直通' },
   { id: 'custom', name: '自定义外部直链' },
 ];
@@ -435,7 +438,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     separator: globalSeparator,
     ispMode: globalIspMode,
     enhancedTag: globalEnhancedTag,
-  }), [draft, platforms, globalNameBlocks, globalSeparator, globalIspMode, globalEnhancedTag]);
+    checkSpeed: globalCheckSpeed,
+    mediaCheck: globalMediaCheck,
+    ispCheck: globalIspCheck,
+  }), [draft, platforms, globalNameBlocks, globalSeparator, globalIspMode, globalEnhancedTag, globalCheckSpeed, globalMediaCheck, globalIspCheck]);
   // 仅当演示样例显式给出 unlocked 时才透传；缺失即不传 sample，核心按后端零值不产标签。
   const demoSample = sample?.unlocked ? sample : undefined;
   const previewNodes: string[] = useMemo(() => previewNodeNames({
@@ -1515,6 +1521,13 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
         <dialog
           ref={previewDialogRef}
           aria-labelledby="mihomo-preview-title"
+          closedby="any"
+          onCancel={() => {
+            // 允许 Esc 关闭，保持与其他 dialog 一致的原生关闭语义
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) previewDialogRef.current?.close();
+          }}
           style={{ width: 'min(720px, 92vw)', maxHeight: '80vh', padding: 0 }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>

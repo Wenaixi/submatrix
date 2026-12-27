@@ -342,7 +342,12 @@ proxy-groups:
       - 🇺🇸 美国节点
       - 🇯🇵 日本节点
       - 🇸🇬 新加坡节点
+      - 🇬🇧 英国节点
       - DIRECT
+    # AI 能力取决于出口 IP 的归属与风控等级，而不是延迟低。
+    # 这里刻意不做 url-test 自动选择：拿 gstatic 延迟挑出来的「最快节点」
+    # 往往正是被 OpenAI / Gemini 判定机房 IP 而拒绝的那一个。
+    # 需要反重力桌面版（Antigravity）时请手动选住宅或原生 IP 节点。
 
   - name: 🎬 流媒体
     type: select
@@ -360,6 +365,17 @@ proxy-groups:
     proxies:
       - 节点选择
       - DIRECT
+
+  # Steam 单独成组：商店与下载在国内直连通常更快，
+  # 社区、创意工坊与部分联机服务才需要代理。
+  - name: Steam
+    type: select
+    proxies:
+      - DIRECT
+      - 节点选择
+      - 🇭🇰 香港节点
+      - 🇯🇵 日本节点
+      - 🇺🇸 美国节点
 
   - name: 📲 电报
     type: select
@@ -388,7 +404,9 @@ proxy-groups:
       - 🇯🇵 日本节点
       - 🇺🇸 美国节点
 
-  - name: 🐙 代码托管
+  # GitHub 品牌名保留原文：它不是「代码托管」这个功能名，
+  # 而是一个具体服务，改名会让用户找不到对应策略组。
+  - name: GitHub
     type: select
     proxies:
       - 节点选择

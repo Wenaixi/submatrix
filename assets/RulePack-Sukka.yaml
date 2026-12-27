@@ -175,6 +175,25 @@ rule-providers:
     path: ./ruleset/sukka_global.txt
     interval: 86400
 
+  # ---------- 品牌独立规则（Sukka 无 github/steam 独立文件，补 MetaCubeX 同源） ----------
+  # 为什么用 MRS 而不是自己写域名表：MetaCubeX 与 Sukka 都源自 v2fly 系数据，
+  # 这两个品牌集实测各不到 1KB，日更，且许可证是 GPL-2.0（与 Sukka 的引用关系一致）。
+  github:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/github.mrs
+    path: ./ruleset/github.mrs
+    interval: 86400
+
+  steam:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/steam.mrs
+    path: ./ruleset/steam.mrs
+    interval: 86400
+
   # ---------- ip（behavior: ipcidr） ----------
   sukkA_china_ip:
     type: http
@@ -211,6 +230,10 @@ rules:
 
   # ---------- 第三段：服务分流（全部域名类） ----------
   - RULE-SET,sukkA_ai,🤖 AI服务
+  # 品牌独立：必须排在 sukkA_microsoft 之前，
+  # 否则 GitHub 会先被「微软」收走，Steam 会掉进 global 兜底。
+  - RULE-SET,github,GitHub
+  - RULE-SET,steam,Steam
   - RULE-SET,sukkA_stream,🎬 流媒体
   - RULE-SET,sukkA_stream_us,🇺🇸 美国节点
   - RULE-SET,sukkA_stream_jp,🇯🇵 日本节点
