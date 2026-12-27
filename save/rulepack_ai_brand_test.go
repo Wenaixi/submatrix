@@ -773,3 +773,48 @@ func TestRulePackProviderURLsWellFormed(t *testing.T) {
 		})
 	}
 }
+
+// TestMRSTrackerAndHTTPDNSDirect 锁定 BT tracker 与国内 HTTPDNS 必须直连且排在最前。
+//
+// 依据（2026-12-27 实测内容）：
+// - category-public-tracker 实测 269 条，含 bit-hdtv.com、arabp2p.net、anirena.com
+//   等 BT 站。BT 流量走代理会被机场判定为滥用而封号（这是账号层面的损失，
+//   不是速度问题），且 tracker 只需本地可达、不需要落地 IP。
+// - category-httpdns-cn 实测 49 条，全为国内 App 的 HTTPDNS 端点
+//   （httpdns.baidu.com、dns.weixin.qq.com、httpdns-api.aliyuncs.com、doh.iqiyi.com）。
+//   HTTPDNS 绕过系统 DNS 直接请求 IP：若被判给代理，国内 App 会出现
+//   视频加载失败、微信图片打不开这类「看起来像 App 坏了」的故障。
+//
+// 两者都只允许 DIRECT，必须排在所有会判给代理的规则之前——
+// 排到 AI/流媒体/直连段之后就会被截走（直连段之前的代理规则一旦命中就不再往下走）。
+func TestMRSTrackerAndHTTPDNSDirect(t *testing.T) {
+	rules := ruleStrings(t, parsePack(t, "mrs"))
+
+	httpdns := indexOfRule(rules, "RULE-SET,httpdns_cn,DIRECT")
+	tracker := indexOfRule(rules, "RULE-SET,tracker,DIRECT")
+	if httpdns < 0 {
+		t.Fatal("mrs 缺少 httpdns_cn（国内 App 的 HTTPDNS 会被判去代理）")
+	}
+	if tracker < 0 {
+		t.Fatal("mrs 缺少 tracker（BT 流量走代理会被机场封号）")
+	}
+
+	// 必须在所有代理类规则之前。取几条代表性的代理目标做锚点。
+	anchors := map[string]string{
+		"ai-providers": "RULE-SET,ai-providers",
+		"google":       "RULE-SET,google,",
+		"cn 直连":       "RULE-SET,cn,DIRECT",
+	}
+	for name, prefix := range anchors {
+		idx := indexOfRule(rules, prefix)
+		if idx < 0 {
+			continue
+		}
+		if httpdns >= idx {
+			t.Errorf("httpdns_cn 必须排在 %s 之前：httpdns=%d %s=%d", name, httpdns, name, idx)
+		}
+		if tracker >= idx {
+			t.Errorf("tracker 必须排在 %s 之前：tracker=%d %s=%d", name, tracker, name, idx)
+		}
+	}
+}

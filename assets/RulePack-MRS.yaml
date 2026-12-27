@@ -253,10 +253,40 @@ rule-providers:
     path: ./ruleset/finance_cn.mrs
     interval: 86400
 
+  # ---------- BT tracker 与 HTTPDNS（2026-12-27 实测补） ----------
+  # public-tracker 实测 269 条，含 bit-hdtv.com、arabp2p.net、anirena.com 等 BT 站。
+  # 为什么必须直连：BT 流量走代理会被机场判定为滥用而封号，
+  # 且 tracker 只需本地可达，不需要落地 IP。
+  tracker:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-public-tracker.mrs
+    path: ./ruleset/tracker.mrs
+    interval: 86400
+
+  # httpdns-cn 实测 49 条，全为国内 App 的 HTTPDNS 端点
+  # （httpdns.baidu.com、dns.weixin.qq.com、httpdns-api.aliyuncs.com、doh.iqiyi.com 等）。
+  # 为什么必须直连：HTTPDNS 绕过系统 DNS，直接走 IP 请求，
+  # 若不直连会被判去代理并导致国内 App 解析异常（视频/微信打不开）。
+  httpdns_cn:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-httpdns-cn.mrs
+    path: ./ruleset/httpdns_cn.mrs
+    interval: 86400
+
 rules:
   # ---------- 第一段：拦截（非 IP） ----------
   - RULE-SET,ads,🚫 广告拦截
   - RULE-SET,bilibili,DIRECT
+  # BT tracker 与国内 HTTPDNS 必须在最前（2026-12-27 实测补）：
+  # tracker 走代理会被机场判定滥用而封号；HTTPDNS 绕过系统 DNS 直接请求 IP，
+  # 若被判给代理会导致国内 App 解析异常。两者都只允许 DIRECT，
+  # 因此必须排在所有会判给代理的规则之前。
+  - RULE-SET,httpdns_cn,DIRECT
+  - RULE-SET,tracker,DIRECT
 
   # ---------- 第二段：AI 专项（必须抢在通用 google 与直连之前） ----------
   # 为什么顺序在这里最关键：acl4ssr 把 GoogleCN 直连放在 AI 之前，
