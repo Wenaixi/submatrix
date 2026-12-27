@@ -81,6 +81,14 @@ dns:
   # 不写 listen：避免额外占用 53 端口，TUN 的 dns-hijack 已足够。
   # LAN 设备、局域网服务、必须真实解析的域名走 real-ip。
   fake-ip-filter:
+    # 用 geosite 分类覆盖全量（2026-12-27 按官方推荐补）：
+    # connectivity-check 实测 28 条，含 captive.apple.com、cp.cloudflare.com、
+    # detectportal.firefox.com、msftconnecttest.com、connectivity-check.ubuntu.com、
+    # conn1/conn2.oppomobile.com、connect.rom.miui.com 等各家连通性探测域名。
+    # 硬编码只能覆盖其中几家，漏掉的会让对应系统误判「无网络」。
+    - 'geosite:connectivity-check'
+    # private 覆盖私有地址域名（路由器后台、内网服务等），同样用分类而非硬编码。
+    - 'geosite:private'
     - '*.lan'
     - '*.local'
     - '*.localdomain'

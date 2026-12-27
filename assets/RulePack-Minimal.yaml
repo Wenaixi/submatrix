@@ -58,7 +58,8 @@ rules:
   - GEOSITE,google,🔍 谷歌
 
   # ---------- IP 类（必须最后） ----------
-  - GEOIP,CN,DIRECT
+  # IP 类规则一律 no-resolve：fake-ip 下不加会触发无意义的本地解析。
+  - GEOIP,CN,DIRECT,no-resolve
   - GEOIP,LAN,DIRECT,no-resolve
 
   # ---------- 兜底 ----------

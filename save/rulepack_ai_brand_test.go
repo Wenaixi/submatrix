@@ -526,3 +526,82 @@ func TestMRSDevFinanceCnSubsetDirect(t *testing.T) {
 		}
 	}
 }
+
+// TestAllIPRulesCarryNoResolve 锁定所有 IP 类规则必须带 no-resolve。
+//
+// 依据（2026-12-27 实测 mihomo 官方 DNS 解析流程图与社区实践）：
+// 未加 no-resolve 时，fake-ip 模式下匹配 IP 规则会触发一次本地 DNS 解析
+// （白白等待一次往返）；若最终判给代理，节点侧还要再解析一次——
+// 同一域名解析两次。加了 no-resolve 表示「没有真实 IP 就跳过这条」。
+//
+// 这条缺陷此前真实存在：mrs 的 private_ip/cnip/GEOIP,CN 三条全无，
+// sukka 与 minimal 的 GEOIP,CN 也无。它不报错、功能表现只是「慢一点」，
+// 是最难自查的一类。
+func TestAllIPRulesCarryNoResolve(t *testing.T) {
+	// IP 类规则的关键词：命中任一即视为 IP 类，必须带 no-resolve。
+	ipMarkers := []string{"GEOIP", "IP-CIDR", "private_ip", "cnip", "china_ip", "lan_ip", "telegram_ip"}
+
+	for _, preset := range []string{"mrs", "sukka", "minimal"} {
+		t.Run(preset, func(t *testing.T) {
+			rules := ruleStrings(t, parsePack(t, preset))
+			for _, rule := range rules {
+				isIP := false
+				for _, m := range ipMarkers {
+					if strings.Contains(rule, m) {
+						isIP = true
+						break
+					}
+				}
+				if !isIP {
+					continue
+				}
+				if !strings.Contains(rule, "no-resolve") {
+					t.Errorf("IP 类规则缺少 no-resolve：%q", rule)
+				}
+			}
+		})
+	}
+}
+
+// TestSkeletonFakeIPFilterUsesGeositeCategories 锁定 fake-ip-filter 使用 geosite 分类。
+//
+// 依据（2026-12-27 实测）：硬编码只能覆盖少数连通性域名，而 MetaCubeX 的
+// connectivity-check 分类实测含 28 条（captive.apple.com、cp.cloudflare.com、
+// detectportal.firefox.com、connectivity-check.ubuntu.com、conn1.oppomnile.com、
+// connect.rom.miui.com 等）。漏掉的会让对应系统误判「无网络」。
+// 骨架 geox-url 已指向 MetaCubeX geosite.dat，故 geosite: 语法可用（已实测）。
+func TestSkeletonFakeIPFilterUsesGeositeCategories(t *testing.T) {
+	var base map[string]any
+	if err := yaml.Unmarshal(assets.EmbeddedMihomoBase, &base); err != nil {
+		t.Fatalf("解析骨架失败: %v", err)
+	}
+
+	dns, _ := base["dns"].(map[string]any)
+	if dns == nil {
+		t.Fatal("骨架缺 dns 段")
+	}
+	filter, _ := dns["fake-ip-filter"].([]any)
+	if len(filter) == 0 {
+		t.Fatal("骨架 fake-ip-filter 为空")
+	}
+
+	var got []string
+	for _, v := range filter {
+		if s, ok := v.(string); ok {
+			got = append(got, s)
+		}
+	}
+
+	for _, want := range []string{"geosite:connectivity-check", "geosite:private"} {
+		found := false
+		for _, s := range got {
+			if s == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("fake-ip-filter 缺少 %q（硬编码覆盖不全，会让系统误判无网络）", want)
+		}
+	}
+}

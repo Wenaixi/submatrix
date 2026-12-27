@@ -304,7 +304,8 @@ rules:
   - RULE-SET,sukkA_lan_ip,DIRECT,no-resolve
   - RULE-SET,sukkA_china_ip,DIRECT,no-resolve
   - RULE-SET,sukkA_telegram_ip,📲 电报,no-resolve
-  - GEOIP,CN,DIRECT
+  # GEOIP 同样必须 no-resolve：fake-ip 下不加会白等一次本地解析。
+  - GEOIP,CN,DIRECT,no-resolve
 
   # ---------- 第六段：兜底 ----------
   - MATCH,节点选择

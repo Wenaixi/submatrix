@@ -298,9 +298,15 @@ rules:
   - RULE-SET,cn,DIRECT
 
   # ---------- 第五段：IP 类（必须最后，兜底前） ----------
-  - RULE-SET,private_ip,DIRECT
-  - RULE-SET,cnip,DIRECT
-  - GEOIP,CN,DIRECT
+  # 三条都必须带 no-resolve（2026-12-27 按 mihomo 官方 DNS 解析流程图与社区实践补）。
+  # 理由：未加 no-resolve 时，fake-ip 模式下匹配 IP 规则会触发一次本地 DNS 解析
+  # （白白等待一次往返），而最终若判给代理，解析还要在节点侧再做一次——
+  # 同一域名解析两次。加了 no-resolve 表示「没有真实 IP 就跳过这条」，
+  # 本地解析归零，全部推迟到节点侧。
+  # 官方流程图明确：direct-nameserver 的重解析只对「已判为 DIRECT」的目标生效。
+  - RULE-SET,private_ip,DIRECT,no-resolve
+  - RULE-SET,cnip,DIRECT,no-resolve
+  - GEOIP,CN,DIRECT,no-resolve
 
   # ---------- 第六段：兜底 ----------
   - MATCH,节点选择
