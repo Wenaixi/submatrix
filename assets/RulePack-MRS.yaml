@@ -277,6 +277,38 @@ rule-providers:
     path: ./ruleset/httpdns_cn.mrs
     interval: 86400
 
+  # ---------- 海外通信、学术、加密货币（2026-12-28 实测内容后接入） ----------
+  # communication 实测含 Discord/Slack/Signal/WhatsApp/Line/Matrix/Proton/Viber，
+  # 全是海外服务，不含微信/QQ 等国内服务——指向代理安全。
+  # 注意它含 telegram.org / t.me，与 📲 电报 组重叠，故规则必须排在 telegram 之后。
+  communication:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-communication.mrs
+    path: ./ruleset/communication.mrs
+    interval: 86400
+
+  # scholar-!cn 实测含 arXiv/IEEE/Nature/Science/Springer/JSTOR/Z-Library/Sci-Hub
+  # 与 scholar.google.* 各地域站点，全是学术资源，无国内站点——指向代理安全。
+  scholar:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-scholar-!cn.mrs
+    path: ./ruleset/scholar.mrs
+    interval: 86400
+
+  # cryptocurrency 实测含 Binance/OKX/Bybit/Coinbase/Kraken/MetaMask 等交易所与钱包，
+  # 全是海外服务——指向代理安全。
+  crypto:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-cryptocurrency.mrs
+    path: ./ruleset/crypto.mrs
+    interval: 86400
+
 rules:
   # ---------- 第一段：拦截（非 IP） ----------
   - RULE-SET,ads,🚫 广告拦截
@@ -318,6 +350,12 @@ rules:
   - RULE-SET,tiktok,🎬 流媒体
   - RULE-SET,twitter,节点选择
   - RULE-SET,telegram,📲 电报
+  # 海外通信（Discord/Slack/Signal/WhatsApp/Line 等）排电报之后：
+  # 该分类也含 telegram.org/t.me，排在电报后才会让电报先归自己的组。
+  - RULE-SET,communication,📲 电报
+  # 学术与加密货币走节点选择（代理）：两类都是纯海外资源，国内无可用镜像。
+  - RULE-SET,scholar,节点选择
+  - RULE-SET,crypto,节点选择
   - RULE-SET,github,GitHub
   - RULE-SET,steam,Steam
   - RULE-SET,apple,🍎 苹果

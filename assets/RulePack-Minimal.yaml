@@ -60,6 +60,11 @@ rules:
   - GEOSITE,spotify,🎬 流媒体
   - GEOSITE,tiktok,🎬 流媒体
   - GEOSITE,telegram,📲 电报
+  # 海外通信排电报之后（该分类含 telegram.org/t.me）。
+  # 学术与加密货币走节点选择：纯海外资源。三分类均实测存在于内置 geosite。
+  - GEOSITE,category-communication,📲 电报
+  - GEOSITE,category-scholar-!cn,节点选择
+  - GEOSITE,category-cryptocurrency,节点选择
   - GEOSITE,twitter,节点选择
   # 苹果与微软与 bilibili 走各自组，不再全落 MATCH。
   - GEOSITE,apple,🍎 苹果

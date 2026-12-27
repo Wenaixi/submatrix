@@ -296,6 +296,31 @@ rule-providers:
     path: ./ruleset/finance_cn.mrs
     interval: 86400
 
+  # 海外通信 / 学术 / 加密货币（2026-12-28 实测内容后接入，与 mrs 对齐）。
+  communication:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-communication.mrs
+    path: ./ruleset/communication.mrs
+    interval: 86400
+
+  scholar:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-scholar-!cn.mrs
+    path: ./ruleset/scholar.mrs
+    interval: 86400
+
+  crypto:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-cryptocurrency.mrs
+    path: ./ruleset/crypto.mrs
+    interval: 86400
+
 rules:
   # ---------- 第一段：拦截（全部域名类） ----------
   - RULE-SET,sukkA_reject,🚫 广告拦截
@@ -332,6 +357,11 @@ rules:
   - RULE-SET,sukkA_stream_hk,🇭🇰 香港节点
   - RULE-SET,sukkA_stream_tw,🇹🇼 台湾节点
   - RULE-SET,sukkA_telegram,📲 电报
+  # 海外通信排电报之后（该分类也含 telegram.org/t.me，电报须先归自己的组）。
+  - RULE-SET,communication,📲 电报
+  # 学术与加密货币走节点选择：纯海外资源，国内无可用镜像。
+  - RULE-SET,scholar,节点选择
+  - RULE-SET,crypto,节点选择
   - RULE-SET,sukkA_microsoft,🪟 微软
   - RULE-SET,sukkA_apple_services,🍎 苹果
   - RULE-SET,sukkA_apple_cn,DIRECT

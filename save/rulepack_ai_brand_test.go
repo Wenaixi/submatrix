@@ -1078,3 +1078,91 @@ func TestSukkaBrandGroupsPrecedeGlobal(t *testing.T) {
 		}
 	}
 }
+
+// TestAllPacksCoverCommunicationScholarCrypto 锁定三套包在三个新类目上的覆盖。
+//
+// 依据（2026-12-28 用 web_fetch 实抓内容确认）：
+// - category-communication 含 Discord/Slack/Signal/WhatsApp/Line/Matrix/Proton/Viber，
+//   全是海外服务，不含微信/QQ——指向代理安全。
+// - category-scholar-!cn 含 arXiv/IEEE/Nature/Science/Springer/JSTOR/Z-Library/Sci-Hub
+//   与 scholar.google.* 各地域站点，全是学术资源。
+// - category-cryptocurrency 含 Binance/OKX/Bybit/Coinbase/Kraken/MetaMask 等交易所与钱包。
+// 三类均无国内站点，指向代理不会误伤。
+//
+// 顺序约束：communication 必须在 telegram 之后——它自己也含 telegram.org/t.me，
+// 排前面会把电报流量从 📲 电报 组抢走（虽然目标组相同，但电报组有自己的成员配置）。
+func TestAllPacksCoverCommunicationScholarCrypto(t *testing.T) {
+	cats := []struct {
+		name     string
+		patterns map[string][]string
+	}{
+		{"海外通信", map[string][]string{
+			"mrs":     {"RULE-SET,communication,"},
+			"sukka":   {"RULE-SET,communication,"},
+			"minimal": {"GEOSITE,category-communication,"},
+		}},
+		{"学术资源", map[string][]string{
+			"mrs":     {"RULE-SET,scholar,"},
+			"sukka":   {"RULE-SET,scholar,"},
+			"minimal": {"GEOSITE,category-scholar-!cn,"},
+		}},
+		{"加密货币", map[string][]string{
+			"mrs":     {"RULE-SET,crypto,"},
+			"sukka":   {"RULE-SET,crypto,"},
+			"minimal": {"GEOSITE,category-cryptocurrency,"},
+		}},
+	}
+
+	for _, c := range cats {
+		for _, preset := range []string{"mrs", "sukka", "minimal"} {
+			t.Run(c.name+"/"+preset, func(t *testing.T) {
+				rules := ruleStrings(t, parsePack(t, preset))
+				covered := false
+				for _, a := range c.patterns[preset] {
+					if indexOfRule(rules, a) >= 0 {
+						covered = true
+						break
+					}
+				}
+				if !covered {
+					t.Errorf("%s 缺「%s」（可接受任一：%s）",
+						preset, c.name, strings.Join(c.patterns[preset], " | "))
+				}
+			})
+		}
+	}
+}
+
+// TestCommunicationFollowsTelegram 锁定三套包的 communication 都排在 telegram 之后。
+//
+// category-communication 自身含 telegram.org / t.me / tdesktop.com 等，
+// 若排在 telegram 规则之前，电报流量会先被它收走——虽然两者目标组相同（📲 电报），
+// 但 Telegram 的分类规则（telegram.mrs / sukkA_telegram）比这个宽泛合集更精确，
+// 先命中精确集才符合「具体优先于泛集」的原则。
+func TestCommunicationFollowsTelegram(t *testing.T) {
+	// 每套包 telegram 与 communication 的规则前缀不同，分别给出。
+	cases := []struct {
+		preset   string
+		telegram string
+		comm     string
+	}{
+		{"mrs", "RULE-SET,telegram,", "RULE-SET,communication,"},
+		{"sukka", "RULE-SET,sukkA_telegram,", "RULE-SET,communication,"},
+		{"minimal", "GEOSITE,telegram,", "GEOSITE,category-communication,"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.preset, func(t *testing.T) {
+			rules := ruleStrings(t, parsePack(t, c.preset))
+			telegramIdx := indexOfRule(rules, c.telegram)
+			commIdx := indexOfRule(rules, c.comm)
+			if telegramIdx < 0 || commIdx < 0 {
+				t.Fatalf("%s 缺 telegram 或 communication 规则", c.preset)
+			}
+			if commIdx <= telegramIdx {
+				t.Errorf("%s 的 communication 必须排在 telegram 之后：telegram=%d comm=%d",
+					c.preset, telegramIdx, commIdx)
+			}
+		})
+	}
+}
