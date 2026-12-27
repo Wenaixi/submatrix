@@ -263,6 +263,19 @@ func TestRulePackCategoryCoverage(t *testing.T) {
 			"sukka":   {"RULE-SET,sukkA_domestic,", "RULE-SET,sukkA_china_ip,"},
 			"minimal": {"GEOSITE,cn,DIRECT", "DOMAIN-SUFFIX,local,DIRECT"},
 		}},
+		// 2026-12-27 新增：@cn 直连子集是中国环境最实用的一层优化。
+		// 三套包都必须有，否则对应服务会白占代理流量。
+		{"国内可直连子集（@cn）", map[string][]string{
+			"mrs":     {"RULE-SET,steam_cn,", "RULE-SET,microsoft_cn,"},
+			"sukka":   {"RULE-SET,steam_cn,"},
+			"minimal": {"GEOSITE,steam@cn,", "GEOSITE,microsoft@cn,"},
+		}},
+		// 游戏组此前是空转组（骨架有、规则无），必须有规则把它真正用起来。
+		{"游戏平台分流", map[string][]string{
+			"mrs":     {"RULE-SET,games_cn,🎮 游戏"},
+			"sukka":   {"RULE-SET,games_cn,🎮 游戏"},
+			"minimal": {"GEOSITE,category-games@cn,🎮 游戏"},
+		}},
 		{"局域网直连", map[string][]string{
 			"mrs":     {"RULE-SET,private_ip,DIRECT"},
 			"sukka":   {"RULE-SET,sukkA_lan,"},
@@ -300,5 +313,98 @@ func TestRulePackCategoryCoverage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestMRSChinaDirectSubsetsPrecedeGeneric 锁定 2026-12-27 按官方最佳实践补的直连层。
+//
+// 依据（实测自 MetaCubeX meta-rules-dat 与 mihomo 官方示例）：
+// 名字带 @cn 的规则集是从更大集合里筛出的「中国有接入点、可直连」的域名。
+// 它们必须排在对应泛集之前，否则泛集先命中，这批直连优化形同虚设。
+// 实测条目数：microsoft@cn 189、steam@cn 17、category-games@cn 35。
+//
+// 为什么值得单独守：这两条规则一旦被后人「整理顺序」挪到泛集之后，
+// 功能不会报错、产物依然合法，只是白占代理流量——最隐蔽的一类退化。
+func TestMRSChinaDirectSubsetsPrecedeGeneric(t *testing.T) {
+	rules := ruleStrings(t, parsePack(t, "mrs"))
+
+	pairs := []struct {
+		sub     string
+		generic string
+		name    string
+	}{
+		{"RULE-SET,steam_cn,DIRECT", "RULE-SET,steam,", "steam@cn 必须排在 steam 之前"},
+		{"RULE-SET,microsoft_cn,DIRECT", "RULE-SET,microsoft,", "microsoft@cn 必须排在 microsoft 之前"},
+	}
+
+	for _, p := range pairs {
+		sub := indexOfRule(rules, p.sub)
+		generic := indexOfRule(rules, p.generic)
+		if sub < 0 {
+			t.Errorf("mrs 缺少国内直连子集规则 %q", p.sub)
+			continue
+		}
+		if generic < 0 {
+			t.Errorf("mrs 缺少泛集规则 %q", p.generic)
+			continue
+		}
+		if sub >= generic {
+			t.Errorf("%s：子集=%d 泛集=%d", p.name, sub, generic)
+		}
+	}
+}
+
+// TestGameGroupNoLongerIdle 锁定 🎮 游戏 组从「空转」变为真正生效。
+//
+// 背景：骨架里一直有 🎮 游戏 这个策略组，但三套规则包都没有任何规则指向它，
+// 它在客户端里可见却永远收不到流量。2026-12-27 补 category-games@cn 之后，
+// 国内可直连的游戏平台域名才真正落到这个组。
+func TestGameGroupNoLongerIdle(t *testing.T) {
+	rules := ruleStrings(t, parsePack(t, "mrs"))
+
+	gameRule := indexOfRule(rules, "RULE-SET,games_cn,🎮 游戏")
+	if gameRule < 0 {
+		t.Fatal("mrs 缺少指向 🎮 游戏 的规则（该组会退回空转状态）")
+	}
+
+	// 位置约束：游戏子集必须在直连与兜底之前，否则被 cn 或 MATCH 收走。
+	if direct := indexOfRule(rules, "RULE-SET,cn,DIRECT"); direct >= 0 && gameRule >= direct {
+		t.Errorf("games_cn 必须排在直连之前：games=%d cn=%d", gameRule, direct)
+	}
+	if match := indexOfRule(rules, "MATCH,"); match >= 0 && gameRule >= match {
+		t.Errorf("games_cn 必须排在 MATCH 兜底之前：games=%d match=%d", gameRule, match)
+	}
+}
+
+// TestMRSAICollectionCoversMajorVendors 锁定 AI 覆盖的完整性。
+//
+// 背景：2026-12-27 实测发现，mrs 包原先只有 ai-providers / google-gemini / openai
+// 三条 AI 规则，而 category-ai-!cn 实测含 253 条、覆盖 claude / anthropic /
+// perplexity / copilot / grok / midjourney 等 200+ 服务。缺这一层时，
+// Claude 与 Perplexity 会掉进 MATCH 兜底，表现为「AI 站点走了默认节点」。
+//
+// 这条断言防的是「AI 只有 OpenAI 和 Gemini」这类覆盖退化。
+func TestMRSAICollectionCoversMajorVendors(t *testing.T) {
+	rules := ruleStrings(t, parsePack(t, "mrs"))
+
+	aiGlobal := indexOfRule(rules, "RULE-SET,ai_global,🤖 AI服务")
+	if aiGlobal < 0 {
+		t.Fatal("mrs 缺少 ai_global（category-ai-!cn）规则，Claude/Perplexity 等会掉进兜底")
+	}
+
+	// 位置：必须在通用 google 与直连之前，否则被 google 或 cn 先收走。
+	google := indexOfRule(rules, "RULE-SET,google,")
+	if google >= 0 && aiGlobal >= google {
+		t.Errorf("ai_global 必须排在通用 google 之前：ai_global=%d google=%d", aiGlobal, google)
+	}
+	if direct := indexOfRule(rules, "RULE-SET,cn,DIRECT"); direct >= 0 && aiGlobal >= direct {
+		t.Errorf("ai_global 必须排在直连之前：ai_global=%d cn=%d", aiGlobal, direct)
+	}
+
+	// AI 三条核心规则必须都指向同一个组，避免同一域名被判到不同出口。
+	for _, want := range []string{"RULE-SET,ai-providers,🤖 AI服务", "RULE-SET,google-gemini,🤖 AI服务"} {
+		if indexOfRule(rules, want) < 0 {
+			t.Errorf("mrs 缺少 AI 规则 %q", want)
+		}
 	}
 }

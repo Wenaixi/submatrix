@@ -46,6 +46,20 @@ rule-providers:
     path: ./ruleset/ai-providers.yaml
     interval: 86400
 
+  # ai_global 是 MetaCubeX 官方 AI 大集合（实测 253 条，覆盖 200+ 海外 AI）：
+  # Claude/Anthropic、Perplexity、Copilot、Grok、Midjourney、OpenAI、Gemini。
+  # 只有 google-gemini + openai 时，Claude 与 Perplexity 会掉进 MATCH 兜底，
+  # 表现为「AI 站点被当成普通流量走默认节点」。
+  # 名字里的 !cn = 不在中国的 AI 站点；国内 AI（DeepSeek/豆包/通义）不在此列，
+  # 由 cn 直连兜底，符合「国外 AI 走代理、国内 AI 直连」的实践。
+  ai_global:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-!cn.mrs
+    path: ./ruleset/ai_global.mrs
+    interval: 86400
+
   # ---------- 服务类（domain 类，MRS） ----------
   google:
     type: http
@@ -188,6 +202,36 @@ rule-providers:
     path: ./ruleset/private_ip.mrs
     interval: 86400
 
+  # ---------- 国内可直连子集（2026-12-27 按官方最佳实践补） ----------
+  # 依据：MetaCubeX README 与 mihomo 官方示例都用「@cn」子集做直连优化。
+  # 名字带 @cn 的规则集 = 从更大集合里筛出的「中国有接入点、可直连」的域名。
+  # 它们必须排在对应泛集之前，否则泛集先命中就白费了。
+  # 实测条目数：microsoft@cn 189、steam@cn 17、category-games@cn 35。
+
+  microsoft_cn:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/microsoft@cn.mrs
+    path: ./ruleset/microsoft_cn.mrs
+    interval: 86400
+
+  steam_cn:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/steam@cn.mrs
+    path: ./ruleset/steam_cn.mrs
+    interval: 86400
+
+  games_cn:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-games@cn.mrs
+    path: ./ruleset/games_cn.mrs
+    interval: 86400
+
 rules:
   # ---------- 第一段：拦截（非 IP） ----------
   - RULE-SET,ads,🚫 广告拦截
@@ -199,9 +243,17 @@ rules:
   # 导致 AI Studio 页面框架出来了但资源全挂。这里 AI 专项先命中，再谈其它。
   - RULE-SET,ai-providers,🤖 AI服务
   - RULE-SET,google-gemini,🤖 AI服务
+  # AI 大集合：补齐 Claude/Perplexity/Copilot/Grok/Midjourney 等
+  # google-gemini 与 openai 没覆盖到的服务。与它们同为 AI服务组，不冲突。
+  - RULE-SET,ai_global,🤖 AI服务
   - RULE-SET,openai,🤖 AI服务
 
   # ---------- 第三段：品牌与服务分流（非 IP） ----------
+  # 先处理「国内可直连」子集，再交给泛集接管其余。顺序反了这两条就形同虚设。
+  - RULE-SET,steam_cn,DIRECT
+  - RULE-SET,microsoft_cn,DIRECT
+  # 国内可直连的游戏平台域名归 🎮 游戏（此前该组没有任何规则指向，是空转组）。
+  - RULE-SET,games_cn,🎮 游戏
   - RULE-SET,google,🔍 谷歌
   - RULE-SET,youtube,🎬 流媒体
   - RULE-SET,netflix,🎬 流媒体

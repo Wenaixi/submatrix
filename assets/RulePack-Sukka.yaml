@@ -233,6 +233,34 @@ rule-providers:
     path: ./ruleset/google-gemini.mrs
     interval: 86400
 
+  # ---------- 国内可直连子集（2026-12-27 按官方最佳实践补） ----------
+  # 与 mrs 包同源同理由：@cn 子集必须排在泛集之前，否则白占代理流量。
+  # Sukka 自家没有 @cn 概念，故直接引 MetaCubeX 的两份子集。
+  steam_cn:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/steam@cn.mrs
+    path: ./ruleset/steam_cn.mrs
+    interval: 86400
+
+  games_cn:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-games@cn.mrs
+    path: ./ruleset/games_cn.mrs
+    interval: 86400
+
+  # ai_global 补齐 sukka 没覆盖的海外 AI（Claude/Perplexity/Copilot/Grok 等）。
+  ai_global:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-!cn.mrs
+    path: ./ruleset/ai_global.mrs
+    interval: 86400
+
 rules:
   # ---------- 第一段：拦截（全部域名类） ----------
   - RULE-SET,sukkA_reject,🚫 广告拦截
@@ -244,10 +272,14 @@ rules:
 
   # ---------- 第三段：服务分流（全部域名类） ----------
   # 先 google-gemini 补齐反重力与会话端点，再 sukkA_ai 覆盖其余 AI。
+  - RULE-SET,ai_global,🤖 AI服务
   - RULE-SET,google-gemini,🤖 AI服务
   - RULE-SET,sukkA_ai,🤖 AI服务
   # 品牌独立：必须排在 sukkA_microsoft 之前，
   # 否则 GitHub 会先被「微软」收走，Steam 会掉进 global 兜底。
+  # 国内可直连的 Steam 与游戏平台域名先直连，再交给泛集。
+  - RULE-SET,steam_cn,DIRECT
+  - RULE-SET,games_cn,🎮 游戏
   - RULE-SET,github,GitHub
   - RULE-SET,steam,Steam
   - RULE-SET,sukkA_stream,🎬 流媒体

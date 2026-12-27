@@ -30,7 +30,14 @@ rules:
   # Google AI 全家（含 AI Studio 与反重力）单独走 AI服务组。
   # 必须排在 GEOSITE,google 与 GEOSITE,cn 之前：google 泛集会把它收走，
   # cn 直连会把它误判成本地。极简包只用内置 geosite，不引入任何外部下载。
+  # ai-!cn 是海外 AI 大集合（Claude/Perplexity/Copilot/Grok 等 200+ 服务）。
+  - GEOSITE,category-ai-!cn,🤖 AI服务
   - GEOSITE,google-gemini,🤖 AI服务
+  # 国内可直连子集必须先于对应泛集，否则泛集命中后这批直连就白费了。
+  # 本包仍只用内置 geosite，不引入任何外部下载。
+  - GEOSITE,steam@cn,DIRECT
+  - GEOSITE,category-games@cn,🎮 游戏
+  - GEOSITE,microsoft@cn,DIRECT
   # 品牌独立成组：GitHub 与 Steam 不再被「微软」「其他」吞掉。
   - GEOSITE,github,GitHub
   - GEOSITE,steam,Steam
