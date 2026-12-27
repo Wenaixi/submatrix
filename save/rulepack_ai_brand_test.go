@@ -408,3 +408,70 @@ func TestMRSAICollectionCoversMajorVendors(t *testing.T) {
 		}
 	}
 }
+
+// TestMinimalAIPrecedesCnDirect 锁定 minimal 包 2026-12-27 修正的顺序缺陷。
+//
+// 缺陷形态：文件里那段注释写着「必须排在 GEOSITE,google 与 GEOSITE,cn 之前」，
+// 但当时 GEOSITE,cn,DIRECT 实际排在三条 AI 规则之前——注释说了、代码没做到。
+// 后果：AI 域名被 cn 直连先收走，AI 分流形同失效，且不会报任何错。
+//
+// 这是本仓反复出现的一类缺陷（第 36 节 C-41、C-44 同型），
+// 所以必须用断言把「注释承诺」变成「代码可验」。
+func TestMinimalAIPrecedesCnDirect(t *testing.T) {
+	rules := ruleStrings(t, parsePack(t, "minimal"))
+
+	aiOpenAI := indexOfRule(rules, "GEOSITE,openai,")
+	aiGlobal := indexOfRule(rules, "GEOSITE,category-ai-!cn,")
+	aiGemini := indexOfRule(rules, "GEOSITE,google-gemini,")
+	cnDirect := indexOfRule(rules, "GEOSITE,cn,DIRECT")
+	generalGoogle := indexOfRule(rules, "GEOSITE,google,")
+
+	for _, c := range []struct {
+		name string
+		idx  int
+	}{
+		{"GEOSITE,openai", aiOpenAI},
+		{"GEOSITE,category-ai-!cn", aiGlobal},
+		{"GEOSITE,google-gemini", aiGemini},
+		{"GEOSITE,cn,DIRECT", cnDirect},
+		{"GEOSITE,google", generalGoogle},
+	} {
+		if c.idx < 0 {
+			t.Fatalf("minimal 缺少规则 %s", c.name)
+		}
+	}
+
+	if aiOpenAI >= cnDirect {
+		t.Errorf("openai 必须排在 cn 直连之前：openai=%d cn=%d", aiOpenAI, cnDirect)
+	}
+	if aiGlobal >= cnDirect {
+		t.Errorf("category-ai-!cn 必须排在 cn 直连之前：ai=%d cn=%d", aiGlobal, cnDirect)
+	}
+	if aiGemini >= cnDirect {
+		t.Errorf("google-gemini 必须排在 cn 直连之前：gemini=%d cn=%d", aiGemini, cnDirect)
+	}
+	for _, ai := range []int{aiOpenAI, aiGlobal, aiGemini} {
+		if ai >= generalGoogle {
+			t.Errorf("AI 规则必须排在通用 google 之前：ai=%d google=%d", ai, generalGoogle)
+		}
+	}
+}
+
+// TestAllPacksMatchIsLast 锁定三套包共同的不变式：MATCH 必须是最后一条规则。
+//
+// 理由：mihomo 严格自上而下首条命中即终止。MATCH 无条件匹配所有剩余流量，
+// 写在它后面的任何规则永远失效——这类错法不会报错，只会静默吞掉规则。
+func TestAllPacksMatchIsLast(t *testing.T) {
+	for _, preset := range []string{"mrs", "sukka", "minimal"} {
+		t.Run(preset, func(t *testing.T) {
+			rules := ruleStrings(t, parsePack(t, preset))
+			if len(rules) == 0 {
+				t.Fatal("规则列表为空")
+			}
+			last := rules[len(rules)-1]
+			if !strings.HasPrefix(strings.TrimSpace(last), "MATCH,") {
+				t.Errorf("最后一条规则必须是 MATCH，实际是 %q", last)
+			}
+		})
+	}
+}

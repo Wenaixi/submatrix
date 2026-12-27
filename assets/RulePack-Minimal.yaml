@@ -20,19 +20,22 @@ rules:
   - DOMAIN-SUFFIX,local,DIRECT
   - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
 
-  # ---------- 非 IP：中国域名直连 ----------
-  - GEOSITE,cn,DIRECT
-  - GEOSITE,private,DIRECT
-  - GEOSITE,apple-cn,DIRECT
-
-  # ---------- 非 IP：需要一个稳定出口的服务 ----------
+  # ---------- 非 IP：AI 专项必须最先（在 cn 直连与 google 泛集之前） ----------
+  # 顺序纠正（2026-12-27）：此前 GEOSITE,cn,DIRECT 排在这三条之前，
+  # 与本节注释「必须排在 cn 之前」自相矛盾——注释说了、代码没做到。
+  # 后果是 AI 域名被 cn 直连先收走，等于 AI 分流失效。
   - GEOSITE,openai,🤖 AI服务
-  # Google AI 全家（含 AI Studio 与反重力）单独走 AI服务组。
-  # 必须排在 GEOSITE,google 与 GEOSITE,cn 之前：google 泛集会把它收走，
-  # cn 直连会把它误判成本地。极简包只用内置 geosite，不引入任何外部下载。
   # ai-!cn 是海外 AI 大集合（Claude/Perplexity/Copilot/Grok 等 200+ 服务）。
   - GEOSITE,category-ai-!cn,🤖 AI服务
+  # Google AI 全家（含 AI Studio 与反重力）单独走 AI服务组。
   - GEOSITE,google-gemini,🤖 AI服务
+
+  # ---------- 非 IP：中国域名直连 ----------
+  - GEOSITE,private,DIRECT
+  - GEOSITE,apple-cn,DIRECT
+  - GEOSITE,cn,DIRECT
+
+  # ---------- 非 IP：需要一个稳定出口的服务 ----------
   # 国内可直连子集必须先于对应泛集，否则泛集命中后这批直连就白费了。
   # 本包仍只用内置 geosite，不引入任何外部下载。
   - GEOSITE,steam@cn,DIRECT
