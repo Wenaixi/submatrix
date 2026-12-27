@@ -605,3 +605,94 @@ func TestSkeletonFakeIPFilterUsesGeositeCategories(t *testing.T) {
 		}
 	}
 }
+
+// TestSkeletonHasProxyServerNameserver 锁定代理节点域名专用解析器必须存在。
+//
+// 依据（2026-12-27 实测）：现网 297 个节点里有 80 个（27%）用域名型 server，
+// 如 6484e3g.ch3.nodegate.club、free.fugui.lol、one.alpheratzz.org。
+// 缺 proxy-server-nameserver 时它们跟随 nameserver，而 nameserver 是国内 DoH
+// （doh.pub / dns.alidns.com）——国内 DNS 解析境外节点域名容易被污染或返回错误 IP，
+// 表现为「节点显示离线/测速不通」，而节点本身是好的。这类故障最难定位：
+// 用户会以为机场挂了，实际是 DNS 把节点域名解析错了。
+//
+// 官方文档明确 proxy-server-nameserver 只用于解析代理节点服务器的域名，
+// 不影响普通目标域名（后者仍走 nameserver-policy / nameserver / fallback）。
+func TestSkeletonHasProxyServerNameserver(t *testing.T) {
+	var base map[string]any
+	if err := yaml.Unmarshal(assets.EmbeddedMihomoBase, &base); err != nil {
+		t.Fatalf("解析骨架失败: %v", err)
+	}
+
+	dns, _ := base["dns"].(map[string]any)
+	if dns == nil {
+		t.Fatal("骨架缺 dns 段")
+	}
+	psn, _ := dns["proxy-server-nameserver"].([]any)
+	if len(psn) == 0 {
+		t.Fatal("骨架缺 proxy-server-nameserver（域名型节点会被国内 DNS 污染解析）")
+	}
+
+	// 必须含国外解析器，否则与本项存在的意义相悖（用国内 DNS 解析境外节点域名）。
+	var urls []string
+	for _, v := range psn {
+		if s, ok := v.(string); ok {
+			urls = append(urls, s)
+		}
+	}
+	foreign := false
+	for _, u := range urls {
+		if strings.Contains(u, "cloudflare") || strings.Contains(u, "1.1.1.1") ||
+			strings.Contains(u, "8.8.8.8") || strings.Contains(u, "google") {
+			foreign = true
+			break
+		}
+	}
+	if !foreign {
+		t.Errorf("proxy-server-nameserver 必须含国外解析器，实际为 %v", urls)
+	}
+}
+
+// TestAllPacksGEOIPComesLast 锁定 GEOIP 类规则必须排在所有域名类规则之后。
+//
+// 依据：mihomo 官方 DNS 解析流程图。域名规则命中后可立即判给代理、根本不解析；
+// 而 GEOIP 类必须先拿到真实 IP 才能判定。若 GEOIP 排在域名类之前，
+// 每个请求都要先做一次本地解析才能决定走哪条，白白增加一次往返。
+//
+// 注意刻意不把 IP-CIDR 纳入本断言：局域网段里的 IP-CIDR,127.0.0.0/8
+// 按设计就该排在最前（回环地址必须先拦），这是合法特例而非违规。
+// 本断言只锁 GEOIP 这一类「需要公网真实 IP」的规则。
+func TestAllPacksGEOIPComesLast(t *testing.T) {
+	for _, preset := range []string{"mrs", "sukka", "minimal"} {
+		t.Run(preset, func(t *testing.T) {
+			rules := ruleStrings(t, parsePack(t, preset))
+
+			lastDomain := -1
+			firstGEOIP := -1
+			for i, rule := range rules {
+				trimmed := strings.TrimSpace(rule)
+				isGEOIP := strings.HasPrefix(trimmed, "GEOIP,")
+				isMatch := strings.HasPrefix(trimmed, "MATCH,")
+				isCIDR := strings.HasPrefix(trimmed, "IP-CIDR") || strings.HasPrefix(trimmed, "IP-CIDR6")
+				// RULE-SET 指向 ipcidr 类的（cnip / private_ip 等）也算 IP 类。
+				isIPSet := strings.Contains(trimmed, "private_ip") || strings.Contains(trimmed, "cnip") ||
+					strings.Contains(trimmed, "china_ip") || strings.Contains(trimmed, "lan_ip") ||
+					strings.Contains(trimmed, "telegram_ip")
+
+				if isGEOIP || isIPSet {
+					if firstGEOIP < 0 {
+						firstGEOIP = i
+					}
+					continue
+				}
+				if !isMatch && !isCIDR {
+					lastDomain = i
+				}
+			}
+
+			if lastDomain >= 0 && firstGEOIP >= 0 && lastDomain >= firstGEOIP {
+				t.Errorf("GEOIP/IP 集合规则必须排在域名类之后：最后一条域名=%d 第一条 IP=%d",
+					lastDomain, firstGEOIP)
+			}
+		})
+	}
+}

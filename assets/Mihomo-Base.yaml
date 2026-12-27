@@ -107,6 +107,16 @@ dns:
   nameserver:
     - https://doh.pub/dns-query
     - https://dns.alidns.com/dns-query
+  # 代理节点域名专用解析（2026-12-27 实测补）。
+  # 为什么必须有：实测现网 297 个节点里 80 个（27%）用域名型 server，
+  # 如 6484e3g.ch3.nodegate.club、free.fugui.lol、one.alpheratzz.org。
+  # 缺这一项时它们跟随 nameserver，而 nameserver 是国内 DoH——
+  # 国内 DNS 解析境外节点域名容易被污染或返回错误 IP，
+  # 表现为「节点显示离线/测速不通」，而节点本身是好的。
+  # 这里用可直连的国外 DoH（Cloudflare），避免递归依赖代理。
+  proxy-server-nameserver:
+    - https://dns.cloudflare.com/dns-query
+    - https://1.1.1.1/dns-query
   fallback:
     - https://dns.cloudflare.com/dns-query
     - tls://8.8.4.4:853
