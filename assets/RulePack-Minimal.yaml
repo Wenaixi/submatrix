@@ -11,6 +11,10 @@
 # ============================================================
 
 rules:
+  # ---------- 非 IP：广告与隐私（内置 geosite category-ads-all） ----------
+  # 用内置 geosite 而非外部 MRS provider，符合本包「零外部下载」定位。
+  - GEOSITE,category-ads-all,🚫 广告拦截
+
   # ---------- 非 IP：局域网与私有域名直连 ----------
   - DOMAIN-SUFFIX,lan,DIRECT
   - DOMAIN-SUFFIX,local,DIRECT
@@ -33,8 +37,14 @@ rules:
   - GEOSITE,youtube,🎬 流媒体
   - GEOSITE,netflix,🎬 流媒体
   - GEOSITE,disney,🎬 流媒体
+  - GEOSITE,spotify,🎬 流媒体
+  - GEOSITE,tiktok,🎬 流媒体
   - GEOSITE,telegram,📲 电报
   - GEOSITE,twitter,节点选择
+  # 苹果与微软与 bilibili 走各自组，不再全落 MATCH。
+  - GEOSITE,apple,🍎 苹果
+  - GEOSITE,microsoft,🪟 微软
+  - GEOSITE,bilibili,DIRECT
   - GEOSITE,google,🔍 谷歌
 
   # ---------- IP 类（必须最后） ----------
