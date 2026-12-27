@@ -232,6 +232,27 @@ rule-providers:
     path: ./ruleset/games_cn.mrs
     interval: 86400
 
+  # 开发者与金融的「国内可直连」子集（2026-12-27 实测补）。
+  # 上一轮判断「需要新增策略组」对「整个 category-dev / category-finance」
+  # 成立（735 / 1275 条，含海外服务），但对它们的 @cn 子集不成立：
+  # @cn 只含「中国有接入点、可直连」的域名（实测 25 / 28 条，
+  # 如 jetbrains.com.cn、beibao.cn），指向 DIRECT 即可，无需新组。
+  dev_cn:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-dev@cn.mrs
+    path: ./ruleset/dev_cn.mrs
+    interval: 86400
+
+  finance_cn:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-finance@cn.mrs
+    path: ./ruleset/finance_cn.mrs
+    interval: 86400
+
 rules:
   # ---------- 第一段：拦截（非 IP） ----------
   - RULE-SET,ads,🚫 广告拦截
@@ -254,6 +275,10 @@ rules:
   - RULE-SET,microsoft_cn,DIRECT
   # 国内可直连的游戏平台域名归 🎮 游戏（此前该组没有任何规则指向，是空转组）。
   - RULE-SET,games_cn,🎮 游戏
+  # 国内可直连的开发者与金融域名直连：支付走代理更容易触发银行风控，
+  # 国内可达的技术站点走代理纯属浪费流量。
+  - RULE-SET,dev_cn,DIRECT
+  - RULE-SET,finance_cn,DIRECT
   - RULE-SET,google,🔍 谷歌
   - RULE-SET,youtube,🎬 流媒体
   - RULE-SET,netflix,🎬 流媒体

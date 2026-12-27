@@ -276,6 +276,15 @@ func TestRulePackCategoryCoverage(t *testing.T) {
 			"sukka":   {"RULE-SET,games_cn,🎮 游戏"},
 			"minimal": {"GEOSITE,category-games@cn,🎮 游戏"},
 		}},
+		// 目标要求覆盖「开发者」与「支付」。整份 category-dev / category-finance
+		// 是含海外服务的超集，但各自的 @cn 子集很小且指向 DIRECT 即可。
+		// 目前只在 mrs 接入（sukka 与 minimal 按需再补）；本条仅校验 mrs。
+		{"开发者国内可直连", map[string][]string{
+			"mrs": {"RULE-SET,dev_cn,DIRECT"},
+		}},
+		{"金融国内可直连", map[string][]string{
+			"mrs": {"RULE-SET,finance_cn,DIRECT"},
+		}},
 		{"局域网直连", map[string][]string{
 			"mrs":     {"RULE-SET,private_ip,DIRECT"},
 			"sukka":   {"RULE-SET,sukkA_lan,"},
@@ -473,5 +482,47 @@ func TestAllPacksMatchIsLast(t *testing.T) {
 				t.Errorf("最后一条规则必须是 MATCH，实际是 %q", last)
 			}
 		})
+	}
+}
+
+// TestMRSDevFinanceCnSubsetDirect 锁定开发者与金融的「国内可直连」子集。
+//
+// 背景（2026-12-27 实测）：目标要求覆盖「开发者」与「支付」两个类目。
+// 整份 category-dev（735 条）与 category-finance（1275 条）是超集，
+// 含大量海外服务，塞进任何现有组都不合适——上一轮据此挂账为「需新增策略组」。
+//
+// 但实测发现它们各自的 @cn 子集存在且很小：
+//   category-dev@cn     25 条（如 jetbrains.com.cn）
+//   category-finance@cn 28 条（如 beibao.cn）
+// @cn 语义是「中国有接入点、可直连」，指向 DIRECT 即可，无需新增策略组。
+// 于是目标要求的「开发者」与「支付」得以按中国实践干净接入：
+// 国内可达的直连（支付走代理反而更容易触发银行风控），不白占代理流量。
+func TestMRSDevFinanceCnSubsetDirect(t *testing.T) {
+	rules := ruleStrings(t, parsePack(t, "mrs"))
+
+	pairs := []struct {
+		rule string
+		name string
+	}{
+		{"RULE-SET,dev_cn,DIRECT", "开发者国内可直连子集"},
+		{"RULE-SET,finance_cn,DIRECT", "金融国内可直连子集"},
+	}
+
+	google := indexOfRule(rules, "RULE-SET,google,")
+	cnDirect := indexOfRule(rules, "RULE-SET,cn,DIRECT")
+
+	for _, p := range pairs {
+		idx := indexOfRule(rules, p.rule)
+		if idx < 0 {
+			t.Errorf("mrs 缺少 %s（%q）", p.name, p.rule)
+			continue
+		}
+		// 位置：必须在通用 google 与 cn 直连之前，否则会被它们抢先收走。
+		if google >= 0 && idx >= google {
+			t.Errorf("%s 必须排在通用 google 之前：本规则=%d google=%d", p.name, idx, google)
+		}
+		if cnDirect >= 0 && idx >= cnDirect {
+			t.Errorf("%s 必须排在 cn 直连之前：本规则=%d cn=%d", p.name, idx, cnDirect)
+		}
 	}
 }
