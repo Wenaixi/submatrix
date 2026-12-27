@@ -397,8 +397,16 @@ proxy-groups:
   - name: 🎮 游戏
     type: select
     proxies:
-      - 节点选择
       - DIRECT
+      - 节点选择
+      - 🇭🇰 香港节点
+      - 🇯🇵 日本节点
+    # 默认给 DIRECT（2026-12-27 按实测内容调整）。
+    # 依据：指向本组的规则是 category-games@cn（实测 35 条），
+    # 全是国内可直连的游戏下载与更新域名（+.bluearchive-cn.com、
+    # +.csgo.com.cn、+.client-update.queniuqe.com 等）。
+    # 这类补丁包/更新包走代理反而更慢，且吃代理流量。
+    # 需要跨区联机时手动切到地区节点即可。
 
   # Steam 单独成组：商店与下载在国内直连通常更快，
   # 社区、创意工坊与部分联机服务才需要代理。

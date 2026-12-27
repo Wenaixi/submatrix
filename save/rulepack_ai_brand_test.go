@@ -977,3 +977,60 @@ func TestAllPacksTrackerHTTPDNSPrecedeProxy(t *testing.T) {
 		})
 	}
 }
+
+// TestGameGroupDefaultsToDirect 锁定 🎮 游戏 组默认直连。
+//
+// 依据（2026-12-27 实测内容）：指向本组的规则是 category-games@cn（35 条），
+// 全是国内可直连的游戏下载与更新域名（+.bluearchive-cn.com、+.csgo.com.cn、
+// +.client-update.queniuqe.com 等）。这类补丁包/更新包走代理反而更慢，
+// 还白吃代理流量。
+//
+// 此前该组默认是「节点选择」（走代理），与它实际承载的流量性质相反。
+// 需要跨区联机时用户手动切地区节点即可，默认值应服务最常见的下载场景。
+func TestGameGroupDefaultsToDirect(t *testing.T) {
+	var base map[string]any
+	if err := yaml.Unmarshal(assets.EmbeddedMihomoBase, &base); err != nil {
+		t.Fatalf("解析骨架失败: %v", err)
+	}
+
+	groups, _ := base["proxy-groups"].([]any)
+	if len(groups) == 0 {
+		t.Fatal("骨架缺 proxy-groups")
+	}
+
+	var gameGroup map[string]any
+	for _, g := range groups {
+		gm, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, _ := gm["name"].(string); strings.Contains(name, "游戏") {
+			gameGroup = gm
+			break
+		}
+	}
+	if gameGroup == nil {
+		t.Fatal("骨架缺 🎮 游戏 组")
+	}
+
+	proxies, _ := gameGroup["proxies"].([]any)
+	if len(proxies) == 0 {
+		t.Fatal("🎮 游戏 组 proxies 为空")
+	}
+	first, _ := proxies[0].(string)
+	if first != "DIRECT" {
+		t.Errorf("🎮 游戏 组默认应为 DIRECT（承载的是国内可直连的下载域名），实际为 %q", first)
+	}
+
+	// 必须保留手动切地区节点的能力，否则跨区联机无法处理。
+	hasRegional := false
+	for _, p := range proxies {
+		if s, ok := p.(string); ok && strings.Contains(s, "节点") && s != "节点选择" {
+			hasRegional = true
+			break
+		}
+	}
+	if !hasRegional {
+		t.Error("🎮 游戏 组应保留至少一个地区节点选项，否则无法跨区联机")
+	}
+}
