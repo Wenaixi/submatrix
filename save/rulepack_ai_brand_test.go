@@ -165,34 +165,32 @@ func TestSkeletonHasBrandGroups(t *testing.T) {
 	}
 }
 
-// TestMRSDisneyUsesGeositeNotProvider 锁定 2026-12-27 的决定：
-// 迪士尼不再占独立 provider，改走 GEOSITE，归到 🎬 流媒体。
+// TestDisneyNotRoutedAnywhere 锁定 2026-12-27 的决定：
+// 迪士尼整体不做分流——既不设独立 provider，也不走 GEOSITE 或 RULE-SET。
 //
-// 依据：骨架开了 geo-auto-update，geosite.dat 本来就要下载，
-// 用 GEOSITE 的边际成本为零；独立 provider 要多下一次 disney.mrs、
-// 多占一条 provider 定义。这条断言把决定固化，改回去必须先红。
-func TestMRSDisneyUsesGeositeNotProvider(t *testing.T) {
-	rules := ruleStrings(t, parsePack(t, "mrs"))
+// 背景：先删过独立 provider 改走 GEOSITE,disney，用户随后明确要求
+// 「直接删除就行，不用归流媒体」。因此三套自组装包都不应再出现
+// 任何迪士尼专属规则，其流量落到 MATCH 兜底。
+func TestDisneyNotRoutedAnywhere(t *testing.T) {
+	for _, preset := range []string{"mrs", "sukka", "minimal"} {
+		t.Run(preset, func(t *testing.T) {
+			rules := ruleStrings(t, parsePack(t, preset))
+			for _, prefix := range []string{
+				"GEOSITE,disney,", "RULE-SET,disney", "DOMAIN-SUFFIX,disney.com",
+			} {
+				if idx := indexOfRule(rules, prefix); idx >= 0 {
+					t.Errorf("不应再出现迪士尼专属规则，但命中 %q（第 %d 条）", prefix, idx)
+				}
+			}
 
-	geositeDisney := indexOfRule(rules, "GEOSITE,disney,🎬 流媒体")
-	if geositeDisney < 0 {
-		t.Fatal("mrs 规则包缺少 GEOSITE,disney,🎬 流媒体")
-	}
-
-	pack, ok := assets.EmbeddedRulePack("mrs")
-	if !ok {
-		t.Fatal("mrs 预设无内置规则包")
-	}
-	if strings.Contains(string(pack), "geosite/disney.mrs") {
-		t.Error("迪士尼不应再有独立 provider（disney.mrs 已被决定删除）")
-	}
-	if indexOfRule(rules, "RULE-SET,disney") >= 0 {
-		t.Error("迪士尼不应再走 RULE-SET，应改为 GEOSITE")
-	}
-
-	// 位置校验：迪士尼必须在直连之前，否则会被 cn 提前收走。
-	if direct := indexOfRule(rules, "RULE-SET,cn,DIRECT"); direct >= 0 && geositeDisney >= direct {
-		t.Errorf("GEOSITE,disney 必须排在直连之前：disney=%d cn=%d", geositeDisney, direct)
+			pack, ok := assets.EmbeddedRulePack(preset)
+			if !ok {
+				t.Fatalf("预设 %s 无内置规则包", preset)
+			}
+			if strings.Contains(string(pack), "geosite/disney.mrs") {
+				t.Error("不应再有迪士尼独立 provider（disney.mrs）")
+			}
+		})
 	}
 }
 

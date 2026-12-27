@@ -36,7 +36,7 @@ rules:
   - GEOSITE,steam,Steam
   - GEOSITE,youtube,🎬 流媒体
   - GEOSITE,netflix,🎬 流媒体
-  - GEOSITE,disney,🎬 流媒体
+  # 迪士尼不做分流（2026-12-27 按用户决定删除），流量落到 MATCH 兜底。
   - GEOSITE,spotify,🎬 流媒体
   - GEOSITE,tiktok,🎬 流媒体
   - GEOSITE,telegram,📲 电报
