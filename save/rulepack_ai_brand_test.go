@@ -1166,3 +1166,92 @@ func TestCommunicationFollowsTelegram(t *testing.T) {
 		})
 	}
 }
+
+// TestAllPacksCoverAnimeStreaming 锁定三套包覆盖动画/番剧类站点。
+//
+// 依据（2026-12-28 用 web_fetch 实抓内容确认）：
+// bahamut = bahamut.com.tw / gamer.com.tw（台湾动画平台，流媒体组内有台湾节点正好对口）
+// pixiv 11 条 / abema 21 条 / ehentai 8 条，均为纯海外内容站，无国内站点。
+func TestAllPacksCoverAnimeStreaming(t *testing.T) {
+	cats := []struct {
+		name     string
+		patterns map[string][]string
+	}{
+		{"bahamut 动画", map[string][]string{
+			"mrs":     {"RULE-SET,bahamut,"},
+			"sukka":   {"RULE-SET,bahamut,"},
+			"minimal": {"GEOSITE,bahamut,"},
+		}},
+		{"pixiv", map[string][]string{
+			"mrs":     {"RULE-SET,pixiv,"},
+			"sukka":   {"RULE-SET,pixiv,"},
+			"minimal": {"GEOSITE,pixiv,"},
+		}},
+		{"abema", map[string][]string{
+			"mrs":     {"RULE-SET,abema,"},
+			"sukka":   {"RULE-SET,abema,"},
+			"minimal": {"GEOSITE,abema,"},
+		}},
+		{"ehentai", map[string][]string{
+			"mrs":     {"RULE-SET,ehentai,"},
+			"sukka":   {"RULE-SET,ehentai,"},
+			"minimal": {"GEOSITE,ehentai,"},
+		}},
+	}
+
+	for _, c := range cats {
+		for _, preset := range []string{"mrs", "sukka", "minimal"} {
+			t.Run(c.name+"/"+preset, func(t *testing.T) {
+				rules := ruleStrings(t, parsePack(t, preset))
+				covered := false
+				for _, a := range c.patterns[preset] {
+					if indexOfRule(rules, a) >= 0 {
+						covered = true
+						break
+					}
+				}
+				if !covered {
+					t.Errorf("%s 缺「%s」（可接受任一：%s）",
+						preset, c.name, strings.Join(c.patterns[preset], " | "))
+				}
+			})
+		}
+	}
+}
+
+// TestNoEcommerceOrForumsCategory 锁住「刻意不接入」的两个类目，防后人照单全收。
+//
+// 依据（2026-12-28 用 web_fetch 实抓内容后否决）：
+// - category-ecommerce（1331 条）含 adidas.cn / adidas.com.cn / ikea.cn /
+//   muji.com.cn / nike.com.cn / shopee.cn / walmart.cn / miniso.cn / ebay.cn /
+//   bestbuy.cn 等大量中国站点。指向代理会把这些国内可直连的品牌官网白送出去，
+//   既吃代理流量又可能触发风控。
+// - category-forums（115 条）含 linux.do / nodeseek.com / nodeseek.org /
+//   v2ex.com / v2ex.co 等国内技术社区，同样会被误判去代理。
+//
+// 这条断言不是「功能锁」，而是「决策锁」：把否决理由固化在测试里，
+// 避免后来者看到上游有这两个分类就顺手接进来。
+func TestNoEcommerceOrForumsCategory(t *testing.T) {
+	// 三套包里都不应出现这两个分类的任何表达。
+	forbidden := []string{
+		"category-ecommerce",
+		"RULE-SET,ecommerce,",
+		"category-forums",
+		"RULE-SET,forums,",
+	}
+
+	for _, preset := range []string{"mrs", "sukka", "minimal"} {
+		t.Run(preset, func(t *testing.T) {
+			pack, ok := assets.EmbeddedRulePack(preset)
+			if !ok {
+				t.Fatalf("预设 %s 无内置规则包", preset)
+			}
+			content := string(pack)
+			for _, f := range forbidden {
+				if strings.Contains(content, f) {
+					t.Errorf("%s 不应接入 %q（含国内站点，会误伤直连）", preset, f)
+				}
+			}
+		})
+	}
+}

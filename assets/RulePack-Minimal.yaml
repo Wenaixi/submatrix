@@ -59,6 +59,11 @@ rules:
   # 迪士尼不做分流（2026-12-27 按用户决定删除），流量落到 MATCH 兜底。
   - GEOSITE,spotify,🎬 流媒体
   - GEOSITE,tiktok,🎬 流媒体
+  # 动画/番剧站点归流媒体（2026-12-28 与 mrs 对齐，均实测存在于内置 geosite）。
+  - GEOSITE,bahamut,🎬 流媒体
+  - GEOSITE,pixiv,🎬 流媒体
+  - GEOSITE,abema,🎬 流媒体
+  - GEOSITE,ehentai,🎬 流媒体
   - GEOSITE,telegram,📲 电报
   # 海外通信排电报之后（该分类含 telegram.org/t.me）。
   # 学术与加密货币走节点选择：纯海外资源。三分类均实测存在于内置 geosite。

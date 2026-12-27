@@ -321,6 +321,39 @@ rule-providers:
     path: ./ruleset/crypto.mrs
     interval: 86400
 
+  # 动画/番剧站点（2026-12-28 与 mrs 对齐）。
+  bahamut:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bahamut.mrs
+    path: ./ruleset/bahamut.mrs
+    interval: 86400
+
+  pixiv:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/pixiv.mrs
+    path: ./ruleset/pixiv.mrs
+    interval: 86400
+
+  abema:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/abema.mrs
+    path: ./ruleset/abema.mrs
+    interval: 86400
+
+  ehentai:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/ehentai.mrs
+    path: ./ruleset/ehentai.mrs
+    interval: 86400
+
 rules:
   # ---------- 第一段：拦截（全部域名类） ----------
   - RULE-SET,sukkA_reject,🚫 广告拦截
@@ -352,6 +385,11 @@ rules:
   - RULE-SET,github,GitHub
   - RULE-SET,steam,Steam
   - RULE-SET,sukkA_stream,🎬 流媒体
+  # 动画/番剧站点归流媒体（2026-12-28 与 mrs 对齐；均纯海外无国内站点）。
+  - RULE-SET,bahamut,🎬 流媒体
+  - RULE-SET,pixiv,🎬 流媒体
+  - RULE-SET,abema,🎬 流媒体
+  - RULE-SET,ehentai,🎬 流媒体
   - RULE-SET,sukkA_stream_us,🇺🇸 美国节点
   - RULE-SET,sukkA_stream_jp,🇯🇵 日本节点
   - RULE-SET,sukkA_stream_hk,🇭🇰 香港节点

@@ -309,6 +309,39 @@ rule-providers:
     path: ./ruleset/crypto.mrs
     interval: 86400
 
+  # 动画/番剧站点（2026-12-28 实测内容后接入，均纯海外无国内站点）。
+  bahamut:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bahamut.mrs
+    path: ./ruleset/bahamut.mrs
+    interval: 86400
+
+  pixiv:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/pixiv.mrs
+    path: ./ruleset/pixiv.mrs
+    interval: 86400
+
+  abema:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/abema.mrs
+    path: ./ruleset/abema.mrs
+    interval: 86400
+
+  ehentai:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/ehentai.mrs
+    path: ./ruleset/ehentai.mrs
+    interval: 86400
+
 rules:
   # ---------- 第一段：拦截（非 IP） ----------
   - RULE-SET,ads,🚫 广告拦截
@@ -356,6 +389,14 @@ rules:
   # 学术与加密货币走节点选择（代理）：两类都是纯海外资源，国内无可用镜像。
   - RULE-SET,scholar,节点选择
   - RULE-SET,crypto,节点选择
+  # 动画/番剧类站点归流媒体（2026-12-28 实测内容后接入）：
+  # bahamut 实测 bahamut.com.tw / gamer.com.tw（台湾动画平台，
+  # 流媒体组内有台湾节点正好对口）；pixiv 11 条、abema 21 条、ehentai 8 条，
+  # 均为纯海外内容站，无国内站点。
+  - RULE-SET,bahamut,🎬 流媒体
+  - RULE-SET,pixiv,🎬 流媒体
+  - RULE-SET,abema,🎬 流媒体
+  - RULE-SET,ehentai,🎬 流媒体
   - RULE-SET,github,GitHub
   - RULE-SET,steam,Steam
   - RULE-SET,apple,🍎 苹果
