@@ -870,3 +870,110 @@ func mapKeysForTest(m map[string]any) []string {
 	}
 	return out
 }
+
+// TestAllPacksCoverTrackerHTTPDNSDevFinance 锁定三套包在四类上同等覆盖。
+//
+// 背景（2026-12-27）：mrs 先补齐 tracker / httpdns / dev / finance 四类后，
+// sukka 与 minimal 仍缺。这三套共用同一份骨架，若覆盖不一致，
+// 用户切预设时会莫名其妙丢分流——而预设切换本应只换规则来源、不换能力。
+//
+// 三套的表达方式不同（mrs/sukka 用 RULE-SET 外部 provider，
+// minimal 用 GEOSITE 内置库），故按「可接受任一表达」校验，不硬比 provider 名。
+func TestAllPacksCoverTrackerHTTPDNSDevFinance(t *testing.T) {
+	cats := []struct {
+		name     string
+		patterns map[string][]string
+	}{
+		{"BT tracker 直连", map[string][]string{
+			"mrs":     {"RULE-SET,tracker,"},
+			"sukka":   {"RULE-SET,tracker,"},
+			"minimal": {"GEOSITE,category-public-tracker,"},
+		}},
+		{"国内 HTTPDNS 直连", map[string][]string{
+			"mrs":     {"RULE-SET,httpdns_cn,"},
+			"sukka":   {"RULE-SET,httpdns_cn,"},
+			"minimal": {"GEOSITE,category-httpdns-cn,"},
+		}},
+		{"开发者国内可直连", map[string][]string{
+			"mrs":     {"RULE-SET,dev_cn,"},
+			"sukka":   {"RULE-SET,dev_cn,"},
+			"minimal": {"GEOSITE,category-dev@cn,"},
+		}},
+		{"金融国内可直连", map[string][]string{
+			"mrs":     {"RULE-SET,finance_cn,"},
+			"sukka":   {"RULE-SET,finance_cn,"},
+			"minimal": {"GEOSITE,category-finance@cn,"},
+		}},
+	}
+
+	for _, c := range cats {
+		for _, preset := range []string{"mrs", "sukka", "minimal"} {
+			t.Run(c.name+"/"+preset, func(t *testing.T) {
+				rules := ruleStrings(t, parsePack(t, preset))
+				accepts := c.patterns[preset]
+				covered := false
+				for _, a := range accepts {
+					if indexOfRule(rules, a) >= 0 {
+						covered = true
+						break
+					}
+				}
+				if !covered {
+					t.Errorf("%s 缺「%s」（可接受任一：%s）",
+						preset, c.name, strings.Join(accepts, " | "))
+				}
+			})
+		}
+	}
+}
+
+// TestAllPacksTrackerHTTPDNSPrecedeProxy 锁定三套包的 tracker/HTTPDNS 都排在最前。
+//
+// 上一轮只锁了 mrs（TestMRSTrackerAndHTTPDNSDirect）。本轮补齐 sukka 与 minimal 后，
+// 必须同样锁它们的顺序——否则补了规则却排在代理段之后，等于白补
+// （前面的代理规则一旦命中就不再往下看）。
+func TestAllPacksTrackerHTTPDNSPrecedeProxy(t *testing.T) {
+	type anchor struct {
+		preset string
+		prefix string
+	}
+	// 每套包第一个「会判给代理」的规则，作为「必须在其之前」的锚点。
+	anchors := []anchor{
+		{"mrs", "RULE-SET,ai-providers"},
+		{"sukka", "RULE-SET,ai_global"},
+		{"minimal", "GEOSITE,openai,"},
+	}
+
+	for _, a := range anchors {
+		t.Run(a.preset, func(t *testing.T) {
+			rules := ruleStrings(t, parsePack(t, a.preset))
+
+			proxyIdx := indexOfRule(rules, a.prefix)
+			if proxyIdx < 0 {
+				t.Fatalf("%s 找不到锚点 %q", a.preset, a.prefix)
+			}
+
+			var trackerIdx, httpdnsIdx int
+			switch a.preset {
+			case "minimal":
+				trackerIdx = indexOfRule(rules, "GEOSITE,category-public-tracker,")
+				httpdnsIdx = indexOfRule(rules, "GEOSITE,category-httpdns-cn,")
+			default:
+				trackerIdx = indexOfRule(rules, "RULE-SET,tracker,")
+				httpdnsIdx = indexOfRule(rules, "RULE-SET,httpdns_cn,")
+			}
+
+			if trackerIdx < 0 || httpdnsIdx < 0 {
+				t.Fatalf("%s 缺 tracker 或 httpdns 规则", a.preset)
+			}
+			if trackerIdx >= proxyIdx {
+				t.Errorf("%s 的 tracker 必须在 %q 之前：tracker=%d 代理=%d",
+					a.preset, a.prefix, trackerIdx, proxyIdx)
+			}
+			if httpdnsIdx >= proxyIdx {
+				t.Errorf("%s 的 httpdns 必须在 %q 之前：httpdns=%d 代理=%d",
+					a.preset, a.prefix, httpdnsIdx, proxyIdx)
+			}
+		})
+	}
+}

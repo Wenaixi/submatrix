@@ -261,10 +261,50 @@ rule-providers:
     path: ./ruleset/ai_global.mrs
     interval: 86400
 
+  # ---------- 与 mrs 同等的四类补充（2026-12-27 对齐） ----------
+  # Sukka 自家没有 tracker / httpdns / dev / finance 分类，
+  # 故引 MetaCubeX 同源（上游分类均已实测存在且条目数已知）。
+  tracker:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-public-tracker.mrs
+    path: ./ruleset/tracker.mrs
+    interval: 86400
+
+  httpdns_cn:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-httpdns-cn.mrs
+    path: ./ruleset/httpdns_cn.mrs
+    interval: 86400
+
+  dev_cn:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-dev@cn.mrs
+    path: ./ruleset/dev_cn.mrs
+    interval: 86400
+
+  finance_cn:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-finance@cn.mrs
+    path: ./ruleset/finance_cn.mrs
+    interval: 86400
+
 rules:
   # ---------- 第一段：拦截（全部域名类） ----------
   - RULE-SET,sukkA_reject,🚫 广告拦截
   - RULE-SET,sukkA_reject_extra,🚫 广告拦截
+  # BT tracker 与国内 HTTPDNS 必须直连且最前（2026-12-27 与 mrs 对齐）：
+  # tracker 走代理会被机场判滥用封号；HTTPDNS 绕过系统 DNS 直请 IP，
+  # 判给代理会让国内 App 解析异常（视频/微信加载失败）。
+  - RULE-SET,httpdns_cn,DIRECT
+  - RULE-SET,tracker,DIRECT
 
   # ---------- 第二段：iPhone/iCloud 私有中继与测速须直连 ----------
   - RULE-SET,sukkA_icloud_private_relay,DIRECT
@@ -280,6 +320,10 @@ rules:
   # 国内可直连的 Steam 与游戏平台域名先直连，再交给泛集。
   - RULE-SET,steam_cn,DIRECT
   - RULE-SET,games_cn,🎮 游戏
+  # 国内可直连的开发者与金融域名（2026-12-27 与 mrs 对齐）：
+  # 国内可达的技术与金融站点直连，不白占代理；支付走代理易触发银行风控。
+  - RULE-SET,dev_cn,DIRECT
+  - RULE-SET,finance_cn,DIRECT
   - RULE-SET,github,GitHub
   - RULE-SET,steam,Steam
   - RULE-SET,sukkA_stream,🎬 流媒体

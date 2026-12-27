@@ -15,6 +15,13 @@ rules:
   # 用内置 geosite 而非外部 MRS provider，符合本包「零外部下载」定位。
   - GEOSITE,category-ads-all,🚫 广告拦截
 
+  # ---------- BT tracker 与国内 HTTPDNS 必须直连且最前（2026-12-27 与 mrs 对齐）----------
+  # tracker 走代理会被机场判滥用封号；HTTPDNS 绕过系统 DNS 直请 IP，
+  # 判给代理会让国内 App 解析异常（视频/微信加载失败）。
+  # 四类均实测存在于内置 geosite（本包仍零外部下载）。
+  - GEOSITE,category-httpdns-cn,DIRECT
+  - GEOSITE,category-public-tracker,DIRECT
+
   # ---------- 非 IP：局域网与私有域名直连 ----------
   - DOMAIN-SUFFIX,lan,DIRECT
   - DOMAIN-SUFFIX,local,DIRECT
@@ -41,6 +48,9 @@ rules:
   - GEOSITE,steam@cn,DIRECT
   - GEOSITE,category-games@cn,🎮 游戏
   - GEOSITE,microsoft@cn,DIRECT
+  # 国内可直连的开发者与金融域名（2026-12-27 与 mrs 对齐）。
+  - GEOSITE,category-dev@cn,DIRECT
+  - GEOSITE,category-finance@cn,DIRECT
   # 品牌独立成组：GitHub 与 Steam 不再被「微软」「其他」吞掉。
   - GEOSITE,github,GitHub
   - GEOSITE,steam,Steam
