@@ -117,6 +117,22 @@ dns:
   proxy-server-nameserver:
     - https://dns.cloudflare.com/dns-query
     - https://1.1.1.1/dns-query
+  # DNS 分流策略（2026-12-27 按 mihomo 官方文档补）。
+  # 为什么必须有：只有 nameserver 一组时，所有域名都用同一组国内 DoH 解析。
+  # 后果有两面：
+  #   1) 国内站点（geosite:cn）若被国外 DNS 解析，CDN 会分配到海外节点，
+  #      表现为「明明直连却更慢」——这是最典型的 DNS 误配症状。
+  #   2) 国外站点（geolocation-!cn）若被国内 DNS 解析，可能被污染或拿到错误 IP。
+  # nameserver-policy 按域名把查询定向到对应解析器，两面同时解决。
+  nameserver-policy:
+    # 国内与私有域名 → 国内 DoH（CDN 就近分配，且防劫持）。
+    'geosite:cn,private':
+      - https://doh.pub/dns-query
+      - https://dns.alidns.com/dns-query
+    # 明确在国外的域名 → 国外 DoH（防污染）。
+    'geosite:geolocation-!cn':
+      - https://dns.cloudflare.com/dns-query
+      - https://1.1.1.1/dns-query
   fallback:
     - https://dns.cloudflare.com/dns-query
     - tls://8.8.4.4:853

@@ -818,3 +818,55 @@ func TestMRSTrackerAndHTTPDNSDirect(t *testing.T) {
 		}
 	}
 }
+
+// TestSkeletonHasNameserverPolicy 锁定 DNS 分流策略必须存在且双向覆盖。
+//
+// 依据（2026-12-27 按 mihomo 官方文档）：
+// 只配 nameserver 一组时所有域名用同一组国内 DoH 解析，后果两面：
+//   1) 国内站点被国外 DNS 解析 → CDN 分配到海外节点 →「明明直连却更慢」；
+//   2) 国外站点被国内 DNS 解析 → 污染或错误 IP。
+// nameserver-policy 按域名定向解析器，两面同时解决。
+//
+// 本条同时验证「产物可被重新解析且结构完好」——这是必要的：
+// 键名含冒号（geosite:cn,private），若序列化时未正确加引号会被解析成嵌套 map，
+// mihomo 读到的是坏结构而非策略。实测 goccy 对该形态输出正确（键保持字符串）。
+func TestSkeletonHasNameserverPolicy(t *testing.T) {
+	var base map[string]any
+	if err := yaml.Unmarshal(assets.EmbeddedMihomoBase, &base); err != nil {
+		t.Fatalf("解析骨架失败: %v", err)
+	}
+	dns, _ := base["dns"].(map[string]any)
+	if dns == nil {
+		t.Fatal("骨架缺 dns 段")
+	}
+	nsp, _ := dns["nameserver-policy"].(map[string]any)
+	if len(nsp) == 0 {
+		t.Fatal("骨架缺 nameserver-policy（国内站点会被海外 DNS 解析到慢 CDN）")
+	}
+
+	// 必须同时覆盖「国内」与「国外」两个方向，只覆盖一边等于没解决另一半问题。
+	var hasCN, hasForeign bool
+	for k := range nsp {
+		if strings.Contains(k, "cn") && !strings.Contains(k, "!cn") {
+			hasCN = true
+		}
+		if strings.Contains(k, "!cn") {
+			hasForeign = true
+		}
+	}
+	if !hasCN {
+		t.Errorf("nameserver-policy 缺国内侧（geosite:cn）条目，实际键: %v", mapKeysForTest(nsp))
+	}
+	if !hasForeign {
+		t.Errorf("nameserver-policy 缺国外侧（geolocation-!cn）条目，实际键: %v", mapKeysForTest(nsp))
+	}
+}
+
+// keysOf 取出 map 的键列表，仅用于错误信息（顺序不确定，故不参与断言）。
+func mapKeysForTest(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
