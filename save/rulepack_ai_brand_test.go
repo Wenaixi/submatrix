@@ -1034,3 +1034,47 @@ func TestGameGroupDefaultsToDirect(t *testing.T) {
 		t.Error("🎮 游戏 组应保留至少一个地区节点选项，否则无法跨区联机")
 	}
 }
+
+// TestSukkaBrandGroupsPrecedeGlobal 锁定 sukka 的品牌组规则必须排在 sukkA_global 之前。
+//
+// 依据（2026-12-27 实测 sukka global.txt 内容）：sukkA_global 共 1277 条，
+// 含 DOMAIN-KEYWORD,google / dropbox / facebook / discord / whatsapp 等宽泛关键词，
+// 目标是「节点选择」（代理兜底）。它是域名类的兜底，一旦命中就不再往下看。
+//
+// 因此 github / steam 这两条品牌规则若排在它之后，会被 DOMAIN-KEYWORD
+// 先行收走——品牌组形同不存在，且不报错。这类静默失效最难自查。
+// 同理 sukkA_microsoft / sukkA_apple_services 也必须在前，否则它们的域名
+// 会被 global 的宽泛关键词（如 google 覆盖的 gstatic）抢走。
+func TestSukkaBrandGroupsPrecedeGlobal(t *testing.T) {
+	rules := ruleStrings(t, parsePack(t, "sukka"))
+
+	globalIdx := indexOfRule(rules, "RULE-SET,sukkA_global")
+	if globalIdx < 0 {
+		t.Fatal("sukka 缺 sukkA_global")
+	}
+
+	// 必须在 global 之前的规则：品牌组与主要服务组。
+	mustPrecede := []struct {
+		rule string
+		name string
+	}{
+		{"RULE-SET,github", "GitHub 品牌组"},
+		{"RULE-SET,steam,", "Steam 品牌组"},
+		{"RULE-SET,sukkA_stream", "流媒体组"},
+		{"RULE-SET,sukkA_microsoft", "微软组"},
+		{"RULE-SET,sukkA_apple_services", "苹果服务组"},
+		{"RULE-SET,sukkA_telegram", "电报组"},
+	}
+
+	for _, m := range mustPrecede {
+		idx := indexOfRule(rules, m.rule)
+		if idx < 0 {
+			t.Errorf("sukka 缺 %s（%q）", m.name, m.rule)
+			continue
+		}
+		if idx >= globalIdx {
+			t.Errorf("%s 必须排在 sukkA_global 之前：本规则=%d global=%d（否则被 DOMAIN-KEYWORD 截走）",
+				m.name, idx, globalIdx)
+		}
+	}
+}
