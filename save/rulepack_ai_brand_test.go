@@ -217,3 +217,90 @@ func TestSukkaCarriesGoogleGeminiForAntigravity(t *testing.T) {
 		t.Errorf("google-gemini 必须排在 sukkA_ai 之前：gemini=%d sukkA_ai=%d", gemini, sukkaAI)
 	}
 }
+
+// TestRulePackCategoryCoverage 锁定三套自组装包的类目覆盖矩阵。
+//
+// 为什么需要这张表：三套包对同一类目用不同表达——mrs 与 minimal 用
+// RULE-SET/GEOSITE 直名，sukka 走自家命名（sukkA_ai 覆盖 AI 与通用 google）。
+// 直接比 provider 名会误判，所以按「语义类目 → 该包可接受的任一表达」校验。
+//
+// 2026-12-27 实测补过一次：minimal 曾缺 ads/apple/microsoft/bilibili/spotify/tiktok，
+// 这些流量全落 MATCH。这条断言防的就是同类回退。
+func TestRulePackCategoryCoverage(t *testing.T) {
+	type category struct {
+		name     string
+		patterns map[string][]string
+	}
+
+	cats := []category{
+		{"GitHub 独立", map[string][]string{
+			"mrs":     {"RULE-SET,github,"},
+			"sukka":   {"RULE-SET,github,"},
+			"minimal": {"GEOSITE,github,"},
+		}},
+		{"Steam 独立", map[string][]string{
+			"mrs":     {"RULE-SET,steam,"},
+			"sukka":   {"RULE-SET,steam,"},
+			"minimal": {"GEOSITE,steam,"},
+		}},
+		{"Google AI（含反重力）", map[string][]string{
+			"mrs":     {"RULE-SET,google-gemini,"},
+			"sukka":   {"RULE-SET,google-gemini,"},
+			"minimal": {"GEOSITE,google-gemini,"},
+		}},
+		{"OpenAI", map[string][]string{
+			"mrs": {"RULE-SET,openai,"},
+			// sukkA_ai 本身含 openai 域名，故算覆盖。
+			"sukka":   {"RULE-SET,sukkA_ai,"},
+			"minimal": {"GEOSITE,openai,"},
+		}},
+		{"通用 google", map[string][]string{
+			"mrs": {"RULE-SET,google,"},
+			// sukka 由 sukkA_ai 与 sukkA_apple_services 分担，不单列 google。
+			"sukka":   {"RULE-SET,sukkA_ai,", "RULE-SET,sukkA_apple_services,"},
+			"minimal": {"GEOSITE,google,"},
+		}},
+		{"中国直连", map[string][]string{
+			"mrs":     {"RULE-SET,cn,DIRECT"},
+			"sukka":   {"RULE-SET,sukkA_domestic,", "RULE-SET,sukkA_china_ip,"},
+			"minimal": {"GEOSITE,cn,DIRECT", "DOMAIN-SUFFIX,local,DIRECT"},
+		}},
+		{"局域网直连", map[string][]string{
+			"mrs":     {"RULE-SET,private_ip,DIRECT"},
+			"sukka":   {"RULE-SET,sukkA_lan,"},
+			"minimal": {"DOMAIN-SUFFIX,lan,DIRECT", "GEOSITE,private,DIRECT"},
+		}},
+		{"广告拦截", map[string][]string{
+			"mrs":     {"RULE-SET,ads,"},
+			"sukka":   {"RULE-SET,sukkA_reject,"},
+			"minimal": {"GEOSITE,category-ads-all,"},
+		}},
+		{"兜底 MATCH", map[string][]string{
+			"mrs":     {"MATCH,"},
+			"sukka":   {"MATCH,"},
+			"minimal": {"MATCH,"},
+		}},
+	}
+
+	for _, preset := range []string{"mrs", "sukka", "minimal"} {
+		rules := ruleStrings(t, parsePack(t, preset))
+		t.Run(preset, func(t *testing.T) {
+			for _, c := range cats {
+				accepts := c.patterns[preset]
+				if len(accepts) == 0 {
+					continue
+				}
+				covered := false
+				for _, prefix := range accepts {
+					if indexOfRule(rules, prefix) >= 0 {
+						covered = true
+						break
+					}
+				}
+				if !covered {
+					t.Errorf("缺少类目 %q（可接受任一：%s）", c.name, strings.Join(accepts, " | "))
+				}
+			}
+		})
+	}
+}
