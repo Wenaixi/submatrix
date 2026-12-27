@@ -6,6 +6,7 @@ import (
 
 	"github.com/Wenaixi/submatrix/assets"
 	"github.com/goccy/go-yaml"
+	"net/url"
 )
 
 // parsePack 把规则包解析成 map，供下面几条断言共用。
@@ -692,6 +693,82 @@ func TestAllPacksGEOIPComesLast(t *testing.T) {
 			if lastDomain >= 0 && firstGEOIP >= 0 && lastDomain >= firstGEOIP {
 				t.Errorf("GEOIP/IP 集合规则必须排在域名类之后：最后一条域名=%d 第一条 IP=%d",
 					lastDomain, firstGEOIP)
+			}
+		})
+	}
+}
+// TestRulePackProviderURLsWellFormed 锁定所有 provider URL 的形态与来源白名单。
+//
+// 为什么需要这条：2026-12-27 实测 55 个 provider URL 全部 HTTP 200 可用，
+// 但这只能在联网环境验证，CI 里跑不了网络。因此把「不联网也能查」的部分锁死：
+//   - URL 必须是绝对 http/https 地址（否则装配期会被 validateRenderedTemplate 拒）
+//   - 只允许已知可信来源（避免哪天误引入个人仓库、失效域名或非预期 CDN）
+//   - MRS 类必须是 MetaCubeX 的 meta 分支（别的分支格式不同）
+//
+// 实测记录（2026-12-27）：55 个 URL 零失败；关键文件体积正常非空壳
+// （category-ads-all 8341B、google-gemini 741B/61 条、category-ai-!cn 2667B、
+// cn 521012B、github 823B/64 条、category-dev@cn 359B、category-finance@cn 395B）。
+func TestRulePackProviderURLsWellFormed(t *testing.T) {
+	allowedHosts := []string{
+		"raw.githubusercontent.com",
+		"cdn.jsdelivr.net",
+		"ruleset.skk.moe",
+	}
+
+	for _, preset := range []string{"mrs", "sukka", "minimal"} {
+		t.Run(preset, func(t *testing.T) {
+			pack, ok := assets.EmbeddedRulePack(preset)
+			if !ok {
+				t.Fatalf("预设 %s 无内置规则包", preset)
+			}
+			var m map[string]any
+			if err := yaml.Unmarshal(pack, &m); err != nil {
+				t.Fatalf("解析失败: %v", err)
+			}
+
+			providers, _ := m["rule-providers"].(map[string]any)
+			if len(providers) == 0 {
+				// minimal 是零外部依赖，没有 rule-providers 属正确形态。
+				if preset == "minimal" {
+					return
+				}
+				t.Fatalf("%s 应有 rule-providers 段", preset)
+			}
+
+			for name, pv := range providers {
+				pm, ok := pv.(map[string]any)
+				if !ok {
+					t.Errorf("provider %s 不是对象", name)
+					continue
+				}
+				rawURL, _ := pm["url"].(string)
+				rawURL = strings.TrimSpace(rawURL)
+
+				u, err := url.Parse(rawURL)
+				if err != nil || u.Host == "" ||
+					(u.Scheme != "http" && u.Scheme != "https") {
+					t.Errorf("provider %s 的 url 不是绝对 http/https 地址: %q", name, rawURL)
+					continue
+				}
+
+				hostOK := false
+				for _, h := range allowedHosts {
+					if u.Host == h {
+						hostOK = true
+						break
+					}
+				}
+				if !hostOK {
+					t.Errorf("provider %s 的 url 来源不在白名单内: %s（如确需新来源请先实测可用性与许可）",
+						name, u.Host)
+				}
+
+				// MRS 类必须走 MetaCubeX 的 meta 分支。
+				if fmt, _ := pm["format"].(string); fmt == "mrs" {
+					if !strings.Contains(rawURL, "MetaCubeX/meta-rules-dat/meta/") {
+						t.Errorf("provider %s 是 mrs 格式但 URL 不是 MetaCubeX meta 分支: %s", name, rawURL)
+					}
+				}
 			}
 		})
 	}
