@@ -219,6 +219,20 @@ rule-providers:
     path: ./ruleset/sukka_telegram_ip.txt
     interval: 86400
 
+  # sukkA_ai 实测缺反重力核心端点（2026-12-27 实测差集）：
+  # 它有 DOMAIN,antigravity.google，但没有 +.antigravity.google.com、
+  # antigravity.googleapis.com、antigravity-pa.googleapis.com、
+  # antigravity.static.usercontent.goog。Google 官方把 antigravity.google
+  # 与 *.antigravity.google.com 列为两个不同端点，缺后者会导致反重力
+  # 的部分请求落到 MATCH。因此补一条 MetaCubeX google-gemini 兜住。
+  google-gemini:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/google-gemini.mrs
+    path: ./ruleset/google-gemini.mrs
+    interval: 86400
+
 rules:
   # ---------- 第一段：拦截（全部域名类） ----------
   - RULE-SET,sukkA_reject,🚫 广告拦截
@@ -229,6 +243,8 @@ rules:
   - RULE-SET,sukkA_speedtest,DIRECT
 
   # ---------- 第三段：服务分流（全部域名类） ----------
+  # 先 google-gemini 补齐反重力与会话端点，再 sukkA_ai 覆盖其余 AI。
+  - RULE-SET,google-gemini,🤖 AI服务
   - RULE-SET,sukkA_ai,🤖 AI服务
   # 品牌独立：必须排在 sukkA_microsoft 之前，
   # 否则 GitHub 会先被「微软」收走，Steam 会掉进 global 兜底。

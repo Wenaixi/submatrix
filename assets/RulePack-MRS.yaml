@@ -71,13 +71,9 @@ rule-providers:
     path: ./ruleset/netflix.mrs
     interval: 86400
 
-  disney:
-    type: http
-    behavior: domain
-    format: mrs
-    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/disney.mrs
-    path: ./ruleset/disney.mrs
-    interval: 86400
+  # disney 不设独立 provider（2026-12-27 按用户决定删除）：
+  # 迪士尼只占一个 provider 与一条规则，而骨架开了 geo-auto-update，
+  # geosite.dat 本来就要下载，改走 GEOSITE,disney 的边际成本为零。
 
   openai:
     type: http
@@ -210,7 +206,9 @@ rules:
   - RULE-SET,google,🔍 谷歌
   - RULE-SET,youtube,🎬 流媒体
   - RULE-SET,netflix,🎬 流媒体
-  - RULE-SET,disney,🎬 流媒体
+  # 迪士尼不再单独占一个 provider：骨架已开 geo-auto-update，
+  # geosite.dat 本来就要下载，用 GEOSITE 取迪士尼的边际成本为零。
+  - GEOSITE,disney,🎬 流媒体
   - RULE-SET,spotify,🎬 流媒体
   - RULE-SET,tiktok,🎬 流媒体
   - RULE-SET,twitter,节点选择
