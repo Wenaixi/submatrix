@@ -198,7 +198,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇭🇰|香港|hk|hong)'
+    filter: '(?i)(🇭🇰|香港|\bhk\b|hong)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -210,7 +210,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇹🇼|台湾|tw|taiwan)'
+    filter: '(?i)(🇹🇼|台湾|\btw\b|taiwan)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -222,7 +222,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇯🇵|日本|jp|japan)'
+    filter: '(?i)(🇯🇵|日本|\bjp\b|japan)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -234,7 +234,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇰🇷|韩国|kr|korea)'
+    filter: '(?i)(🇰🇷|韩国|\bkr\b|korea)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -246,7 +246,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇸🇬|新加坡|sg|singapore)'
+    filter: '(?i)(🇸🇬|新加坡|\bsg\b|singapore)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -258,7 +258,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇺🇸|美国|united states|us)'
+    filter: '(?i)(🇺🇸|美国|united states|\bus\b)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -270,7 +270,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇬🇧|英国|united kingdom|uk)'
+    filter: '(?i)(🇬🇧|英国|united kingdom|\buk\b)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -282,7 +282,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇩🇪|德国|de|germany)'
+    filter: '(?i)(🇩🇪|德国|\bde\b|germany)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -294,7 +294,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇫🇷|法国|fr|france)'
+    filter: '(?i)(🇫🇷|法国|\bfr\b|france)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -306,7 +306,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇨🇦|加拿大|canada|ca)'
+    filter: '(?i)(🇨🇦|加拿大|canada|\bca\b)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -318,7 +318,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇦🇺|澳大利亚|澳洲|australia|au)'
+    filter: '(?i)(🇦🇺|澳大利亚|澳洲|australia|\bau\b)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -330,7 +330,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇳🇱|荷兰|netherlands|nl)'
+    filter: '(?i)(🇳🇱|荷兰|netherlands|\bnl\b)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -342,7 +342,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    filter: '(?i)(🇷🇺|俄罗斯|russia|ru)'
+    filter: '(?i)(🇷🇺|俄罗斯|russia|\bru\b)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204
@@ -354,7 +354,7 @@ proxy-groups:
     type: url-test
     include-all: true
     exclude-type: direct
-    exclude-filter: '(?i)(🇭🇰|香港|hk|hong|🇹🇼|台湾|tw|taiwan|🇯🇵|日本|jp|japan|🇰🇷|韩国|kr|korea|🇸🇬|新加坡|sg|singapore|🇺🇸|美国|united states|us|🇬🇧|英国|united kingdom|uk|🇩🇪|德国|de|germany|🇫🇷|法国|fr|france|🇨🇦|加拿大|canada|ca|🇦🇺|澳大利亚|澳洲|australia|au|🇳🇱|荷兰|netherlands|nl|🇷🇺|俄罗斯|russia|ru)'
+    exclude-filter: '(?i)(🇭🇰|香港|\bhk\b|hong|🇹🇼|台湾|\btw\b|taiwan|🇯🇵|日本|\bjp\b|japan|🇰🇷|韩国|\bkr\b|korea|🇸🇬|新加坡|\bsg\b|singapore|🇺🇸|美国|united states|\bus\b|🇬🇧|英国|united kingdom|\buk\b|🇩🇪|德国|\bde\b|germany|🇫🇷|法国|\bfr\b|france|🇨🇦|加拿大|canada|\bca\b|🇦🇺|澳大利亚|澳洲|australia|\bau\b|🇳🇱|荷兰|netherlands|\bnl\b|🇷🇺|俄罗斯|russia|\bru\b)'
     tolerance: 50
     interval: 300
     url: https://gstatic.com/generate_204

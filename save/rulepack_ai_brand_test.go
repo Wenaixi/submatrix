@@ -1325,3 +1325,68 @@ func TestGoogleAndTelegramGroupsHaveRegionalOptions(t *testing.T) {
 		t.Error("📲 电报 组应至少有一个具体地区节点（Telegram 数据中心在港/新/日）")
 	}
 }
+
+// TestRegionalFiltersHaveWordBoundaries 锁定地区组的国家码正则必须加 \b 词边界。
+//
+// 缺陷（2026-12-28 实测发现）：13 个地区组的 filter 用裸两字母国家码，
+// 如美国组是 (?i)(🇺🇸|美国|united states|us)。裸 us 会匹配任何含 "us" 的字符串：
+//   Russia    → 含 us（词尾）→ 俄罗斯节点被收进美国组
+//   Australia → 含 us（词中）→ 澳大利亚节点被收进美国组
+//   Belarus   → 含 us（词尾）→ 白俄罗斯节点被收进美国组
+//   Denmark   → 含 de       → 丹麦节点被收进德国组
+//   Delhi     → 含 de       → 含 Delhi 的节点名被收进德国组
+// 同理 ca/au/uk/fr/nl/ru 等都有同类误匹配。
+//
+// 后果：地区组里混入错误地区的节点，url-test 在错误的池里挑「最快」；
+// 同时「其他节点」的 exclude-filter 用同样的裸码，会把本该归入其他组的节点也排掉。
+//
+// 修法：两字母码加 \b。须用 \b 而非 lookahead —— Go 的 regexp 是 RE2 语法，
+// 实测 (?![a-z]) 与 (?<![a-z]) 均「不支持 Perl 语法」而编译失败，
+// 只有 \bus\b 可用（实测误匹配 0/4、正确匹配 3/3，且中文名与 🇺🇸US²_5 形态都正常）。
+func TestRegionalFiltersHaveWordBoundaries(t *testing.T) {
+	// 需要 \b 包裹的两字母码全集。
+	codes := []string{"hk", "tw", "jp", "kr", "sg", "us", "uk", "de", "fr", "ca", "au", "nl", "ru"}
+
+	var base map[string]any
+	if err := yaml.Unmarshal(assets.EmbeddedMihomoBase, &base); err != nil {
+		t.Fatalf("解析骨架失败: %v", err)
+	}
+
+	groups, _ := base["proxy-groups"].([]any)
+	checked := 0
+
+	for _, g := range groups {
+		gm, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		// filter 与 exclude-filter 都要查：两者用同一套国家码。
+		for _, key := range []string{"filter", "exclude-filter"} {
+			raw, ok := gm[key].(string)
+			if !ok || raw == "" {
+				continue
+			}
+			checked++
+			for _, code := range codes {
+				// 裸码的判定：前面不是反斜杠（即不带 \b），且作为独立分支出现。
+				// 用正则找「|code|」「|code)」「(code|」这类不带 \b 的形态。
+				badPatterns := []string{
+					"|" + code + "|",  // 中间分支
+					"|" + code + ")",  // 末分支
+					"(" + code + "|",  // 首分支
+				}
+				for _, bp := range badPatterns {
+					if strings.Contains(raw, bp) {
+						t.Errorf("%v 的 %s 含裸国家码 %q（应写 \\b%s\\b，否则 Russia/Australia 会被误收）",
+							gm["name"], key, bp, code)
+						break
+					}
+				}
+			}
+		}
+	}
+
+	if checked == 0 {
+		t.Fatal("未找到任何 filter / exclude-filter，断言未生效")
+	}
+}
