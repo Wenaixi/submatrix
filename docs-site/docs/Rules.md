@@ -14,7 +14,7 @@
 | `direct_pure` | 无 | 纯节点直通，不注入任何策略组 |
 | `custom` | `overwrite-url` 指定的模板；未填则 `Mihomo-Rules-CDN.yaml` | 自定义模板 |
 | `mrs` | `Mihomo-Base.yaml` 骨架 + `RulePack-MRS.yaml` | **默认**。MetaCubeX 官方 MRS 规则包，加载最快 |
-| `sukka` | 骨架 + `RulePack-Sukka.yaml` | SukkA 规则集，仅 text 格式 |
+| `sukka` | 骨架 + `RulePack-Sukka.yaml` | SukkA 自家规则集，另补少量 MetaCubeX 的 mrs 分类（`ai_global`、`google-gemini`、`steam_cn`、`games_cn`、`dev_cn`、`finance_cn`、动画四类等）。SukkA 自身无 `@cn` 概念，故这些子集直接引 MetaCubeX 同源数据 |
 | `minimal` | 骨架 + `RulePack-Minimal.yaml` | 零第三方依赖，只用内置 GEOIP/GEOSITE |
 
 取值大小写与首尾空白不敏感，空值回落默认。保存配置时写入未知预设会直接返回 400，并列出上面八个合法值；运行期不会再静默落回 126 模板。
@@ -23,15 +23,60 @@
 
 `mrs` / `sukka` / `minimal` 共用同一份 `Mihomo-Base.yaml` 骨架，只替换规则段，因此三者行为一致的部分如下：
 
-**AI 专项排在通用 google 与直连之前。** 顺序是 `ai-providers` → `google-gemini` → `openai` → 通用 `google` → 直连 `cn`。这条顺序是修 AI Studio 的关键：
+**AI 专项排在通用 google 与直连之前。** `mrs` 的顺序是 `ai-providers` → `google-gemini` → `ai_global` → `openai`
+→ 通用 `google` → 直连 `cn`；`sukka` 是 `ai_global` → `google-gemini` → `sukkA_ai`；
+`minimal` 是 `openai` → `category-ai-!cn` → `google-gemini`。三者都排在 `cn` 直连之前。这条顺序是修 AI Studio 的关键：
 `acl4ssr` 把 `GoogleCN`（直连清单）排在 AI 规则之前，而该清单含 `www.gstatic.com`、`fonts.gstatic.com`、`update.googleapis.com`，
 于是 AI Studio 的静态资源与接口被提前直连，表现为「页面框架出来了、内容加载不全」。自组装预设把 AI 专项抢在前面，并用 `google-gemini`
 覆盖 `aistudio.google.com`、`antigravity.google`、`antigravity*.googleapis.com`、`cloudcode-pa.googleapis.com`。
+
+`ai_global`（MetaCubeX 的 `category-ai-!cn`，253 条）覆盖 Claude、Perplexity、Copilot、Grok、Midjourney 等。
+只有 `google-gemini` 与 `openai` 时这些服务没有专属规则，会掉进 `MATCH` 兜底，被当成普通流量走默认节点。
+
+**国内可直连的子集（`@cn`）排在对应泛集之前。** `steam@cn`、`microsoft@cn`、`category-games@cn`、
+`category-dev@cn`、`category-finance@cn` 都是「中国有接入点、可直连」的小集合，指向 `DIRECT`；
+若排在泛集之后，先被 `steam` / `microsoft` / `category-dev` 收走就会绕一趟代理。
+**不要抄 `GEOSITE,geolocation-!cn@cn`**：该分组只在原版 v2fly 存在，MetaCubeX（Loyalsoldier 分支）返回 404，
+必须像上面这样逐个子集写，否则是一条静默失效的规则。
+
+**BT 与 HTTPDNS 排在最前，只给 `DIRECT`。** `category-public-tracker`（BT 站，走代理会被机场判滥用封号）
+与 `category-httpdns-cn`（百度/微信/阿里/爱奇艺的 HTTPDNS，绕过系统 DNS 直请 IP）若排在代理规则之后会被截走，
+表现为视频与微信异常。
+
+**`communication` 必须排在 `telegram` 之后。** 该分类自身含 `telegram.org` / `t.me` / `tdesktop.com`，
+排前面会先收走电报流量；两者目标组相同，但 `telegram` 专用集更精确。
 
 **GitHub 与 Steam 是独立品牌组。** 它们不再被「代码托管」「游戏」「微软」等中文合并组收走。骨架的 `GitHub` 组默认给 `节点选择` 与 `DIRECT`，
 `Steam` 组默认 `DIRECT` 优先（商店与下载在国内直连通常更快，社区与创意工坊再手动切代理）。
 
 `mrs` / `sukka` / `minimal` 走「骨架 + 规则包」：骨架不含 `proxy-providers`，节点以 `proxies` 内联写入，策略组用 `include-all` 匹配，产物里不会出现带凭据的远端直链。其余预设是整份模板，通过 `{{ProviderURL}}` 占位符引用本组节点。
+
+骨架的 `tun` 段对三者共同生效，两处默认值不是随手填的：
+
+- `stack: mips`。官方文档明确「打开了防火墙时无法使用 `system` 与 `mixed` 协议栈」，而 `mixed` 是 TCP 走 `system`、
+  UDP 走 `gvisor`，TCP 侧仍依赖内核栈——用户开着 Windows 防火墙时 TUN 会直接失效。`mips` 是 mihomo 自研 IP 协议栈，
+  不依赖内核栈。这份骨架定位是「发给别人用的客户端配置」（`allow-lan: false`、面板只监听回环），
+  不该要求接收方先去改防火墙。
+- `dns-mode: hijack`。留空时官方行为随平台而异：Windows/Linux 在启用 `auto-route` 时默认 `hijack`，macOS 默认 `disabled`。
+  于是同一份配置在 macOS 上不会把 tun 地址设为系统 DNS，表现为「TUN 开了但部分应用不走代理」。
+
+## 地区节点组的匹配规则
+
+13 个地区组用 `filter` 正则从全量节点名里挑节点，`其他节点` 用对应的 `exclude-filter` 收剩下的。
+国家码一律写成 `\bxx\b`，不能写裸 `us` / `de` / `ca` 这类两字母码：
+
+```
+Russia     含 us（词尾）  → 被收进美国组
+Australia  含 us（词中）  → 被收进美国组
+Belarus    含 us（词尾）  → 被收进美国组
+Denmark    含 de          → 被收进德国组
+```
+
+后果是 url-test 在错误的池里挑「最快」，用户选「美国节点」实际可能走俄罗斯；
+同时 `其他节点` 的 `exclude-filter` 用同一套裸码，会让这些节点两边都进不去。
+
+命中的形态只有三种：`US` 独立成词（`US²_5`、`US-01`、`us-node`）、国旗 emoji、中文国家名（`美国`）。
+`USnode` 这类粘连写法不会命中。
 
 ## 模板来源的优先级
 
@@ -79,6 +124,15 @@ rule-overrides:
 策略组引用旧节点、provider 直链跨代的矛盾。要么同代，要么留备份，不做跨代拼接。
 
 校验项包括：占位符残留、`RULE-SET` 引用了不存在的 rule-provider、策略组引用不存在的 provider 或节点、`MATCH` / `RULE-SET` 的目标组不存在。错误信息会指名具体条目。
+
+三套自组装规则包另有几条写进测试的顺序约束，改动规则时会直接被拦下：
+
+- `MATCH` 必须是最后一条。mihomo 严格首条命中即终止，`MATCH` 无条件匹配所有剩余流量，
+  **写在它后面的任何规则永远失效，且不报任何错误**。
+- 域名类规则先于 IP 类规则。域名命中即可判给代理、无需解析；`GEOIP` 必须先拿到真实 IP。
+  局域网段（`IP-CIDR,127.0.0.0/8`）按设计就该最前，不受此约束。
+- `RULE-SET` 形式的 IP 规则一律带 `no-resolve`。fake-ip 下不带 `no-resolve` 会白等一次本地解析，
+  若判给代理则节点侧再解析一次，同一域名被解析两次。
 
 ## 备份
 

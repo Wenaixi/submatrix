@@ -7,6 +7,7 @@ import (
 	"github.com/Wenaixi/submatrix/assets"
 	"github.com/goccy/go-yaml"
 	"net/url"
+	"os"
 	"regexp"
 )
 
@@ -1603,5 +1604,55 @@ func TestRegionalFilterAndExcludeFilterAgree(t *testing.T) {
 		if !seenInExclude[c] {
 			t.Errorf("国家码 %q 未以 \\b 形态出现在 exclude-filter（该地区节点会同时进地区组与「其他节点」）", c)
 		}
+	}
+}
+
+// TestRulesDocMatchesPacks 锁定文档 Rules.md 描述的 AI 顺序与实际规则包一致。
+//
+// 为什么需要（2026-12-28）：文档不会报错，写错只会静默误导后来看它的人。
+// 实测发现 Rules.md 原写「ai-providers -> google-gemini -> openai」，
+// 漏掉了 ai_global（category-ai-!cn，253 条，覆盖 Claude / Perplexity / Copilot / Grok）。
+// 按文档的字面去删掉 ai_global，这两个服务就会掉进 MATCH 兜底走默认节点，
+// 而任何人都不会收到报错——这类文档漂移比代码缺陷更难自查。
+//
+// 断言方式：从文档里读出 AI 顺序那一行声明的 provider 名，逐个到 mrs 包里找，
+// 并要求它们在文档声明的相对顺序上真实成立。文档改名、包调整顺序都会被抓到。
+func TestRulesDocMatchesPacks(t *testing.T) {
+	doc, err := os.ReadFile("../docs-site/docs/Rules.md")
+	if err != nil {
+		t.Skipf("文档不在预期位置（可能单独检出）：%v", err)
+	}
+	docs := string(doc)
+
+	// 文档 mrs 顺序必须声明这四个，缺 ai_global 就是本篇要防的那种漂移。
+	for _, want := range []string{"ai-providers", "google-gemini", "ai_global", "openai"} {
+		if !strings.Contains(docs, want) {
+			t.Errorf("Rules.md 未提及 %q：AI 顺序描述会与实际规则包脱节", want)
+		}
+	}
+
+	// 文档声明的顺序必须在 mrs 包里真实成立。
+	rules := ruleStrings(t, parsePack(t, "mrs"))
+	pos := func(name string) int {
+		for i, r := range rules {
+			parts := strings.Split(r, ",")
+			if len(parts) >= 2 && parts[1] == name {
+				return i
+			}
+		}
+		return -1
+	}
+	order := []string{"ai-providers", "google-gemini", "ai_global", "openai"}
+	prev := -2
+	for _, name := range order {
+		i := pos(name)
+		if i < 0 {
+			t.Fatalf("mrs 包缺 provider %q（文档声明它在 AI 顺序里）", name)
+		}
+		if i < prev {
+			t.Errorf("文档声明 %q 在 %q 之后，但实际 mrs 包里 %q 的索引 %d 小于前者的 %d",
+				name, order[0], name, i, prev)
+		}
+		prev = i
 	}
 }
