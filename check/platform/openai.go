@@ -130,7 +130,9 @@ func retryableStatus(code int) bool {
 func CheckOpenAI(ctx context.Context, httpClient *http.Client) (cookiesOK, clientOK bool, err error) {
 	cookiesOK, cookiesErr := CheckCookies(ctx, httpClient)
 	clientOK, clientErr := CheckClient(ctx, httpClient)
-	// 优先返回可重试的错误，让 withRetry 决定是否重试整体
+	// 错误优先级：cookies 的错误优先返回（两侧请求打不同主机，cookies 是主判据）。
+	// 注意 withRetry 只重试这里返回的错误：cookiesErr 不可重试而 clientErr 是
+	// 429/5xx 哨兵时，本轮会放弃重试。这是已知取舍，不是「优先返回可重试错误」。
 	if cookiesErr != nil {
 		return cookiesOK, clientOK, cookiesErr
 	}

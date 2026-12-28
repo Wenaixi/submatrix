@@ -169,14 +169,13 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 		// 后者依赖分隔符写法，未来若混入正反斜杠或平台差异就可能漏判；
 		// Rel 直接回答「目标相对组目录往哪走」，返回值以 .. 开头或为绝对路径即拒绝。
 		groupDir := filepath.Join(outputPath, "groups", groupName)
-		rel, relErr := filepath.Rel(groupDir, filepath.Join(groupDir, relPath))
-		if relErr != nil || rel == "." || filepath.IsAbs(rel) ||
-			rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		targetFile := filepath.Join(groupDir, relPath)
+		// 词法判界统一走 validateUnderDir（定义在 share_handler.go），
+		// 与分享出口共用同一份判据，避免四处手写后只加固其中一处。
+		if !validateUnderDir(groupDir, targetFile) {
 			c.String(http.StatusBadRequest, "文件路径非法")
 			return
 		}
-
-		targetFile := filepath.Join(groupDir, relPath)
 		if _, err := os.Stat(targetFile); os.IsNotExist(err) {
 			c.String(http.StatusNotFound, "组订阅文件不存在")
 			return

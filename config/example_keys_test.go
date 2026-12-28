@@ -13,10 +13,12 @@ import (
 // legacyExampleKeys 是 Config 里保留、但不应要求出现在示例中的顶层键：
 //   - rename-node：已被启动迁移拆成 name-blocks/散装命名字段并从配置删除；
 //   - sub-store-*：Sub-Store 移除后废弃，字段仅为解析旧配置而保留；
+//   - filter-regex：全局正则过滤无任何消费点，字段仅为解析旧配置而保留；
 //   - timeout / use-last-result / use-history-result：已废弃（示例里仍留有说明行，
 //     但测试不把它们当契约，删掉说明行也不该失败）。
 var legacyExampleKeys = map[string]bool{
 	"rename-node":             true,
+	"filter-regex":            true,
 	"sub-store-update-cron":   true,
 	"sub-store-update-notify": true,
 	"sub-store-port":          true,

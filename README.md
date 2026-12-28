@@ -11,7 +11,7 @@ Go 后端加 React 前端，打包成单个二进制。云端、路由器、桌�
 - 过滤双轨制：`filter-protocols` 命中的节点跳过检测，但照样落盘到 `all-raw.yaml`，把过滤清空就能恢复全部节点
 - 凭证指纹去重：`type + server + port + 凭证 + TLS`（含 SNI/Host）全字段指纹，同 IP 不同账号的节点都保留
 - 组间引用：组 URL 可以写相对路径（`/group/<name>/all.yaml`），系统自动展开成带订阅凭据的完整地址
-- 规则预设八档，默认 `acl4ssr`；内置模板策略组名以中文为主
+- 规则预设八档，默认 `mrs`（三套自组装的骨架加规则包）；内置模板策略组名以中文为主
 - 每组落盘 `all.yaml`（已检测）、`all-raw.yaml`（全量原始）、`mihomo.yaml`（融合规则）、`history.yaml`（历史评分），另加 6 种客户端格式
 - 现代 WebUI：设置表单、分组拖拽排序、检测报告、节点明细、日志查看；手机、平板、桌面、超宽屏全自适应，触屏可长按排序、下滑关闭面板
 - 无头 CLI `subctl`，容器和服务器上精确读写配置
@@ -32,6 +32,8 @@ docker run -d \
 ```
 
 `config/` 与 `output/` 是唯一需要持久化的两个目录：前者存配置、`auth.json` 与日志，后者存全部检测产物。容器内工作目录是 `/app`，默认监听 `:8199`。
+
+镜像以非 root 用户（UID 10001）运行。Linux 宿主机上先 `chown -R 10001:10001 ./config ./output`，否则容器写不了配置与产物；Windows / macOS 的 Docker Desktop 挂载可跳过。
 
 首次启动在 `config/` 生成默认配置、`auth.json` 和初始账号密码文件 `auth-initial-password.txt`。浏览器打开 `http://localhost:8199/login` 用该文件里的初始账号登录，按提示完成初始化（改账号密码），密码文件随后自动删除。
 
@@ -108,7 +110,7 @@ groups:
 | `filter-protocols` | `[http]` | 命中协议不检测，但仍进 `all-raw.yaml` |
 | `use-history-result` | 开 | 是否把上一轮 `history.yaml` 的节点并入本轮复检 |
 | `success-limit` | 继承全局 | 0 表示不限制 |
-| `rule-preset` | `acl4ssr` | 八档之一；未知值保存时直接拒绝 |
+| `rule-preset` | `mrs` | 八档之一；未知值保存时直接拒绝 |
 | `name-blocks` | 继承全局默认块序 | 显式写 `[]` 表示本组不用块，回退旧散装字段 |
 
 超时与流量上限的判空口径不同：超时的 0 不是有效语义（会立刻超时把所有节点判失败），只在 `> 0` 时采纳；流量上限的 0 表示不限制，只要写了就采纳。
@@ -166,12 +168,12 @@ surge.conf  loon.conf  qx.conf  singbox.json  stash.yaml  egern.yaml
 |---|---|
 | `pro_full` | 126 个策略组，含流媒体、AI、各厂全家桶、去广告与隐私拦截 |
 | `pro_lite` | 精简策略组（Lite-CDN 模板） |
-| `acl4ssr`（默认） | 经典 ACL4SSR 在线全量规则集 |
+| `acl4ssr` | 经典 ACL4SSR 在线全量规则集（旧默认；AI 规则顺序有已知缺陷） |
 | `direct_pure` | 纯节点直通，只有节点列表 |
 | `custom` | 自定义外部模板，配 `overwrite-url`；未填地址时回落内置 CDN 模板 |
-| `mrs` | 骨架加 MetaCubeX 官方 MRS 规则包，加载最快 |
-| `sukka` | 骨架加 SukkA 高质量规则包 |
-| `minimal` | 骨架加极简规则包，零第三方依赖，只用内置 GEOSITE/GEOIP |
+| `mrs`（默认） | 骨架加 MetaCubeX 官方 MRS 规则包，加载最快、类目最全 |
+| `sukka` | 骨架加 SukkA 规则包，另补少量 MetaCubeX 分类 |
+| `minimal` | 骨架加极简规则包，零外部下载，只用内置 GEOSITE/GEOIP |
 
 内置模板的策略组名以中文为主，品牌名采用中文圈通行译法（奈飞视频、油管视频、谷歌服务等）。
 
@@ -321,17 +323,13 @@ docker build \
 
 构建期代理只认 `NPM_PROXY` / `NPM_NO_PROXY`（前端）与 `GO_HTTP_PROXY` / `GO_NO_PROXY`（Go）；`HTTP_PROXY` 等预定义变量会被 BuildKit 自动注入，不能当作透传入口。容器**运行时**清代理仍是 `-e HTTP_PROXY=` 等，两者语义不同。
 
-前端产物靠 `//go:embed` 打进二进制，所以改了前端必须先 `npm run build` 再构建镜像，顺序反了镜像里就是旧页面。
+Dockerfile 已多阶段构建前端（镜像内会现场构建）；本地修改前端仍需 `cd frontend && npm run build` 并提交 `webui/static/dist/`，CI 会校验 dist 与源码同步。
 
 ## 版本
 
-版本号遵循语义化版本，当前为 `0.1.0-beta.16`（预发布）。
+版本号遵循语义化版本；正式发布版本以 Git tag / GitHub Releases 为准。
 
-预发布版在容器仓库里**不会打 `latest` 标签**，也不生成 SBOM，需要稳定版请等正式版。拉取时要写明确版本：
-
-```bash
-docker pull wenxiloveyou/submatrix:0.1.0-beta.16
-```
+预发布版在容器仓库里**不会打 `latest` 标签**，需要稳定版请等正式版。拉取时请使用发布页给出的明确版本标签（示例：`wenxiloveyou/submatrix:<版本号>`，不要省略连字符）。
 
 版本号写作 `0.1.0-beta.1` 而不是 `0.1.0beta1`，这是硬性要求：程序用 semver 库解析版本号，缺少连字符的写法会被直接判为非法，自动更新检查随之失效。
 

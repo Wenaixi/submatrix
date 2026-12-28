@@ -28,7 +28,7 @@ groups:
     isp-check: false             # 是否检测出口 ISP 类型（机房/住宅/移动）
     drop-on-fail: true           # 检测失败是否淘汰
     use-history-result: true     # 是否把上一轮历史节点并入本轮复检（默认开）
-    rule-preset: pro_full        # 规则集预设：pro_full/pro_lite/acl4ssr/direct_pure/custom/mrs/sukka/minimal
+    rule-preset: mrs            # 规则集预设：pro_full/pro_lite/acl4ssr/direct_pure/custom/mrs/sukka/minimal；默认 mrs
     overwrite-url: ""            # rule-preset=custom 时的自定义规则模板地址
     timeout: 3000                # 单节点超时（毫秒），留空或 0 取默认 8000
     success-limit: 0             # 本组最多保留节点数，0 = 不限制
@@ -121,7 +121,7 @@ proxy-server-nameserver:
 proxy-server-nameserver-policy:
   +.local: system
   +.baidu.com: 223.5.5.5
-  +.cloudflre.com: 1.1.1.1
+  +.cloudflare.com: 1.1.1.1
   +.github.com: 223.5.5.5
   +.githubusercontent.com: 223.5.5.5
 
@@ -182,10 +182,6 @@ threshold: 0.75
 # 如果过低，内存降低有限，将增加 CPU 使用率
 gc-threshold: 20000
 
-# 全局正则过滤表达式（字符串，留空 = 不启用）。
-# 组级更精细的协议过滤请用 groups[].filter-protocols。
-filter-regex: ''
-
 # -----------版本更新-----------
 # 是否开启新版本更新
 # 支持启动时检查更新及定时更新任务,无缝升级新版本
@@ -237,7 +233,7 @@ trusted-proxy-ips: []
 # 可使用域名编辑、管理配置,开始、结束检测任务
 # 在项目地址 https://github.com/Wenaixi/submatrix 查看教程
 enable-web-ui: true
-# 填写Web控制面板的api-key，如果为空，则自动生成 !请在终端窗口查看apikey
+# 填写Web控制面板的api-key，如果为空，则自动生成并写回 config.yaml，请在该文件查看（终端只显示掩码）
 # 配置文件为空时，支持使用环境变量设置 API_KEY
 api-key: ''
 
@@ -268,16 +264,15 @@ mihomo-api-secret: ''
 # -----------规则模板覆写-----------
 # 生成 mihomo.yaml 时用于融合策略组的规则模板来源。
 #
-# 默认值指向本程序自己在 :8199 提供的内置模板（Mihomo-Rules-CDN.yaml），
-# 由 app/server.go 本地兜底，不依赖外网，改 listen-port 后会自动跟随。
-#
 # 三种写法：
-#   1. 留空           → 自动取 <本机地址>:<listen-port>/Mihomo-Rules-CDN.yaml
+#   1. 留空（推荐）   → 自动取 http://127.0.0.1:<listen-port>/Mihomo-Rules-CDN.yaml（随 listen-port 自动跟随）
 #   2. http(s) 地址   → 从远端拉取（如你自己的 ACL4SSR 模板）
 #   3. 相对路径       → 读 output/ 目录内的本地模板，如 output/my-template.yaml
 #
+# 注意：留空时自动跟随 listen-port；若写死端口（示例：http://127.0.0.1:8199/Mihomo-Rules-CDN.yaml），
+# 修改 listen-port 后需同步修改此处，或改回留空。
 # 安全约束：本地路径只允许产物目录内的相对路径，写绝对路径或含 .. 会被拒绝。
-mihomo-overwrite-url: http://127.0.0.1:8199/Mihomo-Rules-CDN.yaml
+mihomo-overwrite-url: ''
 
 # -----------sing-box 版本显示-----------
 # 只影响 WebUI「关于」页展示的 sing-box 兼容版本号，不参与格式转换。
@@ -460,13 +455,14 @@ notify-title: '🔔 节点状态更新'
 output-dir: ''
 
 # 保存方法
-# 目前支持的保存方法: r2, local, gist, webdav, s3
+# 配置项保留/支持字段：r2, local, gist, webdav, s3
+# 注意：远端保存（r2/gist/webdav/s3）当前未接入调度，实际仅 local 生效；远端配置暂作保留。
 save-method: 'local'
 
 # webdav
 webdav-url: 'https://example.com/dav/'
-webdav-username: 'admin'
-webdav-password: 'admin'
+webdav-username: '' # 示例: admin（请改为真实用户名）
+webdav-password: '' # 示例: CHANGE_ME（请改为真实密码）
 
 # gist id
 github-gist-id: ''
@@ -479,14 +475,14 @@ github-api-mirror: ''
 # 将测速结果推送到 Cloudflare Worker的地址
 worker-url: 'https://example.worker.dev'
 # Worker令牌
-worker-token: 1234567890
+worker-token: '' # 示例: CHANGE_ME（请填写真实 Worker 令牌）
 
 # s3
 # 将测速结果推送到S3/Minio的地址
 s3-endpoint: '127.0.0.1:9000'
 # S3的访问凭证
-s3-access-id: 'ak'
-s3-secret-key: 'sk'
+s3-access-id: '' # 示例: CHANGE_ME_AK
+s3-secret-key: '' # 示例: CHANGE_ME_SK
 # S3的Bucket名称
 s3-bucket: 'public'
 # 是否使用SSL
@@ -561,20 +557,6 @@ allow-private-targets: false
 # 低于此值会将订阅链接打印出来，用于排查质量差的订阅，使用小于1的小数，比如：0.001
 success-rate: 0
 
-# 解析基准阈值
-# 解析到该数量的的节点就进入一次去重队列
-# 在两次 FreeOSMemory 之间，流水线最多同时驻留 (并发数 + chanBuf) × batchSize 个节点。
-# 太小→channel 调度频繁；太大→流水线底座内存随之线性增大。
-# 建议小内存设备500-3000，此设置项主要影响
-# 0 = 默认 3000
-subs-parse-batch: 3000
-
-# 订阅去重阈值
-# 获取到该数量的节点就进行一次内存释放
-# 默认 100000，建议范围 20000–500000。
-# 0 = 禁用分段（全部处理完才统一合并去重）。
-subs-dedupe-batch: 30000
-
 # MemoryLimitMB 设置 Go 运行时软内存上限（GOMEMLIMIT，单位 MB）。
 # 0 = 不显式配置，按以下优先级自动决定：
 #   Docker 容器：GOMEMLIMIT 环境变量 > cgroup 内存限制(打七五折)
@@ -609,50 +591,52 @@ sub-urls-remote:
 # 如果用户想区分节点来源，可在订阅链接结尾加上 #备注 ，备注字段会自动加到节点命名结尾
 # 支持日期占位符，例如包含 {Ymd}、{ymd}、{y-m-d}、{y_m_d} 指定日期格式 “20060102”...
 # {mm}/{dd} 指定日期格式 '01/02'，{m}/{d} 指定日期格式 '1/2'
-sub-urls:
+#
+# 风险提示：第三方公开订阅源存在供应链/隐私风险（内容不可控、可能失效或被投放恶意节点）。
+# 默认不启用任何第三方订阅；请仅添加你信任的来源，按需逐条取消注释。
+sub-urls: []
   # - 'https://example.com/sub.txt'
   # - 'https://example.com/sub2.txt'
-  # - 'https://example.com/sub?token=43fa8f0dc9bb00dcfec2afb21b14378a'
-  # - 'https://example.com/sub?token=43fa8f0dc9bb00dcfec2afb21b14378a?flag=clash.meta'
-  - 'https://free.datiya.com/uploads/{Ymd}-clash.yaml'
-  - 'https://node.freeclashnode.com/uploads/{Y}/{mm}/0-{Ymd}.yaml'
-  - 'https://node.freeclashnode.com/uploads/{Y}/{mm}/1-{Ymd}.yaml'
-  - 'https://node.freeclashnode.com/uploads/{Y}/{mm}/2-{Ymd}.yaml'
-  - 'https://node.freeclashnode.com/uploads/{Y}/{mm}/3-{Ymd}.yaml'
-  - 'https://node.freeclashnode.com/uploads/{Y}/{mm}/4-{Ymd}.yaml'
-  - 'https://raw.githubusercontent.com/free-nodes/v2rayfree/main/v{ymd}1'
-  - 'https://raw.githubusercontent.com/free-nodes/v2rayfree/main/v{ymd}2'
-  - 'https://raw.githubusercontent.com/free-nodes/clashfree/main/clash{Ymd}.yml'
-  - 'https://raw.githubusercontent.com/firefoxmmx2/v2rayshare_subcription/main/subscription/clash_sub.yaml'
-  - 'https://raw.githubusercontent.com/xiaoji235/airport-free/main/clash/naidounode.txt'
-  - 'https://raw.githubusercontent.com/mahdibland/SSAggregator/master/sub/sub_merge_yaml.yml'
-  - 'https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.yml'
-  - 'https://raw.githubusercontent.com/zhangkaiitugithub/passcro/main/speednodes.yaml'
-  - 'https://raw.githubusercontent.com/aiboboxx/v2rayfree/main/README.md'
-  - 'https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/snippets/nodes.meta.yml'
-  - 'https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.meta.yml'
-  - 'https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml'
-  - 'https://raw.githubusercontent.com/free18/v2ray/main/c.yaml'
-  - 'https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.yml'
-  - 'https://raw.githubusercontent.com/Ruk1ng001/freeSub/main/clash.yaml'
-  - 'https://raw.githubusercontent.com/SoliSpirit/v2ray-configs/main/all_configs.txt'
-  - 'https://raw.githubusercontent.com/ripaojiedian/freenode/main/clash'
-  - 'https://raw.githubusercontent.com/go4sharing/sub/main/sub.yaml'
-  - 'https://raw.githubusercontent.com/actionsfz/v2ray/master/all.yaml'
-  - 'https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub'
-  - 'https://raw.githubusercontent.com/acymz/AutoVPN/main/data/V2.txt'
-  - 'https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/wenode.txt'
-  - 'https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/v2rayshare.txt'
-  - 'https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/nodefree.txt'
-  - 'https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/ndnode.txt'
-  - 'https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/clashmeta.txt'
-  - 'https://raw.githubusercontent.com/xiaoji235/airport-free/main/v2ray/v2rayshare.txt'
-  - 'https://raw.githubusercontent.com/xiaoji235/airport-free/main/v2ray.txt'
-  - 'https://raw.githubusercontent.com/mheidari98/.proxy/main/all'
-  - 'https://raw.githubusercontent.com/ALIILAPRO/v2rayNG-Config/main/sub.txt'
-  - 'https://raw.githubusercontent.com/PangTouY00/Auto_proxy/main/Long_term_subscription_num'
-  - 'https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge_yaml.yml'
-  - 'https://raw.githubusercontent.com/Misaka-blog/chromego_merge/main/sub/merged_proxies_new.yaml'
+  # - 'https://example.com/sub?token=CHANGE_ME'
+  # - 'https://example.com/sub?token=CHANGE_ME?flag=clash.meta'
+  # 以下为第三方公开订阅示例（默认不启用，风险自担）：
+  # - 'https://free.datiya.com/uploads/{Ymd}-clash.yaml'
+  # - 'https://node.freeclashnode.com/uploads/{Y}/{mm}/0-{Ymd}.yaml'
+  # - 'https://node.freeclashnode.com/uploads/{Y}/{mm}/1-{Ymd}.yaml'
+  # - 'https://node.freeclashnode.com/uploads/{Y}/{mm}/2-{Ymd}.yaml'
+  # - 'https://node.freeclashnode.com/uploads/{Y}/{mm}/3-{Ymd}.yaml'
+  # - 'https://node.freeclashnode.com/uploads/{Y}/{mm}/4-{Ymd}.yaml'
+  # - 'https://raw.githubusercontent.com/free-nodes/v2rayfree/main/v{ymd}1'
+  # - 'https://raw.githubusercontent.com/free-nodes/v2rayfree/main/v{ymd}2'
+  # - 'https://raw.githubusercontent.com/free-nodes/clashfree/main/clash{Ymd}.yml'
+  # - 'https://raw.githubusercontent.com/firefoxmmx2/v2rayshare_subcription/main/subscription/clash_sub.yaml'
+  # - 'https://raw.githubusercontent.com/xiaoji235/airport-free/main/clash/naidounode.txt'
+  # - 'https://raw.githubusercontent.com/mahdibland/SSAggregator/master/sub/sub_merge_yaml.yml'
+  # - 'https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.yml'
+  # - 'https://raw.githubusercontent.com/zhangkaiitugithub/passcro/main/speednodes.yaml'
+  # - 'https://raw.githubusercontent.com/aiboboxx/v2rayfree/main/README.md'
+  # - 'https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/snippets/nodes.meta.yml'
+  # - 'https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.meta.yml'
+  # - 'https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml'
+  # - 'https://raw.githubusercontent.com/free18/v2ray/main/c.yaml'
+  # - 'https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.yml'
+  # - 'https://raw.githubusercontent.com/Ruk1ng001/freeSub/main/clash.yaml'
+  # - 'https://raw.githubusercontent.com/SoliSpirit/v2ray-configs/main/all_configs.txt'
+  # - 'https://raw.githubusercontent.com/ripaojiedian/freenode/main/clash'
+  # - 'https://raw.githubusercontent.com/go4sharing/sub/main/sub.yaml'
+  # - 'https://raw.githubusercontent.com/actionsfz/v2ray/master/all.yaml'
+  # - 'https://raw.githubusercontent.com/acymz/AutoVPN/main/data/V2.txt'
+  # - 'https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub'
+  # - 'https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/wenode.txt'
+  # - 'https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/v2rayshare.txt'
+  # - 'https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/nodefree.txt'
+  # - 'https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/ndnode.txt'
+  # - 'https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/clashmeta.txt'
+  # - 'https://raw.githubusercontent.com/xiaoji235/airport-free/main/v2ray/v2rayshare.txt'
+  # - 'https://raw.githubusercontent.com/xiaoji235/airport-free/main/v2ray.txt'
+  # - 'https://raw.githubusercontent.com/xiaoji235/airport-free/main/clash/nodefree.txt'
+  # - 'https://raw.githubusercontent.com/xiaoji235/airport-free/main/clash/naidounode.txt'
+  # - 'https://raw.githubusercontent.com/PangTouY00/Auto_proxy/main/Long_term_subscription_num'
 
 # -----------订阅处理（兼容旧配置）-----------
 # sub-process 是旧版订阅处理配置块，字段保留只为兼容既有配置文件；

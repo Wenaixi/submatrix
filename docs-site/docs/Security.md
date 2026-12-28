@@ -63,9 +63,10 @@ trusted-proxy-ips:
 | `/api/export/*` | 会话或 `api-key` |
 | `/group/<组名>/*` | `subscription-key` |
 | `/share/<分享码>` | 分享码本身；可停用、可过期 |
-| `/sub`、`/share` 根路径 | `share-password`（验证后 Cookie 放行） |
+| `/sub`、`/share` 根路径 | `share-password`（验证后 Cookie 放行；Cookie 作用域仅 `/sub`，`/share` 每次需重验） |
 | `/more/*` | 任何人（只放愿意公开的文件） |
-| `/login`、`/setup` | 匿名 |
+| `/login` | 匿名 |
+| `/setup` | 已登录会话（提交初始化动作另需会话） |
 | `/sub-info` | 公共订阅信息头 |
 
 `/group` 只分发白名单文件：`all.yaml`、`all-raw.yaml`、`mihomo.yaml` 与六种客户端格式。`history.yaml`（含上游订阅地址）和 `nodes-view.json`（内部状态）即使持有订阅凭据也会被拒绝。

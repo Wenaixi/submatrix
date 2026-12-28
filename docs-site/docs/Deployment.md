@@ -84,6 +84,21 @@ docker run -d \
 
 两个目录都必须持久化，否则容器重建后登录凭据和已分发的分享/订阅数据都会丢失。
 
+### 挂载目录属主：镜像以非 root 运行
+
+镜像内的进程以 UID/GID **10001**（用户 `submatrix`）运行，不是 root。Docker 会把不存在的绑定目录建成 `root:root`，已有目录通常也归调用者所有，容器内的 10001 于是写不了 `config.yaml`、`auth.json`、日志与 `output/` 产物，表现为启动或初始化阶段直接失败。
+
+Linux 宿主机上先迁移属主再启动：
+
+```bash
+mkdir -p ./config ./output
+sudo chown -R 10001:10001 ./config ./output
+# 没有 sudo 时可用一次性容器改属主：
+docker run --rm -v "$PWD/config:/data" -v "$PWD/output:/data2" busybox chown -R 10001:10001 /data /data2
+```
+
+Windows / macOS 的 Docker Desktop 绑定挂载不保留 Linux 属主，可跳过这一步；仍建议进容器用 `id` 与 `touch` 验证可写性。从旧的 root 镜像升级、卷里已有 root 所有的文件时，同样按上面的命令迁移一次（Dockerfile 注释里有更详细的说明）。
+
 ### 代理变量：最常见的事故源
 
 Docker Desktop 的 `daemon.json` 会把 `proxies` 段注入**每一个新容器**，容器内于是出现 `HTTP_PROXY=http://127.0.0.1:10801`。容器里的 `127.0.0.1` 是容器自己，该代理端口并不存在，结果是检测流量全部 connection refused、可用节点为 0。

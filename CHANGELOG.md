@@ -16,6 +16,43 @@
 
 ---
 
+## [0.1.0-beta.18] - 2026-12-28
+
+### Changed
+
+- **默认规则预设仍是 `mrs`，但这一版把它的分流做扎实了**：接入动画类站点（`bahamut` / `pixiv` / `abema` / `ehentai`）、海外通信（Discord、Slack、Signal、WhatsApp、Line、Matrix、Proton、Viber）、
+  学术资源（arXiv、IEEE、Nature、JSTOR、Sci-Hub、`scholar.google.*`）、加密货币（交易所与钱包），均确认不含国内站点后才接入。
+- **BT 与国内 HTTPDNS 改为固定直连并排在最前**：BT 走代理会被机场判滥用，HTTPDNS 绕过系统 DNS 直请 IP，判给代理会让视频与微信异常。
+- **国内可直连子集补齐**：`steam@cn`、`microsoft@cn`、`category-games@cn`、`category-dev@cn`、`category-finance@cn` 指向直连，且排在对应泛集之前（支付走代理更容易触发银行风控）。
+- **`🎮 游戏` 组默认改为 `DIRECT`**：它承载的国内游戏平台域名直连更快，同时保留港/日节点供跨区联机。
+- **`🔍 谷歌` 补台湾与新加坡、`📲 电报` 补港/日/新**：此前谷歌缺台/新、电报只有一个「其他节点」杂项兜底。
+
+### Fixed
+
+- **地区节点组不再串地区（重要）**：13 个地区组的国家码正则原为裸两字母码，导致 `Russia`、`Australia`、`Belarus` 因含 `us` 被收进「美国节点」，
+  `Denmark` 含 `de` 被收进「德国节点」。表现为选「美国节点」实际可能走俄罗斯节点，且测速在错误的池里比延迟。
+  现要求国家码独立成词（`US²_5`、`US-01`、`us-node` 正常命中，`USnode` 不再命中）。
+- **补 `proxy-server-nameserver`**：域名型服务器的节点（实测约占 27%）原跟随国内 DoH 解析，境外节点域名易被污染而显示离线；现改用独立解析器。
+- **补 `nameserver-policy` 双向分流**：国内域名走国内 DoH、国外域名走国外 DoH，避免 CDN 被分到海外节点导致「明明直连却更慢」。
+- **IP 类规则补 `no-resolve`**：fake-ip 模式下不再为 IP 规则白等一次本地解析（原会同一域名解析两次）。
+- **`fake-ip-filter` 改用 geosite 分类**：不再靠硬编码清单，减少系统误判「无网络」。
+- **TUN 改为 `stack: mips` 并显式写 `dns-mode: hijack`**：`mixed` 在用户开着 Windows 防火墙时会失效（TCP 侧仍走内核栈）；`dns-mode` 留空时 macOS 默认 `disabled`，表现为「TUN 开了但部分应用不走代理」。
+- **`GroupsView` 切换启用状态失败后不再丢「未保存」标记**：原失败回滚会把 dirty 计数扣回，dirty 归零后「未保存」提示与 Esc 拦截一并失效，用户会误以为改动已保存。
+
+### Removed
+
+- **清理 Sub-Store 残留**：通知类型 `NotifySubStoreAssetsUpdate` 与对应的发送函数、模板里的 `sub.store`/`subs.check` hosts 映射一并删除（Sub-Store 已于 2026-11-25 整体移除）。
+- **删除模板里硬编码的默认鉴权**：`Mihomo-Rules-CDN.yaml` / `Mihomo-Rules-Lite-CDN.yaml` 原写死 `sinspired:sinspired`，现改为 `authentication: []`。
+- **删除三个无消费点的配置字段**：`subs-parse-batch`、`subs-dedupe-batch` 不再生效，`filter-regex` 已标注废弃（协议过滤改用组级 `filter-protocols`）。旧配置里的同名键仍可解析，不报错。
+
+### 说明
+
+- 三套规则包均已同步上述改动，`sukka` 与 `minimal` 保持同等类目覆盖。
+- **未接入**（有意为之）：`category-ecommerce` 与 `category-forums`，实抓内容含 `adidas.cn`、`ikea.cn`、`linux.do`、`v2ex.com` 等国内站点，接入会把国内可直连站点误送代理；
+  五个海外游戏平台（Epic/Blizzard/Nintendo/PlayStation/Xbox）与 `🎮 游戏` 组的「国内下载直连」定位冲突。
+
+---
+
 ## [0.1.0-beta.17] - 2026-12-23
 
 ### Added
@@ -641,7 +678,9 @@
 
 ---
 
-[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.16...HEAD
+[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.18...HEAD
+[0.1.0-beta.18]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.18
+[0.1.0-beta.17]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.17
 [0.1.0-beta.16]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.16
 [0.1.0-beta.15]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.15
 [0.1.0-beta.14]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.14

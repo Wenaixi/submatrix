@@ -341,9 +341,11 @@ textarea {
   min-inline-size: var(--target-size);
 }
 
-/* 开关与复选框的点击目标由外层 label 承担，这里单独放大它的可点区域 */
+/* 开关与复选框的点击目标由外层 label 承担，这里单独放大它的可点区域。
+   轨道本身固定 36x18，无文字开关的命中盒全靠 label，因此宽高都要补到目标尺寸。 */
 :where(label:has(> .switch-wrap)) {
   min-block-size: var(--target-size);
+  min-inline-size: var(--target-size);
 }
 
 /* 表单控件字号不低于 1rem，避免 iOS 聚焦时自动放大页面 */
@@ -414,26 +416,6 @@ dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
   background: rgba(0, 0, 0, 0.35);
-}
-
-/* 抽屉内部的两列字段网格；窄容器退化为单列并隐藏锚点目录 */
-.group-drawer-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px 20px;
-  align-items: start;
-}
-
-.group-drawer-grid .span-full {
-  grid-column: 1 / -1;
-}
-
-@container (width < 700px) {
-  .group-drawer-grid { grid-template-columns: 1fr; }
-}
-
-@media (max-width: 700px) {
-  .group-drawer-nav { display: none !important; }
 }
 
 /* 数据表格区域：粘性表头 + 容器查询驱动的堆叠布局。

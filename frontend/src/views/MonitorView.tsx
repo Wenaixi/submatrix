@@ -21,6 +21,10 @@ export const MonitorView: React.FC = () => {
   // 触发/停止/清屏重入保护：上一操作没返回前按钮禁用，避免连点双发。
   const busyRef = useRef(false);
   const [actionBusy, setActionBusy] = useState(false);
+  // 轮询失败：连续失败时在 HUD 给一条轻提示。只在第一次失败时 warn 一次，
+  // 否则 2 秒一轮会把控制台刷满。
+  const pollFailRef = useRef(0);
+  const [pollFailed, setPollFailed] = useState(false);
 
   // 轮询状态与日志
   useEffect(() => {
@@ -32,13 +36,24 @@ export const MonitorView: React.FC = () => {
       inflightRef.current = true;
       const epoch = epochRef.current;
       try {
-        // 两个接口互不依赖，并行取以避免两次串行往返把单轮时间翻倍
-        const [s, l] = await Promise.all([getStatus(), getLogs()]);
+        // 两个接口互不依赖，并行取以避免两次串行往返把单轮时间翻倍。
+        // 用 allSettled 而不是 all：一个失败不能把另一个已成功的结果一起丢掉，
+        // 否则日志接口挂了连检测进度都跟着停更。
+        const [sr, lr] = await Promise.allSettled([getStatus(), getLogs()]);
         if (epoch !== epochRef.current) return;
-        setStatus(s);
-        setLogs(l.logs || []);
-      } catch (e) {
-        // 静默
+        if (sr.status === 'fulfilled') setStatus(sr.value);
+        if (lr.status === 'fulfilled') setLogs(lr.value.logs || []);
+        const firstErr = sr.status === 'rejected'
+          ? sr.reason
+          : lr.status === 'rejected' ? lr.reason : null;
+        if (firstErr) {
+          pollFailRef.current += 1;
+          if (pollFailRef.current === 1) console.warn('监控轮询失败', firstErr);
+          setPollFailed(true);
+        } else {
+          pollFailRef.current = 0;
+          setPollFailed(false);
+        }
       } finally {
         inflightRef.current = false;
       }
@@ -200,6 +215,15 @@ export const MonitorView: React.FC = () => {
             </div>
           )}
         </div>
+
+        {pollFailed && (
+          <span
+            title="状态与日志可能不是最新值，接口恢复后会自动清除"
+            style={{ fontSize: '11px', color: 'var(--danger, #dc2626)' }}
+          >
+            最近刷新失败，显示的是上次成功的数据
+          </span>
+        )}
 
         <div style={{ display: 'flex', gap: '8px' }}>
           {status?.checking ? (

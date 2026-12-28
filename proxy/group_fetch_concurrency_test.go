@@ -15,7 +15,7 @@ import (
 
 // installFakeGroupFetcher 注入可控的拉取实现，测试结束自动还原。
 // 只在同包测试里使用；本包没有 t.Parallel 用例，替换包级变量是安全的。
-func installFakeGroupFetcher(t *testing.T, fake func(rawURL, proxyURL string) ([]byte, error)) {
+func installFakeGroupFetcher(t *testing.T, fake func(rawURL, proxyURL string, proxyExplicit bool) ([]byte, error)) {
 	t.Helper()
 	old := fetchGroupSubURL
 	fetchGroupSubURL = fake
@@ -72,7 +72,7 @@ func readSubStatForTest(key string) SubStat {
 // 旧实现逐 URL 串行，最大在途数恒为 1，本用例失败。
 func TestFetchGroupProxiesFetchesConcurrently(t *testing.T) {
 	var inFlight, maxInFlight int32
-	installFakeGroupFetcher(t, func(rawURL, _ string) ([]byte, error) {
+	installFakeGroupFetcher(t, func(rawURL, _ string, _ bool) ([]byte, error) {
 		n := atomic.AddInt32(&inFlight, 1)
 		for {
 			m := atomic.LoadInt32(&maxInFlight)
@@ -105,7 +105,7 @@ func TestFetchGroupProxiesFetchesConcurrently(t *testing.T) {
 // TestFetchGroupProxiesPreservesURLOrder 锁定保序：越靠后的 URL 越快返回，
 // 任何「谁先完成谁先合并」的实现都会打乱顺序。
 func TestFetchGroupProxiesPreservesURLOrder(t *testing.T) {
-	installFakeGroupFetcher(t, func(rawURL, _ string) ([]byte, error) {
+	installFakeGroupFetcher(t, func(rawURL, _ string, _ bool) ([]byte, error) {
 		i := urlTailIndex(rawURL)
 		time.Sleep(time.Duration(8-i) * 10 * time.Millisecond)
 		return fakeSubYAML(i, 2), nil
@@ -137,7 +137,7 @@ func TestFetchGroupProxiesErrorAndStatsSemantics(t *testing.T) {
 	clearSubStatsForTest(keys)
 	t.Cleanup(func() { clearSubStatsForTest(keys) })
 
-	installFakeGroupFetcher(t, func(rawURL, _ string) ([]byte, error) {
+	installFakeGroupFetcher(t, func(rawURL, _ string, _ bool) ([]byte, error) {
 		switch urlTailIndex(rawURL) {
 		case 0:
 			return nil, errors.New("boom-0")
@@ -172,7 +172,7 @@ func TestFetchGroupProxiesErrorAndStatsSemantics(t *testing.T) {
 // TestFetchGroupProxiesAllFailReportsLastError 锁定 lastErr 的「按输入顺序最后一条」语义：
 // 并发完成后若按完成顺序写 lastErr，错误内容会漂移。
 func TestFetchGroupProxiesAllFailReportsLastError(t *testing.T) {
-	installFakeGroupFetcher(t, func(rawURL, _ string) ([]byte, error) {
+	installFakeGroupFetcher(t, func(rawURL, _ string, _ bool) ([]byte, error) {
 		i := urlTailIndex(rawURL)
 		if i == 0 {
 			time.Sleep(20 * time.Millisecond) // 0 号最慢：完成顺序与输入顺序相反
@@ -199,7 +199,7 @@ func TestFetchGroupProxiesAllFailReportsLastError(t *testing.T) {
 func TestFetchGroupProxiesBoundsBufferedResults(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan int, 32)
-	installFakeGroupFetcher(t, func(rawURL, _ string) ([]byte, error) {
+	installFakeGroupFetcher(t, func(rawURL, _ string, _ bool) ([]byte, error) {
 		i := urlTailIndex(rawURL)
 		started <- i
 		if i == 0 {

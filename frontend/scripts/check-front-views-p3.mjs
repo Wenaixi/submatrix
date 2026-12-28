@@ -64,6 +64,16 @@ check('FV-04-zero-is-valid', '检测中的 0 不再被 || 换成上一轮旧值'
   assert(/\{totalShown\}/.test(src) && /\{availableShown\}/.test(src), 'HUD 未改用派生值');
 });
 
+// FV-S2：轮询失败不得静默吞掉，且两个接口各自处理（一个失败不丢另一个的成功结果）。
+check('FV-S2-poll-allsettled', '轮询失败可见且不丢弃另一半成功结果', () => {
+  const src = read('src/views/MonitorView.tsx');
+  assert(/Promise\.allSettled\(\[getStatus\(\), getLogs\(\)\]\)/.test(src), '仍在用 Promise.all');
+  assert(!/catch \(e\) \{\s*\/\/ 静默/.test(src), '仍静默吞错');
+  assert(/if \(sr\.status === 'fulfilled'\)/.test(src), '状态结果未单独处理');
+  assert(/if \(lr\.status === 'fulfilled'\)/.test(src), '日志结果未单独处理');
+  assert(/setPollFailed/.test(src), '没有失败提示状态');
+});
+
 // FV-05：fetch-proxy 三态在输入框里必须仍能表达。
 check('FV-05-fetch-proxy-tristate', '清空输入回继承，强制直连有独立按钮', () => {
   const src = read('src/views/groups/GroupDetailDrawer.tsx');

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -382,17 +383,73 @@ func overrideProxyKey(useProxy bool, proxyOverride string) string {
 	return "direct"
 }
 
+// fetchStrategy 是一种订阅下载策略：useProxy 决定该策略是否经代理，
+// urlFunc 负责把候选 URL 改写成实际请求地址（原始地址或 ghproxy 改写）。
+type fetchStrategy struct {
+	useProxy bool
+	urlFunc  func(string) string
+}
+
+// buildFetchStrategies 按优先级生成本次订阅拉取的候选策略。
+//
+// 三态语义与 config.ResolvedGroupConfig.FetchProxyExplicit 对齐：
+//   - 回环字面量：永远硬直连，不交给任何上游代理；
+//   - 显式且非空：只走该代理，不混入 ghproxy 与直连；
+//   - 显式且空串：强制直连，只保留直连一条（不走 system-proxy）；
+//   - 未显式配置：system-proxy（可用时）→ ghproxy（可用时）→ 直连兜底。
+func buildFetchStrategies(rawURL, proxyOverride string, proxyExplicit bool, conf *config.Config) []fetchStrategy {
+	warpFunc := func(s string) string { return utils.WarpURL(parse.EnsureScheme(s), true) }
+	originFunc := func(s string) string { return parse.EnsureScheme(s) }
+
+	if isLoopbackLiteral(rawURL) {
+		// 本机地址不能交给上游代理：代理端访问不到客户端自己的回环地址。
+		//
+		// 【修复 2026-12-04】这里原本调 utils.IsLocalURL(rawURL)。
+		// 那个函数在域名 DNS 解析失败时**保守返回 true**（见 utils/proxy.go 的
+		// `if resErr != nil { return true }`），于是 DNS 一抖动，
+		// 所有公网订阅 URL 都被判成本机地址：fetch-proxy 被静默跳过，
+		// 只剩 ghproxy 改写这一条路，ghproxy 不可用时整批失败。
+		// 策略选择宁可多走代理，也不能因 DNS 故障误判本机。
+		// 因此改用纯文本的 isLoopbackLiteral，完全不碰 DNS。
+		return []fetchStrategy{{useProxy: false, urlFunc: warpFunc}}
+	}
+	if proxyExplicit {
+		if strings.TrimSpace(proxyOverride) != "" {
+			// 组级 fetch-proxy：订阅拉取只走这一个代理，不混入 ghproxy 改写与直连策略，
+			// 避免「配了代理却仍从直连拉取」造成用户以为代理已生效的错觉。
+			return []fetchStrategy{{useProxy: true, urlFunc: originFunc}}
+		}
+		// 显式空串 = 强制直连：用户明确要绕开全局 system-proxy，
+		// 因此既不加 system-proxy 也不做 ghproxy 改写，只保留直连。
+		return []fetchStrategy{{useProxy: false, urlFunc: originFunc}}
+	}
+
+	strategies := make([]fetchStrategy, 0, 3)
+	if utils.IsSysProxyAvailable.Load() && strings.TrimSpace(conf.SystemProxy) != "" {
+		strategies = append(strategies, fetchStrategy{useProxy: true, urlFunc: originFunc})
+	}
+	if utils.IsGhProxyAvailable.Load() {
+		strategies = append(strategies, fetchStrategy{useProxy: false, urlFunc: warpFunc})
+	}
+	return append(strategies, fetchStrategy{useProxy: false, urlFunc: originFunc})
+}
+
 // FetchSubsDataWithProxy 拉取订阅（包含重试、占位符处理、代理策略）。
 //
 // proxyURL 非空（组级显式）时只走该代理，不混入默认策略链；
 // 为空（继承全局）时走默认策略链（含直连兜底）。
+// 该两参数入口无法表达「显式空串」；需要三态的组级调用方用 fetchSubsDataWithProxy。
 func FetchSubsDataWithProxy(rawURL, proxyURL string) ([]byte, error) {
-	return fetchSubsDataWithProxy(context.Background(), rawURL, proxyURL)
+	return fetchSubsDataWithProxy(context.Background(), rawURL, proxyURL, strings.TrimSpace(proxyURL) != "")
 }
 
-// fetchSubsDataWithProxy FetchSubsData 的内部实现，proxyOverride 见 FetchSubsDataWithProxy。
+// fetchSubsDataWithProxy FetchSubsData 的内部实现。
+//
+// proxyOverride 是拉取代理地址；proxyExplicit 区分三态：
+// false = 未配置（继承全局，走默认策略链）；true 且非空 = 只走该代理；
+// true 且空串 = 强制直连（不走 system-proxy）。
 // ctx 只用于取消与整体截止（预检请求断开即停），单次请求超时仍由配置决定。
-func fetchSubsDataWithProxy(ctx context.Context, rawURL string, proxyOverride string) ([]byte, error) {
+func fetchSubsDataWithProxy(ctx context.Context, rawURL string, proxyOverride string, proxyExplicit bool) ([]byte, error) {
 	rawURL = strings.TrimSpace(parse.CleanURL(rawURL))
 	if rawURL == "" {
 		return nil, errors.New("订阅 URL 为空")
@@ -430,45 +487,7 @@ func fetchSubsDataWithProxy(ctx context.Context, rawURL string, proxyOverride st
 
 	candidates, hasPlaceholder := buildCandidateURLs(rawURL)
 
-	// 定义请求策略
-	type strategy struct {
-		useProxy bool
-		urlFunc  func(string) string
-	}
-
-	warpFunc := func(s string) string { return utils.WarpURL(parse.EnsureScheme(s), true) }
-	originFunc := func(s string) string { return parse.EnsureScheme(s) }
-
-	strategies := make([]strategy, 0, 3)
-	switch {
-	case isLoopbackLiteral(rawURL):
-		// 本机地址不能交给上游代理：代理端访问不到客户端自己的回环地址。
-		//
-		// 【修复 2026-12-04】这里原本调 utils.IsLocalURL(rawURL)。
-		// 那个函数在域名 DNS 解析失败时**保守返回 true**（见 utils/proxy.go 的
-		// `if resErr != nil { return true }`），于是 DNS 一抖动，
-		// 所有公网订阅 URL 都被判成本机地址：fetch-proxy 被静默跳过，
-		// 只剩 ghproxy 改写这一条路，ghproxy 不可用时整批失败。
-		// 策略选择宁可多走代理，也不能因 DNS 故障误判本机。
-		// 因此改用纯文本的 isLoopbackLiteral，完全不碰 DNS。
-		strategies = append(strategies, strategy{useProxy: false, urlFunc: warpFunc})
-	case strings.TrimSpace(proxyOverride) != "":
-		// 组级 fetch-proxy：订阅拉取只走这一个代理，不混入 ghproxy 改写与直连策略，
-		// 避免「配了代理却仍从直连拉取」造成用户以为代理已生效的错觉。
-		strategies = append(strategies, strategy{useProxy: true, urlFunc: originFunc})
-	default:
-		if utils.IsSysProxyAvailable.Load() && conf.SystemProxy != "" && strings.TrimSpace(conf.SystemProxy) != "" {
-			strategies = append(strategies, strategy{useProxy: true, urlFunc: originFunc})
-		}
-		if utils.IsGhProxyAvailable.Load() {
-			strategies = append(strategies, strategy{useProxy: false, urlFunc: warpFunc})
-		}
-		strategies = append(strategies, strategy{useProxy: false, urlFunc: originFunc})
-	}
-
-	if len(strategies) == 0 {
-		return nil, errors.New("没有可用的订阅下载策略")
-	}
+	strategies := buildFetchStrategies(rawURL, proxyOverride, proxyExplicit, conf)
 
 	// UA 列表池：统一使用 clash-verge，部分订阅站只认这个 UA（其它 UA 会 403 或返回空节点）
 	uaList := []string{
@@ -586,8 +605,15 @@ func fetchSubsDataWithProxy(ctx context.Context, rawURL string, proxyOverride st
 	return nil, redactErrURL(fmt.Errorf("%d次重试后失败: %w", maxRetries, lastErr))
 }
 
-// fallbackDNS 系统 DNS 解析失败时使用的备用 DNS（UDP 53）：阿里、腾讯。
+// fallbackDNS 是系统 DNS 解析失败时使用的公共备用 DNS（UDP 53）。
+// 注意：回退到公共 DNS 会把待解析的订阅域名暴露给这些第三方 DNS 服务商，存在隐私泄露风险。
+// 默认保持开启以尽量保证拉取成功率；如需禁用，可设置环境变量 SUB_CHECK_DISABLE_PUBLIC_DNS_FALLBACK=1。
 var fallbackDNS = []string{"223.5.5.5:53", "114.114.114.114:53", "1.1.8.8:53"}
+
+var (
+	publicDNSFallbackDisabled = os.Getenv("SUB_CHECK_DISABLE_PUBLIC_DNS_FALLBACK") == "1"
+	warnPublicDNSFallbackOnce sync.Once
+)
 
 // lookupViaServers 并发向所有备用 DNS 查询，返回最先得到的结果；整体最多等 3 秒。
 func lookupViaServers(ctx context.Context, host string, servers []string) []string {
@@ -840,7 +866,7 @@ func guardedDialContext(inner func(ctx context.Context, network, addr string) (n
 		if net.ParseIP(rawHost) != nil || isLoopbackIPLiteral(strings.ToLower(strings.TrimSuffix(rawHost, "."))) {
 			return inner(ctx, network, addr)
 		}
-		// 域名：先系统解析；失败或空结果时改用备用 DNS 再解析一次。
+		// 域名：先系统解析；失败或空结果时改用备用公共 DNS 再解析一次。
 		// 两次都失败才报错，且此后只直拨解析出的 IP 字面量，绝不把域名交给
 		// 拨号层二次解析（回落域名才是 rebinding 窗口）。
 		// 备用 DNS 的结果与系统结果走下方同一套校验（denyNonLiteralLoopbackDial），
@@ -848,6 +874,16 @@ func guardedDialContext(inner func(ctx context.Context, network, addr string) (n
 		host := strings.TrimSuffix(rawHost, ".")
 		ips, lerr := dialLookupIPAddr(ctx, host)
 		if lerr != nil || len(ips) == 0 {
+			if publicDNSFallbackDisabled {
+				if lerr != nil {
+					return nil, lerr
+				}
+				return nil, fmt.Errorf("域名解析无结果: %s", rawHost)
+			}
+			warnPublicDNSFallbackOnce.Do(func() {
+				slog.Warn("系统 DNS 解析失败，回退使用公共 DNS；可能把订阅域名暴露给第三方 DNS 服务商（可设置 SUB_CHECK_DISABLE_PUBLIC_DNS_FALLBACK=1 禁用回退）",
+					"fallback_dns", fallbackDNS)
+			})
 			ips = resolveViaFallbackDNS(ctx, host)
 			if len(ips) == 0 {
 				if lerr != nil {
@@ -1625,6 +1661,8 @@ func isLoopbackIPLiteral(host string) bool {
 // 因此这里改用**纯文本**判定：只认回环/本机字面量，不做 DNS。
 // 安全性由「端口必须等于本机监听端口」这一条兜底：第三方域名即使碰巧
 // 解析到 127.0.0.1，端口也对不上本程序。
+var localGroupArtifactPath = regexp.MustCompile(`^/group/[A-Za-z0-9_-]+/(all|all-raw|mihomo|history)\.yaml$`)
+
 func isLocalRequest(u *url.URL) bool {
 	if u == nil {
 		return false
@@ -1646,9 +1684,8 @@ func isLocalRequest(u *url.URL) bool {
 	if u.Port() != config.ListenPortNumber(config.Current().ListenPort) {
 		return false
 	}
-	return strings.Contains(u.Fragment, "Keep") ||
-		strings.Contains(u.Path, "history") ||
-		strings.Contains(u.Path, "all")
+	// 只放行本服务真实组产物路径，避免 /gallery 等宽松子串误中后注入订阅凭据。
+	return localGroupArtifactPath.MatchString(u.Path)
 }
 
 // sameRedirectHost 判断重定向前后是否同一主机（大小写不敏感、忽略尾点；端口按显式值比对）。

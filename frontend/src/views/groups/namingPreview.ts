@@ -242,15 +242,30 @@ export function namingFieldsFromDraft(
   const inheritedEnhanced = explicitEnhanced !== undefined && explicitEnhanced !== null
     ? explicitEnhanced === true
     : global.enhancedTag === true;
+  // 探测开关与后端 ResolveGroup 同口径：组级显式 true/false 优先，null/缺省继承全局。
+  // 块列表已经按生效值过滤，预览若只读草稿原始值，会在「全局开启、组未配置」时
+  // 块里有速度/平台/ISP 却不产对应标签——预览就开始说谎。
+  const ownCheckSpeed = draft.CheckSpeed ?? draft.check_speed ?? draft.checkSpeed;
+  const checkSpeed = ownCheckSpeed !== undefined && ownCheckSpeed !== null
+    ? ownCheckSpeed === true
+    : global.checkSpeed === true;
+  const ownMediaCheck = draft.MediaCheck ?? draft.media_check ?? draft.mediaCheck;
+  const mediaCheck = ownMediaCheck !== undefined && ownMediaCheck !== null
+    ? ownMediaCheck === true
+    : global.mediaCheck === true;
+  const ownIspCheck = draft.ISPCheck ?? draft.isp_check ?? draft.ispCheck;
+  const ispCheck = ownIspCheck !== undefined && ownIspCheck !== null
+    ? ownIspCheck === true
+    : global.ispCheck === true;
   return {
     groupName: String(draft.Name ?? draft.name ?? '').trim() || 'group',
     blocks,
     separator: coreResolveSeparator(ownSeparator, global.separator),
     ispMode: coreResolveIspMode(ownIspMode, global.ispMode),
-    checkSpeed: (draft.CheckSpeed ?? draft.check_speed ?? draft.checkSpeed) === true,
-    mediaCheck: (draft.MediaCheck ?? draft.media_check ?? draft.mediaCheck) === true,
+    checkSpeed,
+    mediaCheck,
     platforms,
-    ispCheck: (draft.ISPCheck ?? draft.isp_check ?? draft.ispCheck) === true,
+    ispCheck,
     unifyName: (draft.UnifyName ?? draft.unify_name ?? draft.unifyName) === true,
     // 与后端 ResolveGroup 同口径：先组级覆盖全局，再由旧 countryTag 块强制置真。
     enhancedTag: hasLegacyBadge || inheritedEnhanced,

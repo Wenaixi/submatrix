@@ -92,9 +92,11 @@ func youtubePathHasSegment(path, want string) bool {
 //
 // 返回值：
 //   - ISO 3166-1 alpha-2 国家码（如 "US"、"HK"）→ 可访问，Premium 可用
-//   - "CN"   → CN IP，YouTube 不可用
-//   - "BLOCKED" → 可访问但 Premium 明确不支持该地区
-//   - ""     → 不可达或无法解析地区
+//   - 国家码 + "⁻"（如 "US⁻"；地区码解析不出时为 "⁻"）→ 可访问但 Premium
+//     明确不支持该地区；调用方用 strings.HasSuffix(s, "⁻") 解析
+//   - "CN" → YouTube 不可用。两种来源：真实 CN 出口，或 /sorry、
+//     unsupported_browser 风控落地页（后者与出口国家无关）
+//   - ""   → 不可达或无法解析地区
 func CheckYoutube(ctx context.Context, httpClient *http.Client) (string, error) {
 	// 创建请求（超时从父 ctx 派生，见 request_ctx.go）
 	req, cancel, err := newPlatformRequest(ctx, "GET", youtubeURL, nil)

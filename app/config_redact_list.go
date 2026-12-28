@@ -8,7 +8,10 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+
+	"github.com/goccy/go-yaml"
 )
 
 // listSensitiveKeys 是「列表形态」的敏感键。
@@ -61,28 +64,75 @@ func mapListItems(content, key string, fn func(indent, value string) string) str
 			}
 			indent := lines[j][:len(lines[j])-len(strings.TrimLeft(lines[j], " \t"))]
 			raw := strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
-			lines[j] = fn(indent, unquoteYAMLItem(raw))
+			// 行尾 \r 不属于 YAML 内容，但整行重建时必须原样带回：
+			// 否则 CRLF 配置里的列表项会被改写成裸 LF。
+			cr := ""
+			if strings.HasSuffix(lines[j], "\r") {
+				cr = "\r"
+			}
+			out := fn(indent, unquoteYAMLItem(raw))
+			if cr != "" && out != "" && !strings.HasSuffix(out, "\r") {
+				out += cr
+			}
+			lines[j] = out
 		}
 	}
 	return strings.Join(lines, "\n")
 }
 
-// unquoteYAMLItem 去掉列表项值的引号与行尾注释。
+// unquoteYAMLItem 去掉列表项值的引号与行尾注释，并按 YAML 规则反转义。
+//
+// 只剥外层引号是不够的：单引号里的 '' 表示一个 '，双引号里的 \" / \\ 是转义序列。
+// 不反转义会让「脱敏 → 还原」把凭据值静默改掉（反斜杠被当成字面量），
+// 写回时也无法与 quoteYAMLItem 成对。
 func unquoteYAMLItem(raw string) string {
 	if raw == "" {
 		return raw
 	}
-	if q := raw[0]; q == '\'' || q == '"' {
-		// 找配对引号：'...' 内不存在转义，\" 形态按最后一个配对引号截断
-		if end := strings.LastIndex(raw[1:], string(q)); end >= 0 {
-			return raw[1 : end+1]
+	switch raw[0] {
+	case '\'':
+		// 单引号标量：'' 是转义，其余第一个 ' 才是收尾引号（其后是注释或空白）。
+		var b strings.Builder
+		for i := 1; i < len(raw); i++ {
+			if raw[i] != '\'' {
+				b.WriteByte(raw[i])
+				continue
+			}
+			if i+1 < len(raw) && raw[i+1] == '\'' {
+				b.WriteByte('\'')
+				i++
+				continue
+			}
+			return b.String()
 		}
-		return strings.Trim(raw, `"'`)
+		// 没有收尾引号：尽量返回已解析内容，不整段丢弃。
+		return b.String()
+	case '"':
+		// 双引号标量交给 YAML 解析器：它认识 \" \\ \n \uXXXX 等全部转义，
+		// 也认识引号之后的行尾注释。
+		var v string
+		if err := yaml.Unmarshal([]byte(raw), &v); err == nil {
+			return v
+		}
+		return strings.Trim(raw, `"`)
 	}
 	if p := strings.Index(raw, " #"); p >= 0 {
 		return strings.TrimSpace(raw[:p])
 	}
 	return raw
+}
+
+// quoteYAMLItem 把值编码成单行 YAML 单引号标量。
+//
+// 单引号内的 ' 必须双写为 ''，否则 `- 'a'b'` 不是合法 YAML：
+// updateConfig 的 YAML 预检会拒绝整份配置，用户即使只改监听端口也保存不了。
+func quoteYAMLItem(value string) string {
+	if strings.ContainsAny(value, "\r\n") {
+		// 换行放不进单行单引号标量：改用 YAML 双引号转义形态
+		// （strconv.Quote 的 \n \r \t \" \\ \xXX \uXXXX 都在 YAML 转义集内）。
+		return strconv.Quote(value)
+	}
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
 // leadingSpaces 返回行首空白长度（tab 按 1 计，仅用于缩进比较）。
@@ -153,9 +203,9 @@ func restoreListSecrets(submitted, onDisk string) (string, error) {
 			diskVal := diskItems[idx]
 			idx++
 			if value != redactedPlaceholder {
-				return indent + "- '" + value + "'" // 用户填了新值，按用户的来
+				return indent + "- " + quoteYAMLItem(value) // 用户填了新值，按用户的来
 			}
-			return indent + "- '" + diskVal + "'"
+			return indent + "- " + quoteYAMLItem(diskVal)
 		})
 	}
 	return submitted, nil

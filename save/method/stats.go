@@ -119,19 +119,31 @@ func writeFileAtomic(path string, data []byte) error {
 		cleanup()
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		// Windows 上 os.ReadFile 打开目标时不共享删除，读者恰好持有时
-		// rename 返回 Access is denied。读窗口极短，短暂重试即可越过。
-		for i := 0; i < 20 && runtime.GOOS == "windows"; i++ {
-			time.Sleep(25 * time.Millisecond)
-			if rerr := os.Rename(tmpPath, path); rerr == nil {
-				return nil
-			}
-		}
+	if err := RenameWithRetry(tmpPath, path); err != nil {
 		cleanup()
 		return err
 	}
 	return nil
+}
+
+// RenameWithRetry 执行 os.Rename，并在 Windows 上对共享冲突做有界重试。
+//
+// Windows 上 os.ReadFile 打开目标时不共享删除，读者恰好持有时
+// rename 返回 Access is denied。组产物与统计文件都是并发读取的对象，
+// 读窗口通常极短，短暂重试即可越过；重试耗尽后返回首次错误。
+// 非 Windows 平台不重试：rename 覆盖已打开文件是 POSIX 语义，本就成功。
+func RenameWithRetry(oldpath, newpath string) error {
+	err := os.Rename(oldpath, newpath)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	for i := 0; i < 20; i++ {
+		time.Sleep(25 * time.Millisecond)
+		if rerr := os.Rename(oldpath, newpath); rerr == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 // ensureStatsDir 确保输出目录存在

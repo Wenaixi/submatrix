@@ -4,6 +4,7 @@ package script
 // 否则 while(true) 用例要真等 5 秒。
 
 import (
+	"github.com/Wenaixi/submatrix/converter/processor"
 	"testing"
 	"time"
 
@@ -39,5 +40,38 @@ func TestOperatorScriptTimeout(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("死循环未被超时打断（RunString 无 Interrupt 时永久占住 goroutine）")
+	}
+}
+
+// TestFileModeScriptTimeout 锁定死循环脚本会被超时打断（#17）：
+// 文件模式脚本此前走裸 RunString，无超时会永久卡死。
+func TestFileModeScriptTimeout(t *testing.T) {
+	old := scriptTimeout
+	scriptTimeout = 50 * time.Millisecond
+	defer func() { scriptTimeout = old }()
+
+	type outcome struct {
+		out processor.Input
+		err error
+	}
+	ch := make(chan outcome, 1)
+	go func() {
+		out, err := runFileMode(processor.Input{
+			Content: "x: 1\n",
+			File:    map[string]any{"type": "mihomoConfig", "name": "m"},
+		}, map[string]any{"content": "while (true) {}", "mode": "script"})
+		ch <- outcome{out, err}
+	}()
+	select {
+	case o := <-ch:
+		if o.err != nil {
+			t.Fatalf("超时不应返回错误: %v", o.err)
+		}
+		// 失败时按原样保留
+		if o.out.Content != "x: 1\n" {
+			t.Fatalf("超时后内容应原样保留，实际 %q", o.out.Content)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("文件模式死循环未被超时打断")
 	}
 }

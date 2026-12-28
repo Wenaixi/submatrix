@@ -309,10 +309,10 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       dirtyGenRef.current++;
       const ack = ackEnabledByGroup.current.get(liveName);
       applyGroups((prev) => prev.map((g) => (
-          getGroupName(g) === liveName ? patchGroup([g], 0, { enabled: rollbackEnabled(ack, checked) })[0] : g
-        )));
-        showToast(`切换失败: ${err instanceof Error ? err.message : String(err)}`, true);
-      } finally {
+        getGroupName(g) === liveName ? patchGroup([g], 0, { enabled: rollbackEnabled(ack, checked) })[0] : g
+      )));
+      showToast(`切换失败: ${err instanceof Error ? err.message : String(err)}`, true);
+    } finally {
         const liveName = resolveLiveName(name);
         const left = Math.max(0, (inflightToggles.current.get(liveName) ?? 1) - 1);
         if (left > 0) {
@@ -352,13 +352,13 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
   // 批量启停与保存共用同一把锁：先上锁再排空在途 toggle。
   // 否则在途 toggle 成功后会把 ack 写回旧值，finally 再按 ack 重写 UI，
   // 批量结果被静默反转。排空后在锁内应用结果并重建 ack 基线。
+  // 注意：这里只改本地状态并标记未保存，不调用后端；不能复用“正在保存...”文案。
   const handleBatchEnabled = async (enabled: boolean) => {
     if (savingRef.current) {
-      showToast('正在保存配置，请稍候再批量切换启用状态', true);
+      showToast('正在处理，请稍候再批量切换启用状态', true);
       return;
     }
     savingRef.current = true;
-    setSaving(true);
     try {
       const pending = Array.from(pendingTogglesRef.current);
       if (pending.length > 0) await Promise.allSettled(pending);
@@ -366,9 +366,9 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
       applyGroups(() => plan.groups);
       ackEnabledByGroup.current = plan.ack;
       markDirty();
+      showToast(`已${enabled ? '启用' : '停用'}所选分组（本地未保存，请点击保存配置）`);
     } finally {
       savingRef.current = false;
-      setSaving(false);
     }
   };
 

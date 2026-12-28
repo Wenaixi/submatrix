@@ -148,7 +148,7 @@ func TestReportThresholdUsesParamsInsteadOfGlobal(t *testing.T) {
 		captured = append([]byte(nil), b...)
 		return nil
 	}
-	saveDetailedAnalysis(global, nil, nil, 0, nil, 42, 99, true)
+	saveDetailedAnalysis(global, nil, nil, 0, nil, 42, 99, true, nil)
 	body := string(captured)
 	if !strings.Contains(body, "check_min_speed: 42") {
 		t.Fatalf("min-speed 应取入参 42，报告片段: %.500s", body)

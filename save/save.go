@@ -785,8 +785,28 @@ func parseSkeletonBase() (map[string]any, error) {
 	return skeletonBase, skeletonBaseErr
 }
 
-// fetchLocalOrAssetTemplate 优先从 output 读取本地副本，其次从 assets/ 嵌入资产目录读取
+// fetchLocalOrAssetTemplate 按 docs-site/docs/Rules.md 的优先级取模板：
+// 全局 mihomo-overwrite-url → output 本地副本 → assets 磁盘副本 → 内置 embed → HTTP 自拉。
 func fetchLocalOrAssetTemplate(filename string) ([]byte, error) {
+	// 显式配置的 mihomo-overwrite-url 优先级最高（文档「模板来源的优先级」#1）：
+	// 用户显式配置就是想覆盖其余来源，包括 output/ 下的同名副本。
+	// 拉取失败只告警并继续回退，坏 URL 不能让整份规则消失。
+	if source := strings.TrimSpace(config.Current().MihomoOverwriteURL); source != "" {
+		data, err := fetchMihomoTemplate()
+		if err == nil && len(data) > 0 {
+			return data, nil
+		}
+		if err == nil {
+			err = fmt.Errorf("模板内容为空")
+		}
+		// 回环 URL 指向本机自身（默认配置就是它）：本地模板文件不存在属正常形态，
+		// 降到 Debug 避免默认部署每次落盘都告警；真正的远程失败必须可见。
+		if utils.IsLoopbackLiteralURL(source) {
+			slog.Debug("mihomo-overwrite-url 不可用，回退本地/内置模板", "file", filename, "url", source, "err", err)
+		} else {
+			slog.Warn("mihomo-overwrite-url 拉取失败，回退本地/内置模板", "file", filename, "url", source, "err", err)
+		}
+	}
 	saver, err := method.NewLocalSaver()
 	if err == nil {
 		candidate := filepath.Join(saver.OutputPath, filename)
@@ -804,26 +824,6 @@ func fetchLocalOrAssetTemplate(filename string) ([]byte, error) {
 		// 与 output 分支口径对齐（它同样遮蔽 embed，改了内置模板不生效需可观测）。
 		slog.Warn("规则模板命中 assets 磁盘副本（遮蔽内置 embed）", "file", filename, "source", assetCandidate)
 		return data, nil
-	}
-	// 显式配置的 mihomo-overwrite-url 优先于内置 embed：
-	// 用户显式配置就是想覆盖内置模板；此前 embed 先行，四个内置模板名全部命中，
-	// 该键实际永不生效（fetchMihomoTemplate 只有 embed 未命中时才被调用）。
-	// 拉取失败只告警并继续回退 embed，坏 URL 不能让整份规则消失。
-	if source := strings.TrimSpace(config.Current().MihomoOverwriteURL); source != "" {
-		data, err := fetchMihomoTemplate()
-		if err == nil && len(data) > 0 {
-			return data, nil
-		}
-		if err == nil {
-			err = fmt.Errorf("模板内容为空")
-		}
-		// 回环 URL 指向本机自身（默认配置就是它）：本地模板文件不存在属正常形态，
-		// 降到 Debug 避免默认部署每次落盘都告警；真正的远程失败必须可见。
-		if utils.IsLoopbackLiteralURL(source) {
-			slog.Debug("mihomo-overwrite-url 不可用，回退内置模板", "file", filename, "url", source, "err", err)
-		} else {
-			slog.Warn("mihomo-overwrite-url 拉取失败，回退内置模板", "file", filename, "url", source, "err", err)
-		}
 	}
 	// 再次用 go:embed 的二进制内嵌副本：容器镜像里没有 assets/ 目录，
 	// 这条路径是容器环境下唯一能拿到内置模板的来源。
@@ -1078,9 +1078,9 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 		if r.Proxy == nil {
 			continue
 		}
-		st, _ := r.Proxy["_state"].(string)
-		isAlive := st == "alive" || (st == "" && !func() bool { sk, _ := r.Proxy["skipped"].(bool); return sk }())
-		// countAlive 口径：无标记视为 alive。port 用 converter/model 同口径解析后判 1-65535。
+		// 判据唯一真源在 check.IsAliveResult（_state 优先、缺失回退 skipped:bool、
+		// 都缺省视为 alive）。port 用 converter/model 同口径解析后判 1-65535。
+		isAlive := check.IsAliveResult(r)
 		if isAlive && !validProxyPort(r.Proxy) {
 			badPortCount++
 			r.Proxy["_state"] = "skipped"
@@ -1815,7 +1815,7 @@ func writeGroupFileTmp(path string, data []byte) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := method.RenameWithRetry(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

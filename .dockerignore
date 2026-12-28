@@ -98,6 +98,10 @@ config/*.tmp-*
 # G3: nested runtime credentials/backups anywhere (precise files only; never whole config/ with sources)
 **/auth.json
 **/*.bak.*
+# 损坏配置副本（app/config.go 的 <path>.corrupt.<时间戳>、share_store 的
+# shares.json.corrupt.*）是解析失败的整份文件，可能含 api-key 等明文凭据，
+# 与 .bak.* 同口径排除。
+**/*.corrupt.*
 **/shares.json
 **/auth-initial-password.txt
 **/config.yaml.bak.*

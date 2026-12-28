@@ -209,9 +209,13 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 	if tls := buildSingBoxTLS(p); tls != nil {
 		ob["tls"] = tls
 	}
-	// 传输层对象
+	// 传输层对象。buildSingBoxTransport 只覆盖它能如实表达的协议；
+	// 其余（xhttp / http 等）若照常输出，节点会变成没有任何传输信息的裸 TCP，
+	// 客户端必然连不上且日志无线索。宁可整条跳过，由 produceSingBox 统一计数告警。
 	if tr := buildSingBoxTransport(p); tr != nil {
 		ob["transport"] = tr
+	} else if n := strings.ToLower(networkOf(p)); n != "" && n != "tcp" {
+		return nil, false
 	}
 	return ob, true
 }

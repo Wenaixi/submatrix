@@ -6,7 +6,7 @@
 2. 在 Worker 的变量和机密里设置 `AUTH_TOKEN`（未配置时所有请求一律拒绝，这是 fail-closed 设计）。
 3. 绑定自定义域名（避免被节点屏蔽）。
 4. 在配置文件里设置 `speed-test-url` 为你的 Worker 地址：`/speedtest` 需带 `bytes` 参数与 `token`，`bytes` 取值 1 到 26214400（25 MiB）。
-5. 建议使用 `speed-test-url: random`，从内置的 69 条测速地址里随机挑选，避免对单个测速源造成负担。
+5. 建议使用 `speed-test-url: random`，优先从内置精选测速地址（当前 24 条）里随机挑选，精选为空时回退到 69 条静态列表，避免对单个测速源造成负担。
 
 ```yaml
 # 10MB

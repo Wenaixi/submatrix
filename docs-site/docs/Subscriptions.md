@@ -36,7 +36,7 @@ http://<地址>/group/<组名>/<文件名>?token=<subscription-key>
   - 通用链接按客户端 User-Agent 自动挑格式；Base64 节点列表是运行时从 `all.yaml` 生成的，没有落盘产物。
   - 文件直链也可用 `X-Share-Code` 头代替查询参数。
   - 每个组默认有一条永久分享（全文件、永不过期），只能停用不能删除，在「节点分组」表格行内的分享图标里管理。停用后分享页与文件直链都返回 403。
-  - 分享页和文件直链同样有按来源限速（每分钟每 IP 每分享 60 次）。
+  - 分享页和文件直链同样有按来源限速：每分钟每 IP 60 次，所有分享合计（同一 IP 拉不同分享共用这一份额度）。
 - 加密分享：`/sub` 与 `/share` 根路径展示 `output/sub/` 目录，需要配置 `share-password`。验证通过后由 HttpOnly Cookie 放行（作用域 `/sub`），链接里不再携带密码。
 - 公开分享：`/more/*` 对应 `output/more/`，无需鉴权，只放愿意公开的文件。
 
@@ -50,7 +50,7 @@ http://<地址>/group/<组名>/<文件名>?token=<subscription-key>
 
 ## 规则模板与预设
 
-`mihomo.yaml` 的规则由组配置的 `rule-preset` 决定，默认 `acl4ssr`。八种预设、模板来源与覆盖方式见 [规则模板与预设](Rules)。
+`mihomo.yaml` 的规则由组配置的 `rule-preset` 决定，默认 `mrs`。八种预设、模板来源与覆盖方式见 [规则模板与预设](Rules)。
 
 ## 统计报告
 

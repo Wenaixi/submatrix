@@ -15,24 +15,51 @@ import (
 // produceURI 把节点转成各自协议的 URI，每行一个。
 func produceURI(ps []model.Proxy, _ Options) ([]byte, error) {
 	var b strings.Builder
-	skipped := 0
+	skippedUnsupported := 0
+	skippedUnrepresentable := 0
+	skippedBuildFailed := 0
 	for _, p := range ps {
 		if normalizedServer(p) == "" || !p.ValidPort() || realityShortIDInvalid(p) || invalidPluginOptsTLS(p) {
-			skipped++
+			skippedUnrepresentable++
 			continue
 		}
 		uri, err := nodeToURI(p)
 		if err != nil {
-			skipped++
+			switch uriSkipReason(err) {
+			case "unsupported":
+				skippedUnsupported++
+			case "build_failed":
+				skippedBuildFailed++
+			default:
+				skippedUnrepresentable++
+			}
 			continue // 单节点失败不中断整批
 		}
 		b.WriteString(uri)
 		b.WriteString("\n")
 	}
+	skipped := skippedUnsupported + skippedUnrepresentable + skippedBuildFailed
 	if skipped > 0 {
-		slog.Warn("无法被 URI 如实表达的节点已跳过", "数量", skipped)
+		slog.Warn("无法被 URI 如实表达的节点已跳过",
+			"数量", skipped,
+			"unsupported", skippedUnsupported,
+			"unrepresentable", skippedUnrepresentable,
+			"build_failed", skippedBuildFailed,
+		)
 	}
 	return []byte(b.String()), nil
+}
+
+func uriSkipReason(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "不支持"), strings.Contains(msg, "暂不输出该协议"):
+		return "unsupported"
+	case strings.Contains(msg, "序列化失败"), strings.Contains(msg, "编码失败"):
+		return "build_failed"
+	default:
+		return "unrepresentable"
+	}
 }
 
 // produceBase64 输出 base64 编码的 URI 列表，这是最常见的订阅分发形态。
@@ -51,6 +78,8 @@ func nodeToURI(p model.Proxy) (string, error) {
 	switch strings.ToLower(p.Type()) {
 	case "ss":
 		return ssToURI(p, name)
+	case "ssr":
+		return ssrToURI(p, name)
 	case "vmess":
 		return vmessToURI(p)
 	case "vless":
@@ -61,12 +90,20 @@ func nodeToURI(p model.Proxy) (string, error) {
 		return u, nil
 	case "trojan":
 		return trojanToURI(p, name), nil
+	case "hysteria":
+		return hysteriaToURI(p, name), nil
 	case "hysteria2":
 		return hysteria2ToURI(p, name), nil
 	case "tuic":
 		return tuicToURI(p, name), nil
+	case "anytls":
+		return anytlsToURI(p, name), nil
+	case "socks5":
+		return socksToURI(p, name)
+	case "http", "https":
+		return httpToURI(p, name)
 	default:
-		return "", fmt.Errorf("P0 暂不输出该协议的 URI: %s", p.Type())
+		return "", fmt.Errorf("暂不输出该协议的 URI: %s", p.Type())
 	}
 }
 
@@ -75,8 +112,11 @@ func ssToURI(p model.Proxy, name string) (string, error) {
 	if cipher == "" {
 		cipher = p.GetString("method")
 	}
-	userinfo := base64.StdEncoding.EncodeToString([]byte(cipher + ":" + p.GetString("password")))
-	userinfo = strings.TrimRight(userinfo, "=")
+	// SIP4/SIP002：userinfo 必须用 URL 安全字母表且不带填充。
+	// 标准 base64 在某个 6 位组为 63 时输出 '/'，拼出的 URI 会被
+	// URL 解析器把主机与端口吞进 path（ss://user/@host:port 形态）。
+	// 解析端 decodeBase64Loose 同时兼容两套字母表，无需改动。
+	userinfo := base64.RawURLEncoding.EncodeToString([]byte(cipher + ":" + p.GetString("password")))
 	hostPort, ok := joinURIHostPort(p.Server(), p.Port())
 	if !ok {
 		return "", fmt.Errorf("server 为空")
@@ -298,6 +338,111 @@ func tuicToURI(p model.Proxy, name string) string {
 	return fmt.Sprintf("tuic://%s:%s@%s?%s#%s",
 		url.PathEscape(p.GetString("uuid")), url.PathEscape(p.GetString("password")),
 		hostPort, q.Encode(), name)
+}
+
+func ssrToURI(p model.Proxy, name string) (string, error) {
+	host := normalizedServer(p)
+	if host == "" {
+		return "", fmt.Errorf("ssr server 为空")
+	}
+	password := base64.RawURLEncoding.EncodeToString([]byte(p.GetString("password")))
+	body := fmt.Sprintf("%s:%d:%s:%s:%s:%s",
+		host,
+		p.Port(),
+		p.GetString("protocol"),
+		cipherOf(p),
+		p.GetString("obfs"),
+		password,
+	)
+	q := url.Values{}
+	q.Set("remarks", base64.RawURLEncoding.EncodeToString([]byte(p.Name())))
+	if v := p.GetString("obfs-param"); v != "" {
+		// parser 同时兼容 obfs-param；写两种键名降低外部客户端差异风险。
+		q.Set("obfs-param", base64.RawURLEncoding.EncodeToString([]byte(v)))
+		q.Set("obfsparam", base64.RawURLEncoding.EncodeToString([]byte(v)))
+	}
+	if v := p.GetString("protocol-param"); v != "" {
+		q.Set("protoparam", base64.RawURLEncoding.EncodeToString([]byte(v)))
+	}
+	// 兼容 parser：主体 base64，可带 /?params；parser 也会从 fragment 读 name。
+	raw := body + "/?" + q.Encode()
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(raw))
+	return "ssr://" + encoded + "#" + name, nil
+}
+
+func hysteriaToURI(p model.Proxy, name string) string {
+	q := url.Values{}
+	// parser 读取 auth/auth-str/obfs 等通用参数；hysteria v1 认证字段是 auth-str。
+	auth := p.GetString("auth-str")
+	if auth == "" {
+		auth = p.GetString("password")
+	}
+	if sni := sniOf(p); sni != "" {
+		q.Set("peer", sni)
+	}
+	if alpn := loonALPN(p); alpn != "" {
+		q.Set("alpn", alpn)
+	}
+	if obfs := p.GetString("obfs"); obfs != "" {
+		q.Set("obfs", obfs)
+	}
+	if p.Get("up") != nil {
+		q.Set("up", fmt.Sprint(p.Get("up")))
+	}
+	if p.Get("down") != nil {
+		q.Set("down", fmt.Sprint(p.Get("down")))
+	}
+	if insecureTrue(p) {
+		q.Set("insecure", "1")
+	}
+	hostPort, _ := joinURIHostPort(p.Server(), p.Port())
+	// 现有 parser 走 parseHysteria2 分支，要求 userinfo@host:port 形态。
+	return fmt.Sprintf("hysteria://%s@%s?%s#%s", url.PathEscape(auth), hostPort, q.Encode(), name)
+}
+
+func anytlsToURI(p model.Proxy, name string) string {
+	q := url.Values{}
+	if sni := sniOf(p); sni != "" {
+		q.Set("sni", sni)
+	}
+	if alpn := loonALPN(p); alpn != "" {
+		q.Set("alpn", alpn)
+	}
+	if insecureTrue(p) {
+		q.Set("insecure", "1")
+	}
+	hostPort, _ := joinURIHostPort(p.Server(), p.Port())
+	return fmt.Sprintf("anytls://%s@%s?%s#%s", url.PathEscape(p.GetString("password")), hostPort, q.Encode(), name)
+}
+
+func socksToURI(p model.Proxy, name string) (string, error) {
+	hostPort, ok := joinURIHostPort(p.Server(), p.Port())
+	if !ok {
+		return "", fmt.Errorf("socks5 server 为空")
+	}
+	user := p.GetString("username")
+	pass := p.GetString("password")
+	if user != "" || pass != "" {
+		return fmt.Sprintf("socks5://%s:%s@%s#%s", url.PathEscape(user), url.PathEscape(pass), hostPort, name), nil
+	}
+	return fmt.Sprintf("socks5://%s#%s", hostPort, name), nil
+}
+
+func httpToURI(p model.Proxy, name string) (string, error) {
+	hostPort, ok := joinURIHostPort(p.Server(), p.Port())
+	if !ok {
+		return "", fmt.Errorf("http server 为空")
+	}
+	scheme := "http"
+	if p.Get("tls") == true {
+		scheme = "https"
+	}
+	user := p.GetString("username")
+	pass := p.GetString("password")
+	if user != "" || pass != "" {
+		return fmt.Sprintf("%s://%s:%s@%s#%s", scheme, url.PathEscape(user), url.PathEscape(pass), hostPort, name), nil
+	}
+	return fmt.Sprintf("%s://%s#%s", scheme, hostPort, name), nil
 }
 
 // networkOf 读取传输层类型，兼容 nil。

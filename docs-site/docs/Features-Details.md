@@ -106,7 +106,7 @@ groups:
     remark: 公网免费 A 组
     enabled: true
     priority: 10
-    rule-preset: acl4ssr       # 8 种预设，默认 acl4ssr
+    rule-preset: mrs           # 8 种预设，默认 mrs（三套自组装的骨架+规则包）
     isp-check: false          # 出口 ISP 类型检测
     isp-mode: auto            # auto / local / off
     # name-blocks:            # 精确控制节点名顺序；显式 [] 回退旧字段

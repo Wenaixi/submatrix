@@ -13,8 +13,9 @@
   margin: 0;
   background: var(--surface-1);
   color: var(--text-primary);
-  /* 安全区：刘海屏与 Home Indicator 下不贴边 */
-  padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
+  /* 安全区：四边都不贴刘海与圆角。横屏时左右 inset 可达 44px 以上，
+     只取上下会让品牌区与卡片压进刘海区（登录/初始化/分享三页共用本类）。 */
+  padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
   box-sizing: border-box;
   display: flex;
   /* 只裁横向（菱格背景不产生横向滚动），纵向必须可滚：

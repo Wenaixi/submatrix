@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/utils"
@@ -75,13 +76,40 @@ func (ls *LocalSaver) Save(yamlData []byte, filename string) error {
 		return err
 	}
 
-	// 构建文件路径并保存
-	filepath := filepath.Join(ls.OutputPath, filename)
-
-	if err := os.WriteFile(filepath, yamlData, fileMode); err != nil {
-		return fmt.Errorf("写入文件失败 [%s]: %w", filename, err)
+	// 构建文件路径并原子写入：先写同目录临时文件，再 rename 到目标。
+	// 这样即使中途崩溃/断电，也不会留下半截目标文件；目标要么是旧内容，要么是完整新内容。
+	targetPath := filepath.Join(ls.OutputPath, filename)
+	tmpFile, err := os.CreateTemp(ls.OutputPath, "."+filename+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("创建临时文件失败 [%s]: %w", filename, err)
 	}
-	slog.Info("保存本地成功", "路径", filepath)
+	tmpPath := tmpFile.Name()
+	success := false
+	defer func() {
+		if !success {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(yamlData); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("写入临时文件失败 [%s]: %w", filename, err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("同步临时文件失败 [%s]: %w", filename, err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("关闭临时文件失败 [%s]: %w", filename, err)
+	}
+	if err := os.Chmod(tmpPath, fileMode); err != nil {
+		return fmt.Errorf("设置临时文件权限失败 [%s]: %w", filename, err)
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return fmt.Errorf("原子替换文件失败 [%s]: %w", filename, err)
+	}
+	success = true
+	slog.Info("保存本地成功", "路径", targetPath)
 
 	return nil
 }
@@ -102,8 +130,13 @@ func (ls *LocalSaver) validateInput(yamlData []byte, filename string) error {
 		return fmt.Errorf("yaml数据为空")
 	}
 
-	if filename == "" {
+	if strings.TrimSpace(filename) == "" {
 		return fmt.Errorf("filename不能为空")
+	}
+
+	// 拒绝当前目录/上级目录占位名，避免落成隐藏临时文件或越界语义。
+	if filename == "." || filename == ".." {
+		return fmt.Errorf("filename包含非法字符: %s", filename)
 	}
 
 	// 检查文件名是否包含非法字符

@@ -95,7 +95,7 @@ func ProbeGroupSourcesContext(ctx context.Context, grp config.ResolvedGroupConfi
 			results = append(results, ProbeResult{Kind: "url", Ref: canonicalSubStatKey(u), Error: redactErrURL(err).Error(), FailKind: failKindOf(err)})
 			continue
 		}
-		data, err := fetchSubsDataWithProxy(ctx, fetchURL, fetchProxyForGroup(grp))
+		data, err := fetchSubsDataWithProxy(ctx, fetchURL, fetchProxyForGroup(grp), grp.FetchProxyExplicit)
 		if err != nil {
 			results = append(results, ProbeResult{Kind: "url", Ref: canonicalSubStatKey(fetchURL), Error: redactErrURL(err).Error(), FailKind: failKindOf(err)})
 			continue
@@ -554,8 +554,42 @@ type groupURLPrefetch struct {
 }
 
 // fetchGroupSubURL 是单条组订阅的拉取出口，抽成包级变量供测试注入可控延迟与错误；
-// 生产路径恒为 FetchSubsDataWithProxy。
-var fetchGroupSubURL = FetchSubsDataWithProxy
+// 生产路径恒为 fetchSubsDataWithProxy（带三态显式标记）。
+var fetchGroupSubURL = func(rawURL, proxyURL string, proxyExplicit bool) ([]byte, error) {
+	return fetchSubsDataWithProxy(context.Background(), rawURL, proxyURL, proxyExplicit)
+}
+
+// nodeTypeAllowed 判断协议是否在全局 node-type 白名单内。
+// 白名单为空 = 不限制；大小写与空白不敏感，与 inboundNodeType 返回的小写协议名对齐。
+func nodeTypeAllowed(typ string) bool {
+	cur := config.Current()
+	if cur == nil || len(cur.NodeType) == 0 {
+		return true
+	}
+	for _, want := range cur.NodeType {
+		if strings.EqualFold(strings.TrimSpace(want), typ) {
+			return true
+		}
+	}
+	return false
+}
+
+// markProtocolSkip 按组级 filter-protocols 与全局 node-type 白名单打跳过标记。
+// 命中只标记不丢弃：节点仍落盘 all-raw.yaml，取消过滤即可恢复。
+func markProtocolSkip(node map[string]any, typ string, grp config.ResolvedGroupConfig) {
+	reason := ""
+	switch {
+	case grp.MatchesProtocol(typ):
+		reason = "协议 " + typ + " 在过滤列表内"
+	case !nodeTypeAllowed(typ):
+		reason = "协议 " + typ + " 不在 node-type 白名单内"
+	default:
+		return
+	}
+	node["skipped"] = true
+	node["_state"] = "skipped"
+	node["_state_reason"] = reason
+}
 
 // FetchGroupProxies 按单个组的配置拉取其全部 URL，合并去重后返回节点列表。
 //
@@ -615,7 +649,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 				p.expandErr = err
 			} else {
 				p.fetchURL = fetchURL
-				p.data, p.err = fetchGroupSubURL(fetchURL, fetchProxyForGroup(grp))
+				p.data, p.err = fetchGroupSubURL(fetchURL, fetchProxyForGroup(grp), grp.FetchProxyExplicit)
 			}
 			prefetched[i] = p
 			close(slots[i])
@@ -713,11 +747,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			delete(node, "_state")
 			delete(node, "_state_reason")
 			delete(node, "skipped")
-			if grp.MatchesProtocol(typ) {
-				node["skipped"] = true
-				node["_state"] = "skipped"
-				node["_state_reason"] = "协议 " + typ + " 在过滤列表内"
-			}
+			markProtocolSkip(node, typ, grp)
 			// 字段语义修正；返回 false 表示该节点无效
 			if !parse.NormalizeNode(node) {
 				invalid++
@@ -795,11 +825,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 				delete(node, "_state")
 				delete(node, "_state_reason")
 				delete(node, "skipped")
-				if grp.MatchesProtocol(typ) {
-					node["skipped"] = true
-					node["_state"] = "skipped"
-					node["_state_reason"] = "协议 " + typ + " 在过滤列表内"
-				}
+				markProtocolSkip(node, typ, grp)
 				if !parse.NormalizeNode(node) {
 					invalid++
 					continue

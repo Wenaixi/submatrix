@@ -31,11 +31,10 @@ type NotifyTestResult struct {
 }
 
 const (
-	NotifyNodeStatus           NotifyKind = iota // 节点状态
-	NotifyGeoDBUpdate                            // GeoDB 更新
-	NotifySubStoreAssetsUpdate                   // Sub-Store 资源更新
-	NotifySelfUpdate                             // 程序自更新
-	NotifyNewRelease                             // 新版本通知
+	NotifyNodeStatus      NotifyKind = iota // 节点状态
+	NotifyGeoDBUpdate                      // GeoDB 更新
+	NotifySelfUpdate                       // 程序自更新
+	NotifyNewRelease                       // 新版本通知
 )
 
 const (
@@ -167,9 +166,6 @@ func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
 		case NotifyGeoDBUpdate:
 			setQueryDefault(q, "group", "scp-geodb")
 			setQueryDefault(q, "category", "数据库更新")
-		case NotifySubStoreAssetsUpdate:
-			setQueryDefault(q, "group", "scp-sub-store")
-			setQueryDefault(q, "category", "Sub-Store资源更新")
 		case NotifySelfUpdate:
 			setQueryDefault(q, "group", "scp-selfupdate")
 			setQueryDefault(q, "category", "程序更新")
@@ -190,8 +186,6 @@ func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
 			tags = "submatrix,node-status"
 		case NotifyGeoDBUpdate:
 			tags = "submatrix,geodb-update"
-		case NotifySubStoreAssetsUpdate:
-			tags = "submatrix,sub-store-update"
 		case NotifySelfUpdate:
 			tags = "submatrix,self-update"
 		}
@@ -210,8 +204,6 @@ func decorateURL(raw string, kind NotifyKind, downloadURL string) string {
 			setQueryDefault(q, "footer", "SubMatrix 资源更新")
 		case NotifySelfUpdate:
 			setQueryDefault(q, "footer", "SubMatrix 主体更新")
-		case NotifySubStoreAssetsUpdate:
-			setQueryDefault(q, "footer", "SubMatrix 资源更新")
 		}
 	case "mailto", "mailtos":
 		setQueryDefault(q, "from", "SubMatrix")
@@ -489,37 +481,6 @@ func SendNotifyCheckResult(length int, checkTrafficTotal string) {
 	}
 
 	broadcastNotify(NotifyNodeStatus, title, body, "")
-}
-
-// SendNotifySubStoreAssets 发送 Sub-Store 更新通知
-func SendNotifySubStoreAssets(frontendUpdated bool, frontendVer string, backendUpdated bool, backendVer string) {
-	// 如果都没有更新，则直接返回，不发送通知
-	if !frontendUpdated && !backendUpdated {
-		return
-	}
-
-	title := "🧩 SubMatrix 资源更新"
-	var lines []string
-
-	// 动态拼接消息体，使用语义化 Emoji 替代重复的 ✅
-	if frontendUpdated {
-		lines = append(lines, "🌐 Sub-Store 前端："+frontendVer)
-	}
-	if backendUpdated {
-		lines = append(lines, "⚙️ Sub-Store 后端："+backendVer)
-	}
-
-	lines = append(lines, "🕒 "+GetCurrentTime())
-
-	body := strings.Join(lines, "  \n")
-
-	// GUI 系统通知（Wails3 NotificationService）
-	if OSNotifyHook != nil {
-		OSNotifyHook(title, body)
-	}
-
-	// 发送通知
-	broadcastNotify(NotifySubStoreAssetsUpdate, title, body, "")
 }
 
 // SendNotifyGeoDBUpdate 发送 GeoDB 更新通知

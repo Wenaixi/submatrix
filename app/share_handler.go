@@ -55,7 +55,9 @@ var shareAllowedFiles = map[string]bool{
 	"egern.yaml":   true,
 }
 
-// rateLimit 每分钟每 IP 每分享的拉取上限（防刷）。
+// rateLimit 每分钟每 IP 的拉取上限（防刷）。
+// 全部分享共用一个桶：per-share 隔离需要以分享码分桶，而分享码在鉴权前
+// 由调用方提供，会被用来灌满限流表（见下方 rateKey 注释）。
 const rateLimitPerMin = 60
 
 // ---------- 速率限制（内存 token bucket / 固定窗口） ----------
@@ -433,7 +435,7 @@ func resolveUnderDir(dir, target string) (string, bool) {
 // serveShareFile 校验并返回分享文件：
 // 鉴权链：码校验 → 分享存在 → 启用 → 未过期 → 文件白名单 → 记统计 → 返回
 func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
-	// 输入码与分享码常量时间比较
+	// 按分享码查表；码的常量时间比对在路由层（registerGroupShareRoutes）完成。
 	store := GetShareStore()
 	sh, ok := store.Get(code)
 	if !ok || !sh.Enabled {
@@ -656,10 +658,10 @@ func serveShareBase64(c *gin.Context, code, clientIP string) {
 		return
 	}
 
-	allPath := filepath.Join(outputDir(), "groups", sh.GroupName, "all.yaml")
+	// 复用文件路由的真实路径边界校验：先在 outputDir 内拼接，再解析符号链接
+	// 并确认仍落在 outputDir 下，最后才读取。避免直接 ReadFile 绕过边界检查。
 	store.RecordHit(code, clientIP, "base64", c.Request.UserAgent())
-
-	data, err := os.ReadFile(allPath)
+	data, err := readShareGroupFile(sh.GroupName, "all.yaml")
 	if err != nil {
 		c.String(http.StatusForbidden, "分享不存在或已停用")
 		return
@@ -688,6 +690,40 @@ func serveShareBase64(c *gin.Context, code, clientIP string) {
 	c.Header("Cache-Control", "no-store, no-cache, must-revalidate")
 	c.Header("Pragma", "no-cache")
 	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(encoded))
+}
+
+// readShareGroupFile 在完成路径边界校验后读取组产物文件。
+// 校验逻辑与 serveShareFile 保持一致：拒绝越界路径、拒绝符号链接逃逸、拒绝目录。
+func readShareGroupFile(groupName, fileName string) ([]byte, error) {
+	if !groupNamePattern.MatchString(groupName) || groupName == "" {
+		return nil, os.ErrPermission
+	}
+	base := outputDir()
+	target := filepath.Join(base, "groups", groupName, fileName)
+	rel, err := filepath.Rel(base, target)
+	if err != nil || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
+		return nil, os.ErrPermission
+	}
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return nil, err
+	}
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		realBase = base
+	}
+	rel, err = filepath.Rel(realBase, resolved)
+	if err != nil || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
+		return nil, os.ErrPermission
+	}
+	st, err := os.Stat(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if st.IsDir() {
+		return nil, os.ErrPermission
+	}
+	return os.ReadFile(resolved)
 }
 
 // sharePageFileEntries 构造分享页上的文件列表。

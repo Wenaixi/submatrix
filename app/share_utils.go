@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"html/template"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -208,7 +209,12 @@ func filterDirFiles(files []FileEntry, allowed func(string) bool) []FileEntry {
 
 // readDirFiles 读取目录下所有文件，返回 FileEntry 列表
 func readDirFiles(dirPath string) []FileEntry {
-	entries, _ := os.ReadDir(dirPath)
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		// 目录不可读与空目录在列表页上完全同形，必须留下日志线索。
+		slog.Warn("读取目录失败", "dir", dirPath, "err", err)
+		return nil
+	}
 	var files []FileEntry
 	for _, e := range entries {
 		if e.IsDir() {
@@ -216,6 +222,7 @@ func readDirFiles(dirPath string) []FileEntry {
 		}
 		info, err := e.Info()
 		if err != nil {
+			slog.Warn("读取文件信息失败", "file", e.Name(), "err", err)
 			continue
 		}
 		files = append(files, FileEntry{
@@ -246,7 +253,9 @@ func subShareCookieValue(password string) string {
 }
 
 // setSubShareCookie 下发分享会话 Cookie。
-// Path 限定在 /sub 与 /share 之下，避免影响主控台接口。
+// Path 固定为 SubPath（/sub）：/share 根路径是同目录的另一个挂载点，
+// 浏览器不会把 /sub 的 Cookie 发给它，那边每次都要重新验证。
+// 限定路径是为了不影响主控台接口。
 func setSubShareCookie(c *gin.Context, password string) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     subShareCookieName,
@@ -473,13 +482,10 @@ func (app *App) handleEncryptedShare(basePath string) gin.HandlerFunc {
 
 		// ⑤ 验证通过，有子路径 → 防路径穿越后返回文件
 		absPath := filepath.Join(basePath, filepath.Clean(relPath))
-		// 判据用 filepath.Rel 而非字符串前缀比较。
-		// 前缀比较对「basePath 的兄弟目录」不成立：basePath=output/sub 时，
-		// output/subevil/all.yaml 也以 "output/sub" 开头，HasPrefix 会误判为合法。
-		// Rel 直接回答「目标相对 basePath 往哪走」，以 .. 开头或为绝对路径即拒绝。
-		rel, relErr := filepath.Rel(basePath, absPath)
-		if relErr != nil || rel == "." || filepath.IsAbs(rel) ||
-			rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		// 判据统一走 validateUnderDir（share_handler.go）：内部用 filepath.Rel，
+		// 而非字符串前缀比较。前缀比较对「basePath 的兄弟目录」不成立：
+		// basePath=output/sub 时，output/subevil/all.yaml 也以 "output/sub" 开头。
+		if !validateUnderDir(basePath, absPath) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
@@ -532,11 +538,9 @@ func (app *App) handleFileShare(basePath string, _ bool) gin.HandlerFunc {
 			return
 		}
 
-		// 防路径穿越（与 handleEncryptedShare 同一判据，统一用 filepath.Rel）
+		// 防路径穿越（与 handleEncryptedShare 同一判据，统一走 validateUnderDir）
 		absPath := filepath.Join(basePath, filepath.Clean(relPath))
-		rel, relErr := filepath.Rel(basePath, absPath)
-		if relErr != nil || rel == "." || filepath.IsAbs(rel) ||
-			rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		if !validateUnderDir(basePath, absPath) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}

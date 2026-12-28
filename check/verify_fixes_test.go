@@ -70,7 +70,7 @@ func TestReportYAMLWithQuotes(t *testing.T) {
 
 	global := newAnalysisStats()
 	applyNodeToStats(global, "🇯🇵JP_1|X", "vless", 0, false)
-	saveDetailedAnalysis(global, map[string]*AnalysisStats{}, []string{subURL}, 0, nil, 0, 0, false)
+	saveDetailedAnalysis(global, map[string]*AnalysisStats{}, []string{subURL}, 0, nil, 0, 0, false, nil)
 
 	if len(captured) == 0 {
 		t.Fatal("saveDetailedAnalysis 应通过 saveStats 落盘")

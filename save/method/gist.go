@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/goccy/go-json"
@@ -16,10 +17,10 @@ import (
 	"github.com/Wenaixi/submatrix/utils"
 )
 
-var (
-	gistAPIURL     = "https://api.github.com/gists"
-	gistMaxRetries = 3
-	gistRetryDelay = 2 * time.Second
+const (
+	defaultGistAPIURL = "https://api.github.com/gists"
+	gistMaxRetries    = 3
+	gistRetryDelay    = 2 * time.Second
 )
 
 // GistFile 表示 Gist 文件的结构
@@ -36,16 +37,18 @@ type GistPayload struct {
 
 // GistUploader 处理 GitHub Gist 上传的结构体
 type GistUploader struct {
-	client   *http.Client
-	token    string
-	id       string
-	isPublic bool
+	client     *http.Client
+	apiBaseURL string
+	token      string
+	id         string
+	isPublic   bool
 }
 
 // NewGistUploader 创建新的 Gist 上传器
 func NewGistUploader() *GistUploader {
-	if config.Current().GithubAPIMirror != "" {
-		gistAPIURL = config.Current().GithubAPIMirror + "/gists"
+	apiBaseURL := defaultGistAPIURL
+	if mirror := strings.TrimRight(config.Current().GithubAPIMirror, "/"); mirror != "" {
+		apiBaseURL = mirror + "/gists"
 	}
 
 	transport := &http.Transport{}
@@ -72,10 +75,11 @@ func NewGistUploader() *GistUploader {
 	}
 
 	return &GistUploader{
-		client:   client,
-		token:    config.Current().GithubToken,
-		id:       config.Current().GithubGistID,
-		isPublic: false,
+		client:     client,
+		apiBaseURL: apiBaseURL,
+		token:      config.Current().GithubToken,
+		id:         config.Current().GithubGistID,
+		isPublic:   false,
 	}
 }
 
@@ -173,7 +177,11 @@ func (g *GistUploader) doUpload(jsonData []byte) error {
 
 // createRequest 创建HTTP请求
 func (g *GistUploader) createRequest(jsonData []byte) (*http.Request, error) {
-	url := gistAPIURL + "/" + g.id
+	base := g.apiBaseURL
+	if base == "" {
+		base = defaultGistAPIURL
+	}
+	url := strings.TrimRight(base, "/") + "/" + g.id
 	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, fmt.Errorf("创建请求失败: %w", err)

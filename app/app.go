@@ -596,13 +596,29 @@ func (app *App) useIntervalTimer() {
 	}()
 }
 
-// TriggerCheck 供外部调用的触发检测方法
-func (app *App) TriggerCheck() {
+// errCheckInProgress 表示已有检测在跑，新的手动触发不会额外启动一轮。
+var errCheckInProgress = errors.New("已有检测正在进行")
+
+// TriggerCheck 供外部调用的触发检测方法（手动 API 使用）。
+// 仅在请求确实会进入检测队列时返回 nil；若应用正在关闭或当前已有检测在跑，
+// 返回对应错误，避免调用方误把“不会真正启动”当成 200 成功。
+func (app *App) TriggerCheck() error {
+	if app.shuttingDown.Load() {
+		slog.Warn("应用正在关闭，忽略手动触发")
+		return errAppShuttingDown
+	}
+	if app.checking.Load() {
+		slog.Warn("已有检测正在进行，忽略本次触发")
+		return errCheckInProgress
+	}
 	select {
 	case app.checkChan <- struct{}{}:
 		slog.Info("手动触发检测")
+		return nil
 	default:
+		// 消费者暂未接收信号时不把“未入队”伪装成成功。
 		slog.Warn("已有检测正在进行，忽略本次触发")
+		return errCheckInProgress
 	}
 }
 

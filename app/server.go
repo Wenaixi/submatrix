@@ -1553,7 +1553,14 @@ func (app *App) getStatus(c *gin.Context) {
 }
 
 func (app *App) triggerCheckHandler(c *gin.Context) {
-	app.TriggerCheck()
+	if err := app.TriggerCheck(); err != nil {
+		if errors.Is(err, errAppShuttingDown) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusConflict, gin.H{"error": "已有检测正在进行，未重复触发"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "已触发检测"})
 }
 

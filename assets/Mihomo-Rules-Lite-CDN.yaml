@@ -6,8 +6,7 @@ port: 7890 # HTTP(S) 代理服务器端口
 socks-port: 7891 # SOCKS5 代理端口
 mixed-port: 10801 # HTTP(S) 和 SOCKS 代理混合端口
 allow-lan: true # 允许局域网连接
-authentication: # http,socks 入口的验证用户名，密码
-  - 'sinspired:sinspired'
+authentication: [] # http,socks 入口鉴权（用户名:密码），默认不启用；如需启用请自行设置强口令
 skip-auth-prefixes: # 设置跳过验证的 IP 段
   - 127.0.0.1/8
   - ::1/128
@@ -32,8 +31,6 @@ unified-delay: true # 开启统一延迟时，会计算 RTT，以消除连接握
 tcp-concurrent: true # TCP 并发
 
 hosts:
-  sub.store: 127.0.0.1
-  subs.check: 127.0.0.1
   # > Encrypted DNS
   dns.google: 8.8.8.8
   dns64.dns.google: 2001:4860:4860::6464

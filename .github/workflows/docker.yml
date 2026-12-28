@@ -1,7 +1,9 @@
 name: Build and Push Docker Hub
 
 # G5: least privilege by default; docker job re-grants only what pushing needs (Docker Hub login uses secrets, no GH packages push in this workflow).
-# Actions remain floating tags (checkout@v7 etc.): no reliable SHA source in this environment, deliberately NOT pinned - pin when SHAs are verified.
+# 供应链：actions 使用浮动 tag（checkout@v7 等），未 pin commit SHA。
+# 风险：上游 tag 被篡改会影响构建/发布链。待有网络/可查证时按官方 release 将各 action
+# 替换为完整 commit SHA 并保留 tag 注释；本轮不凭空编造 SHA。
 permissions:
   contents: read
 

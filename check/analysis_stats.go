@@ -50,8 +50,9 @@ type globalAliveNode struct {
 	Groups []string
 }
 
-// ResetGlobalAliveNodes 清空全局节点集合，每轮完整检测开始时调用一次。
+// ResetGlobalAliveNodes 清空全局节点集合与轮级检测统计，每轮完整检测开始时调用一次。
 func ResetGlobalAliveNodes() {
+	resetRoundStats()
 	globalAliveMu.Lock()
 	globalAliveNodes = make(map[string]globalAliveNode)
 	globalAliveOrder = nil
@@ -161,6 +162,13 @@ func isAliveResult(r Result) bool {
 		return true
 	}
 	return st == "alive"
+}
+
+// IsAliveResult 是 isAliveResult 的导出形态：save 层的端口闸与零可用守卫
+// 需要同一判据，但实现只能有一份（就在下面）。外部包一律调用它，
+// 不得自行复刻 `_state` 优先、缺失回退 skipped:bool 的逻辑。
+func IsAliveResult(r Result) bool {
+	return isAliveResult(r)
 }
 
 // CountAlive 统计结果集中「真正可用」的节点数，判据与 isAliveResult 完全一致：
@@ -430,7 +438,7 @@ func (pc *ProxyChecker) GenerateAnalysisReport() {
 		// 并保存订阅成功率统计并打印成功率过低日志
 		checkSubsSuccessRate(subAnalysis, sortedURLs)
 		// 保存深度分析报告（单组：不输出 per_group_geography，perGroup 传 nil）
-		saveDetailedAnalysis(globalAnalysis, subAnalysis, sortedURLs, 0, nil, pc.grp.MinSpeed, int64(pc.grp.SuccessLimit), pc.grp.CheckSpeed)
+		saveDetailedAnalysis(globalAnalysis, subAnalysis, sortedURLs, 0, nil, pc.grp.MinSpeed, int64(pc.grp.SuccessLimit), pc.grp.CheckSpeed, nil)
 	}
 
 	// 终端输出总结
@@ -646,7 +654,16 @@ func WriteGlobalAnalysisReport(totalPulled int) {
 		slog.Warn("sortedURLs 样本键", "key", sortedURLs[0])
 	}
 
-	saveDetailedAnalysis(globalAnalysis, subAnalysis, sortedURLs, totalPulled, perGroup, effectiveMinSpeedForGlobal(), effectiveSuccessLimitForGlobal(), anyGroupSpeedEnabled())
+	start, duration, up, down, total := roundCheckInfo()
+	saveDetailedAnalysis(globalAnalysis, subAnalysis, sortedURLs, totalPulled, perGroup, effectiveMinSpeedForGlobal(), effectiveSuccessLimitForGlobal(), anyGroupSpeedEnabled(),
+		&checkInfoSnapshot{
+			start:    start,
+			end:      start.Add(duration),
+			duration: duration,
+			up:       up,
+			down:     down,
+			total:    total,
+		})
 	slog.Info("全局合并报告已生成",
 		"去重可用节点", globalAnalysis.Total,
 		"全组拉取总数", totalPulled,
@@ -721,6 +738,18 @@ func effectiveSuccessLimitForGlobal() int64 {
 //
 // perGroup 非 nil 时追加 per_group_geography 段，供前端按组切换查看。
 // 单组报告传 nil（那时只有本组数据，没有「按组筛选」的概念）。
+// checkInfoSnapshot 是 check_info 段使用的时间/流量口径。
+// nil 表示沿用包级组级值（单组报告）；全局报告传整轮快照，
+// 否则报告里的时间与流量只会是最后一组的值。
+type checkInfoSnapshot struct {
+	start    time.Time
+	end      time.Time
+	duration time.Duration
+	up       uint64
+	down     uint64
+	total    uint64
+}
+
 func saveDetailedAnalysis(global *AnalysisStats,
 	subs map[string]*AnalysisStats,
 	sortedURLs []string,
@@ -728,7 +757,8 @@ func saveDetailedAnalysis(global *AnalysisStats,
 	perGroup map[string]*AnalysisStats,
 	effectiveMinSpeed int,
 	effectiveSuccessLimit int64,
-	anySpeedEnabled bool) {
+	anySpeedEnabled bool,
+	checkInfo *checkInfoSnapshot) {
 	// 单组路径也要过不变式兜底：双旗等形态已在 applyNodeToStats 收口，
 	// 这里复用同一 reconcile 兜住历史/异常计数，避免单组与全局口径分叉。
 	if global != nil {
@@ -745,9 +775,19 @@ func saveDetailedAnalysis(global *AnalysisStats,
 	sb.WriteString(time.Now().Format(time.DateTime))
 	sb.WriteString("\n\n")
 
+	// 时间/流量口径：单组报告用包级组级值，全局报告用整轮快照。
+	checkStart, checkEnd, checkDuration := CheckStartTime, GetCheckEndTime(), CheckDuration
+	checkUP, checkDown, checkTotal := UP.Load(), DOWN.Load(), TotalBytes.Load()
+	checkTraffic := CheckTrafficTotal
+	if checkInfo != nil {
+		checkStart, checkEnd, checkDuration = checkInfo.start, checkInfo.end, checkInfo.duration
+		checkUP, checkDown, checkTotal = checkInfo.up, checkInfo.down, checkInfo.total
+		checkTraffic = utils.FormatTraffic(checkTotal)
+	}
+
 	// 1. 总结性文案 (用于快速预览)
 	sb.WriteString("summary: |\n")
-	summary := generateSummary(global, effectiveMinSpeed, anySpeedEnabled)
+	summary := generateSummary(global, effectiveMinSpeed, anySpeedEnabled, checkDuration, checkTraffic)
 	sb.WriteString("  ")
 	sb.WriteString(summary)
 	sb.WriteString("\n\n")
@@ -763,19 +803,19 @@ func saveDetailedAnalysis(global *AnalysisStats,
 
 	sb.WriteString("check_info:\n")
 	sb.WriteString("  check_time: ")
-	sb.WriteString(prettyTime(CheckStartTime))
+	sb.WriteString(prettyTime(checkStart))
 	sb.WriteString("\n")
 	sb.WriteString("  check_time_raw: ")
-	sb.WriteString(CheckStartTime.Format(time.RFC3339))
+	sb.WriteString(checkStart.Format(time.RFC3339))
 	sb.WriteString("\n")
 	sb.WriteString("  check_end_time_raw: ")
-	sb.WriteString(GetCheckEndTime().Format(time.RFC3339))
+	sb.WriteString(checkEnd.Format(time.RFC3339))
 	sb.WriteString("\n")
 	sb.WriteString("  check_duration: ")
-	sb.WriteString(prettyDuration(CheckDuration))
+	sb.WriteString(prettyDuration(checkDuration))
 	sb.WriteString("\n")
 	sb.WriteString("  check_duration_raw: ")
-	sb.WriteString(strconv.FormatInt(int64(CheckDuration.Seconds()), 10))
+	sb.WriteString(strconv.FormatInt(int64(checkDuration.Seconds()), 10))
 	sb.WriteString("\n")
 	sb.WriteString("  check_count: ")
 	sb.WriteString(prettyTotal(int(checkCount)))
@@ -784,16 +824,16 @@ func saveDetailedAnalysis(global *AnalysisStats,
 	sb.WriteString(strconv.Itoa(int(checkCount)))
 	sb.WriteString("\n")
 	sb.WriteString("  check_traffic_total: ")
-	sb.WriteString(CheckTrafficTotal)
+	sb.WriteString(checkTraffic)
 	sb.WriteString("\n")
 	sb.WriteString("  check_traffic_total_raw: ")
-	sb.WriteString(strconv.FormatUint(TotalBytes.Load(), 10))
+	sb.WriteString(strconv.FormatUint(checkTotal, 10))
 	sb.WriteString("\n")
 	sb.WriteString("  check_traffic_upload_raw: ")
-	sb.WriteString(strconv.FormatUint(UP.Load(), 10))
+	sb.WriteString(strconv.FormatUint(checkUP, 10))
 	sb.WriteString("\n")
 	sb.WriteString("  check_traffic_download_raw: ")
-	sb.WriteString(strconv.FormatUint(DOWN.Load(), 10))
+	sb.WriteString(strconv.FormatUint(checkDown, 10))
 	sb.WriteString("\n")
 	// 计算本次检测所有订阅文件的大小
 	var totalSubSize uint64
@@ -991,7 +1031,7 @@ func saveDetailedAnalysis(global *AnalysisStats,
 var saveStats = method.SaveToStats
 
 // generateSummary 生成单段落详细摘要
-func generateSummary(s *AnalysisStats, effectiveMinSpeed int, anySpeedEnabled bool) string {
+func generateSummary(s *AnalysisStats, effectiveMinSpeed int, anySpeedEnabled bool, duration time.Duration, traffic string) string {
 	if s.Total == 0 {
 		return "未探测到有效节点数据，请检查订阅源。"
 	}
@@ -1022,8 +1062,8 @@ func generateSummary(s *AnalysisStats, effectiveMinSpeed int, anySpeedEnabled bo
 		speedText = "，未开启下载测速"
 	}
 
-	return "用时 " + prettyDuration(CheckDuration) +
-		",消耗流量 " + CheckTrafficTotal +
+	return "用时 " + prettyDuration(duration) +
+		",消耗流量 " + traffic +
 		", 检测到 " + prettyTotal(s.Total) + " 个可用节点" + speedText + "。" +
 		"覆盖 " + strconv.Itoa(len(s.Countries)) + " 个国家/地区 [Top: " + topCountry + "]; " +
 		lineFeature + " [CF 中转 " + strconv.FormatFloat(cfRatio, 'f', 1, 64) +

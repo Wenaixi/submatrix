@@ -109,13 +109,13 @@ func loadConfig(path string) (*config.Config, error) {
 // 所以这个命令仍会把配置文件的注释抹掉。根治需要改成行级改键
 // （参照 app/config_migrate.go 的 renameKeyLine），属独立工作量。
 // 在做到那一步之前，至少保证「不会写坏文件」。
-func saveConfig(path string, cfg *config.Config, allowSliceShrinkPaths ...string) error {
+func saveConfig(path string, cfg *config.Config, allowOverwritePaths ...string) error {
 	// C8/R5：结构体 Marshal 往返会丢未知键。低成本 map 合并需重写整条
 	// 写盘链（键序/注释已注记既有损失），本轮选报错中止：写前递归比对
 	// 磁盘 YAML any 树与 Marshal 后 any 树，嵌套未知键（groups/sub-process 等）
 	// 指名路径报错且文件不变（或保留键，选报错中止最小实现）。
 	if raw, rerr := os.ReadFile(path); rerr == nil {
-		unknown, uerr := unknownNestedKeys(raw, cfg, allowSliceShrinkPaths...)
+		unknown, uerr := unknownNestedKeys(raw, cfg, allowOverwritePaths...)
 		if uerr != nil {
 			return fmt.Errorf("原配置无法安全往返校验，已中止保存: %w", uerr)
 		}
@@ -183,18 +183,22 @@ func saveConfig(path string, cfg *config.Config, allowSliceShrinkPaths ...string
 		_ = d.Sync()
 		_ = d.Close()
 	}
+	// #18：yaml.Marshal 整份重写会丢失注释与键序（见上方已知限制），明确告知避免误解。
+	fmt.Fprintln(os.Stderr, "警告: 本次保存会重写 YAML 并丢失注释/键序；已生成 .bak.* 备份，请按需从备份恢复注释")
 	return nil
 }
 
 // unknownNestedKeys 递归比对磁盘 YAML any 树与 Marshal(cfg) any 树，
 // 返回磁盘有、Marshal 后没有的键路径（如 groups.0.bogus）。
+// allowOverwritePaths 是本次 set 显式覆盖的目标路径：其下的旧切片元素与旧 map
+// 条目会被整体替换，属于用户明确意图，不作为「未知键 / 切片缩短」拦截。
 // fail-closed：解析失败、两棵树类型不符、磁盘切片比序列化树长都返回 error，
 // 由 saveConfig 写前中止，禁止把不确定能否安全往返的配置写回磁盘。
 // ponytail: map 字段（ProxyServerNameserverPolicy、RuleOverrides.Providers）与
 // interface 字段的值是用户数据不是键契约，Marshal 后键集仍在，递归比对天然通过。
-func unknownNestedKeys(raw []byte, cfg *config.Config, allowSliceShrinkPaths ...string) ([]string, error) {
-	allowed := make(map[string]bool, len(allowSliceShrinkPaths))
-	for _, p := range allowSliceShrinkPaths {
+func unknownNestedKeys(raw []byte, cfg *config.Config, allowOverwritePaths ...string) ([]string, error) {
+	allowed := make(map[string]bool, len(allowOverwritePaths))
+	for _, p := range allowOverwritePaths {
 		allowed[normalizeYAMLPath(p)] = true
 	}
 	var disk any
@@ -232,9 +236,13 @@ func unknownNestedKeys(raw []byte, cfg *config.Config, allowSliceShrinkPaths ...
 				}
 				kv, ok := k[key]
 				if !ok {
-					// 区分「结构体已知零值键被省略」与「真未知键」：
-					// 已知键（如 groups.N.priority=0）放行，真未知键（bogus）仍拦。
+					// 区分「结构体已知零值键被省略」「本次 set 显式覆盖」与「真未知键」：
+					// 已知键（如 groups.N.priority=0）放行；map 字段整体替换时旧条目的
+					// 子键是用户主动丢弃的，也放行；真未知键（bogus）仍拦。
 					if _, known := knownZeroValued[p]; known {
+						continue
+					}
+					if underAllowedPath(p, allowed) {
 						continue
 					}
 					unknown = append(unknown, p)
@@ -267,6 +275,13 @@ func unknownNestedKeys(raw []byte, cfg *config.Config, allowSliceShrinkPaths ...
 			}
 			return nil
 		default:
+			// 磁盘 null 与序列化出的空切片/空 map 语义等价：示例配置里
+			// `node-type:`（条目全注释）解析为 nil，而 NodeType []string 无
+			// omitempty，Marshal 必为 []。只对空容器放宽；非空容器说明磁盘
+			// 内容会被整体覆盖，仍按类型不符中止。
+			if diskV == nil && isEmptyContainer(keepV) {
+				return nil
+			}
 			// 标量/空值：序列化树若是容器，说明两侧类型不符。
 			switch keepV.(type) {
 			case map[string]any, []any:
@@ -292,6 +307,30 @@ func normalizeYAMLPath(path string) string {
 		segs[i] = seg
 	}
 	return strings.Join(segs, ".")
+}
+
+// isEmptyContainer 判断 v 是否为空切片或空 map。
+func isEmptyContainer(v any) bool {
+	switch t := v.(type) {
+	case []any:
+		return len(t) == 0
+	case map[string]any:
+		return len(t) == 0
+	}
+	return false
+}
+
+// underAllowedPath 判断 p 是否等于某个显式覆盖路径，或落在其子路径之下。
+// map 字段整体替换时旧条目路径形如 proxy-server-nameserver-policy.a.example，
+// 而本次 set 的目标是 proxy-server-nameserver-policy。
+func underAllowedPath(p string, allowed map[string]bool) bool {
+	np := normalizeYAMLPath(p)
+	for a := range allowed {
+		if np == a || strings.HasPrefix(np, a+".") {
+			return true
+		}
+	}
+	return false
 }
 
 // knownOmittedKeys 列出「结构体已知但 Marshal 后被省略」的键路径。

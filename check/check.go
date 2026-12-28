@@ -37,7 +37,7 @@ import (
 // 对外暴露变量，兼容GUI调用
 var (
 	Progress   atomic.Uint32 // 已检测数量（语义见算法）
-	Available  atomic.Uint32 // 已可用数量（测速阶段完成,可用即+1）
+	Available  atomic.Uint32 // 已占成功名额数：测活通过且未达 success-limit 即 +1；slow/取消时回滚
 	ProxyCount atomic.Uint32 // 总数（动态=总节点；分阶段=当前阶段规模）
 
 	TotalBytes     atomic.Uint64
@@ -55,6 +55,47 @@ var (
 	Fetching          atomic.Bool // 拉取订阅阶段
 	Checking          atomic.Bool // 检测阶段
 )
+
+// 轮级检测统计：全局分析报告需要「整轮」口径，而上面的 CheckStartTime/
+// CheckDuration/CheckTrafficTotal 与 UP/DOWN/TotalBytes 都是组级值
+// （每组在 CheckGroup/run 里重设或清零），全部组跑完后只剩最后一组的。
+// 轮次入口（ResetGlobalAliveNodes）清零并记开始时间，每组收尾累加流量，
+// 全局报告据此写出与 alive_count 同一口径的 check_info。
+var (
+	roundStatsMu   sync.Mutex
+	roundStartTime time.Time
+	roundUP        uint64
+	roundDOWN      uint64
+	roundBytes     uint64
+)
+
+// resetRoundStats 在每轮完整检测开始时清零轮级统计。
+func resetRoundStats() {
+	roundStatsMu.Lock()
+	roundStartTime = time.Now()
+	roundUP, roundDOWN, roundBytes = 0, 0, 0
+	roundStatsMu.Unlock()
+}
+
+// addRoundTraffic 把一组的检测流量并入轮级累计（每组收尾调用一次）。
+func addRoundTraffic(up, down, total uint64) {
+	roundStatsMu.Lock()
+	roundUP += up
+	roundDOWN += down
+	roundBytes += total
+	roundStatsMu.Unlock()
+}
+
+// roundCheckInfo 返回整轮的时间与流量快照，供全局报告使用。
+// 没有走过轮次入口（单组路径或测试直接调用）时退回组级包变量，与旧行为一致。
+func roundCheckInfo() (start time.Time, duration time.Duration, up, down, total uint64) {
+	roundStatsMu.Lock()
+	defer roundStatsMu.Unlock()
+	if roundStartTime.IsZero() {
+		return CheckStartTime, CheckDuration, UP.Load(), DOWN.Load(), TotalBytes.Load()
+	}
+	return roundStartTime, time.Since(roundStartTime), roundUP, roundDOWN, roundBytes
+}
 
 // 存储测速和流媒体检测开关状态
 var (
@@ -83,10 +124,7 @@ func GetCheckEndTime() time.Time {
 // SetCheckEndTime 原子存入检测结束时间。
 func SetCheckEndTime(t time.Time) {
 	checkEndTimeValue.Store(t)
-	initCheckEndTimeDefault(t)
 }
-
-func initCheckEndTimeDefault(t time.Time) { _ = t }
 
 // 节点名清洗用的正则。原实现在 rename 的热路径里逐节点 regexp.MustCompile，
 // 上千节点规模下纯属浪费（编译一次约几微秒 × N）。这里预编译一次复用。
@@ -360,7 +398,10 @@ func NewProxyChecker(proxyCount int, grp config.ResolvedGroupConfig) *ProxyCheck
 // 组级字段来自 grp，全局字段仍读全局配置；串行调用，无并发残留。
 func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, error) {
 	proxyutils.ResetRenameCounter()
-	ForceClose.Store(false)
+	// 注意：不要在这里清零 ForceClose。
+	// ForceClose 是"整轮检测"级别的手动中止信号，唯一清零点在 app.checkProxies()
+	// 每轮开始时。若在 CheckGroup 开头清零，组内 watcher 触发/用户在组间点停时，
+	// 信号会被下一组启动时抹掉，导致跨组停止失效。
 	// 中断标记也要按「本轮检测」复位。
 	// ctrlCOccurred 是进程级布尔，若不复位，第一次检测按过 Ctrl+C 之后
 	// 它恒为 true，于是第二轮检测再按 Ctrl+C 会跳过优雅停止分支、
@@ -504,8 +545,19 @@ func resultBufferSize(successLimit int32, mediaConcurrent int) int {
 }
 
 // Run 运行检测流程
-func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]any, error) {
+func (pc *ProxyChecker) run(proxies []map[string]any) (results []Result, historyPool []map[string]any, err error) {
 	CurrentStepName.Store("初始化检测")
+	// Checking 状态由调用方在进入 run 前置为 true。这里用 defer 兜底，
+	// 确保无论正常返回还是中途 panic 都能复位，避免后续手动触发被永久卡住。
+	// 若发生 panic，先记录并复位状态，再把原 panic 原样抛出，不吞掉问题。
+	defer func() {
+		if r := recover(); r != nil {
+			Checking.Store(false)
+			CurrentStepName.Store("检测异常")
+			slog.Error("检测流程发生 panic，已复位状态", "panic", r)
+			panic(r)
+		}
+	}()
 	// 限速设置
 	limit := config.Current().TotalSpeedLimit
 	if limit <= 0 {
@@ -762,6 +814,8 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	// 计算检测用时
 	SetCheckEndTime(time.Now())
 	CheckDuration = time.Since(CheckStartTime)
+	// 组级值会被下一组覆盖，先并入轮级累计供全局报告使用（cc-S1）。
+	addRoundTraffic(UP.Load(), DOWN.Load(), totalBytes)
 
 	CurrentStepName.Store("生成检测报告")
 	// 此处流水线三阶段均已 wg.Wait 收尾、采集协程也已退出后才等它排空，
@@ -798,7 +852,9 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, []map[string]an
 	// 标记结束
 	Checking.Store(false)
 
-	return pc.results, pc.HistoryPool, nil
+	results = pc.results
+	historyPool = pc.HistoryPool
+	return results, historyPool, nil
 }
 
 // startForceCloseWatcher 先派生检测上下文，再在其上启动 ForceClose 监视。
@@ -2489,7 +2545,7 @@ func CreateClient(mapping map[string]any, timeoutMS int) (client *ProxyClient) {
 	if !config.Current().AllowPrivateTargets {
 		if srv, ok := mapping["server"].(string); ok && strings.TrimSpace(srv) != "" {
 			if isForbiddenDialTarget(srv) {
-				_, name := mapping["name"].(string)
+				name, _ := mapping["name"].(string)
 				slog.Warn("拒绝检测指向本机/内网的节点（如属自建内网节点请开启 allow-private-targets）",
 					"server", srv, "name", name)
 				return nil

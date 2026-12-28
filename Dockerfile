@@ -21,7 +21,7 @@ RUN cd frontend && npm ci
 COPY frontend/ ./frontend/
 RUN cd frontend && npm run build
 
-# 适配 Glibc 动态链接与 CGO
+# 纯 Go 构建（CGO_ENABLED=0）：仓库无 cgo 源文件，与 README、Makefile、CI 口径一致。
 # 待 pin digest（无网络查证真实 digest，不编造）：有网络时按 imagetools inspect 结果钉住。
 # go.mod 声明 go 1.27.0，此处仍是 1.24 + 下方 GOTOOLCHAIN=auto 自动补工具链：
 # 无网络无法证实 golang:1.27-bookworm 标签存在，盲改会让构建直接失败；
@@ -29,23 +29,20 @@ RUN cd frontend && npm run build
 FROM golang:1.24-bookworm AS builder
 
 WORKDIR /src
-# 代理只经自定义 build-arg（GO_HTTP_PROXY）透传。先显式清空全部代理变量再跑 apt：
-# BuildKit 会把 daemon 的 proxies 段注入预定义 HTTP_PROXY 等参数，而容器内的
-# 127.0.0.1 是它自己，代理必然连不上并把 apt 拖死。ENV 覆盖优先于同名 ARG，
-# 因此这里不声明预定义 ARG，也不写死任何回环地址。
+# 代理只经自定义 build-arg（GO_HTTP_PROXY）透传，不要用 HTTP_PROXY 这类预定义
+# ARG 名：BuildKit 会把 daemon 的 proxies 配置自动注入预定义参数（即使本文件
+# 声明了空默认值也压不住），而容器内的 127.0.0.1 是它自己，代理必然连不上。
+# ENV 覆盖优先于同名 ARG，因此这里按透传值显式设置。
 ARG GO_HTTP_PROXY=
 ARG GO_NO_PROXY=
-ENV HTTP_PROXY= HTTPS_PROXY= http_proxy= https_proxy= ALL_PROXY= all_proxy=
-# apt 阶段沿用什么 NO_PROXY：ARG 非空则用 build-arg，否则用默认值。
-ENV NO_PROXY=${GO_NO_PROXY:-localhost,127.0.0.1} no_proxy=${GO_NO_PROXY:-localhost,127.0.0.1}
-# 安装 CGO 编译工具链（换阿里云源，国内网络）——已在清代理之后执行
-RUN apt-get update -o Acquire::Check-Valid-Until=false -o Acquire::http::Timeout=60 -o Acquire::Retries=5 && apt-get install -y gcc g++ && rm -rf /var/lib/apt/lists/*
-# apt 完成后按透传值恢复代理，供后续 go mod download / go build 使用
 ENV HTTP_PROXY=${GO_HTTP_PROXY} HTTPS_PROXY=${GO_HTTP_PROXY} http_proxy=${GO_HTTP_PROXY} https_proxy=${GO_HTTP_PROXY} ALL_PROXY=${GO_HTTP_PROXY} all_proxy=${GO_HTTP_PROXY}
-# 保留前面解析出的 NO_PROXY（build-arg 非空覆盖，空则回退回环默认），不被空 ARG 清掉。
+# NO_PROXY：ARG 非空则用 build-arg，否则用默认回环值。
 ENV NO_PROXY=${GO_NO_PROXY:-localhost,127.0.0.1} no_proxy=${GO_NO_PROXY:-localhost,127.0.0.1}
 ENV GOTOOLCHAIN=auto
-ENV GOPROXY=https://goproxy.cn,direct
+# GOPROXY 可覆盖（默认保留 goproxy.cn 兼容国内构建）；海外/内网可通过
+# --build-arg GOPROXY=https://proxy.golang.org,direct 等覆盖。
+ARG GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=${GOPROXY}
 
 COPY go.mod go.sum ./
 RUN go mod download -x 2>&1 | tail -20; GOTOOLCHAIN=auto go mod download
@@ -65,7 +62,7 @@ COPY --from=frontend /src/webui/static/dist/ ./webui/static/dist/
 ARG VERSION=dev
 ARG GITHUB_SHA=unknown
 
-RUN CGO_CFLAGS="-Os -g0" CGO_ENABLED=1 \
+RUN CGO_ENABLED=0 \
     go build -trimpath \
     -ldflags="-s -w -X main.Version=${VERSION} -X main.CurrentCommit=${GITHUB_SHA}" \
     -o /app/submatrix .

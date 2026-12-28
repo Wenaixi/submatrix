@@ -19,6 +19,46 @@
 
 取值大小写与首尾空白不敏感，空值回落默认。保存配置时写入未知预设会直接返回 400，并列出上面八个合法值；运行期不会再静默落回 126 模板。
 
+## 三套自组装预设该选哪个
+
+`mrs` / `sukka` / `minimal` 共用同一份骨架，差别只在规则来源与是否联网下载。实际选择看三件事：
+
+| 你的情况 | 建议 | 理由 |
+| --- | --- | --- |
+| 一般使用、想少操心 | **`mrs`**（默认） | 规则来自 MetaCubeX 官方仓库，日更、体积小、用二进制格式加载最快；类目覆盖最全 |
+| 机场/网络常年不稳、下载规则常失败 | `sukka` | 主体规则来自 `ruleset.skk.moe`，另补少量 MetaCubeX 分类；源不同可绕开某一家抽风 |
+| 设备存储紧张、或不想让客户端联网抓规则 | `minimal` | **零外部下载**，全部用客户端内置的 `geosite.dat` / `geoip.metadb`；代价是类目粒度比另两套粗 |
+| 想要某个旧模板的组名习惯 | `pro_full` / `pro_lite` / `acl4ssr` | 保留可选，但 `acl4ssr` 的 AI 规则顺序有已知缺陷（见下） |
+
+三套都需要客户端能拉到 `geosite` / `geoip` 数据（骨架里 `geo-auto-update: true` 会自动下载），
+`minimal` 相对只是不下载**规则包**。
+
+## `mrs` 的完整规则顺序
+
+排错时按这张表对照：mihomo 严格「首条命中即终止」，位置错一条就会静默影响后续全部流量。
+
+| # | 规则 | 目标 | 为什么在这个位置 |
+| --- | --- | --- | --- |
+| 1 | `ads` | 🚫 广告拦截 | 广告域名宜最先拒掉，避免先被别的组收走 |
+| 2 | `bilibili` | DIRECT | 国内视频，直连更快 |
+| 3 | `httpdns_cn` | DIRECT | HTTPDNS 绕过系统 DNS 直请 IP，判给代理会让视频与微信异常 |
+| 4 | `tracker` | DIRECT | BT 站点，走代理会被机场判滥用 |
+| 5-8 | `ai-providers` / `google-gemini` / `ai_global` / `openai` | 🤖 AI服务 | 必须早于通用 `google` 与 `cn` 直连，否则 gstatic 被直连抢走 |
+| 9-13 | `steam_cn` / `microsoft_cn` / `games_cn` / `dev_cn` / `finance_cn` | DIRECT（`games_cn` 归 🎮 游戏） | 国内可直连子集，必须早于对应的泛集 |
+| 14 | `google` | 🔍 谷歌 | 通用 Google 服务 |
+| 15-18 | `youtube` / `netflix` / `spotify` / `tiktok` | 🎬 流媒体 | 流媒体要看出口地区 |
+| 19 | `twitter` | 节点选择 | — |
+| 20-21 | `telegram` / `communication` | 📲 电报 | `communication` 在 `telegram` 之后：它自身含电报域名 |
+| 22-23 | `scholar` / `crypto` | 节点选择 | 纯海外资源，国内无可用镜像 |
+| 24-27 | `bahamut` / `pixiv` / `abema` / `ehentai` | 🎬 流媒体 | 动画类站点 |
+| 28-29 | `github` / `steam` | GitHub / Steam | 独立品牌组，不被合并组收走 |
+| 30-32 | `apple` / `microsoft` / `onedrive` | 🍎 苹果 / 🪟 微软 | — |
+| 33 | `cn` | DIRECT | 国内域名直连，排在所有专项之后 |
+| 34-36 | `private_ip` / `cnip` / `GEOIP,CN` | DIRECT | IP 类规则，一律带 `no-resolve` |
+| 37 | `MATCH` | 节点选择 | 兜底，必须是最后一条 |
+
+`MATCH` 之后写任何规则都不会生效，且不报错 —— 这是最容易犯的静默错误。
+
 ## 三套自组装预设的共同行为
 
 `mrs` / `sukka` / `minimal` 共用同一份 `Mihomo-Base.yaml` 骨架，只替换规则段，因此三者行为一致的部分如下：

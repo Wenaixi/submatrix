@@ -58,19 +58,23 @@ type IPHit struct {
 
 // ShareStats 分享项的拉取统计。
 type ShareStats struct {
-	ShareID   string              `json:"share_id"`
-	TotalHits int                 `json:"total_hits"`
-	UniqueIPs int                 `json:"unique_ips"`
-	LastHit   time.Time           `json:"last_hit"`
-	PerFile   map[string]int      `json:"per_file"`
-	IPHistory []IPHit             `json:"ip_history"` // 环形，上限 maxIPHistory
-	seenIPs   map[string]struct{} // 内存态：唯一 IP 集合
+	ShareID   string         `json:"share_id"`
+	TotalHits int            `json:"total_hits"`
+	UniqueIPs int            `json:"unique_ips"` // 窗口唯一IP：与 IPHistory 保留窗口一致（见 RecordHit/load 重建逻辑）
+	LastHit   time.Time      `json:"last_hit"`
+	PerFile   map[string]int `json:"per_file"`
+	IPHistory []IPHit        `json:"ip_history"` // 环形，上限 maxIPHistory
+	seenIPs   map[string]struct{} // 内存态：唯一 IP 集合（按 IPHistory 窗口重建，不做全生命周期累计）
 }
 
 // 常量
 const (
 	shareCodeLen = 12
 	maxIPHistory = 500
+	// maxSeenIPs 是 seenIPs（唯一IP去重集合）的上限。
+	// seenIPs 只靠“首次出现”累加会无限增长；超过上限后按 IPHistory 窗口重建，
+	// 让“唯一IP”口径与 IPHistory 的保留窗口一致，避免无界内存占用。
+	maxSeenIPs = maxIPHistory
 	// maxUALength 是单条 UA 的字节上限。UA 来自请求头，服务端允许近 1MB 的头，
 	// 不截断时 500 条 IPHistory 可达数百 MB，Flush 持写锁序列化期间会阻塞全部分享请求。
 	// 正常浏览器/客户端 UA 远小于此值。
@@ -576,12 +580,24 @@ func (s *ShareStore) RecordHit(shareID, ip, file, ua string) {
 	st.PerFile[file]++
 	if _, seen := st.seenIPs[ip]; !seen {
 		st.seenIPs[ip] = struct{}{}
-		st.UniqueIPs = len(st.seenIPs)
 	}
 	st.IPHistory = append(st.IPHistory, IPHit{IP: ip, Time: now, File: file, UA: ua})
+	trimmed := false
 	if len(st.IPHistory) > maxIPHistory {
 		st.IPHistory = st.IPHistory[len(st.IPHistory)-maxIPHistory:]
+		trimmed = true
 	}
+	// seenIPs 只靠“首次出现”累加会无限增长。超过上限或历史窗口发生裁剪时，
+	// 基于 IPHistory（固定窗口）重建去重集合：实现简单、线程安全（仍在 s.mu 下），
+	// 且唯一IP口径与保留的访问历史窗口保持一致（窗口唯一IP）。
+	if len(st.seenIPs) > maxSeenIPs || trimmed {
+		rebuilt := make(map[string]struct{}, len(st.IPHistory))
+		for _, hit := range st.IPHistory {
+			rebuilt[hit.IP] = struct{}{}
+		}
+		st.seenIPs = rebuilt
+	}
+	st.UniqueIPs = len(st.seenIPs)
 	// 只标统计脏：shares.json 没变，不该被 30 秒定时器连带整份重写。
 	s.statsDirty = true
 }
@@ -715,6 +731,11 @@ func (s *ShareStore) load() {
 		var list []*Share
 		if uerr := json.Unmarshal(data, &list); uerr != nil {
 			s.markLoadFailed(s.path, uerr)
+		} else if i := firstNilIndex(list); i >= 0 {
+			// [ac-P1] JSON 语法合法但元素是 null：[]*Share 得到 nil 指针，
+			// 直接解引用会 panic（GetShareStore 在 Initialize 里同步调用，等于进程起不来），
+			// 也绕过了 loadFailed 的只读降级。与解析失败同一条路径：整份视为载入失败。
+			s.markLoadFailed(s.path, fmt.Errorf("shares.json 第 %d 项是 null", i+1))
 		} else {
 			for _, sh := range list {
 				s.shares[sh.ID] = sh
@@ -729,6 +750,9 @@ func (s *ShareStore) load() {
 		var list []*ShareStats
 		if uerr := json.Unmarshal(data, &list); uerr != nil {
 			s.markLoadFailed(s.statsPath, uerr)
+		} else if i := firstNilIndex(list); i >= 0 {
+			// [ac-P1] 同 shares.json：null 元素是 nil 指针，st.IPHistory 会 panic。
+			s.markLoadFailed(s.statsPath, fmt.Errorf("share_stats.json 第 %d 项是 null", i+1))
 		} else {
 			for _, st := range list {
 				ips := make(map[string]struct{})
@@ -745,6 +769,20 @@ func (s *ShareStore) load() {
 	} else if !os.IsNotExist(err) {
 		s.markLoadFailed(s.statsPath, err)
 	}
+}
+
+// firstNilIndex 返回指针切片里第一个 nil 元素的下标（无则 -1）。
+//
+// JSON 的 null 元素会被 Unmarshal 成 nil 指针：语法合法但内容非法。
+// 直接解引用就是进程级 panic，因此 load 必须把它当作载入失败，
+// 与 JSON 解析错误走同一条只读降级路径。
+func firstNilIndex[T any](list []*T) int {
+	for i, v := range list {
+		if v == nil {
+			return i
+		}
+	}
+	return -1
 }
 
 // markLoadFailed 记录「载入失败」并把原文件改名保留现场。

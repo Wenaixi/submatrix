@@ -21,7 +21,11 @@ type GroupProxyDialer struct {
 	proxyURL *url.URL
 }
 
-// NewGroupProxyDialer 解析代理地址字符串并构造 GroupProxyDialer
+// NewGroupProxyDialer 解析代理地址字符串并构造 GroupProxyDialer。
+//
+// 只接受 http / socks5 / socks5h。https 代理必须先与代理建立 TLS 再发 CONNECT，
+// 当前实现只会明文 TCP + 明文 CONNECT；静默按明文处理会把 Proxy-Authorization
+// 直接暴露在链路上，且对 TLS 监听必然握手失败，因此在此显式拒绝。
 func NewGroupProxyDialer(rawURL string) (*GroupProxyDialer, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -33,6 +37,13 @@ func NewGroupProxyDialer(rawURL string) (*GroupProxyDialer, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid proxy URL: %w", err)
+	}
+	switch scheme := strings.ToLower(u.Scheme); scheme {
+	case "http", "socks5", "socks5h":
+	case "https":
+		return nil, fmt.Errorf("https 组代理尚未支持：当前只会明文 HTTP CONNECT，拒绝明文发送代理凭据")
+	default:
+		return nil, fmt.Errorf("不支持的组代理协议 %q（支持 http / socks5 / socks5h）", u.Scheme)
 	}
 	return &GroupProxyDialer{proxyURL: u}, nil
 }
@@ -83,7 +94,7 @@ func (d *GroupProxyDialer) DialContext(ctx context.Context, network, addr string
 		return socksDialer.Dial(network, addr)
 	}
 
-	// 默认为 HTTP / HTTPS CONNECT 隧道代理
+	// 默认为 HTTP CONNECT 隧道代理（https 已在构造时显式拒绝，不会走到这里）
 	conn, err := directDialer.DialContext(ctx, "tcp", proxyAddr)
 	if err != nil {
 		return nil, fmt.Errorf("connect to http proxy %s failed: %w", proxyAddr, err)

@@ -64,7 +64,8 @@ func runFileMode(in processor.Input, args map[string]any) (processor.Input, erro
 		code = wrapMainForm(code)
 	}
 
-	if _, err := e.RunString(code); err != nil {
+	// 文件模式脚本同样受超时/中断预算约束，避免死循环卡死进程（#17）。
+	if _, err := e.runWithBudget(code); err != nil {
 		slog.Warn("文件模式脚本执行失败，配置按原样保留", "type", fileType, "err", err)
 		return in, nil
 	}

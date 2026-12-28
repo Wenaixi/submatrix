@@ -32,26 +32,38 @@ func produceSurge(ps []model.Proxy, opts Options) ([]byte, error) {
 	}
 
 	var b strings.Builder
-	skipped := 0
+	skippedUnsupported := 0
+	skippedUnrepresentable := 0
+	skippedBuildFailed := 0
 	for _, p := range ps {
 		t := strings.ToLower(p.Type())
 		if !opts.IncludeUnsupportedProxy && !supported[t] {
+			skippedUnsupported++
 			continue
 		}
 		// REALITY / 无法表达的 ss 混淆 / hysteria2 混淆：整条跳过，不写降级行。
-		if lineSkipReason(p) != "" {
-			skipped++
+		if reason := lineSkipReason(p); reason != "" {
+			skippedUnrepresentable++
+			slog.Warn("Surge 跳过节点", "名称", p.Name(), "类型", t, "原因", reason)
 			continue
 		}
 		line, ok := surgeLine(p)
 		if !ok {
+			skippedBuildFailed++
+			slog.Warn("Surge 无法生成节点行", "名称", p.Name(), "类型", t)
 			continue
 		}
 		b.WriteString(line)
 		b.WriteString("\n")
 	}
+	skipped := skippedUnsupported + skippedUnrepresentable + skippedBuildFailed
 	if skipped > 0 {
-		slog.Warn("节点无法被 Surge 如实表达，已跳过", "数量", skipped)
+		slog.Warn("节点无法被 Surge 如实表达，已跳过",
+			"数量", skipped,
+			"unsupported", skippedUnsupported,
+			"unrepresentable", skippedUnrepresentable,
+			"build_failed", skippedBuildFailed,
+		)
 	}
 	return []byte(b.String()), nil
 }

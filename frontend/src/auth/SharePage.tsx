@@ -57,6 +57,65 @@ function readShareData(): ShareData {
   }
 }
 
+// r8frontui-9 最小防线：后端只应注入可信常量片段。这里做白名单/形态校验，
+// 不改变正常常量渲染；遇到异常内容直接降级为空，不执行危险片段。
+const TRUSTED_SHARE_ICONS = new Set([
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="2"/><line x1="12" y1="13" x2="12" y2="16"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><line x1="8" y1="15" x2="16" y2="19" stroke-dasharray="2 2"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/><path d="M10 14a2 2 0 0 1 4 0c0 1.5-2 1.5-2 3"/><circle cx="12" cy="19" r=".5" fill="currentColor"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+]);
+
+function safeIconHTML(raw?: string): string {
+  const v = raw ?? '';
+  if (!v) return '';
+  if (TRUSTED_SHARE_ICONS.has(v)) return v;
+  // 兼容后端同形常量微调：只接受纯 SVG 片段，且不含脚本/事件属性。
+  if (v.startsWith('<svg ') && v.endsWith('</svg>') && !/<script|on\w+\s*=|javascript:/i.test(v)) return v;
+  return '';
+}
+
+function safeHintHTML(raw?: string): string {
+  const v = raw ?? '';
+  if (!v) return '';
+  // Description/ExtraHint 只允许后端可信常量使用的极小标签白名单（code/br/strong/em/a[href^=http]）。
+  // 命中危险片段或非白名单标签/属性时直接降级为空串，不渲染。
+  if (/javascript:/i.test(v)) return '';
+  if (/<\s*\/?\s*(script|style|iframe|object|embed|img|svg|math|template|form|input|button|link|meta|base)\b/i.test(v)) return '';
+  if (/\son\w+\s*=/i.test(v)) return '';
+
+  const tagRe = /<\/?([a-z0-9]+)(\s[^>]*)?>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(v))) {
+    const tag = m[1].toLowerCase();
+    const attrs = (m[2] || '').trim();
+    if (!['code', 'br', 'strong', 'em', 'a'].includes(tag)) return '';
+    if (tag === 'br') {
+      if (attrs && attrs !== '/') return '';
+      continue;
+    }
+    if (tag === 'a') {
+      if (m[0].startsWith('</')) {
+        if (attrs) return '';
+        continue;
+      }
+      // 仅允许 href 指向 http/https；可选 rel/target 但限制为安全固定值。
+      const allowed = /^\s+href\s*=\s*("https?:\/\/[^"]*"|'https?:\/\/[^']*')(?:\s+rel\s*=\s*("noopener noreferrer"|'noopener noreferrer'|"noreferrer noopener"|'noreferrer noopener'))?(?:\s+target\s*=\s*("_blank"|'_blank'))?\s*$/i;
+      if (!allowed.test(m[2] || '')) return '';
+      continue;
+    }
+    // code/strong/em 不允许任何属性
+    if (attrs) return '';
+  }
+
+  // 拒绝孤立的 '<' / '>'（避免畸形片段绕过）
+  const stripped = v.replace(/<\/?(?:code|br|strong|em|a)(?:\s[^>]*)?\/?>/gi, '');
+  if (/[<>]/.test(stripped)) return '';
+  return v;
+}
+
 export function SharePage() {
   const data = useMemo(readShareData, [])
   const [code, setCode] = useState('')
@@ -118,22 +177,27 @@ export function SharePage() {
     try {
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(url)
-      } else {
-        const ta = document.createElement('textarea')
-        ta.value = url
-        ta.style.position = 'fixed'
-        ta.style.opacity = '0'
-        document.body.appendChild(ta)
-        ta.focus()
-        ta.select()
-        document.execCommand('copy')
-        document.body.removeChild(ta)
+        flashCopied(name)
+        return
       }
-      flashCopied(name)
+      const ta = document.createElement('textarea')
+      ta.value = url
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.focus()
+      ta.select()
+      const ok = document.execCommand('copy')
+      document.body.removeChild(ta)
+      if (ok) {
+        flashCopied(name)
+        return
+      }
     } catch {
-      // 复制失败时让用户手动取走，而不是静默失败
-      window.prompt('请手动复制链接：', url)
+      // 走手动提示
     }
+    // 复制失败时让用户手动取走，而不是误报已复制
+    window.prompt('请手动复制链接：', url)
   }, [flashCopied])
 
   /**
@@ -144,21 +208,26 @@ export function SharePage() {
     try {
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(url)
-      } else {
-        const ta = document.createElement('textarea')
-        ta.value = url
-        ta.style.position = 'fixed'
-        ta.style.opacity = '0'
-        document.body.appendChild(ta)
-        ta.focus()
-        ta.select()
-        document.execCommand('copy')
-        document.body.removeChild(ta)
+        flashCopied(key)
+        return
       }
-      flashCopied(key)
+      const ta = document.createElement('textarea')
+      ta.value = url
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.focus()
+      ta.select()
+      const ok = document.execCommand('copy')
+      document.body.removeChild(ta)
+      if (ok) {
+        flashCopied(key)
+        return
+      }
     } catch {
-      window.prompt('请手动复制订阅地址：', url)
+      // 走手动提示
     }
+    window.prompt('请手动复制订阅地址：', url)
   }, [flashCopied])
 
   const hasFiles = Boolean(data.Files && data.Files.length > 0)
@@ -175,14 +244,14 @@ export function SharePage() {
 
       <main className="share-layout">
         <header className="share-head">
-          {/* 服务端注入的是可信图标片段（来自 Go 模板常量），此处直接渲染 */}
-          <div className="share-icon" dangerouslySetInnerHTML={{ __html: data.HeaderIcon ?? '' }} />
+          {/* 服务端注入的是可信图标片段（来自 Go 模板常量），此处仅渲染通过最小校验的片段 */}
+          <div className="share-icon" dangerouslySetInnerHTML={{ __html: safeIconHTML(data.HeaderIcon) }} />
           {data.BadgeText && (
             <span className={`share-badge is-${data.BadgeStyle ?? 'idle'}`}>{data.BadgeText}</span>
           )}
           <h1 className="share-title">{data.HeaderTitle ?? '分享'}</h1>
-          {data.Description && (
-            <p className="share-desc" dangerouslySetInnerHTML={{ __html: data.Description }} />
+          {safeHintHTML(data.Description) && (
+            <p className="share-desc" dangerouslySetInnerHTML={{ __html: safeHintHTML(data.Description) }} />
           )}
         </header>
 
@@ -285,8 +354,8 @@ export function SharePage() {
           </ul>
         )}
 
-        {data.ExtraHint && (
-          <p className="share-hint" dangerouslySetInnerHTML={{ __html: data.ExtraHint }} />
+        {safeHintHTML(data.ExtraHint) && (
+          <p className="share-hint" dangerouslySetInnerHTML={{ __html: safeHintHTML(data.ExtraHint) }} />
         )}
 
         {data.FooterText && <footer className="share-foot">{data.FooterText}</footer>}

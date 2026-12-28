@@ -600,8 +600,8 @@ const NodeDetailSection: React.FC<{
             <option value="slow">仅速度禁用</option>
           </select>
           <input
-            placeholder="搜索名称或服务器"
-            aria-label="搜索名称或服务器"
+            placeholder="搜索名称/原始名/服务器"
+            aria-label="搜索名称/原始名/服务器"
             type="search"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}

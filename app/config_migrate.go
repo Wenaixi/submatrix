@@ -734,7 +734,9 @@ func ensureSpeedTestURL(content string) (string, bool) {
 		// 取到 "# 关闭测速" 判非空而跳过，而 YAML 侧该键解析成 null →
 		// SpeedTestURL 为空 → config/group.go 的 CheckSpeed 让所有组静默关掉测速。
 		raw, _, _ := topLevelScalar(lines[foundIdx], "speed-test-url")
-		if raw != "" {
+		// null / ~ 是 YAML 空值（解析后 SpeedTestURL 为空、所有组测速被关闭），
+		// 与「什么都没写」同处理；显式 '' / "" 或具体地址仍视为用户意图。
+		if raw != "" && !yamlNullLiteral(raw) {
 			return content, false
 		}
 		lines[foundIdx] = setTopLevelScalar(lines[foundIdx], "speed-test-url", "random", cr)
@@ -791,6 +793,17 @@ func hasTopLevelKey(line, key string) bool {
 	return strings.HasPrefix(body, key+":")
 }
 
+// yamlNullLiteral 判断 raw 是否是未加引号的 YAML 空值字面量
+// （null / Null / NULL / ~）。raw 是剥掉行尾注释后的原文（含引号），
+// 因此带引号的 "null" 不会被误判。
+func yamlNullLiteral(raw string) bool {
+	switch strings.ToLower(raw) {
+	case "null", "~":
+		return true
+	}
+	return false
+}
+
 // topLevelScalar 取顶格键 key 的标量部分。
 //
 // raw 是剥掉行尾注释后的原始文本（含引号）：raw 为空表示「键后什么都没写」，
@@ -801,7 +814,13 @@ func topLevelScalar(line, key string) (raw, value, indent string) {
 	indent = body[:len(body)-len(strings.TrimLeft(body, " \t"))]
 	rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(body), key+":"))
 	raw = strings.TrimSpace(stripInlineComment(rest))
-	return raw, strings.Trim(raw, "\"'"), indent
+	value = strings.Trim(raw, "\"'")
+	// 未加引号的 null / ~ 在 YAML 语义里是空值：不能当成「已配置」，
+	// 否则 api-key/subscription-key 每轮重启换新、speed-test-url 被静默关闭。
+	if yamlNullLiteral(raw) {
+		value = ""
+	}
+	return raw, value, indent
 }
 
 // setTopLevelScalar 用「原缩进 + key: "val"」重写整行，并保留行尾 \r。

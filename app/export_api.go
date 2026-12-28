@@ -4,8 +4,9 @@ package app
 //   1. 链接模板：把 base URL 与 token 交给前端，由前端拼八种格式与 #组名
 //   2. 文件下载：按会话鉴权把产物文件以附件形式返回
 //
-// 为什么 token 要走后端下发：订阅链接必须含 api-key 才能被客户端使用，
-// 但前端不该把它写进 localStorage。放在响应体里、拼完即弃，是这套约束下的最优解。
+// 为什么 token 要走后端下发：订阅链接必须含 subscription-key 才能被客户端使用
+// （api-key 只用于 /api，不得进入订阅端点），但前端不该把它写进 localStorage。
+// 放在响应体里、拼完即弃，是这套约束下的最优解。
 
 import (
 	"net/http"

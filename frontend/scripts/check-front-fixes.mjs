@@ -159,7 +159,7 @@ await check('front-ui-06', '运行日志轮询有在途标记且并行取数', a
   assert(/if \(inflightRef\.current \|\| document\.hidden\) return/.test(src), '未在入口拦在途请求');
   assert(/inflightRef\.current = true/.test(src), '未置位');
   assert(/finally \{\s*inflightRef\.current = false;\s*\}/.test(src), '未复位');
-  assert(/await Promise\.all\(\[getStatus\(\), getLogs\(\)\]\)/.test(src), '两次取数未并行');
+  assert(/await Promise\.all(?:Settled)?\(\[getStatus\(\), getLogs\(\)\]\)/.test(src), '两次取数未并行');
 });
 
 // ---------- front-ui-08：行内开关失败回滚 ----------
@@ -328,7 +328,10 @@ await check('fix3-dialog-shape', '抽屉形态收敛到专用类', async () => {
   assert(!/height: 100dvh/.test(base), '全局 dialog:modal 仍绑抽屉形态');
   assert(/dialog\.group-drawer-dialog:modal/.test(css), '缺少抽屉专用类');
   const drawer = read('src/views/groups/GroupDetailDrawer.tsx');
-  assert(/className="group-drawer-dialog"/.test(drawer), '抽屉 dialog 未挂专用类');
+  // 按 class 列表匹配：抽屉同时挂 sheet-swipe（下滑关闭），不能用整串精确相等。
+  assert(/className="[^"]*\bgroup-drawer-dialog\b[^"]*"/.test(drawer), '抽屉 dialog 未挂专用类');
+  // sheet-swipe 不能为了通过断言而删掉：关闭手势与遮罩浓度都依赖它。
+  assert(/className="[^"]*\bsheet-swipe\b[^"]*"/.test(drawer), '抽屉 dialog 丢失 sheet-swipe');
 });
 
 await check('fix4-github-target', 'GitHub 链接补触控目标尺寸', async () => {
@@ -1224,6 +1227,69 @@ await check('front-ui-8', '配置缓存的写入受请求序号门控', async ()
   assert(save.length > 0, '未能截取 saveConfig');
   assert(/const seq = \+\+configSeq/.test(save), 'saveConfig 未纳入同一序号');
   assert(/if \(seq === configSeq\) configCache =/.test(save), 'saveConfig 的缓存写入未判序号');
+});
+
+// ---------- 2026-12-24 审查循环第 1 轮 ----------
+
+// fu-P4：开关的触屏命中区。轨道固定 36x18，外层 label 只放大了高度，
+// 无文字开关（表格/抽屉）的命中盒因此是 36x44，宽度不足 44。
+await check('fu-P4-switch-target', '开关 label 命中区补齐横向 44px', async () => {
+  const css = read('src/styles/index.css');
+  const b = block(css, ':where(label:has(> .switch-wrap))');
+  assert(/min-block-size: var\(--target-size\)/.test(b), '缺 min-block-size');
+  assert(/min-inline-size: var\(--target-size\)/.test(b), '缺 min-inline-size');
+});
+
+// fu-P5：抽屉网格的容器查询没有容器祖先，永不匹配；同一份定义还重复两次。
+// 真正生效的是 @media 单列规则，因此删除死规则并合并重复定义，布局零变化。
+await check('fu-P5-drawer-grid-single-source', '抽屉网格只有一份定义且无失效容器查询', async () => {
+  const css = read('src/styles/index.css');
+  const defs = css.match(/^\.group-drawer-grid \{/gm) || [];
+  assert(defs.length === 1, '.group-drawer-grid 定义了 ' + defs.length + ' 次，应为 1 次');
+  assert(!/@container[^{]*\{\s*\.group-drawer-grid/.test(css), '没有容器祖先的 @container 死规则仍在');
+  assert(/@media \(max-width: 700px\) \{\s*\.group-drawer-grid \{\s*grid-template-columns: 1fr;/.test(css), '窄视口单列规则丢失');
+});
+
+// fu-P6：登录/初始化/分享页在横屏刘海机型上要左右让位。
+await check('fu-P6-auth-safe-area-inline', 'auth 页左右内边距叠加横向安全区', async () => {
+  const css = read('src/auth/auth.css');
+  const b = block(css, '.auth-page {');
+  assert(/env\(safe-area-inset-left\)/.test(b), '缺少左侧安全区');
+  assert(/env\(safe-area-inset-right\)/.test(b), '缺少右侧安全区');
+});
+
+// fv-S1：块列表按「生效的」探测开关过滤，预览也必须用同一组值，
+// 否则全局开启而组未配置时，块里有速度/平台/ISP，预览却不产对应标签。
+await check('fv-S1-naming-preview-effective-switches', '命名预览使用继承后的探测开关', async () => {
+  const adapter = read('src/views/groups/namingPreview.ts');
+  const start = adapter.indexOf('export function namingFieldsFromDraft');
+  const fn = adapter.slice(start, adapter.indexOf('export function', start + 10));
+  for (const key of ['checkSpeed', 'mediaCheck', 'ispCheck']) {
+    assert(new RegExp('global\\.' + key).test(fn), key + ' 未参与全局继承');
+  }
+  const drawer = read('src/views/groups/GroupDetailDrawer.tsx');
+  for (const key of ['checkSpeed', 'mediaCheck', 'ispCheck']) {
+    const cap = key[0].toUpperCase() + key.slice(1);
+    assert(new RegExp(key + ': global' + cap).test(drawer), '抽屉未把全局 ' + key + ' 传给预览适配层');
+  }
+});
+
+// fv-S3：@every 的时长最终交给 Go 的 time.ParseDuration，
+// 它只认 ns/us/ms/s/m/h，且不接受空格分段；前端不能放行 d/w/y。
+await check('fv-S3-every-duration-units', '@every 只接受后端可解析的时长', async () => {
+  const src = read('src/views/ConfigView.tsx');
+  const line = src.split('\n').find((l) => l.includes('@every') && l.includes('.test(rest)'));
+  assert(line, '找不到 @every 校验');
+  const lit = line.match(/\/\^@every[^/]*\/i/);
+  assert(lit, '找不到 @every 正则字面量');
+  const re = new RegExp(lit[0].slice(1, lit[0].lastIndexOf('/')), 'i');
+  assert(re.test('@every 1h'), '1h 应合法');
+  assert(re.test('@every 30m'), '30m 应合法');
+  assert(re.test('@every 1h30m'), '1h30m 应合法');
+  assert(!re.test('@every 1d'), '1d 后端解析不了，应判非法');
+  assert(!re.test('@every 1w'), '1w 后端解析不了，应判非法');
+  assert(!re.test('@every 1y'), '1y 后端解析不了，应判非法');
+  assert(!re.test('@every 1h 30m'), '空格分段后端解析不了，应判非法');
 });
 
 console.log('');

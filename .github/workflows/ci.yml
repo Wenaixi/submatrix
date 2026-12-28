@@ -1,6 +1,9 @@
 name: CI
 
 # GLUE-17（搭 GLUE-1 同批）：最小权限，job 只读仓。
+# 供应链：actions 当前使用浮动 tag（如 @v4/@v7），未 pin commit SHA。
+# 风险：上游 tag 被篡改会影响 CI。待有网络/可查证时按官方 release 将各 action
+# 替换为完整 commit SHA 并保留 tag 注释；本轮不凭空编造 SHA。
 permissions:
   contents: read
 

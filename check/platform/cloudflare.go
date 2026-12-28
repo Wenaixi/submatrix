@@ -99,7 +99,13 @@ func shuffle(in []string) []string {
 	return out
 }
 
-// FetchCFTraceFirstConcurrent 并发处理 FetchCFCDNTrace
+// FetchCFTraceFirstConcurrent 并发处理 FetchCFCDNTrace。
+//
+// cancel 不会被本函数调用：取消统一交给 getCFTrace 的 defer cancel()
+// （首胜后函数返回，defer 才取消落败的 goroutine）。胜出路径若在此提前
+// cancel，resultChan 与 ctx.Done 会同时就绪，select 可能随机丢弃已拿到的结果。
+// 该形参是刻意保留的测试探针：regression_test.go 传入计数版 cancel，
+// 断言胜出路径不主动取消；删除它会让这条回归失去确定性断言。
 func FetchCFTraceFirstConcurrent(httpClient *http.Client, ctx context.Context, cancel context.CancelFunc) (string, string) {
 	type result struct {
 		loc string

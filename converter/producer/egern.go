@@ -120,14 +120,23 @@ func egernProxyObject(p model.Proxy, m map[string]any) (map[string]any, bool) {
 	case "trojan":
 		key = "trojan"
 		// 官方 egern.js:85-87 只接受 http / ws / tcp 传输。
-		if n := strings.ToLower(networkOf(p)); n != "" && n != "tcp" && n != "ws" && n != "http" {
+		// 守卫与下方分支必须同口径（都小写），否则 network=WS 会被放行却丢掉 ws。
+		network := strings.ToLower(networkOf(p))
+		if network != "" && network != "tcp" && network != "ws" && network != "http" {
 			return nil, false
 		}
 		obj["password"] = p.GetString("password")
 		egernTLSOptions(obj, p, m)
 		egernReality(obj, p)
-		if networkOf(p) == "ws" {
+		switch network {
+		case "ws":
 			obj["websocket"] = map[string]any{"path": pathOf(p), "host": hostOf(p)}
+		case "http":
+			// http 此前被守卫放行却什么都不写，节点静默降级为 TCP。
+			// 复用 egernTransport 的 http1 分支（method / path / Host 来自 http-opts）。
+			if tr := egernTransport(p); tr != nil {
+				obj["transport"] = tr
+			}
 		}
 	case "hysteria2":
 		key = "hysteria2"

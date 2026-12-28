@@ -42,7 +42,7 @@ func parseClashYAML(input string) ([]model.Proxy, error) {
 // 也可以是单个节点对象，还可以是含 proxies 的配置对象。
 //
 // 支持范围刻意覆盖真实订阅里出现过的所有宽松写法：标准 JSON、单引号、
-// 尾逗号、行注释、无引号键。这些全部由 yaml.v3 的 flow 语法覆盖（YAML 是
+// 尾逗号、行注释、无引号键。这些全部由 goccy/go-yaml 的 flow 语法覆盖（YAML 是
 // JSON 的超集，宽松度还高于 JSON5），因此不需要额外引入 JSON5 库。
 func parseClashJSON(input string) ([]model.Proxy, error) {
 	if err := checkClashDocSize(input); err != nil {
@@ -55,7 +55,7 @@ func parseClashJSON(input string) ([]model.Proxy, error) {
 	}
 
 	// YAML 的 flow 语法作为宽松兜底：单引号、尾逗号、无引号键都可解析。
-	// 实测这四种写法 yaml.v3 全部支持，效果等价于 JSON5。
+	// 实测这四种写法 goccy/go-yaml 全部支持，效果等价于 JSON5。
 	if errY := yaml.Unmarshal([]byte(input), &doc); errY == nil {
 		return normalizeClashDoc(doc)
 	}
@@ -127,8 +127,8 @@ func listOf(v any) []any {
 	}
 }
 
-// toStringMap 把 yaml.v3 解出的 map[string]any 深转为纯 map[string]any。
-// yaml.v3 对嵌套结构会产出 map[string]any，但个别场景是 map[any]any，这里统一。
+// toStringMap 把 goccy/go-yaml 解出的 map[string]any 深转为纯 map[string]any。
+// goccy/go-yaml 对嵌套结构会产出 map[string]any，但个别场景是 map[any]any，这里统一。
 func toStringMap(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {

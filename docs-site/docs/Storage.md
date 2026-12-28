@@ -1,6 +1,6 @@
 # 保存方法配置
 
-检测结果始终保存在本地，远端保存（R2 / Gist / WebDAV / S3）当前没有接入调度。
+检测结果始终保存在本地。远端保存字段（R2 / Gist / WebDAV / S3）配置项保留，但当前未接入调度，实际仅 local 生效。
 
 ## 本地产物
 
@@ -34,7 +34,7 @@ output/
 
 ## 远端保存的现状
 
-`save-method` 目前没有接入调度：R2、Gist、WebDAV、S3 的上传实现仍在 `save/method/` 里，但检测流程不会调用它们，配置了也不会上传。以下链接只作为部署参考：
+`save-method` 为保留字段：R2、Gist、WebDAV、S3 的上传实现仍在 `save/method/` 里，但当前未接入调度，检测流程不会调用它们，配置了也不会上传（实际仅 local 生效）。以下链接只作为部署参考：
 
 - R2：[R2 保存方法](method-r2)
 - Gist：[Gist 保存方法](method-gist)

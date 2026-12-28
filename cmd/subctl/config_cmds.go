@@ -686,10 +686,13 @@ var setCmd = &cli.Command{
 		if err := validateGroupsForSave(cfg); err != nil {
 			return err
 		}
-		// set 明确覆盖切片字段（如 platforms/urls）时允许旧切片变短；
-		// 其余保存路径仍 fail-closed（磁盘切片超长会中止保存）。
+		// set 明确覆盖的字段允许旧值整体被替换：切片可缩短
+		// （platforms 由 4 项改成 2 项），map 可换键集
+		// （proxy-server-nameserver-policy 由 a/b 换成 c）。
+		// 其余保存路径仍 fail-closed（磁盘切片超长、旧键丢失都会中止保存）。
 		var allow []string
-		if target.Kind() == reflect.Slice || target.Kind() == reflect.Array {
+		switch target.Kind() {
+		case reflect.Slice, reflect.Array, reflect.Map:
 			allow = []string{path}
 		}
 		if err := saveConfig(c.String("config"), cfg, allow...); err != nil {

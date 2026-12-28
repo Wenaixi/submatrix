@@ -63,9 +63,11 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
             const stat = p.stats?.[name];
             const isDrag = reorder.draggingIdx === idx;
             const isOver = reorder.overIdx === idx && reorder.draggingIdx !== null && reorder.draggingIdx !== idx;
+            // key 优先用组名（稳定且语义清晰）；空名或异常重名时退回带下标的兜底，避免冲突。
+            const rowKey = name ? (p.groups.filter((x) => getGroupName(x) === name).length > 1 ? `${name}__${idx}` : name) : `__empty__${idx}`;
             return (
               <tr
-                key={idx}
+                key={rowKey}
                 className="groups-row"
                 data-reorder-row
                 style={{

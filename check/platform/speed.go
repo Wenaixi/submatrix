@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -92,6 +93,27 @@ func (r *networkLimitedReader) Read(p []byte) (int, error) {
 	return r.reader.Read(p)
 }
 
+// redactSpeedURL 去掉测速地址里的查询串与 userinfo 后再写日志。
+// 自建测速地址形如 .../speedtest?bytes=...&token=<AUTH_TOKEN>（见 docs-site 的
+// Speedtest.md），token 是凭据，debug 日志同样不能明文落盘。
+// 与 proxy 包 stripQuery 同一口径（那边未导出，且 platform 不应反向依赖 proxy）：
+// 清 query、清 userinfo；解析失败时截断 query，含 @ 则绝不原样返回。
+func redactSpeedURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		if idx := strings.IndexByte(raw, '?'); idx >= 0 {
+			raw = raw[:idx]
+		}
+		if strings.Contains(raw, "@") {
+			return "invalid-url"
+		}
+		return raw
+	}
+	u.RawQuery = ""
+	u.User = nil
+	return u.Redacted()
+}
+
 // CheckSpeed 执行下载测速
 // speedURL/downloadTimeoutSec/downloadMB 来自组配置（组级字段参数化）
 //
@@ -151,7 +173,7 @@ func CheckSpeed(ctx context.Context, httpClient *http.Client, getNetBytes func()
 		return ""
 	}
 	url = pick(nil)
-	slog.Debug("使用的测速URL", "url", url)
+	slog.Debug("使用的测速URL", "url", redactSpeedURL(url))
 
 	speedClient := *httpClient
 	// 【修复 2026-11-12】不再把 Timeout 清零：保留 client 级 Timeout 作为最终兜底，

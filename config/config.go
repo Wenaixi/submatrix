@@ -74,7 +74,7 @@ type Config struct {
 	Threshold            float32 `yaml:"threshold"`
 	GCThreshold          int64   `yaml:"gc-threshold"`
 	MinSpeed             int     `yaml:"min-speed"`
-	FilterRegex          string  `yaml:"filter-regex"`
+	FilterRegex          string  `yaml:"filter-regex"` // 已废弃：无消费点，仅兼容旧配置；协议过滤用 groups[].filter-protocols
 	SaveMethod           string  `yaml:"save-method"`
 	WebDAVURL            string  `yaml:"webdav-url"`
 	WebDAVUsername       string  `yaml:"webdav-username"`
@@ -101,18 +101,6 @@ type Config struct {
 	// 跳过校验后，公共 WiFi、企业透明代理、被劫持的 system-proxy 或
 	// fetch-proxy 都能明文读取并篡改。仅自签证书或内网自建订阅源才显式开启。
 	AllowInsecureSubURL bool `yaml:"allow-insecure-sub-url"`
-
-	// SubsParseBatch 每批次发往去重队列的节点数
-	// 生产者攒够该数量后整批发送，消费者逐批接收处理。
-	// 在两次 FreeOSMemory 之间，流水线最多同时驻留 (并发数 + chanBuf) × batchSize 个节点。
-	// 太小→channel 调度频繁；太大→流水线底座内存随之线性增大。
-	// 默认 3000
-	SubsParseBatch int `yaml:"subs-parse-batch"`
-
-	// SubsDedupeBatch 消费者每处理多少节点触发一次 debug.FreeOSMemory()，控制内存归还 OS 的频率。
-	// 越小→归还越频繁，峰值越低，GC 停顿越多；越大→峰值越高，停顿越少。
-	// 默认 100000，建议范围 20000–500000。0 或负数视为默认值。
-	SubsDedupeBatch int `yaml:"subs-dedupe-batch"`
 
 	// MemoryLimitMB 设置 Go 运行时软内存上限（GOMEMLIMIT，单位 MB）。
 	// 0 = 不显式配置，按以下优先级自动决定：
@@ -290,12 +278,6 @@ var OriginDefaultConfig = &Config{
 
 	Threshold:   0.75,
 	GCThreshold: 20000,
-
-	// 每个线程获取3000个节点时进入一次去重队列
-	SubsParseBatch: 3000,
-
-	// 10 万原始节点触发一次；百万量级约 10 次 GC，CPU 开销可忽略
-	SubsDedupeBatch: 100000,
 
 	SubUrlMaxSizeMB: 50,
 

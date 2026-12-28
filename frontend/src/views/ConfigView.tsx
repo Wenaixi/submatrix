@@ -235,8 +235,11 @@ function isValidCron(expr: string): boolean {
   const lower = rest.toLowerCase();
   if (lower === '@every') return false; // 裸 @every 没有时长，后端 Descriptor 也解析不了
   if (CRON_DESCRIPTORS.has(lower)) return true;
-  // @every <时长>：@every 1h / @every 30m / @every 1h30m，与后端 Descriptor 口径一致
-  if (/^@every\s+\d+[smhdwy](\s*\d+[smhdwy])*$/i.test(rest)) return true;
+  // @every <时长>：@every 1h / @every 30m / @every 1h30m。
+  // 后端 robfig/cron 的 Descriptor 把时长交给 time.ParseDuration：它只认 ns/us/ms/s/m/h，
+  // 且不接受空格分段。放行 d/w/y 或 @every 1h 30m 会让表达式保存成功、运行期解析失败，
+  // 用户意图静默不执行，因此这里只放行单个空格加 s/m/h 整数分段（天/周请换算成小时）。
+  if (/^@every \d+[smh](\d+[smh])*$/i.test(rest)) return true;
   if (rest.startsWith('@')) return false;
   const parts = rest.split(/\s+/).filter(Boolean);
   if (parts.length !== 5 && parts.length !== 6) return false;
@@ -471,14 +474,18 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
             showToast(`${label}不是合法数字，未保存；请修正后再点保存`, true);
             return null;
           }
-          return v < min || v > max ? null : v;
+          if (v < min || v > max) {
+            showToast(`${label}超出 ${min}-${max}，未保存；请修正后再点保存`, true);
+            return null;
+          }
+          return v;
         };
         const h = flushNum(hourText, schedule.hour, 0, 23, '时');
-        if (h === null) { if (hourText !== null) showToast('时超出 0-23，未保存；请修正后再点保存', true); return; }
+        if (h === null) return;
         const m = flushNum(minuteText, schedule.minute, 0, 59, '分');
-        if (m === null) { if (minuteText !== null) showToast('分超出 0-59，未保存；请修正后再点保存', true); return; }
+        if (m === null) return;
         const md = flushNum(monthdayText, schedule.monthday, 1, 31, '每月几号');
-        if (md === null) { if (monthdayText !== null) showToast('每月几号超出 1-31，未保存；请修正后再点保存', true); return; }
+        if (md === null) return;
         if (hourText !== null || minuteText !== null || monthdayText !== null) {
           const next: ScheduleState = { ...schedule, hour: h, minute: m, monthday: md };
           content = writeYamlValue(content, 'cron-expression', toCron(next).trim(), 'text');
