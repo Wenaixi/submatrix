@@ -1492,3 +1492,46 @@ func TestRegionalGroupsPartitionNodes(t *testing.T) {
 		}
 	}
 }
+
+// TestSkeletonTunStackAndDNSMode 锁定 tun 段的 stack 与 dns-mode 两个关键字段。
+//
+// 依据（2026-12-28 按 mihomo 官方 TUN 文档）：
+//
+// 1) stack 必须用 mips，不能用 mixed。
+//    官方原文：如无使用问题，建议使用 mips 栈，默认 mips。
+//    更硬的理由：文档明确「如果打开了防火墙，则无法使用 system 和 mixed 协议栈」。
+//    而 mixed 的实现是 TCP 走 system、UDP 走 gvisor（见 sing-tun stack_mixed.go），
+//    TCP 侧仍依赖内核栈——用户开着 Windows 防火墙时 TUN 会直接失效。
+//    mips 是 mihomo 自研 IP 协议栈，不依赖内核栈，不受这条限制。
+//    骨架定位是「发给别人用的客户端配置」（allow-lan: false、controller 只监听回环），
+//    更不该依赖用户去改防火墙。
+//
+// 2) dns-mode 必须显式写 hijack。
+//    留空时官方行为是「旧行为」：Windows/Linux 在启用 auto-route 时默认 hijack，
+//    但 macOS 默认 disabled。于是同一份配置在 macOS 上不会把 tun 地址设为系统 DNS，
+//    表现为「TUN 开了但部分应用不走代理」——跨平台静默不一致。
+func TestSkeletonTunStackAndDNSMode(t *testing.T) {
+	var base map[string]any
+	if err := yaml.Unmarshal(assets.EmbeddedMihomoBase, &base); err != nil {
+		t.Fatalf("解析骨架失败: %v", err)
+	}
+
+	tun, _ := base["tun"].(map[string]any)
+	if tun == nil {
+		t.Fatal("骨架缺 tun 段")
+	}
+
+	if enabled, _ := tun["enable"].(bool); !enabled {
+		t.Fatal("骨架 tun.enable 应为 true（否则桌面客户端无法透明代理，反重力也不可用）")
+	}
+
+	stack, _ := tun["stack"].(string)
+	if stack != "mips" {
+		t.Errorf("tun.stack 应为 mips（开了防火墙时 mixed/system 会失效），实际 %q", stack)
+	}
+
+	dnsMode, _ := tun["dns-mode"].(string)
+	if dnsMode != "hijack" {
+		t.Errorf("tun.dns-mode 应显式写 hijack（留空时 macOS 默认 disabled，跨平台不一致），实际 %q", dnsMode)
+	}
+}

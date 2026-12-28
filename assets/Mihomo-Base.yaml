@@ -64,10 +64,23 @@ sniffer:
 
 tun:
   enable: true
-  stack: mixed
+  # stack 用 mips（2026-12-28 按官方文档调整，原本是 mixed）。
+  # 官方原文：如无使用问题，建议使用 mips 栈，默认 mips。
+  # 为什么必须换：文档明确「如果打开了防火墙，则无法使用 system 和 mixed 协议栈」。
+  # 而 mixed 是 TCP 走 system、UDP 走 gvisor——即 TCP 侧仍依赖内核栈，
+  # 用户开着 Windows 防火墙时会直接失效。mips 是 mihomo 自研 IP 协议栈，
+  # 不依赖内核栈，不受这条限制。
+  stack: mips
   dns-hijack:
     - any:53
     - tcp://any:53
+  # dns-mode 显式写明 hijack（2026-12-28 按官方文档补）。
+  # 留空时官方行为是「旧行为」：Windows/Linux 在启用 auto-route 时默认 hijack，
+  # 但 macOS 默认 disabled——于是同一份配置在 macOS 上不会把 tun 地址设为系统 DNS，
+  # 表现为「macOS 上 TUN 开了但部分应用不走代理」。
+  # hijack = native + 额外拦截发往其他网卡 53 端口的流量
+  # （Windows 需 strict-route、Linux 需 auto-redirect，本骨架的 auto-redirect 已开）。
+  dns-mode: hijack
   auto-route: true
   auto-redirect: true
   auto-detect-interface: true
