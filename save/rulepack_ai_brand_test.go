@@ -1535,3 +1535,73 @@ func TestSkeletonTunStackAndDNSMode(t *testing.T) {
 		t.Errorf("tun.dns-mode 应显式写 hijack（留空时 macOS 默认 disabled，跨平台不一致），实际 %q", dnsMode)
 	}
 }
+
+// TestRegionalFilterAndExcludeFilterAgree 锁定 filter 与 exclude-filter 的关键词集合一致。
+//
+// 为什么需要（2026-12-28）：13 个地区组各自的 filter 与「其他节点」的 exclude-filter
+// 是同一套国家码的两个副本。改了一个忘记另一个会静默漏节点：
+//   - 若某码只出现在 filter 而不在 exclude-filter：该地区节点会同时进地区组与「其他节点」
+//   - 若某码只出现在 exclude-filter 而不在 filter：该地区节点两边都进不去，彻底消失
+// 两种都不会报错。
+//
+// 本断言逐码双向校验：13 个码在 filter 侧与 exclude-filter 侧都必须以 \b 形态出现。
+func TestRegionalFilterAndExcludeFilterAgree(t *testing.T) {
+	codes := []string{"hk", "tw", "jp", "kr", "sg", "us", "uk", "de", "fr", "ca", "au", "nl", "ru"}
+
+	var base map[string]any
+	if err := yaml.Unmarshal(assets.EmbeddedMihomoBase, &base); err != nil {
+		t.Fatalf("解析骨架失败: %v", err)
+	}
+
+	groups, _ := base["proxy-groups"].([]any)
+
+	// 收集所有地区组 filter 里出现的 \b 码。
+	seenInFilter := map[string]bool{}
+	for _, g := range groups {
+		gm, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		p, _ := gm["filter"].(string)
+		if p == "" {
+			continue
+		}
+		for _, c := range codes {
+			if strings.Contains(p, `\b`+c+`\b`) {
+				seenInFilter[c] = true
+			}
+		}
+	}
+
+	// 收集 exclude-filter 里的 \b 码。
+	var excludePat string
+	for _, g := range groups {
+		gm, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		if p, ok := gm["exclude-filter"].(string); ok && p != "" {
+			excludePat = p
+			break
+		}
+	}
+	if excludePat == "" {
+		t.Fatal("骨架缺 exclude-filter，断言未生效")
+	}
+
+	seenInExclude := map[string]bool{}
+	for _, c := range codes {
+		if strings.Contains(excludePat, `\b`+c+`\b`) {
+			seenInExclude[c] = true
+		}
+	}
+
+	for _, c := range codes {
+		if !seenInFilter[c] {
+			t.Errorf("国家码 %q 未以 \\b 形态出现在任何地区组 filter（该地区节点无组可归）", c)
+		}
+		if !seenInExclude[c] {
+			t.Errorf("国家码 %q 未以 \\b 形态出现在 exclude-filter（该地区节点会同时进地区组与「其他节点」）", c)
+		}
+	}
+}
