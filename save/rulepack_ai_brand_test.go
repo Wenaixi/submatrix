@@ -1255,3 +1255,73 @@ func TestNoEcommerceOrForumsCategory(t *testing.T) {
 		})
 	}
 }
+
+// TestGoogleAndTelegramGroupsHaveRegionalOptions 锁定谷歌与电报组的地区覆盖。
+//
+// 依据（2026-12-28 逐个复核 28 个组时发现）：
+// - 🔍 谷歌 组此前只有 港/日/美 三个地区，缺台湾与新加坡。
+//   Google 在台/新均有低延迟接入点，与 🎬 流媒体 的地区覆盖不对齐。
+// - 📲 电报 组此前只有「其他节点」这种杂项兜底，一个具体地区都没有。
+//   而 Telegram 数据中心分布于香港/新加坡/日本，直连这些地区比绕道杂项快。
+//
+// 两处都不是「报错」级缺陷，而是「选择面偏窄」——用户想手选港/新时无选项可选。
+func TestGoogleAndTelegramGroupsHaveRegionalOptions(t *testing.T) {
+	var base map[string]any
+	if err := yaml.Unmarshal(assets.EmbeddedMihomoBase, &base); err != nil {
+		t.Fatalf("解析骨架失败: %v", err)
+	}
+	groups, _ := base["proxy-groups"].([]any)
+
+	findGroup := func(substr string) map[string]any {
+		for _, g := range groups {
+			gm, ok := g.(map[string]any)
+			if !ok {
+				continue
+			}
+			if name, _ := gm["name"].(string); strings.Contains(name, substr) {
+				return gm
+			}
+		}
+		return nil
+	}
+
+	memberSet := func(gm map[string]any) map[string]bool {
+		out := map[string]bool{}
+		proxies, _ := gm["proxies"].([]any)
+		for _, p := range proxies {
+			if s, ok := p.(string); ok {
+				out[s] = true
+			}
+		}
+		return out
+	}
+
+	// 🔍 谷歌：必须有台湾与新加坡。
+	google := findGroup("谷歌")
+	if google == nil {
+		t.Fatal("骨架缺 🔍 谷歌 组")
+	}
+	gm := memberSet(google)
+	for _, want := range []string{"🇹🇼 台湾节点", "🇸🇬 新加坡节点"} {
+		if !gm[want] {
+			t.Errorf("🔍 谷歌 组缺 %q（Google 在台/新有低延迟接入点）", want)
+		}
+	}
+
+	// 📲 电报：必须至少有一个具体地区节点（不能只有「其他节点」这种杂项）。
+	telegram := findGroup("电报")
+	if telegram == nil {
+		t.Fatal("骨架缺 📲 电报 组")
+	}
+	tm := memberSet(telegram)
+	hasRegional := false
+	for _, region := range []string{"🇭🇰 香港节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点"} {
+		if tm[region] {
+			hasRegional = true
+			break
+		}
+	}
+	if !hasRegional {
+		t.Error("📲 电报 组应至少有一个具体地区节点（Telegram 数据中心在港/新/日）")
+	}
+}
