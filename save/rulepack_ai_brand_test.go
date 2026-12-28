@@ -7,6 +7,7 @@ import (
 	"github.com/Wenaixi/submatrix/assets"
 	"github.com/goccy/go-yaml"
 	"net/url"
+	"regexp"
 )
 
 // parsePack 把规则包解析成 map，供下面几条断言共用。
@@ -1388,5 +1389,106 @@ func TestRegionalFiltersHaveWordBoundaries(t *testing.T) {
 
 	if checked == 0 {
 		t.Fatal("未找到任何 filter / exclude-filter，断言未生效")
+	}
+}
+
+// TestRegionalGroupsPartitionNodes 穷举验证 13 个地区组与「其他节点」构成一个划分。
+//
+// 为什么需要这条（2026-12-28）：修完国家码 \b 边界后，必须证明「语义上真的修对了」，
+// 而不能只看正则里有没有 \b。划分不变式有两条：
+//   1) 每个已知地区的节点 恰好被一个地区组收录（不能同时进俄罗斯组与美国组）
+//   2) 未登记地区（以色列/波兰/瑞士/海盗旗等）恰好落入「其他节点」
+// 任一条不成立，用户手选地区组时就会拿到错误地区的节点。
+//
+// 实测结论（2026-12-28）：17 个测试节点全部通过——13 个地区各收自己的，
+// 4 个未登记地区正确落到「其他节点」，零多重收录、零漏收。
+func TestRegionalGroupsPartitionNodes(t *testing.T) {
+	var base map[string]any
+	if err := yaml.Unmarshal(assets.EmbeddedMihomoBase, &base); err != nil {
+		t.Fatalf("解析骨架失败: %v", err)
+	}
+
+	type grp struct{ name, pat string }
+	var filters []grp
+	var excludePat string
+
+	groups, _ := base["proxy-groups"].([]any)
+	for _, g := range groups {
+		gm, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := gm["name"].(string)
+		if p, ok := gm["filter"].(string); ok && p != "" {
+			filters = append(filters, grp{name, p})
+		}
+		if p, ok := gm["exclude-filter"].(string); ok && p != "" {
+			excludePat = p
+		}
+	}
+
+	if len(filters) == 0 || excludePat == "" {
+		t.Fatal("未找到 filter / exclude-filter，断言未生效")
+	}
+
+	// 已知地区：必须恰好命中一个地区组。
+	known := map[string]string{
+		"🇭🇰HK²_1":     "🇭🇰 香港节点",
+		"🇹🇼TW²_1":     "🇹🇼 台湾节点",
+		"🇯🇵JP²_1":     "🇯🇵 日本节点",
+		"🇰🇷KR²_1":     "🇰🇷 韩国节点",
+		"🇸🇬SG²_1":     "🇸🇬 新加坡节点",
+		"🇺🇸US²_1":     "🇺🇸 美国节点",
+		"🇬🇧UK²_1":     "🇬🇧 英国节点",
+		"🇩🇪DE²_1":     "🇩🇪 德国节点",
+		"🇫🇷FR²_1":     "🇫🇷 法国节点",
+		"🇨🇦CA²_1":     "🇨🇦 加拿大节点",
+		"🇦🇺AU²_1":     "🇦🇺 澳大利亚节点",
+		"🇳🇱NL²_8":     "🇳🇱 荷兰节点",
+		"🇷🇺RU¹-RU⁰_1": "🇷🇺 俄罗斯节点",
+	}
+
+	// 未登记地区：必须落「其他节点」。
+	unknown := []string{"🇮🇱IL²_1", "🇵🇱PL²_1", "🇨🇭CH²_2", "🏴‍☠_1"}
+
+	var matchedGroups func(node string) []string
+	matchedGroups = func(node string) []string {
+		var out []string
+		for _, f := range filters {
+			re, err := regexp.Compile(f.pat)
+			if err != nil {
+				t.Errorf("%s 的正则编译失败: %v", f.name, err)
+				continue
+			}
+			if re.MatchString(node) {
+				out = append(out, f.name)
+			}
+		}
+		return out
+	}
+
+	for node, wantGroup := range known {
+		got := matchedGroups(node)
+		if len(got) != 1 {
+			t.Errorf("%q 应恰好命中一个地区组，实际命中 %v（多重收录会让选组选到错误地区）", node, got)
+			continue
+		}
+		if got[0] != wantGroup {
+			t.Errorf("%q 应归 %q，实际归 %q", node, wantGroup, got[0])
+		}
+	}
+
+	// 「其他节点」用的是 exclude-filter 反向逻辑：地区组都没收 且 exclude 也没排除。
+	exRe, err := regexp.Compile(excludePat)
+	if err != nil {
+		t.Fatalf("exclude-filter 编译失败: %v", err)
+	}
+	for _, node := range unknown {
+		if len(matchedGroups(node)) > 0 {
+			t.Errorf("未登记地区 %q 不应被任何地区组收录", node)
+		}
+		if exRe.MatchString(node) {
+			t.Errorf("未登记地区 %q 不应被「其他节点」的 exclude-filter 排除（否则它无组可归）", node)
+		}
 	}
 }
