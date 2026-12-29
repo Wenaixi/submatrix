@@ -3,6 +3,7 @@ import { useSheetSwipe } from '../../hooks/useSheetSwipe';
 import { X } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { useToast } from '../../components/Toast';
+import { openDialog, closeDialog } from '../../lib/dialog';
 
 // 九个可导出格式。文件名与后端 exportableFiles 白名单必须一一对应，
 // 任何一侧新增都要同步改另一侧，否则下载会 400
@@ -39,14 +40,15 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
   const reqSeqRef = useRef(0);
   const titleId = React.useId();
 
-  // 显隐一律走原生 dialog 的 showModal()/close()，组件始终挂载。
+  // 显隐一律走 lib/dialog 的 openDialog/closeDialog（内部按内核能力选择模态或
+  // 普通显示），组件始终挂载。
   // 不能写成 if (!open) return null：那样 dialogRef.current 会变 null，
   // effect 里的 close() 无处调用，模态遮罩永久残留（本仓踩过的真实事故）。
   useEffect(() => {
     const d = dialogRef.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
-    if (!open && d.open) d.close();
+    if (open) openDialog(d);
+    else closeDialog(d);
   }, [open]);
 
   useEffect(() => {

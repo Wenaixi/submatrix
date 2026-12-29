@@ -9,6 +9,8 @@
 
 .auth-page {
   position: relative;
+  /* vh 兜底在前：不支持 dvh 的内核丢弃后面那条，登录页仍能占满视口 */
+  min-height: 100vh;
   min-height: 100dvh;
   margin: 0;
   background: var(--surface-1);

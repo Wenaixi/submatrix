@@ -37,7 +37,7 @@ function check(id, desc, fn) {
 // FV-03：窄屏堆叠必须是显式声明，且只有带列名变量的表可以声明。
 check('FV-03-stack-opt-in', '堆叠规则只作用于 .table-wrapper--stack', () => {
   const css = read('src/styles/index.css');
-  const start = css.indexOf('@container (width < 720px)');
+  const start = css.indexOf('@container (max-width: 720px)');
   assert(start >= 0, '找不到表格的容器查询');
   const open = css.indexOf('{', start);
   const close = css.indexOf('\n}', open);

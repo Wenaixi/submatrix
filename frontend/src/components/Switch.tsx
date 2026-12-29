@@ -11,7 +11,7 @@ interface SwitchProps {
 
 export const Switch: React.FC<SwitchProps> = ({ checked, onChange, disabled, label, ariaLabel }) => {
   return (
-    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: disabled ? 'not-allowed' : 'pointer', userSelect: 'none' }}>
+    <label className="switch-label" style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: disabled ? 'not-allowed' : 'pointer', userSelect: 'none' }}>
       <span className="switch-wrap">
         <input
           type="checkbox"

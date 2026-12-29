@@ -33,8 +33,11 @@ html {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* 软键盘弹出时 dvh 会随可视区域收缩，vh 不会 */
+/* 软键盘弹出时 dvh 会随可视区域收缩，vh 不会。
+   先写 vh 兜底、再写 dvh 覆盖：不支持 dvh 的内核（Safari 15.4 以前、Chromium 108 以前）
+   会把整条声明判为无效，没有兜底就会退回 auto，页面高度塌成内容高度。 */
 html, body {
+  min-height: 100vh;
   min-height: 100dvh;
 }
 
@@ -232,7 +235,10 @@ html, body {
   .row-flex-input { min-inline-size: 44px; }
 }
 
-@container (width < 720px) {
+/* 用 max-width 而不是新范围语法 (width < 720px)：
+   范围语法在 Safari 16.4 之前不被解析，整块规则会被丢弃，
+   窄容器下的堆叠与按钮换行全部失效。 */
+@container (max-width: 720px) {
   /* 操作按钮从「一行挤七个」变成自动换行的 44px 网格 */
   .table-wrapper--stack .row-actions {
     display: grid;
@@ -296,7 +302,9 @@ dialog.sheet-swipe::backdrop {
     margin: 0 !important;
     width: 100% !important;
     max-width: 100vw !important;
+    height: 100vh;
     height: 100dvh;
+    max-block-size: 100vh;
     max-block-size: 100dvh;
     border: 0 !important;
   }
@@ -323,6 +331,7 @@ dialog.sheet-swipe::backdrop {
     inset-inline: 0 !important;
     width: 100% !important;
     max-width: 100vw !important;
+    max-block-size: 85vh;
     max-block-size: 85dvh;
   }
 }
@@ -416,6 +425,8 @@ dialog.sheet-swipe::backdrop {
    ═════════════════════════════════════════════════════════════════════ */
 
 .monitor-log {
+  /* vh 兜底在前：不支持 dvh 的内核丢弃后面那条，日志区仍有确定高度 */
+  height: clamp(260px, 50vh, 560px);
   height: clamp(260px, 50dvh, 560px);
   overscroll-behavior: contain;
 }

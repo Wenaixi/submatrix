@@ -4,6 +4,7 @@ import { X, Plus, Link2, ExternalLink, ChevronDown, ChevronRight, Power, Trash2 
 import { ShareItem, ShareIPHit, getShares, createShare, toggleShare, deleteShare, getShareStats } from '../../api/client';
 import { absoluteShareURL } from '../../shareUrl';
 import { useToast } from '../../components/Toast';
+import { openDialog, closeDialog } from '../../lib/dialog';
 
 // 可选分享文件必须与后端白名单 app/share_handler.go 的 shareAllowedFiles 完全一致
 //（9 项，顺序同 shares_api.go 的 shareFileOrder）。app 包的
@@ -72,12 +73,12 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
     load();
   }, [open, groupName]);
 
-  // 原生 dialog 生命周期：始终挂载，只用 showModal()/close() 控制显隐。
+  // 原生 dialog 生命周期：始终挂载，只用 openDialog/closeDialog 控制显隐。
   useEffect(() => {
     const d = dialogRef.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
-    if (!open && d.open) d.close();
+    if (open) openDialog(d);
+    else closeDialog(d);
   }, [open]);
 
   const load = async () => {

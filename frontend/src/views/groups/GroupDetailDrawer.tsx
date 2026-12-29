@@ -6,6 +6,7 @@ import { InfoTooltip } from '../../components/InfoTooltip';
 import { useToast } from '../../components/Toast';
 import { GroupSourceList } from './SourceBlocks';
 import { useSheetSwipe } from '../../hooks/useSheetSwipe';
+import { closeDialog, openDialog, supportsClosedBy } from '../../lib/dialog';
 import {
   getGroupName, getGroupUrls, getLocalContent, hasLocalContent, validateGroupName, patchGroup, getRulePreset,
 } from './model';
@@ -289,13 +290,13 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     setBaselineNumTexts((b) => ({ ...b, minSpeed: r.baseline }));
   }, [open, globalMinSpeed, draft, numTexts.minSpeed, baselineNumTexts.minSpeed]);
 
-  // 原生 dialog 打开：showModal() 自带顶层渲染、背景 inert、焦点限制与 Esc 关闭，
-  // 无需手写遮罩、焦点陷阱或 z-index 竞争。
+  // 原生 dialog 打开：模态模式自带顶层渲染、背景 inert、焦点限制与 Esc 关闭，
+  // 无需手写遮罩、焦点陷阱或 z-index 竞争。不支持模态的内核由 openDialog 退化。
   useEffect(() => {
     const d = dialogRef.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
-    if (!open && d.open) d.close();
+    if (open) openDialog(d);
+    else closeDialog(d);
   }, [open]);
 
   // 未保存时拦截 Esc / 关闭请求：dialog 的 cancel 事件先于关闭触发，
@@ -314,12 +315,14 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     return () => d.removeEventListener('cancel', onCancel);
   }, []);
 
-  // Safari 尚未支持 closedby：手动补上「点击外部关闭」。
+  // 未支持 closedby 的内核（Safari 及旧版 Chromium）：手动补上「点击外部关闭」。
   // 必须比较指针坐标而非 event.target，因为 dialog 自身的 padding 与子元素间隙
   // 也会把 target 指向 dialog，用 target 判断会误关。
+  // 注意：能力探测走 supportsClosedBy()，不能直接访问 HTMLDialogElement.prototype——
+  // 不支持 dialog 的内核里该构造器根本不存在，模块加载阶段就会崩。
   useEffect(() => {
     const d = dialogRef.current;
-    if (!d || 'closedBy' in HTMLDialogElement.prototype) return;
+    if (!d || supportsClosedBy()) return;
     const outside = (e: PointerEvent) => {
       const r = d.getBoundingClientRect();
       return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
@@ -328,7 +331,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     const onDown = (e: PointerEvent) => { pressedOutside = outside(e); };
     // 要求按下与抬起都在外部，避免在框内选中文字、松手落到遮罩时被误关
     const onUp = (e: PointerEvent) => {
-      if (pressedOutside && outside(e) && !dirtyRef.current) d.close();
+      if (pressedOutside && outside(e) && !dirtyRef.current) closeDialog(d);
     };
     d.addEventListener('pointerdown', onDown);
     d.addEventListener('pointerup', onUp);
@@ -659,7 +662,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
     const isLatest = await runProbe();
     if (!isLatest) return;
     const d = previewDialogRef.current;
-    if (d && !d.open) d.showModal();
+    openDialog(d);
   };
 
   // 文件导入共用入口（F-15）：选择与拖放都走这里。>8MB 拒绝；
@@ -1526,7 +1529,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
             // 允许 Esc 关闭，保持与其他 dialog 一致的原生关闭语义
           }}
           onClick={(e) => {
-            if (e.target === e.currentTarget) previewDialogRef.current?.close();
+            if (e.target === e.currentTarget) closeDialog(previewDialogRef.current);
           }}
           style={{ width: 'min(720px, 92vw)', maxHeight: '80vh', padding: 0 }}
         >
@@ -1536,7 +1539,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
               type="button"
               className="btn-ghost"
               aria-label="关闭预览"
-              onClick={() => previewDialogRef.current?.close()}
+              onClick={() => closeDialog(previewDialogRef.current)}
             >
               <X size={16} aria-hidden />
             </button>

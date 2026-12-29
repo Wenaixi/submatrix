@@ -578,7 +578,7 @@ await check('r3-F8-probe-reject', '预检 reject 返回 false 且仅最新成功
   const om = src.slice(src.indexOf('const openMihomoPreview'), src.indexOf('// 文件导入共用入口'));
   assert(/const isLatest = await runProbe\(\);/.test(om), 'openMihomoPreview 未接 runProbe 结果');
   assert(/if \(!isLatest\) return;/.test(om), '非最新/失败仍会继续开窗');
-  assert(om.indexOf('if (!isLatest) return;') < om.indexOf('showModal'), 'showModal 在门控之前');
+  assert(om.indexOf('if (!isLatest) return;') < om.indexOf('openDialog('), '开窗在门控之前');
 });
 
 await check('r3-F10-isp-mode', '抽屉 isp-mode 三档/继承选择 + 预览透传 off', async () => {
@@ -1235,7 +1235,9 @@ await check('front-ui-8', '配置缓存的写入受请求序号门控', async ()
 // 无文字开关（表格/抽屉）的命中盒因此是 36x44，宽度不足 44。
 await check('fu-P4-switch-target', '开关 label 命中区补齐横向 44px', async () => {
   const css = read('src/styles/index.css');
-  const b = block(css, ':where(label:has(> .switch-wrap))');
+  // 用 .switch-label 而不是 label:has(> .switch-wrap)：`:has()` 在 Safari 15.4 前不生效，
+  // 整条规则会被丢弃，开关的触控目标退回轨道本身大小。
+  const b = block(css, ':where(.switch-label)');
   assert(/min-block-size: var\(--target-size\)/.test(b), '缺 min-block-size');
   assert(/min-inline-size: var\(--target-size\)/.test(b), '缺 min-inline-size');
 });

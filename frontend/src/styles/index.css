@@ -342,8 +342,10 @@ textarea {
 }
 
 /* 开关与复选框的点击目标由外层 label 承担，这里单独放大它的可点区域。
-   轨道本身固定 36x18，无文字开关的命中盒全靠 label，因此宽高都要补到目标尺寸。 */
-:where(label:has(> .switch-wrap)) {
+   轨道本身固定 36x18，无文字开关的命中盒全靠 label，因此宽高都要补到目标尺寸。
+   用显式的 .switch-label 类而不是 label:has(> .switch-wrap)：`:has()` 在 Safari 15.4
+   以前不被支持，整条规则被丢弃，开关的触控目标会退回仅轨道本身大小。 */
+:where(.switch-label) {
   min-block-size: var(--target-size);
   min-inline-size: var(--target-size);
 }
@@ -404,7 +406,9 @@ dialog.group-drawer-dialog:modal {
   margin: 0 0 0 auto;
   inset-block: 0;
   inset-inline-end: 0;
+  height: 100vh;
   height: 100dvh;
+  max-block-size: 100vh;
   max-block-size: 100dvh;
   width: min(820px, 100vw);
   display: flex;
@@ -451,7 +455,10 @@ dialog::backdrop {
   z-index: 2;
 }
 
-@container (width < 720px) {
+/* 用 max-width 而不是新范围语法 (width < 720px)：
+   范围语法在 Safari 16.4 之前不被解析，整块规则会被丢弃，
+   手机上表格就不再堆叠，表现为「显示不正常」。 */
+@container (max-width: 720px) {
   .table-wrapper--stack table,
   .table-wrapper--stack thead,
   .table-wrapper--stack tbody,
