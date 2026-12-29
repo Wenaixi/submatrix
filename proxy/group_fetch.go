@@ -1090,11 +1090,27 @@ func stripQuery(raw string) string {
 		}
 		return raw
 	}
+	// 先记住改造前的形态：下面的「无内容可脱敏就原样返回」要靠它判断，
+	// 清空之后再读 RawQuery 恒为空，判断会失效（会漏掉该脱敏的 query）。
+	hadQuery := u.RawQuery != ""
+	hadUser := u.User != nil
 	u.RawQuery = ""
 	// 显式清空 userinfo，而不是依赖 Redacted()。
 	// Redacted() 只遮 `user:pass` 的密码位，对 `https://<token>@host/`
 	// 这种「凭据放在用户名位」的形态原样返回（详见上方实测注释）。
 	u.User = nil
+	// 没有可脱敏内容时返回原串，不经过 u.Redacted() 重建。
+	//
+	// 原因（端到端实测暴露）：urlInErrText 的 `[^\s"'<>]+` 会把紧跟在 URL
+	// 后面的中文一起吞进来（错误文案形如
+	// `http://127.0.0.1:1/never.yaml（相对路径请写成 ...）`，两者之间只有空格）。
+	// 重建 URL 时 Go 会对非 ASCII 的 path 做百分号编码，用户看到的是
+	// `never.yaml%EF%BC%88%E7%9B%B8%E5%AF%B9...` 这种乱码，读不懂错在哪。
+	// 「没有 query 也没有 userinfo」意味着没什么要脱敏的，原样返回即可，
+	// 既保住可读性，也不会漏掉需要隐藏的部分。
+	if !hadQuery && !hadUser {
+		return raw
+	}
 	return u.Redacted()
 }
 
