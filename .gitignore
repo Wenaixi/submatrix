@@ -164,3 +164,6 @@ test
 
 # 审查产物只留本地，不入库（CLAUDE.md 第 45 节）
 artifacts/
+
+# 浏览器冒烟验证的临时配置与二进制（browser_smoke.py 每次重建）
+frontend/scripts/.smoke/
