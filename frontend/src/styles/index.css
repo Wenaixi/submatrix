@@ -499,6 +499,17 @@ dialog::backdrop {
 }
 
 /* 尊重系统的减弱动效偏好 */
+/* 进行中指示：转圈图标。单组拉取要数分钟，必须让用户看到「它在跑」。
+   减弱动效偏好由下方既有规则统一把 animation-duration 压到 0.01ms，
+   图标会变成静止，这是期望行为（不强制播放旋转）。 */
+.spin {
+  animation: spin 1.1s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;

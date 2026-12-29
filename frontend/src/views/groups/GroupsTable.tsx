@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pencil, Eye, Trash2, ArrowUp, ArrowDown, Link2, Play, GripVertical } from 'lucide-react';
+import { Pencil, Eye, Trash2, ArrowUp, ArrowDown, Link2, Play, GripVertical, RefreshCw } from 'lucide-react';
 import { GroupItem, GroupStat } from '../../api/client';
 import { Switch } from '../../components/Switch';
 import { NumericSpinner } from './NumericSpinner';
@@ -22,6 +22,8 @@ interface GroupsTableProps {
   onOpenShares: (idx: number) => void;
   onTriggerGroupCheck: (idx: number) => void;
   onDelete: (idx: number) => void;
+  /** 正在拉取的组名集合：这些行显示「拉取中」并禁用重复触发 */
+  checkingGroups?: Record<string, unknown>;
   // 键盘可达的重排出口：与拖拽共用同一重编号逻辑
   onMove: (from: number, to: number) => void;
 }
@@ -59,6 +61,9 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
             const name = getGroupName(g);
             const remark = g.Remark ?? g.remark ?? '';
             const enabled = isGroupEnabled(g);
+            // 正在拉取：按钮换成转圈图标并禁用，让用户看到「它在跑」。
+            // 单组检测要数分钟，原来只弹一句「已启动」就再无痕迹。
+            const checking = !!p.checkingGroups?.[name];
             const urls = getGroupUrls(g);
             const stat = p.stats?.[name];
             const isDrag = reorder.draggingIdx === idx;
@@ -145,11 +150,19 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                     className="btn-ghost"
                     style={{ padding: '4px 6px', marginLeft: '4px', opacity: enabled ? 1 : 0.4 }}
                     onClick={() => p.onTriggerGroupCheck(idx)}
-                    disabled={!enabled}
-                    aria-label={`拉取分组 ${name}`}
-                    title={enabled ? '单独启动本组拉取节点检测' : '分组已禁用'}
+                    disabled={!enabled || checking}
+                    aria-label={checking ? `分组 ${name} 正在拉取中` : `拉取分组 ${name}`}
+                    title={
+                      !enabled
+                        ? '分组已禁用'
+                        : checking
+                          ? '本组正在拉取检测，完成后统计会自动更新'
+                          : '单独启动本组拉取节点检测'
+                    }
                   >
-                    <Play size={13} aria-hidden="true" />
+                    {checking
+                      ? <RefreshCw size={13} aria-hidden="true" className="spin" />
+                      : <Play size={13} aria-hidden="true" />}
                   </button>
                   {/* 键盘可达的重排：替代不可访问的双击与拖拽 */}
                   <button className="btn-ghost" style={{ padding: '4px 6px', marginLeft: '4px' }} onClick={() => p.onMove(idx, idx - 1)} disabled={idx === 0} aria-label={`上移分组 ${name}`}>

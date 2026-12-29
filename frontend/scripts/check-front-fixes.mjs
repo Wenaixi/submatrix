@@ -1294,6 +1294,29 @@ await check('fv-S3-every-duration-units', '@every 只接受后端可解析的时
   assert(!re.test('@every 1h 30m'), '空格分段后端解析不了，应判非法');
 });
 
+// fv-S6：单组拉取必须有「进行中」可见痕迹。
+//
+// 触发后只弹一句「已启动」，而单组检测要跑数分钟，其间页面没有任何变化，
+// 用户会以为卡住、反复点。用 stats.updatedAt 变化作为完成信号，
+// 不新增接口。
+await check('fv-S6-group-check-visible', '单组拉取有进行中痕迹且用落盘时间判完成', async () => {
+  const gv = read('src/views/groups/GroupsView.tsx');
+  assert(/const \[checking, setChecking\]/.test(gv), '缺「拉取中」状态');
+  assert(/setChecking\(\(prev\) => \(\{ \.\.\.prev, \[name\]:/.test(gv), '触发时未记录基线');
+  // 完成判定必须比较 updatedAt，不能只看「有数据」——
+  // 触发前本来就有上一轮的旧数据，看有数据会立刻清掉标记。
+  assert(/const now = r\.groups\[k\]\?\.updatedAt/.test(gv), '完成判定未比较 updatedAt');
+  assert(/now !== prev\[k\]/.test(gv), '完成判定未与触发基线比较');
+  assert(/checkingGroups=\{checking\}/.test(gv), '未把拉取中状态传给表格');
+  const tb = read('src/views/groups/GroupsTable.tsx');
+  assert(/checkingGroups\?/.test(tb), '表格未读取 checkingGroups');
+  assert(/disabled=\{!enabled \|\| checking\}/.test(tb), '拉取中的按钮未禁用（会重复触发）');
+  assert(/正在拉取中/.test(tb), '拉取中缺少可访问名称');
+  const css = read('src/styles/index.css');
+  assert(/\.spin\s*\{/.test(css), '缺转圈样式');
+  assert(/prefers-reduced-motion/.test(css), '缺减弱动效处理');
+});
+
 // fv-S4：危险操作不得再回到原生 confirm。
 //
 // window.confirm 是阻塞式原生弹窗：样式不可控、只能给一句话，

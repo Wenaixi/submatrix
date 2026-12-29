@@ -96,6 +96,12 @@ const { showToast } = useToast();
   // 每组最近一轮落盘的节点统计（总节点 / 可用 / 跳过 / 慢速 + 每条订阅链接对照）。
   // 轻量接口只读 nodes-view.json 的汇总，不拉节点明细；轮询让单组检测跑完后统计自动跟上。
   const [groupStats, setGroupStats] = useState<Record<string, GroupStat>>({});
+  // 正在拉取的组：键是组名，值是该组触发时刻的 stats.updatedAt。
+  //
+  // 触发后只弹一句「已启动」，而单组检测要跑几分钟，其间页面没有任何痕迹，
+  // 用户会以为卡住了、反复点，或直接关掉页面不知道结果。
+  // 这里不新增接口：stats.updatedAt 是本轮落盘时间，它变了就说明这组跑完了。
+  const [checking, setChecking] = useState<Record<string, string | undefined>>({});
 
   useEffect(() => {
     let live = true;
@@ -126,7 +132,26 @@ const { showToast } = useToast();
       inflight = true;
       try {
         const r = await getGroupStats();
-        if (!cancelled && r && r.groups) setGroupStats(r.groups);
+        if (!cancelled && r && r.groups) {
+          setGroupStats(r.groups);
+          // 「拉取中」标记的撤销条件：该组 stats.updatedAt 与触发时的基线不同。
+          // 不能只按「有数据」判断——触发前它本来就有上一轮的旧数据，
+          // 那会把标记立刻清掉，用户还是看不到运行中。
+          setChecking((prev) => {
+            const keys = Object.keys(prev);
+            if (keys.length === 0) return prev;
+            const next = { ...prev };
+            let changed = false;
+            for (const k of keys) {
+              const now = r.groups[k]?.updatedAt;
+              if (now !== prev[k]) {
+                delete next[k];
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+        }
       } catch {
         // 统计只是只读展示：失败保留旧值，不阻塞分组编辑与保存，下次轮询再试。
       } finally {
@@ -345,6 +370,9 @@ const { showToast } = useToast();
     const name = getGroupName(groups[idx]);
     try {
       await triggerGroupCheck(name);
+      // 记下触发时刻的 updatedAt 作为基线：统计轮询一旦看到它变了，
+      // 就说明这一组的产物已重新落盘，可以撤销「拉取中」标记。
+      setChecking((prev) => ({ ...prev, [name]: prev[name] ?? groupStats[name]?.updatedAt }));
       showToast(`已启动「${name}」的单组拉取，完成后订阅自动更新`);
     } catch (err) {
       showToast(`启动失败: ${err instanceof Error ? err.message : String(err)}`, true);
@@ -655,6 +683,7 @@ const { showToast } = useToast();
         }}
         onOpenShares={(i) => { openName.current.shares = getGroupName(groups[i]); setSharesIdx(i); }}
         onTriggerGroupCheck={handleTriggerGroupCheck}
+        checkingGroups={checking}
         onDelete={handleDelete}
         onMove={handleMove}
       />
