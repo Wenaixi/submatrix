@@ -1294,6 +1294,40 @@ await check('fv-S3-every-duration-units', '@every 只接受后端可解析的时
   assert(!re.test('@every 1h 30m'), '空格分段后端解析不了，应判非法');
 });
 
+// fv-S9：用到的 CSS 变量必须已定义，或明确由运行时注入。
+//
+// 未定义变量的 var(--x) 不会报错，只会让整条声明失效（除非带 fallback）。
+// 这类「静默失效」正是「界面显示不正常但看不出原因」的一种：
+// 本仓历史上 --accent / --danger / --success / --card 都曾未定义，
+// 分别导致焦点环消失、状态色失效、导出面板浅色主题下文字不可读。
+//
+// 允许清单只放「由 JS 或组件运行时写入」的变量——它们不该在 CSS 里定义：
+//   --sheet-offset / --sheet-progress  useSheetSwipe 逐帧写的位移变量
+//   --stack-label                     表格单元格自带的列名（见 47.4）
+await check('fv-S9-css-vars-defined', 'CSS 变量必须已定义或由运行时注入', async () => {
+  const cssFiles = ['src/styles/index.css', 'src/styles/responsive.css', 'src/auth/auth.css'];
+  const defined = new Set();
+  for (const f of cssFiles) {
+    for (const m of read(f).matchAll(/(--[a-z0-9-]+)\s*:/g)) defined.add(m[1]);
+  }
+  // 运行时注入：由 JS 写进 style 或 setProperty，不在 CSS 里定义
+  const runtimeInjected = new Set(['--sheet-offset', '--sheet-progress', '--stack-label']);
+  // var(--x, fallback) 自带兜底的不算缺陷
+  const missing = new Map();
+  for (const f of cssFiles) {
+    const src = read(f);
+    for (const m of src.matchAll(/var\((--[a-z0-9-]+)\s*\)/g)) {
+      const name = m[1];
+      if (defined.has(name) || runtimeInjected.has(name)) continue;
+      if (!missing.has(name)) missing.set(name, f);
+    }
+  }
+  if (missing.size > 0) {
+    const list = [...missing.entries()].map(([n, f]) => `${n}（${f}）`).join('、');
+    throw new Error(`用到未定义且无兜底的 CSS 变量：${list}——这些声明会静默失效`);
+  }
+});
+
 // fv-S8：ConfigView 必须懒加载，且仍是常驻挂载。
 //
 // ConfigView 是最大的视图（1086 行），原来是唯一同步静态引入的：
