@@ -4,6 +4,7 @@ import { GroupItem, GroupStat } from '../../api/client';
 import { Switch } from '../../components/Switch';
 import { NumericSpinner } from './NumericSpinner';
 import { usePointerReorder } from '../../hooks/usePointerReorder';
+import { explainGroupStat, statBadge } from './statExplain';
 import {
   getGroupName, isGroupEnabled, getGroupUrls, hasLocalContent, getCheckAlive, getPriority, describeGroup,
 } from './model';
@@ -115,17 +116,50 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                 </td>
                 <td className="stack-label" style={{ ...TD, ['--stack-label' as any]: "'节点统计：'" }}>
                   {stat?.hasData ? (
-                    <div
-                      style={{ display: 'flex', flexDirection: 'column', gap: '2px', whiteSpace: 'nowrap' }}
-                      title={`总节点 ${stat.total} · 可用 ${stat.alive} · 跳过 ${stat.skipped} · 慢速 ${stat.slow}${stat.updatedAt ? ` · 更新于 ${stat.updatedAt}` : ''}`}
-                    >
-                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
-                        总节点 <strong>{stat.total}</strong> · 可用 <strong>{stat.alive}</strong>
-                      </span>
-                      <span style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>
-                        跳过 {stat.skipped} · 慢速 {stat.slow}
-                      </span>
-                    </div>
+                    (() => {
+                      // 「可用 0」有四种成因（没拉到/被协议过滤/被速度挡/真死），
+                      // 修法完全不同。原来只显示数字，用户无从判断该改什么。
+                      const exp = explainGroupStat(stat);
+                      const badge = statBadge(stat);
+                      return (
+                        <div
+                          style={{ display: 'flex', flexDirection: 'column', gap: '2px', whiteSpace: 'nowrap' }}
+                          title={`总节点 ${stat.total} · 可用 ${stat.alive} · 跳过 ${stat.skipped} · 慢速 ${stat.slow}${stat.updatedAt ? ` · 更新于 ${stat.updatedAt}` : ''}${exp.text ? `\n${exp.text}` : ''}`}
+                        >
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                            总节点 <strong>{stat.total}</strong> · 可用 <strong>{stat.alive}</strong>
+                            {badge && (
+                              <span
+                                style={{
+                                  marginLeft: '6px',
+                                  fontSize: '10px',
+                                  color: exp.level === 'bad' ? 'var(--danger, #dc2626)' : 'var(--text-secondary)',
+                                }}
+                              >
+                                {badge}
+                              </span>
+                            )}
+                          </span>
+                          <span style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>
+                            跳过 {stat.skipped} · 慢速 {stat.slow}
+                          </span>
+                          {/* 异常态把成因直接写在行里：只靠 title 悬停对触屏与键盘用户不可达 */}
+                          {exp.text && (
+                            <span
+                              style={{
+                                fontSize: '10px',
+                                lineHeight: 1.45,
+                                whiteSpace: 'normal',
+                                maxWidth: '34ch',
+                                color: exp.level === 'bad' ? 'var(--danger, #dc2626)' : 'var(--text-secondary)',
+                              }}
+                            >
+                              {exp.text}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()
                   ) : (
                     <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>未检测</span>
                   )}
