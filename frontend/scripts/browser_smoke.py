@@ -21,6 +21,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -36,14 +37,30 @@ def pick_free_port(preferred: int) -> int:
 
     不能让脚本假设某个端口空着：本机可能已有正在运行的实例占着 8199，
     去杀它既危险又越界。端口只用于本脚本的一次性验证。
+
+    Windows 陷阱：SO_REUSEADDR 在 Windows 上允许绑定「已被监听」的端口
+    （POSIX 语义相反），所以只靠 bind 探测会误判空闲。
+    实测后果：脚本连到了一个遗留在该端口的旧 binary（内嵌旧 app.js），
+    于是「验到的是旧产物」。因此这里改成「先真连一次，连得上即视为被占」。
     """
-    for candidate in (preferred, 0):
+    def in_use(p: int) -> bool:
         with socket.socket() as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.settimeout(0.3)
+            try:
+                s.connect(("127.0.0.1", p))
+                return True
+            except OSError:
+                return False
+
+    for candidate in (preferred, 0):
+        if candidate and in_use(candidate):
+            continue
+        with socket.socket() as s:
             s.bind(("127.0.0.1", candidate))
             got = s.getsockname()[1]
-            if candidate != 0 or got != preferred:
-                return got
+        if candidate == 0 and in_use(got):
+            continue
+        return got
     raise RuntimeError("无法获取空闲端口")
 
 
@@ -148,6 +165,15 @@ def main() -> int:
             failures.append(out[-1500:])
             return 1
 
+        # 服务能监听不等于能正常响应：先直接取一次 /login，
+        # 把「端口在听但服务内部报错」与「页面加载后前端抛错」分开报。
+        try:
+            probe = urllib.request.urlopen("http://127.0.0.1:%d/login" % port, timeout=10)
+            if probe.status != 200:
+                failures.append("/login 返回 %d" % probe.status)
+        except Exception as exc:  # noqa: BLE001 - 诊断用途，要看原始异常
+            failures.append("/login 请求失败：%r" % (exc,))
+
         with sync_playwright() as p:
             browser = p.chromium.launch(channel="chrome", headless=True)
             page = browser.new_page()
@@ -176,7 +202,17 @@ def main() -> int:
                 )
 
             url = "http://127.0.0.1:%d/login" % port
-            page.goto(url, wait_until="networkidle", timeout=30000)
+            # 用 domcontentloaded 而不是 networkidle：networkidle 要求 500ms 内
+            # 完全没有网络活动，一旦某条请求挂住（订阅源探测、拉取代理不通等）
+            # 就会一直等到超时，把「页面其实已经渲染好」误报成失败。
+            # 页面是否真的就绪，用下面的 #root 断言来判断，比等待"网络静默"更准确。
+            page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            # 给 React 挂载留出时间；不用固定 sleep 猜，直接等 #root 有子节点。
+            try:
+                page.wait_for_function("document.querySelector('#root') && document.querySelector('#root').children.length > 0",
+                                       timeout=15000)
+            except Exception:
+                pass  # 交给下面的断言报出「白屏」
 
             # 1) 页面必须真的渲染出内容，而不是空白容器
             root_text = (page.eval_on_selector("#root", "el => el.innerText") or "").strip()
@@ -193,6 +229,21 @@ def main() -> int:
             # 4) 每个错误都要单独列出，不要只报「有错误」
             for e in errors:
                 failures.append(e)
+
+            # 5) 懒加载视图必须能真的加载：切到「系统设置」时 ConfigView chunk 要拉下来、
+            #    且页面渲染出设置内容。只断言「首屏变小」不够——把 lazy 写错
+            #    （例如漏 Suspense、chunk 名不匹配）会在这里暴露成加载失败或空白。
+            #    前提：需要登录态，故这里只验证「chunk 请求可达」这一层：
+            #    直接向服务请求该 chunk，确认产物真的落盘并可下载。
+            cfg_chunks = [n for n in os.listdir(str(ROOT / "webui" / "static" / "dist" / "chunks"))
+                          if n.startswith("ConfigView.") and n.endswith(".js")]
+            if not cfg_chunks:
+                failures.append("产物里没有 ConfigView 的独立 chunk——懒加载没生效")
+            else:
+                r = page.request.get("http://127.0.0.1:%d/static/dist/chunks/%s" % (port, cfg_chunks[0]))
+                if r.status != 200 or len(r.body()) < 1000:
+                    failures.append("ConfigView chunk 取不到（status=%d, %d 字节）"
+                                    % (r.status, len(r.body())))
 
             browser.close()
     finally:

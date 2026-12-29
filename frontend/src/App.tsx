@@ -10,7 +10,11 @@ import {
   setUnauthorizedHandler
 } from './api/client';
 import { GroupsView } from './views/groups';
-import { ConfigView } from './views/ConfigView';
+// ConfigView 用 lazy：它是最大的视图（1086 行），却原来是唯一同步静态引入的。
+// 用户打开「节点分组」首屏时必须先下载并解析完整个 ConfigView 才能看到页面。
+// 改成 lazy 只改变「代码何时加载」，不影响「组件何时挂载」——
+// 它仍以 display:none 常驻挂载，未保存的整份 YAML 草稿照旧保留。
+const ConfigView = lazy(() => import('./views/ConfigView').then((m) => ({ default: m.ConfigView })));
 import { useToast } from './components/Toast';
 import { ThemeSwitch } from './components/ThemeSwitch';
 import {
@@ -38,6 +42,8 @@ const AnalysisView = lazy(() => import('./views/AnalysisView').then((m) => ({ de
 // 常驻视图在遥测轮询期间 props 不变：memo 后 3 秒一次的 setTelemetry 不再带着
 // GroupsView（含关闭态抽屉）与 ConfigView 整树重渲染。回调在 App 内用 useCallback 稳定。
 const MemoGroupsView = React.memo(GroupsView);
+// 包一层 memo：lazy 组件本身已是稳定引用，memo 作用在内层组件上，
+// 让遥测轮询的 setTelemetry 不带着 ConfigView 整树重渲染（与 GroupsView 同口径）。
 const MemoConfigView = React.memo(ConfigView);
 
 /**
@@ -561,7 +567,9 @@ export const App: React.FC = () => {
             {activeTab === 'analysis' && <AnalysisView />}
           </Suspense>
           <div style={{ display: activeTab === 'config' ? 'block' : 'none' }}>
-            <MemoConfigView onDirtyChange={handleConfigDirty} />
+            <Suspense fallback={<div style={{ padding: '24px 0', fontSize: '13px', color: 'var(--text-secondary)' }}>正在加载设置视图...</div>}>
+              <MemoConfigView onDirtyChange={handleConfigDirty} />
+            </Suspense>
           </div>
         </main>
       </div>

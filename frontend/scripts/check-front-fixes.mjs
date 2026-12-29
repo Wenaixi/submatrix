@@ -1294,6 +1294,35 @@ await check('fv-S3-every-duration-units', '@every 只接受后端可解析的时
   assert(!re.test('@every 1h 30m'), '空格分段后端解析不了，应判非法');
 });
 
+// fv-S8：ConfigView 必须懒加载，且仍是常驻挂载。
+//
+// ConfigView 是最大的视图（1086 行），原来是唯一同步静态引入的：
+// 用户打开「节点分组」首屏时必须先下载并解析完它才能看到页面。
+// 实测改成 lazy 后 app.js 163.00 → 142.21 KB（−20.79 KB，gzip −6.15 KB），
+// ConfigView 变成 21.80 KB 的独立 chunk，只在点「系统设置」时才拉。
+//
+// 但 lazy 只改变「代码何时加载」，绝不能改变「组件何时挂载」：
+// ConfigView 必须继续以 display:none 常驻挂载，否则切页会卸载它，
+// 用户未保存的整份 YAML 草稿会无声丢失（本仓第 37 节已记录过这个事故）。
+await check('fv-S8-config-lazy-keep-mounted', 'ConfigView 懒加载但仍常驻挂载', async () => {
+  const app = read('src/App.tsx');
+  assert(/const ConfigView = lazy\(\(\) => import\('\.\/views\/ConfigView'\)/.test(app),
+    'ConfigView 未改为懒加载（首屏仍要下载 1086 行的视图）');
+  // 常驻挂载：切页用 display:none 而不是条件渲染
+  const mount = app.slice(app.indexOf("activeTab === 'config'"), app.indexOf("activeTab === 'config'") + 400);
+  assert(/display:\s*activeTab === 'config' \? 'block' : 'none'/.test(app),
+    'ConfigView 容器不再是 display:none 常驻挂载');
+  assert(!/\{activeTab === 'config' && <MemoConfigView/.test(app),
+    'ConfigView 改成了条件渲染，切页会卸载并丢掉未保存草稿');
+  // lazy 组件必须被 Suspense 包住，否则加载中会抛错而不是显示占位
+  assert(/<Suspense[\s\S]{0,200}<MemoConfigView/.test(app),
+    'lazy 的 ConfigView 未被 Suspense 包裹');
+  // 另外两个视图也必须保持懒加载（不能有人退回静态引入）
+  assert(/const MonitorView = lazy\(/.test(app) && /const AnalysisView = lazy\(/.test(app),
+    'Monitor/Analysis 视图退回了同步引入');
+  assert(!/^import \{ ConfigView \}/m.test(app), '仍存在 ConfigView 的同步静态 import');
+});
+
 // fv-S7：节点明细必须区分「筛选滤空」与「本来就没有节点」。
 //
 // 后端在「没有 nodes-view.json」时返回 note，但「文件存在且 nodes 为空」
