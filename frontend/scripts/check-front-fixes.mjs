@@ -1294,6 +1294,23 @@ await check('fv-S3-every-duration-units', '@every 只接受后端可解析的时
   assert(!re.test('@every 1h 30m'), '空格分段后端解析不了，应判非法');
 });
 
+// fv-S7：节点明细必须区分「筛选滤空」与「本来就没有节点」。
+//
+// 后端在「没有 nodes-view.json」时返回 note，但「文件存在且 nodes 为空」
+// 不会带 note。原实现两者都落到「没有符合筛选条件的节点」，
+// 对没设任何筛选的用户是误导——他会去找一个不存在的筛选开关。
+await check('fv-S7-empty-vs-filtered', '节点明细区分筛选为空与本来没有', async () => {
+  const src = read('src/views/groups/GroupNodesPanel.tsx');
+  assert(/const hasFilter = stateFilter !== 'all' \|\| sourceFilter !== '' \|\| debouncedKeyword/.test(src),
+    '未计算是否施加了筛选');
+  assert(/hasFilter \? \(/.test(src), '空结果未按 hasFilter 分支');
+  assert(/清空搜索词|切回「全部状态」/.test(src), '筛选为空时未给出清筛选的指引');
+  assert(/没有任何节点落盘|本组落盘的节点数为 0/.test(src), '本来空时未给出检订阅源的指引');
+  // 未筛选却出现「没有符合筛选条件」即回归
+  assert(!/\) : \([\s\S]{0,40}没有符合筛选条件的节点[\s\S]{0,40}\) : \(/.test(src.replace(/\s+/g, ' ')),
+    '未筛选分支仍在说「没有符合筛选条件」');
+});
+
 // fv-S6：单组拉取必须有「进行中」可见痕迹。
 //
 // 触发后只弹一句「已启动」，而单组检测要跑数分钟，其间页面没有任何变化，

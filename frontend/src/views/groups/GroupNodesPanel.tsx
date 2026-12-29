@@ -75,6 +75,9 @@ export const GroupNodesPanel: React.FC<{ groupName: string; stats?: GroupStat }>
       return true;
     });
   }, [nodes, stateFilter, sourceFilter, debouncedKeyword]);
+  // 是否真的施加了筛选。用于区分「筛选滤空」与「本来就没有节点」——
+  // 两者对用户的含义和下一步动作完全不同。
+  const hasFilter = stateFilter !== 'all' || sourceFilter !== '' || debouncedKeyword.trim() !== '';
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE));
   const cur = Math.min(page, pageCount - 1);
   const pageNodes = filtered.slice(cur * PAGE, (cur + 1) * PAGE);
@@ -183,7 +186,22 @@ export const GroupNodesPanel: React.FC<{ groupName: string; stats?: GroupStat }>
           {data?.note || '暂无节点数据'}
         </div>
       ) : filtered.length === 0 ? (
-        <div style={{ padding: '16px', textAlign: 'center', fontSize: '12px', color: 'var(--text-secondary)' }}>没有符合筛选条件的节点</div>
+        // 必须区分「节点本身就是空」与「筛选把结果滤空了」。
+        // 产物存在但 nodes 为空时 note 不会出现，原来会落到这一支，
+        // 对没有任何筛选条件的用户显示「没有符合筛选条件的节点」——
+        // 人会以为自己误设了筛选，反复去找根本不存在的开关。
+        hasFilter ? (
+          <div style={{ padding: '16px', textAlign: 'center', fontSize: '12px', color: 'var(--text-secondary)' }}>
+            没有符合当前筛选条件的节点。可以试试清空搜索词、把状态切回「全部状态」，
+            或取消来源卡片上的筛选。
+          </div>
+        ) : (
+          <div style={{ padding: '16px', textAlign: 'center', fontSize: '12px', color: 'var(--text-secondary)' }}>
+            {data.total === 0
+              ? '本组这一轮没有任何节点落盘。请到抽屉里确认订阅链接能拉到节点，或查看「运行日志」里的拉取错误。'
+              : '本组落盘的节点数为 0，但统计显示有总量，可能产物正在更新。稍后刷新或重跑一次检测。'}
+          </div>
+        )
       ) : (
         <>
           <div className="table-wrapper" tabIndex={0} role="region" aria-label={`分组 ${groupName} 的节点明细`}>
