@@ -24,6 +24,22 @@ export default defineConfig({
         share: path.resolve(__dirname, 'auth/share.html'),
       },
       output: {
+        // React 运行时单独成块，不带版本号前缀也不随业务代码变动。
+        //
+        // 不拆时 Vite 按「谁被最多入口共享」的启发式挑一个业务 chunk 当公共容器，
+        // 实测把整份 react + react-dom（约 147 KB）塞进了 ErrorBoundary 那个块。
+        // 后果：任何一个业务文件的改动都会让这个 147 KB 产物换新名，
+        // 用户每次升级都要重下整份运行时，长期缓存完全失效。
+        //
+        // 拆出来后文件名带 hash 且内容只在 React 版本变化时才变，
+        // 业务迭代时浏览器直接命中缓存。命名固定为 vendor-react 便于排查产物体积。
+        manualChunks: (id) => {
+          if (id.includes('node_modules')) {
+            if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'vendor-react'
+            return 'vendor'
+          }
+          return undefined
+        },
         // 每个入口产出固定文件名，供 Go 模板直接引用
         entryFileNames: (chunk) => `${chunk.name}.js`,
         chunkFileNames: 'chunks/[name].[hash].js',

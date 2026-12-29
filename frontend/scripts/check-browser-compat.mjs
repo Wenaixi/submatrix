@@ -160,7 +160,20 @@ for (const file of cssFiles) {
   }
 }
 
-// 4) 结论
+// 4) 分包契约：React 运行时必须独立成块
+//
+// 不拆时 Vite 按「谁被最多入口共享」挑一个业务 chunk 当公共容器，
+// 实测把整份 react + react-dom（约 147 KB）塞进了 ErrorBoundary 块。
+// 后果是任何业务改动都让这 147 KB 换新名，用户每次升级都要重下整份运行时。
+// 实测结论：业务改动时 vendor-react 的 hash 必须不变，否则长期缓存失效。
+const hasVendorReact = cssFiles.length >= 0 && readdirSync(DIST)
+  ? collectByExt(DIST, '.js').some((f) => /vendor-react\.[\w-]+\.js$/.test(f))
+  : false;
+if (!hasVendorReact) {
+  fail('产物缺少独立的 vendor-react 块；React 运行时被塞进业务 chunk 会让长期缓存失效');
+}
+
+// 5) 结论
 if (failures.length > 0) {
   console.error('浏览器兼容性检查失败：');
   for (const f of failures) console.error('  - ' + f);
