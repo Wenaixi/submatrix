@@ -4,6 +4,7 @@ import { X, Plus, Link2, ExternalLink, ChevronDown, ChevronRight, Power, Trash2 
 import { ShareItem, ShareIPHit, getShares, createShare, toggleShare, deleteShare, getShareStats } from '../../api/client';
 import { absoluteShareURL } from '../../shareUrl';
 import { useToast } from '../../components/Toast';
+import { useConfirm } from '../../components/ConfirmDialog';
 import { openDialog, closeDialog } from '../../lib/dialog';
 
 // 可选分享文件必须与后端白名单 app/share_handler.go 的 shareAllowedFiles 完全一致
@@ -36,6 +37,7 @@ interface GroupSharesPanelProps {
 
 export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupName, onClose }) => {
   const { showToast } = useToast();
+  const confirm = useConfirm();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   // 下滑关闭：把手在面板顶部；内容未滚到顶时手势让位给内部滚动
@@ -138,7 +140,13 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
   };
 
   const handleDelete = async (s: ShareItem) => {
-    if (!confirm(`确定删除分享 [${s.id}]？删除后该链接立即失效，拉取统计一并清除。`)) return;
+    const ok = await confirm({
+      title: `删除分享 [${s.id}]？`,
+      message: '该链接会立即失效，已分发出去的地址将无法再拉取；该分享的拉取统计也会一并清除。',
+      confirmLabel: '删除',
+      danger: true,
+    });
+    if (!ok) return;
     const targetGroup = groupNameRef.current;
     try {
       await deleteShare(s.id);

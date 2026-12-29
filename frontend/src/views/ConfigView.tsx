@@ -3,6 +3,7 @@ import { getConfig, saveConfig } from '../api/client';
 import { Save, RefreshCw, Code2, Settings, ChevronDown, ChevronRight } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import { InfoTooltip } from '../components/InfoTooltip';
+import { useConfirm } from '../components/ConfirmDialog';
 
 // 常用设置项定义：key 对应 config.yaml 的顶层键，type 决定输入控件
 interface QuickSetting {
@@ -318,6 +319,7 @@ export function resolveNumberCommit(draft: string, current: string, fallback: st
 
 export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> = ({ onDirtyChange }) => {
   const { showToast } = useToast();
+  const confirm = useConfirm();
   const [yamlContent, setYamlContent] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -409,8 +411,8 @@ export const ConfigView: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> 
   // 原按钮直接绑 loadConfig：它无条件 setYamlContent(res.content) 并 setDirty(false)，
   // 于是用户改了配置没保存、点一下「重载」想刷新看看 —— 所有改动无声消失、
   // 「有未保存的改动」标记也归零，用户会以为已经保存成功。
-  const handleReload = () => {
-    if (dirty && !window.confirm('当前有未保存的改动，重载将丢弃它们。确定继续？')) {
+  const handleReload = async () => {
+    if (dirty && !(await confirm({ title: '重载配置会丢弃未保存的改动', message: '磁盘上的配置会覆盖当前编辑内容，未保存的修改将无法恢复。', confirmLabel: '重载', danger: true }))) {
       return;
     }
     // 显式绕过 client.ts 的配置短缓存：重载就是要看磁盘上的最新内容。

@@ -4,6 +4,7 @@ import { GroupItem, GroupStat, ProbeSourceResult, previewGroup } from '../../api
 import { Switch } from '../../components/Switch';
 import { InfoTooltip } from '../../components/InfoTooltip';
 import { useToast } from '../../components/Toast';
+import { useConfirm } from '../../components/ConfirmDialog';
 import { GroupSourceList } from './SourceBlocks';
 import { useSheetSwipe } from '../../hooks/useSheetSwipe';
 import { closeDialog, openDialog, supportsClosedBy } from '../../lib/dialog';
@@ -183,6 +184,7 @@ const RULE_PRESETS = [
 
 export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, groups, selfIdx, openName: openNameProp, onClose, onApply, onDelete, onDirtyChange, platforms = [], sample, globalNameBlocks, globalSeparator, globalIspMode, globalEnhancedTag, globalMinSpeed, globalSuccessLimit, groupStats, globalCheckSpeed, globalMediaCheck, globalIspCheck }) => {
   const { showToast } = useToast();
+  const confirm = useConfirm();
   const [draft, setDraft] = useState<GroupItem>({ Name: '', name: '' });
   // 规则覆盖文本框的原始文本：只在解析时规范化，不回写文本框，
   // 否则每次按键 trim/filter 一轮会吃掉刚按下的回车。
@@ -673,7 +675,15 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
       showToast(`文件过大（${(f.size / 1024 / 1024).toFixed(1)}MB），超过 8MB 上限，未导入`, true);
       return;
     }
-    if (hasLocalContent(draft) && !confirm('本地节点文本已有内容，导入将整段替换现有内容，确定替换吗？')) return;
+    if (hasLocalContent(draft)) {
+      const ok = await confirm({
+        title: '导入会替换现有的本地节点文本',
+        message: '当前「本地节点文本」里已有内容，导入会整段覆盖它，原内容无法恢复。',
+        confirmLabel: '替换',
+        danger: true,
+      });
+      if (!ok) return;
+    }
     setLocalFromText(await f.text());
   };
   const setLocalFromText = (text: string) => {

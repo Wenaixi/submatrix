@@ -3,6 +3,7 @@ import { Plus, Save } from 'lucide-react';
 import { useViewport } from '../../hooks/useViewport';
 import { GroupItem, GroupStat, getConfig, getGroupStats, saveGroups, toggleGroup, triggerGroupCheck } from '../../api/client';
 import { useToast } from '../../components/Toast';
+import { useConfirm } from '../../components/ConfirmDialog';
 import { GroupsTable } from './GroupsTable';
 import { GroupDetailDrawer } from './GroupDetailDrawer';
 import { GroupNodesPanel } from './GroupNodesPanel';
@@ -48,7 +49,8 @@ const DEMO_SAMPLE = {
 } as const;
 
 export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRefresh, onDirtyChange, groupsError, active }) => {
-  const { showToast } = useToast();
+const { showToast } = useToast();
+  const confirm = useConfirm();
   const { compact } = useViewport();
   // 窄屏工具栏的「更多」菜单：Esc 或选中一项后收起
   const moreRef = useRef<HTMLDetailsElement | null>(null);
@@ -403,9 +405,20 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRef
     showToast('已创建新分组，请在详情中补齐订阅源');
   };
 
-  const handleDelete = (idx: number) => {
+  // 删除分组是不可逆操作，且它会连带让该组的默认分享链接永久失效
+  // （后端 PruneDefaults 会清掉已删组的默认分享）。这个后果必须写进确认框，
+  // 原生 confirm 只能给一行「确定吗」，用户无从判断代价。
+  const handleDelete = async (idx: number) => {
     const name = getGroupName(groups[idx]);
-    if (!confirm(`确定删除分组 [${name}] 吗？`)) return;
+    const ok = await confirm({
+      title: `删除分组 [${name}]？`,
+      message:
+        '该组的节点产物、订阅接口与该组的默认分享链接都会失效，' +
+        '已经分发出去的订阅地址将无法再拉取。此操作在保存配置后生效，且不可撤销。',
+      confirmLabel: '删除',
+      danger: true,
+    });
+    if (!ok) return;
     applyGroups((prev) => prev.filter((_, i) => i !== idx));
     setDetailIdx(null);
 

@@ -1294,6 +1294,27 @@ await check('fv-S3-every-duration-units', '@every 只接受后端可解析的时
   assert(!re.test('@every 1h 30m'), '空格分段后端解析不了，应判非法');
 });
 
+// fv-S4：危险操作不得再回到原生 confirm。
+//
+// window.confirm 是阻塞式原生弹窗：样式不可控、只能给一句话，
+// 无法说明「删掉之后已分发出去的订阅链接会永久失效」这类后果；
+// 部分移动端浏览器还会拦截它或压成一行。统一走 ConfirmDialog。
+await check('fv-S4-no-native-confirm', '危险操作不使用原生 confirm', async () => {
+  const files = ['src/views/groups/GroupsView.tsx', 'src/views/groups/GroupSharesPanel.tsx',
+    'src/views/groups/GroupDetailDrawer.tsx', 'src/views/ConfigView.tsx'];
+  for (const f of files) {
+    const src = read(f);
+    // 排除 useConfirm 与自定义 confirm 变量：只查原生全局调用形态
+    assert(!/window\.confirm\s*\(/.test(src), f + ' 仍在使用 window.confirm');
+    assert(!/[^.\w]confirm\s*\(\s*['"`]/.test(src),
+      f + ' 仍在用原生 confirm 的字符串直调形态（应改用 await confirm({ ... })');
+  }
+  // 危险操作必须带 danger 与书面后果说明
+  const gv = read('src/views/groups/GroupsView.tsx');
+  assert(/danger:\s*true/.test(gv), '删除分组未标记危险');
+  assert(/默认分享|订阅链接|订阅地址/.test(gv), '删除分组未说明订阅链接会失效的后果');
+});
+
 console.log('');
 if (failed > 0) {
   console.log('结果：' + failed + ' 条检查失败');
