@@ -48,6 +48,23 @@ export const SourceStatBadges: React.FC<{ stat?: GroupSourceStat | null }> = ({ 
         </span>
       ))}
       <span style={{ color: 'var(--text-secondary)' }}>可用率 {rate}</span>
+      {/* 拉取失败原因只在「真的失败过」时出现，不与正常态抢注意力。
+          没有它时这里只有「0 节点」，用户分不清是链接失效、代理不通还是被墙——
+          三种情况的修法完全不同。原因由后端 SubStat.ErrMsg 按来源对齐传来，
+          写入侧已脱敏（不含 token）。 */}
+      {stat.error && stat.total === 0 && (
+        <span
+          style={{
+            flexBasis: '100%',
+            color: 'var(--danger, #dc2626)',
+            whiteSpace: 'normal',
+            lineHeight: 1.5,
+          }}
+          title={`本轮拉取失败：${stat.error}`}
+        >
+          拉取失败：{stat.error}
+        </span>
+      )}
     </div>
   );
 };

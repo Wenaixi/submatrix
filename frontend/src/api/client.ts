@@ -378,6 +378,8 @@ export interface GroupSourceStat {
   skipped: number;
   slow: number;
   protocols?: Record<string, number>;
+  /** 本轮拉取这条来源失败的原因（后端已脱敏，不含 token）。空/缺省表示没失败过 */
+  error?: string;
 }
 
 export interface GroupStat {

@@ -1294,6 +1294,24 @@ await check('fv-S3-every-duration-units', '@every 只接受后端可解析的时
   assert(!re.test('@every 1h 30m'), '空格分段后端解析不了，应判非法');
 });
 
+// fv-S10：拉取失败原因必须传到界面。
+//
+// 没有它时来源卡片只显示「0 节点」，用户分不清是链接失效、代理不通还是被墙。
+// 后端 SubStat.ErrMsg 早有这份数据（group_fetch 8 个失败分支都写），
+// 本轮把它接到 /api/groups/stats 与来源徽章上。
+await check('fv-S10-source-fetch-error', '拉取失败原因传到界面且只在失败时出现', async () => {
+  const client = read('src/api/client.ts');
+  assert(/interface GroupSourceStat[\s\S]{0,260}?error\?: string/.test(client),
+    'GroupSourceStat 缺 error 字段（后端传了前端也读不到）');
+  const sb = read('src/views/groups/SourceBlocks.tsx');
+  assert(/stat\.error && stat\.total === 0/.test(sb),
+    '失败原因未限定到「0 节点且有错误」——正常态会被刷屏');
+  assert(/拉取失败：\{stat\.error\}/.test(sb), '未把失败原因渲染出来');
+  // 原因来自后端已脱敏字段，前端不得再拼原始 URL 或 token
+  assert(!/source\}.*error|error.*\$\{stat\.source\}/.test(sb),
+    '失败原因里拼了原始来源地址，可能带 token');
+});
+
 // fv-S9：用到的 CSS 变量必须已定义，或明确由运行时注入。
 //
 // 未定义变量的 var(--x) 不会报错，只会让整条声明失效（除非带 fallback）。
