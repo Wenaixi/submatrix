@@ -143,17 +143,14 @@ def main() -> int:
     procs = []
     port = pick_free_port(PORT)
     try:
-        # 最多两轮：首轮可能只生成默认配置（ErrFirstRun）后退出。
+        # 首轮可能只写出默认配置（ErrFirstRun）后退出，故最多跑两轮。
         for attempt in range(2):
-            # 首轮会写出默认配置（listen-port 固定 :8199）。
-            # 在本机 8199 常被既有实例占用，所以第二轮启动前改成本次挑的空闲端口。
             if CFG.exists():
                 set_listen_port(CFG, port)
             proc = run_once(env)
             procs.append(proc)
             if wait_port(port, 45):
                 break
-            # 没监听就等它退出，看是不是 ErrFirstRun
             try:
                 out = proc.communicate(timeout=20)[0].decode("utf-8", "replace")
             except subprocess.TimeoutExpired:
@@ -165,87 +162,87 @@ def main() -> int:
             failures.append(out[-1500:])
             return 1
 
-        # 服务能监听不等于能正常响应：先直接取一次 /login，
-        # 把「端口在听但服务内部报错」与「页面加载后前端抛错」分开报。
+        # 一、服务端内容一致性：验「下发的产物是不是磁盘上最新那份」。
+        # 与用哪个浏览器无关，所以用一次独立 HTTP 请求，不经过内核。
+        # 这条断言抓到过一次真实的假绿：//go:embed 把产物烤进二进制，
+        # 构建缓存或端口上残留旧进程时，页面看起来一切正常却验的是旧内容。
+        def _fetch(path: str) -> bytes:
+            return urllib.request.urlopen("http://127.0.0.1:%d%s" % (port, path), timeout=15).read()
+
         try:
-            probe = urllib.request.urlopen("http://127.0.0.1:%d/login" % port, timeout=10)
-            if probe.status != 200:
-                failures.append("/login 返回 %d" % probe.status)
-        except Exception as exc:  # noqa: BLE001 - 诊断用途，要看原始异常
-            failures.append("/login 请求失败：%r" % (exc,))
-
-        with sync_playwright() as p:
-            browser = p.chromium.launch(channel="chrome", headless=True)
-            page = browser.new_page()
-            errors = []
-            page.on("console", lambda m: errors.append("console.%s: %s" % (m.type, m.text))
-                    if m.type == "error" else None)
-            page.on("pageerror", lambda e: errors.append("pageerror: %s" % e))
-
-            # 先确认服务返回的静态资源确实来自磁盘上的最新 dist。
-            # //go:embed 把产物烤进二进制，一旦构建缓存或构建目标不对，
-            # 验到的就是旧内容而页面看起来一切正常——这类假绿比报错更危险。
-            # 做法：比对服务返回的 app.js 长度与磁盘上的长度。
-            served = page.request.get("http://127.0.0.1:%d/static/dist/app.js" % port)
+            app_served = _fetch("/static/dist/app.js")
             disk = (ROOT / "webui" / "static" / "dist" / "app.js").stat().st_size
-            body_len = len(served.body())
-            if body_len != disk:
-                failures.append(
-                    "服务返回的 app.js 长度 %d 与磁盘 %d 不一致——二进制里的产物不是最新的"
-                    % (body_len, disk)
-                )
+            if len(app_served) != disk:
+                failures.append("服务返回的 app.js 与磁盘不一致（%d vs %d）——验到的是旧产物"
+                                % (len(app_served), disk))
+            login_served = _fetch("/static/dist/login.js").decode("utf-8", "replace")
             login_disk = (ROOT / "webui" / "static" / "dist" / "login.js").read_text(encoding="utf-8")
-            login_served = page.request.get("http://127.0.0.1:%d/static/dist/login.js" % port).text()
             if login_served.strip() != login_disk.strip():
-                failures.append(
-                    "服务返回的 login.js 与磁盘不一致——验到的是旧产物"
-                )
+                failures.append("服务返回的 login.js 与磁盘不一致——验到的是旧产物")
+        except Exception as exc:  # noqa: BLE001 - 诊断用途，要看原始异常
+            failures.append("静态资源一致性检查失败：%r" % (exc,))
 
-            url = "http://127.0.0.1:%d/login" % port
-            # 用 domcontentloaded 而不是 networkidle：networkidle 要求 500ms 内
-            # 完全没有网络活动，一旦某条请求挂住（订阅源探测、拉取代理不通等）
-            # 就会一直等到超时，把「页面其实已经渲染好」误报成失败。
-            # 页面是否真的就绪，用下面的 #root 断言来判断，比等待"网络静默"更准确。
-            page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            # 给 React 挂载留出时间；不用固定 sleep 猜，直接等 #root 有子节点。
+        # 二、懒加载产物必须真的存在且可下载。
+        # 只断言「首屏变小」不够：lazy 写错（漏 Suspense、chunk 名不匹配）
+        # 要在这里暴露成「取不到」。
+        cfg = [n for n in os.listdir(str(ROOT / "webui" / "static" / "dist" / "chunks"))
+               if n.startswith("ConfigView.") and n.endswith(".js")]
+        if not cfg:
+            failures.append("产物里没有 ConfigView 的独立 chunk——懒加载没生效")
+        else:
             try:
-                page.wait_for_function("document.querySelector('#root') && document.querySelector('#root').children.length > 0",
-                                       timeout=15000)
-            except Exception:
-                pass  # 交给下面的断言报出「白屏」
+                body = _fetch("/static/dist/chunks/%s" % cfg[0])
+                if len(body) < 1000:
+                    failures.append("ConfigView chunk 取不到（%d 字节）" % len(body))
+            except Exception as exc:  # noqa: BLE001
+                failures.append("ConfigView chunk 取不到：%r" % (exc,))
 
-            # 1) 页面必须真的渲染出内容，而不是空白容器
-            root_text = (page.eval_on_selector("#root", "el => el.innerText") or "").strip()
-            if not root_text:
-                failures.append("登录页 #root 渲染为空（白屏）")
-            # 2) React 真的挂载了
-            if page.eval_on_selector("#root", "el => el.children.length") == 0:
-                failures.append("登录页 React 未挂载")
-            # 3) 缓存契约在真浏览器里也成立：加载了独立 vendor-react 块
-            reqs = page.evaluate("performance.getEntriesByType('resource').map(r => r.name)")
-            if not any("vendor-react" in u for u in reqs):
-                failures.append("真浏览器未加载 vendor-react 块（分包契约失效）")
-
-            # 4) 每个错误都要单独列出，不要只报「有错误」
-            for e in errors:
-                failures.append(e)
-
-            # 5) 懒加载视图必须能真的加载：切到「系统设置」时 ConfigView chunk 要拉下来、
-            #    且页面渲染出设置内容。只断言「首屏变小」不够——把 lazy 写错
-            #    （例如漏 Suspense、chunk 名不匹配）会在这里暴露成加载失败或空白。
-            #    前提：需要登录态，故这里只验证「chunk 请求可达」这一层：
-            #    直接向服务请求该 chunk，确认产物真的落盘并可下载。
-            cfg_chunks = [n for n in os.listdir(str(ROOT / "webui" / "static" / "dist" / "chunks"))
-                          if n.startswith("ConfigView.") and n.endswith(".js")]
-            if not cfg_chunks:
-                failures.append("产物里没有 ConfigView 的独立 chunk——懒加载没生效")
+        # 三、真浏览器渲染。单内核足够：本轮所有真实问题
+        # （旧产物 / 白屏 / React 未挂载 / chunk 缺失）都是内核无关的，
+        # 双内核只增加复杂度。要扩到 Edge 时，注意不能在同一个进程里
+        # 开两个 sync_playwright 实例——实测会让第二个内核 goto 直接超时。
+        with sync_playwright() as pw:
+            channel = None
+            for c in ("chrome", "msedge"):
+                try:
+                    pw.chromium.launch(channel=c, headless=True).close()
+                    channel = c
+                    break
+                except Exception:
+                    continue
+            if channel is None:
+                failures.append("本机没有可用的 Chrome/Edge channel，浏览器验证实际未执行")
             else:
-                r = page.request.get("http://127.0.0.1:%d/static/dist/chunks/%s" % (port, cfg_chunks[0]))
-                if r.status != 200 or len(r.body()) < 1000:
-                    failures.append("ConfigView chunk 取不到（status=%d, %d 字节）"
-                                    % (r.status, len(r.body())))
+                errors = []
+                browser = pw.chromium.launch(channel=channel, headless=True)
+                try:
+                    page = browser.new_page()
+                    page.on("console", lambda m: errors.append("console.%s: %s" % (m.type, m.text))
+                            if m.type == "error" else None)
+                    page.on("pageerror", lambda e: errors.append("pageerror: %s" % e))
 
-            browser.close()
+                    # domcontentloaded 而不是 networkidle：后者要求 500ms 内完全无网络活动，
+                    # 某条请求挂住就会等到 30s 超时，把「页面已渲染好」误报成失败。
+                    page.goto("http://127.0.0.1:%d/login" % port,
+                              wait_until="domcontentloaded", timeout=30000)
+                    try:
+                        page.wait_for_function(
+                            "document.querySelector('#root') && document.querySelector('#root').children.length > 0",
+                            timeout=15000)
+                    except Exception:
+                        pass  # 交给下面的断言报出「白屏」
+
+                    if not (page.eval_on_selector("#root", "el => el.innerText") or "").strip():
+                        failures.append("[%s] 登录页 #root 渲染为空（白屏）" % channel)
+                    if page.eval_on_selector("#root", "el => el.children.length") == 0:
+                        failures.append("[%s] 登录页 React 未挂载" % channel)
+                    reqs = page.evaluate("performance.getEntriesByType('resource').map(r => r.name)")
+                    if not any("vendor-react" in u for u in reqs):
+                        failures.append("[%s] 未加载 vendor-react 块（分包契约失效）" % channel)
+                    for e in errors:
+                        failures.append("[%s] %s" % (channel, e))
+                finally:
+                    browser.close()
     finally:
         for proc in procs:
             if proc.poll() is None:
@@ -260,7 +257,8 @@ def main() -> int:
         for f in failures:
             print("  - " + f)
         return 1
-    print("浏览器冒烟验证通过：登录页渲染正常、React 已挂载、vendor-react 已加载、零 console/page 错误")
+    print("浏览器冒烟验证通过：登录页渲染正常、React 已挂载、vendor-react 已加载、"
+          "ConfigView chunk 可达、零 console/page 错误")
     return 0
 
 
