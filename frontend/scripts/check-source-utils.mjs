@@ -142,5 +142,41 @@ check('sourceShort：本地导入与 URL 简写',
   [sourceShort('local://g1'), sourceShort('https://sub.example.com/group/a/all.yaml?token=x'), sourceShort('')],
   ['本地导入', 'sub.example.com/group/a/all.yaml', '']);
 
+// mergeSourceStats 必须把 extra 的 error 并进已有来源，且不能污染 primary。
+//
+// 实测过的缺口：primary 是按节点载荷聚合的，天然没有 error；extra 来自
+// /api/groups/stats，拉取失败原因只在那里。原实现「已存在就整条跳过」，
+// 于是节点面板的来源卡片永远看不到「拉取失败：连接超时」，而抽屉列表里有——
+// 同一份数据两处表现不一致。
+check('mergeSourceStats：已存在来源也要并上 extra 的 error', (() => {
+  const nodes = [{ source: 'https://a.example/x', state: 'skipped' },
+                 { source: 'https://a.example/x', state: 'skipped' }];
+  const primary = aggregateNodeSources(nodes);
+  const extra = [{ source: 'https://a.example/x', total: 0, alive: 0, skipped: 0, slow: 0, error: '连接超时' }];
+  const out = mergeSourceStats(primary, extra);
+  return { error: out[0].error, total: out[0].total };
+})(), { error: '连接超时', total: 2 });
+
+// 计数必须仍来自 primary：extra 的 0 不能把聚合出的真实总数覆盖掉。
+check('mergeSourceStats：error 合并但不覆盖 primary 的计数', (() => {
+  const primary = [{ source: 'https://a.example/x', total: 3, alive: 1, skipped: 2, slow: 0 }];
+  const extra = [{ source: 'https://a.example/x', total: 0, alive: 0, skipped: 0, slow: 0, error: 'HTTP 404' }];
+  const out = mergeSourceStats(primary, extra);
+  return [out[0].total, out[0].alive, out[0].error];
+})(), [3, 1, 'HTTP 404']);
+
+// 写时复制：primary 不能被就地改写，否则 useMemo 缓存会残留旧 error。
+// 场景：本轮失败 → 下一轮失败消失，同一份 primary 复用时不得再带 error。
+check('mergeSourceStats：写时复制，primary 不被污染且失败消失后无残留', (() => {
+  const primary = [{ source: 'https://a.example/x', total: 1, alive: 0, skipped: 1, slow: 0 }];
+  const first = mergeSourceStats(primary, [{ source: 'https://a.example/x', error: '超时' }]);
+  const second = mergeSourceStats(primary, [{ source: 'https://a.example/x' }]);
+  return {
+    primaryClean: primary[0].error === undefined,
+    firstHasError: first[0].error === '超时',
+    secondClean: second[0].error === undefined,
+  };
+})(), { primaryClean: true, firstHasError: true, secondClean: true });
+
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
 if (failed > 0) process.exit(1);

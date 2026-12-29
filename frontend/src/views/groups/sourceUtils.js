@@ -193,10 +193,29 @@ export function sourceShort(source) {
 export function mergeSourceStats(primary, extra) {
   const out = [];
   const seen = new Set();
+  const index = new Map();
   const add = (list) => {
     for (const s of (Array.isArray(list) ? list : [])) {
-      if (!s || !s.source || seen.has(s.source)) continue;
+      if (!s || !s.source) continue;
+      if (seen.has(s.source)) {
+        // 已在列表里：只把 extra 独有的补充字段并进去，不替换整条。
+        //
+        // 为什么不能直接跳过（实测过的缺口）：primary 是按节点载荷聚合出来的，
+        // 它天然没有 error；extra 来自 /api/groups/stats，failure 原因只在那里。
+        // 跳过就等于节点面板永远看不到「拉取失败：连接超时」这类提示，
+        // 而抽屉列表里有——同一份数据两处表现不一致。
+        // 只并 error 一个字段：total/alive 等计数来自 primary 更可信
+        // （它按当前载荷统计），不能被 extra 的 0 覆盖掉。
+        const at = index.get(s.source);
+        const cur = out[at];
+        // 写时复制，不能直接改 cur.error：
+        // primary 来自组件 useMemo 缓存（按节点聚合的结果），就地改会污染缓存，
+        // 于是「本轮失败消失了」之后旧 error 仍残留，直到 nodes 变化才清掉。
+        if (cur && s.error && !cur.error) out[at] = { ...cur, error: s.error };
+        continue;
+      }
       seen.add(s.source);
+      index.set(s.source, out.length);
       out.push(s);
     }
   };

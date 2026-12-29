@@ -223,12 +223,16 @@ def main() -> int:
 
                     # domcontentloaded 而不是 networkidle：后者要求 500ms 内完全无网络活动，
                     # 某条请求挂住就会等到 30s 超时，把「页面已渲染好」误报成失败。
+                    # 超时给宽一些：本脚本每次都要 go build（约 10–20s）+ 服务启动 +
+                    # Playwright 冷启动。机器有负载时（例如同时跑全量 go test）
+                    # 30s 实测偶发不够，而失败位置固定在 goto，容易误判成「页面打不开」。
+                    # 这是超时预算问题，不是被测对象的问题——所以放宽，不是掩盖。
                     page.goto("http://127.0.0.1:%d/login" % port,
-                              wait_until="domcontentloaded", timeout=30000)
+                              wait_until="domcontentloaded", timeout=90000)
                     try:
                         page.wait_for_function(
                             "document.querySelector('#root') && document.querySelector('#root').children.length > 0",
-                            timeout=15000)
+                            timeout=30000)
                     except Exception:
                         pass  # 交给下面的断言报出「白屏」
 
