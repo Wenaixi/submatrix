@@ -1315,6 +1315,23 @@ await check('fv-S4-no-native-confirm', '危险操作不使用原生 confirm', as
   assert(/默认分享|订阅链接|订阅地址/.test(gv), '删除分组未说明订阅链接会失效的后果');
 });
 
+// fv-S5：提示的停留时长必须随文案长度自适应，且可手动关闭。
+//
+// 原本一律 2200ms。本仓多条错误文案长达 30 余字
+// （如「至少保留一个分组：空列表保存会删掉全部组的默认分享链接」），
+// 中速阅读约 6 字/秒也需 5 秒以上，2.2 秒内根本读不完，
+// 用户等于没被告知错在哪。
+await check('fv-S5-toast-readable', '提示停留时长自适应且可关闭', async () => {
+  const src = read('src/components/Toast.tsx');
+  assert(!/\},\s*2200\)/.test(src), '仍写死 2200ms 固定停留');
+  assert(/msg\.length|readMs|holdMs/.test(src), '未按文本长度计算停留时长');
+  assert(/Math\.min\s*\(\s*9000/.test(src), '缺停留上限，长文案会糊住屏幕');
+  assert(/isError\s*\+\s*1?500|isError\s*&&.*1500|1_?500/.test(src), '错误提示未获得额外停留时间');
+  assert(/const dismiss|dismiss\b/.test(src), '提示不可手动关闭');
+  assert(/clearTimeout\(timerRef\.current\)[\s\S]{0,200}setToast\(null\)/.test(src),
+    '手动关闭未清掉定时器（到点会重复 setState）');
+});
+
 console.log('');
 if (failed > 0) {
   console.log('结果：' + failed + ' 条检查失败');

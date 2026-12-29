@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
-import { Check, AlertCircle } from 'lucide-react';
+import { Check, AlertCircle, X } from 'lucide-react';
 
 interface ToastContextType {
   showToast: (msg: string, isError?: boolean) => void;
@@ -35,10 +35,18 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
     }
+    // 停留时长按文本长度自适应：固定 2.2 秒只够读 10 来个汉字，
+    // 而本仓多条错误文案长达 30 余字（如「至少保留一个分组：空列表保存
+    // 会删掉全部组的默认分享链接」），一条提示看不完就消失，用户等于没被告知。
+    //
+    // 中文按 ~6 字/秒的中速阅读估算，再留 1 秒反应时间；
+    // 错误额外加 1.5 秒（要留时间判断怎么处理）。上限 9 秒，避免长文案把屏幕糊住。
+    const readMs = msg.length * 165 + 1000 + (isError ? 1500 : 0);
+    const holdMs = Math.min(9000, Math.max(2200, readMs));
     timerRef.current = setTimeout(() => {
       setToast(null);
       timerRef.current = null;
-    }, 2200);
+    }, holdMs);
   }, []);
 
   // 卸载时清掉未触发的定时器，避免卸载后 setState（r8frontui-8）。
@@ -46,16 +54,39 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (timerRef.current !== null) clearTimeout(timerRef.current);
   }, []);
 
+  // 手动关闭：长文案可能一次读不完，且提示会盖住页面内容。
+  // 只让 toast 可点掉，live region 的文本保留（读屏已播报过，清掉反而会让
+  // 用户想回看时找不到）。关闭时同时清掉定时器，避免它到点再 setToast(null)。
+  const dismiss = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
   return (
     <ToastContext.Provider value={{ showToast }}>
       {children}
       {toast && (
-        // 视觉提示对读屏软件隐藏，避免与下方 live region 重复播报
-        <div className="matrix-toast-center" aria-hidden="true" style={
-          toast.isError ? { borderColor: 'var(--danger,#dc2626)' } : undefined
-        }>
+        // 视觉提示对读屏软件隐藏，避免与下方 live region 重复播报。
+        // 点击关闭是给视觉用户的额外便利，刻意不放进 Tab 序列：
+        // aria-hidden 的子树若不进无障碍树却能获得焦点，焦点会落到一个
+        // 读屏念不出来的元素上，属无障碍反模式。键盘用户不受影响——
+        // 提示本来就会自动消失，且内容已由下方 live region 播报过。
+        <div
+          className="matrix-toast-center"
+          aria-hidden="true"
+          title="点击关闭"
+          onClick={dismiss}
+          style={{
+            cursor: 'pointer',
+            ...(toast.isError ? { borderColor: 'var(--danger,#dc2626)' } : undefined),
+          }}
+        >
           {toast.isError ? <AlertCircle size={15} color="currentColor" /> : <Check size={15} color="currentColor" />}
           <span>{toast.msg}</span>
+          <X size={14} aria-hidden style={{ opacity: 0.6, flexShrink: 0 }} />
         </div>
       )}
       <div className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">{statusMsg}</div>
