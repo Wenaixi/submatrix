@@ -235,8 +235,15 @@ def main() -> int:
                     except Exception:
                         pass  # 交给下面的断言报出「白屏」
 
-                    if not (page.eval_on_selector("#root", "el => el.innerText") or "").strip():
-                        failures.append("[%s] 登录页 #root 渲染为空（白屏）" % channel)
+                    # 判据必须钉在「React 真的挂载了」，不能用「#root 有文字」——
+                    # 模板里的占位提示本身就有文字，用它判白屏会永远通过（假绿）。
+                    # createRoot 挂载时会清空 #root，所以「占位文字消失」= 挂载成功。
+                    placeholder = [
+                        t for t in (page.eval_on_selector("#root", "el => el.innerText") or "").splitlines()
+                        if "正在加载" in t
+                    ]
+                    if placeholder:
+                        failures.append("[%s] 登录页占位提示未消失，React 未挂载" % channel)
                     if page.eval_on_selector("#root", "el => el.children.length") == 0:
                         failures.append("[%s] 登录页 React 未挂载" % channel)
                     reqs = page.evaluate("performance.getEntriesByType('resource').map(r => r.name)")

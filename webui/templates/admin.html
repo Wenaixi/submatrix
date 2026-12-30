@@ -13,7 +13,18 @@
 </head>
 
 <body>
-  <div id="root"></div>
+  <!-- 占位提示：React 挂载时 createRoot 会清空 #root，这里的内容随之消失。
+       它存在的唯一理由是「加载失败时不要留一片纯白」：入口若是 type=module
+       而内核不支持 ESM，或产物语法解析失败，那段 JS 一个字节都不执行，
+       用户只会看到空白页、无从判断发生了什么。
+       刻意零脚本：CSP 是 script-src 'self'，内联脚本会被直接拦掉；
+       这段纯静态 HTML/CSS 不受任何策略限制，老内核也一定能渲染。 -->
+  <div id="root">
+    <p style="margin:24px;font:14px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#52525b">
+      正在加载…如果长时间没有反应，可能是当前浏览器版本过旧。
+      请使用较新的 Chrome、Edge、Firefox 或 Safari，或改用桌面版访问。
+    </p>
+  </div>
   {{range .Preloads}}<link rel="modulepreload" href="{{.}}">{{end}}
   <script type="module" src="/static/dist/app.js"></script>
 </body>

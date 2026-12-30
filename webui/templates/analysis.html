@@ -11,7 +11,13 @@
   <link rel="stylesheet" href="/static/dist/app.css" />
 </head>
 <body>
-  <div id="root"></div>
+  <!-- 加载失败时的占位提示；理由见 admin.html 同处注释。零脚本，不受 CSP 限制。 -->
+  <div id="root">
+    <p style="margin:24px;font:14px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#52525b">
+      正在加载…如果长时间没有反应，可能是当前浏览器版本过旧。
+      请使用较新的 Chrome、Edge、Firefox 或 Safari，或改用桌面版访问。
+    </p>
+  </div>
   {{range .Preloads}}<link rel="modulepreload" href="{{.}}">{{end}}
   <script type="module" src="/static/dist/app.js"></script>
 </body>
