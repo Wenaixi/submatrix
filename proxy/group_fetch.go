@@ -116,13 +116,15 @@ func ProbeGroupSourcesContext(ctx context.Context, grp config.ResolvedGroupConfi
 		// 统一口径（与本地一致）：有可拉取节点才 OK=true（totalNodes 单独按跨源去重计），
 		// 但带 FailedNodes/FailKind/Error 提示，避免页面纯绿误导；全无效/空壳/空 body 均 OK=false。
 		pr := ProbeResult{Kind: "url", Ref: canonicalSubStatKey(fetchURL), Nodes: usable, FailedNodes: failed + invalid}
+		shell := EmptyShellMessage(usable, len(data), failed, invalid, nil)
 		switch {
 		case len(nodes) == 0 && len(strings.TrimSpace(string(data))) == 0:
 			pr.FailKind = "空响应"
 			pr.Error = "上游返回空内容"
-		case usable == 0:
+		case shell != "":
+			// 空壳判据统一由 EmptyShellMessage 给出，与正式拉取链同源。
 			pr.FailKind = "解析失败"
-			pr.Error = "解析失败: 上游返回无可识别节点（空壳响应）"
+			pr.Error = shell
 		case failed > 0:
 			pr.OK = true
 			pr.FailKind = "部分节点失败"
@@ -166,8 +168,9 @@ func ProbeGroupSourcesContext(ctx context.Context, grp config.ResolvedGroupConfi
 			r.OK = usable > 0
 			if usable == 0 && failed == 0 {
 				// 本地空壳残余：空内容/无可识别节点且无失败计数时此前 OK=true，走空壳假成功。
+				// 判据与文案统一走 EmptyShellMessage（与远程链、正式链同源）。
 				r.FailKind = "空响应"
-				r.Error = "本地内容无可识别节点（空壳响应）"
+				r.Error = EmptyShellMessage(usable, len(grp.LocalContent), failed, invalid, nil)
 			}
 			if usable == 0 && failed > 0 {
 				r.FailKind = "解析失败节点"
@@ -189,6 +192,38 @@ func ProbeGroupSourcesContext(ctx context.Context, grp config.ResolvedGroupConfi
 		}
 	}
 	return results, len(probeKeys)
+}
+
+// EmptyShellMessage 判定「空壳响应」并返回统一文案；非空壳返回空串。
+//
+// 空壳 = 拉取成功（HTTP 200）、内容非空、解析不报错，但一个可用节点都没拿到。
+// 这是本仓最隐蔽的失败形态：四类失败计数（分块失败 / 清洗无效 / 解析错误 /
+// 空 body）全部为零，于是任何「谁有计数就写谁」的拼接逻辑都得到空串，
+// 来源在统计里显示「0 节点、无原因」，用户分不清是链接失效、代理不通还是空壳。
+//
+// 为什么必须收成一个 Module：正式拉取链（FetchGroupProxies）与预检链
+// （ProbeGroupSourcesContext）各有一份失败分类。预检链识别了空壳，正式链没有，
+// 同一份输入在「测试导入」里报空壳、在真实检测里静默——同一语义两份实现
+// 必然会漂移（§63.2 复核已证实这条）。两个消费方都已存在，说明这个 seam 是真的。
+//
+// 参数口径：
+//   - usableNodes：清洗后可用节点数（正式链传 valid，预检链传去重后 usable）。
+//     两者估算方式略有差别，但「是否为 0」这个判据一致，这正是本函数只判零的原因。
+//   - rawBodyLen：原始响应体字节数。0 表示彻底空 body，属另一个分支（解析会报错）。
+//   - chunkFailed / invalid：分块失败与清洗无效计数，非零就说明失败已有痕迹。
+//   - err：解析错误，非 nil 说明失败已有痕迹。
+func EmptyShellMessage(usableNodes, rawBodyLen, chunkFailed, invalid int, err error) string {
+	if usableNodes > 0 || chunkFailed > 0 || invalid > 0 || err != nil {
+		return ""
+	}
+	// 彻底空 body 会在解析层报「未知格式」，不属于静默空壳；
+	// 这里仍返回空串，让调用方走各自原有的空响应分支。
+	if rawBodyLen == 0 {
+		return ""
+	}
+	// 文案用中性的「来源」而不是「上游」：远程订阅与本地粘贴走同一个判据，
+	// 两处若各写一句文案，改一处忘一处就会重演「同一语义两份实现」。
+	return "解析失败: 来源返回无可识别节点（空壳响应）"
 }
 
 // subStatErrParts 把远程/本地三类计数拼成 ErrMsg 片段，互不掩盖：
@@ -781,6 +816,14 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 		_ = rawThis
 		// 三类计数拼接不互掩：chunkFailed（分块/行级）+ invalid（清洗无效）+ err 汇总同现。
 		parts := subStatErrParts(chunkFailed, invalid, err)
+		if len(parts) == 0 {
+			// 三类全零但一个可用节点都没有 = 空壳响应。此前这里直接落空串，
+			// 来源在 /api/groups/stats 里显示「0 节点、无原因」，用户无从判断
+			// 是链接失效、代理不通还是空壳。判据与预检链同源（EmptyShellMessage）。
+			if msg := EmptyShellMessage(valid, len(data), chunkFailed, invalid, err); msg != "" {
+				parts = append(parts, msg)
+			}
+		}
 		if len(parts) > 0 {
 			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, strings.Join(parts, "；"))
 		} else {
@@ -846,6 +889,13 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			rawThis := rawCount - rawBefore
 			_ = rawThis
 			parts := subStatErrParts(localFailed, invalid, perr)
+			if len(parts) == 0 {
+				// 与远程路同口径：本地内容解析成功但一个可用节点都没拿到，
+				// 属空壳（粘贴了错格式的文本、或只有注释行），必须留痕。
+				if msg := EmptyShellMessage(valid, len(grp.LocalContent), localFailed, invalid, perr); msg != "" {
+					parts = append(parts, msg)
+				}
+			}
 			if len(parts) > 0 {
 				st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, strings.Join(parts, "；"))
 			} else {
