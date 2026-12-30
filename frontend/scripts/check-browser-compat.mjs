@@ -14,6 +14,7 @@ import { join, relative } from 'node:path';
 
 const DIST = new URL('../../webui/static/dist/', import.meta.url).pathname.replace(/^\//, '');
 const VITE_CONFIG = new URL('../vite.config.ts', import.meta.url).pathname.replace(/^\//, '');
+const TEMPLATE_DIR = new URL('../../webui/templates/', import.meta.url).pathname.replace(/^\//, '');
 
 /** 目标基线。改这个值等于改兼容承诺，必须同步 README 与 CLAUDE.md。 */
 const REQUIRED_TARGET = 'es2017';
@@ -185,7 +186,42 @@ if (!statSync(VITE_CONFIG, { throwIfNoEntry: false })) {
   }
 }
 
-// 2) 产物不得残留不可降级的语法
+// 2) 五个对外模板的 #root 必须有静态占位提示
+//
+// 入口是 `type="module"`。不支持 ESM 的内核一个字节都不执行；产物语法解析失败时
+// 同样如此。两种情况下 #root 若为空，用户看到的是一片纯白、零提示——不是报错，
+// 是什么都没有，这是「打不开」最糟的形态。
+//
+// 占位必须是**零脚本**的纯 HTML/CSS：CSP 是 `script-src 'self'`，内联脚本会被直接拦掉。
+// 它不需要清理逻辑：React 走 createRoot(...).render()，挂载时清空 #root。
+//
+// 判据取「#root 开标签之后、闭标签之前必须含『正在加载』」，
+// 而不是「文件里出现过这个词」——后者在注释里写一句就能假通过。
+const TEMPLATES = ['admin', 'analysis', 'login', 'setup', 'share'].map(
+  (n) => join(TEMPLATE_DIR, `${n}.html`),
+);
+for (const tpl of TEMPLATES) {
+  if (!statSync(tpl, { throwIfNoEntry: false })) {
+    fail(`缺少对外模板：${relative(TEMPLATE_DIR, tpl)}`);
+    continue;
+  }
+  const html = readFileSync(tpl, 'utf8');
+  const m = html.match(/<div id="root"[^>]*>([\s\S]*?)<\/div>/);
+  if (!m) {
+    fail(`${relative(TEMPLATE_DIR, tpl)} 找不到 <div id="root">，改结构时务必保留`);
+  } else if (!m[1].includes('正在加载')) {
+    fail(
+      `${relative(TEMPLATE_DIR, tpl)} 的 #root 没有加载占位提示；` +
+        `入口加载失败时用户会看到一片纯白、无从判断发生了什么`,
+    );
+  }
+  // 占位一旦带上脚本就会被 CSP 拦掉，等于没写。
+  if (m && /<script/i.test(m[1])) {
+    fail(`${relative(TEMPLATE_DIR, tpl)} 的占位提示含 <script>；CSP script-src 'self' 会直接拦掉它`);
+  }
+}
+
+// 3) 产物不得残留不可降级的语法
 const entries = collectJs(DIST);
 if (entries.length === 0) fail(`产物目录里没有 JS：${DIST}`);
 
@@ -209,7 +245,7 @@ for (const file of entries) {
   }
 }
 
-// 3) CSS：动态视口单位必须带静态兜底，容器查询必须用兼容语法
+// 4) CSS：动态视口单位必须带静态兜底，容器查询必须用兼容语法
 //
 // dvh 在 Safari 15.4 / Chromium 108 之前不被识别，整条声明被丢弃。
 // 没有同属性的 vh 兜底时，高度会退回 auto，抽屉与整页布局直接塌掉——
@@ -278,7 +314,7 @@ for (const file of cssFiles) {
   }
 }
 
-// 4) 产物不得使用 ES2018 及更新的**运行时 API**
+// 5) 产物不得使用 ES2018 及更新的**运行时 API**
 //
 // 与第 2 段（语法）是两件不同的事，必须分开守：esbuild 只降语法、不做 API polyfill。
 // `Promise.allSettled`（ES2020）与 `.finally`（ES2018）的代码能被老内核**解析**成功，
@@ -330,7 +366,7 @@ for (const file of entries) {
   }
 }
 
-// 5) 分包契约：React 运行时必须独立成块
+// 6) 分包契约：React 运行时必须独立成块
 //
 // 不拆时 Vite 按「谁被最多入口共享」挑一个业务 chunk 当公共容器，
 // 实测把整份 react + react-dom（约 147 KB）塞进了 ErrorBoundary 块。
@@ -343,7 +379,7 @@ if (!hasVendorReact) {
   fail('产物缺少独立的 vendor-react 块；React 运行时被塞进业务 chunk 会让长期缓存失效');
 }
 
-// 6) 结论
+// 7) 结论
 if (failures.length > 0) {
   console.error('浏览器兼容性检查失败：');
   for (const f of failures) console.error('  - ' + f);
