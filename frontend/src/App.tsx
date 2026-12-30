@@ -362,7 +362,9 @@ export const App: React.FC = () => {
 
   // width 用 100% 而不是 100vw：100vw 包含滚动条宽度，桌面经典滚动条下会撑出水平溢出
   return (
-    <div style={{ display: 'flex', minHeight: '100dvh', width: '100%', background: 'var(--surface-1)' }}>
+    // 高度走 var(--app-vh)：内联样式没有同属性兜底可写，老内核判 100dvh 非法时
+    // 高度直接失效、整个外壳塌掉。变量里是「先 vh 后 dvh」，兜底收在一处。
+    <div style={{ display: 'flex', minHeight: 'var(--app-vh)', width: '100%', background: 'var(--surface-1)' }}>
       {/* 跳转链接：键盘用户可跳过侧边栏直达主内容 */}
       {/* 跳转链接只作兜底，实际用 focus() 平移焦点：写 hash 会触发 hashchange，
           而标签页由 hash 反推，无障碍路径反而会把用户从设置页踢回分组页。 */}
@@ -382,7 +384,7 @@ export const App: React.FC = () => {
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        height: '100dvh',
+        height: 'var(--app-vh)',
         position: 'sticky',
         top: 0
       }}>
@@ -482,7 +484,7 @@ export const App: React.FC = () => {
       </nav>
 
       {/* 2. 主工作区 */}
-      <div ref={scrollRef} onScroll={handleScroll} style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, height: '100dvh', overflowY: 'auto' }}>
+      <div ref={scrollRef} onScroll={handleScroll} style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, height: 'var(--app-vh)', overflowY: 'auto' }}>
         {/* 顶栏状态监控 */}
         <header className="app-header" style={{
           position: 'sticky',

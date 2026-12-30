@@ -239,6 +239,22 @@ for (const file of cssFiles) {
     }
   }
 
+  // 产物 JS 里不得出现任何 dvh：那一定是内联样式，而内联样式
+  // **既没有同属性兜底可写、也不经过 CSS 压缩器**。老内核判 100dvh 非法时
+  // 高度直接失效——App 外壳（侧栏 + 主区）整体塌掉，比任何 CSS 声明失效都严重。
+  // 正确做法是走 CSS 变量（index.css 里「先 vh 后 dvh」），调用点只写 var(--app-vh)。
+  for (const file of entries) {
+    const raw = readFileSync(file, 'utf8');
+    const hits = [...raw.matchAll(/[0-9]+dvh/g)];
+    if (hits.length > 0) {
+      const line = raw.slice(0, hits[0].index).split('\n').length;
+      fail(
+        `${relative(DIST, file)}:${line} 产物 JS 里出现内联 dvh（${hits.length} 处）` +
+          `；内联样式没有兜底，老内核高度失效会让整个外壳塌掉。改用 var(--app-vh)`,
+      );
+    }
+  }
+
   // 范围语法 (width < N) 在 Safari 16.4 前不被解析，整块规则被丢弃
   for (const m of css.matchAll(/@container\s*\(\s*(?:width|height|inline-size|block-size)\s*[<>]/g)) {
     fail(`${name}: 容器查询使用范围语法 @container ${m[0].trim()}；改用 (max-width: N)`);

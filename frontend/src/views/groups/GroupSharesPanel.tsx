@@ -233,7 +233,8 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
         bottom: 0,
         left: 0,
         height: 'auto',
-        maxHeight: '80dvh',
+        // 同上：内联样式的老内核兜底走变量（index.css 里「先 80vh 后 80dvh」）。
+        maxHeight: 'var(--sheet-max-vh)',
         border: '1px solid var(--border)',
         background: 'var(--surface-2)',
         padding: 0,

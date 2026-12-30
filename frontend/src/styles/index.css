@@ -39,6 +39,20 @@
 
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+
+  /* 全屏高度变量：**先 vh 后 dvh**。
+     自定义属性跟普通声明一样，不认识的新值会让这一条失效、由前一条接管——
+     所以不支持 dvh 的内核（Safari 15.4 / Chromium 108 之前）拿到的是 100vh。
+
+     为什么要有这个变量：TSX 里有 4 处内联的 100dvh / 80dvh（App 外壳与分享面板）。
+     内联样式不经过 CSS 压缩器、也没有同属性兜底可写，老内核判为非法值时
+     高度直接失效，整个 App 外壳（侧栏 + 主区）一起塌掉——这正是
+     「能打开但显示不正常」里最严重的一种。走变量后调用点只写 var(--app-vh)，
+     兜底收在这一处。 */
+  --app-vh: 100vh;
+  --app-vh: 100dvh;
+  --sheet-max-vh: 80vh;
+  --sheet-max-vh: 80dvh;
 }
 
 /* 品牌标志的小尺寸变体（侧栏顶部）。深色主题下反转为白色，
