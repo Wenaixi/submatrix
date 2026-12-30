@@ -44,11 +44,42 @@ var geoAPIsMe = []string{
 	"https://ip.122911.xyz/api/ipinfo",
 }
 
-// NewIPInfoClient 创建 ipinfo 检测客户端
-// ispEnabled 传入组级的 ISP 打标开关；全局开关为真时也视为启用。
-// 两者取「或」：任一层想打标就生效，避免组级打开而全局默认 false 时静默失效。
-// globalConfigOrEmpty 是全局配置的 nil 安全 getter：未配置时返回空配置，
-// 与同文件既有守卫同口径，调用点不再裸解引用。
+// ispCheckEnabled 决定本次 ISP 打标是否真的执行。
+//
+// 参数语义（这是本函数存在的全部理由，改之前先读）：
+//   - groupResolved 是 config.ResolveGroup 解析后的 pc.grp.ISPCheck，
+//     **已经包含「组级 nil 继承全局」这一层**，即它就是最终生效值。
+//   - globalRaw 只在 groupResolved 语义失效时兜底（见下），生产路径上
+//     它会被 ResolveGroup 的继承覆盖，不该再单独参与判断。
+//
+// 这里曾经直接写 `globalRaw || groupResolved`，理由是「任一层想打标就生效」。
+// 那个理由只覆盖了一半：组级 true + 全局 false 确实生效，
+// 但全局 true + 组级**显式 false** 时，组级的 false 会被 OR 吞掉，
+// 用户明明关掉了打标，检测仍在为此发请求 —— 与 ISPModeOf 的承诺冲突
+// （「isp-check 关闭时一律不查，否则用户关了打标却还在消耗网络请求」）。
+//
+// 保留 globalRaw 参数而不是删掉它，是为了让「全局只作兜底」这件事
+// 在签名上可见：现在它的取值不影响结果，只有 groupResolved 说了算。
+// 若哪天 ResolveGroup 不再负责继承，才需要把 globalRaw 接回来。
+func ispCheckEnabled(globalRaw, groupResolved bool) bool {
+	return groupResolved
+}
+
+// NewIPInfoClient 创建 ipinfo 检测客户端。
+//
+// ispEnabled 必须是**已解析的组级生效值**（config.ResolveGroup 的输出
+// pc.grp.ISPCheck），它本身已经包含「nil 继承全局」这一层。
+//
+// 这里曾经写成 `c.ISPCheck || groupISPCheck`，理由是「任一层想打标就生效」。
+// 那个理由只覆盖了一半情形：组级 true + 全局 false 确实能生效，
+// 但反过来——全局 true + 组级**显式 false**——组级的 false 会被这次 OR 吞掉，
+// 用户明明在组设置里关掉了 ISP 打标，检测仍在为此发出网络请求。
+// 这与 isp_resolve.go 里 ISPModeOf 的承诺直接冲突：
+// 「isp-check 关闭时无论 isp-mode 配成什么都一律不查，
+// 否则用户明明关了打标，却还在为此消耗网络请求」。
+//
+// 所以合并动作**不在这里做**：契约由 ResolveGroup 负责（组级显式值覆盖全局继承），
+// 本函数只消费结果，不再复制一份判据。
 func globalConfigOrEmpty() *config.Config {
 	if config.Current() == nil {
 		return &config.Config{}
@@ -71,7 +102,10 @@ func NewIPInfoClient(httpClient *http.Client, db *maxminddb.Reader, ipList, geoL
 
 	// 映射为 ipinfo 工具包所需的配置结构
 	ispCfg := ipinfo.ISPConfig{
-		ISPCheck:                 c.ISPCheck || groupISPCheck,
+		// 直接用已解析的组级生效值，不再与全局做 OR：
+		// 组级显式 false 必须能关掉全局 true（见函数注释）。
+		// 判据收在 ispCheckEnabled 一个函数里，测试直接打它。
+		ISPCheck:                 ispCheckEnabled(c.ISPCheck, groupISPCheck),
 		ISPTimeout:               time.Duration(ispTimeout) * time.Second,
 		ISPCheckAPIKeyIPAPI:      c.ISPCheckAPIKeyIPAPI,
 		ISPCheckAPIKeyProxyCheck: c.ISPCheckAPIKeyProxyCheck,
