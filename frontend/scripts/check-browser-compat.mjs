@@ -379,7 +379,46 @@ if (!hasVendorReact) {
   fail('产物缺少独立的 vendor-react 块；React 运行时被塞进业务 chunk 会让长期缓存失效');
 }
 
-// 7) 结论
+// 7) 源码层的平台能力守卫
+//
+// 为什么不扫产物：压缩器会把 `typeof ResizeObserver === 'function'` 改写成
+// 局部变量比较，产物里根本认不出「有没有守卫」。所以这一段扫源码。
+//
+// 为什么必须守：产物语法已降到 es2017（承载内核约 Chrome 55），而下列能力出现得晚得多：
+//   ResizeObserver        Chrome 64 / Safari 13.1
+//   IntersectionObserver  Chrome 51 / Safari 12.1
+//   matchMedia 的 addEventListener  Safari 14 / Chrome 84（此前只有已废弃的 addListener）
+// 在这些内核里，裸调用不是「功能降级」，是在 effect / 订阅函数里抛 TypeError，
+// 把同页其他内容一起带崩（useViewport 崩掉时断点判定、底部标签栏、拖拽阈值全失效）。
+//
+// 判据：构造器调用附近（同一行或前两行）必须出现 `typeof <名字>`；
+// matchMedia 的 change 订阅只允许出现在 lib/compat.ts 一处。
+const SRC = new URL('../src/', import.meta.url).pathname.replace(/^\//, '');
+const srcFiles = collectByExt(SRC, '.ts').concat(collectByExt(SRC, '.tsx'));
+const COMPAT_FILE = join(SRC, 'lib', 'compat.ts');
+const OBSERVERS = ['ResizeObserver', 'IntersectionObserver', 'MutationObserver'];
+for (const file of srcFiles) {
+  const code = readFileSync(file, 'utf8');
+  const where = relative(SRC, file);
+  for (const name of OBSERVERS) {
+    const re = new RegExp(`new\\s+${name}\\s*\\(`, 'g');
+    let hit;
+    while ((hit = re.exec(code)) !== null) {
+      const lineStart = code.lastIndexOf('\n', hit.index) + 1;
+      const from = code.lastIndexOf('\n', lineStart - 2) + 1;
+      const before = code.slice(from, hit.index);
+      if (new RegExp(`typeof\\s+${name}`).test(before)) continue;
+      const line = code.slice(0, hit.index).split('\n').length;
+      fail(`${where}:${line} 裸构造 ${name}；产物基线是 es2017，缺少该能力的内核会抛 TypeError 并中断整个 effect。需先用 typeof 守卫并退化为空壳`);
+    }
+  }
+  if (file !== COMPAT_FILE && /addEventListener\('change'/.test(code)) {
+    const line = code.slice(0, code.search(/addEventListener\('change'/)).split('\n').length;
+    fail(`${where}:${line} 直调 MediaQueryList.addEventListener('change')；Safari 14 之前只有 addListener，会抛 TypeError。改用 lib/compat.ts 的 onMediaChange`);
+  }
+}
+
+// 8) 结论
 if (failures.length > 0) {
   console.error('浏览器兼容性检查失败：');
   for (const f of failures) console.error('  - ' + f);

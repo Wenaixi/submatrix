@@ -376,7 +376,15 @@ await check('probe-partial-three-state', '预检三态:纯绿/部分坏橙/全�
 // ---------- 第二轮 F1-F10 ----------
 await check('r2-F1-worldmap-single-raf', 'resize 不得无条件新起 rAF、draw 以 schedule 门控续帧', async () => {
   const src = read('src/components/WorldMap.tsx');
-  const resizeBody = src.slice(src.indexOf('const resize = () =>'), src.indexOf('const ro = new ResizeObserver'));
+  // 锚点必须真实存在。indexOf 找不到时返回 -1，slice(start, -1) 会**静默退化成整文件**，
+  // 于是「断言在小范围内成立」变成「断言在整文件里成立」——该红的变红（可能是误报），
+  // 该绿的也更绿（假绿）。守卫的锚点本身必须是被守的对象，不能凭记忆写。
+  const anchor = (needle, name) => {
+    const at = src.indexOf(needle);
+    assert(at >= 0, `锚点丢失：「${needle}」在 WorldMap.tsx 中不存在（改动其结构后须同步本断言）`);
+    return at;
+  };
+  const resizeBody = src.slice(anchor('const resize = () =>', 'resize'), anchor('const ro:', 'ro 守卫起点'));
   assert(!/requestAnimationFrame/.test(resizeBody), 'resize 分支内仍有无条件 requestAnimationFrame（双 rAF）');
   assert(/draw\(performance\.now\(\), false\)/.test(resizeBody), 'resize 未改为只画当前帧 draw(...,false)');
   assert(/const draw = \(time: number, schedule = true\)/.test(src), 'draw 缺 schedule 参数');
@@ -396,7 +404,7 @@ await check('r2-F1-worldmap-single-raf', 'resize 不得无条件新起 rAF、dra
   // stopRaf 后 rafRunning 必为 false（motion 路径停帧后关→开不被陈旧旗误拦）。
   const stopBody = src.slice(src.indexOf('const stopRaf = () =>'), src.indexOf('// 调度中心'));
   assert(/rafRunning = false;/.test(stopBody), 'stopRaf 未强制复位 rafRunning=false');
-  const motionBody = src.slice(src.indexOf('const onMotionChange'), src.indexOf("motionQuery.addEventListener('change'"));
+  const motionBody = src.slice(anchor('const onMotionChange', 'motion 回调'), anchor('const offMotion', 'motion 订阅终点'));
   assert(/stopRaf\(\);\s*\n\s*draw\(0\);/.test(motionBody), 'motion 开 reduced 的 stopRaf+单帧路径丢失');
   assert(/else if \(inView && !rafRunning\) \{\s*\n\s*rafRunning = true;\s*\n\s*animId = requestAnimationFrame\(loop\);/.test(motionBody), 'motion 关 reduced 未以 !rafRunning 守卫走 loop 恢复（双链风险）');
 });
@@ -514,17 +522,31 @@ await check('r2-F7-config-mutual-exclusion', 'load/save 互斥且 dirty 只经�
   assert(oldLoadClears(5, 6, 2, 3) === false, '被 save 作废的旧 load 不应由自身 finally 清 loading');
 });
 
-await check('r2-F8-F10-naming-preset', 'openai 缺失零值 + preset 缺失/空串回退 acl4ssr', async () => {
+await check('r2-F8-F10-naming-preset', 'openai 缺失零值 + preset 缺失/空串回退与后端 DefaultRulePreset 一致', async () => {
   const core = read('src/views/groups/namingPreviewCore.js');
   assert(/else if \(unlocked\.openai !== true && unlocked\.openaiWeb === true\)/.test(core), 'openai 缺失零值判据未改为 !==true');
   const model = read('src/views/groups/model.ts');
   const fn = model.slice(model.indexOf('export function getRulePreset'), model.indexOf('// 摘要徽章'));
   assert(/const t = raw\.trim\(\)\.toLowerCase\(\);/.test(fn), 'getRulePreset 未按 trim+小写归一');
   assert(!/pro_full/.test(fn), 'getRulePreset 仍回退 pro_full');
+
+  // 跨语言一致性：回退值必须等于后端 config.DefaultRulePreset 的真实值。
+  //
+  // 这条断言取代了原来写死的 'acl4ssr'。写死字面量的断言只能证明「代码没变」，
+  // 证明不了「与后端一致」——2026-12-27 后端把 DefaultRulePreset 从 acl4ssr
+  // 改成 mrs 时，写死的断言反而成了守着错误行为的锁，前端继续显示 ACL4SSR
+  // 而实际跑 mrs。现在直接从 Go 源码读出来比对，任一边改而不同步就报红。
+  const goGroup = read('../config/group.go');
+  const m = goGroup.match(/const\s+DefaultRulePreset\s*=\s*RulePreset(\w+)/);
+  assert(m, '未能在 config/group.go 找到 DefaultRulePreset 定义');
+  const presetConstMap = { MRS: 'mrs', ACL4SSR: 'acl4ssr' };
+  const expected = presetConstMap[m[1]];
+  assert(expected, `DefaultRulePreset 指向未知常量 RulePreset${m[1]}，请同步本断言的映射表`);
+
   // 可执行抽测：把 getRulePreset 函数体抠出执行（与源码同一表达式）
   const impl = new Function('g', fn.replace(/export function getRulePreset\(g: GroupItem\): string \{([\s\S]*?)\}/, 'return (function(g){$1})(g)'));
-  assert(impl({}) === 'acl4ssr', '缺失应回退 acl4ssr');
-  assert(impl({ RulePreset: '' }) === 'acl4ssr', '空串应回退 acl4ssr');
+  assert(impl({}) === expected, `缺失应回退 ${expected}（与后端 DefaultRulePreset 一致）`);
+  assert(impl({ RulePreset: '' }) === expected, `空串应回退 ${expected}（与后端 DefaultRulePreset 一致）`);
   assert(impl({ rule_preset: 'mrs' }) === 'mrs', '已有值应原样');
   assert(impl({ rule_preset: ' mrs ' }) === 'mrs', '非空未 trim 值应返回 trim 后结果');
   assert(impl({ RulePreset: 'pro_full' }) === 'pro_full', '显式 pro_full 应保留');

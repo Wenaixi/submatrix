@@ -65,3 +65,29 @@ export function allSettled(promises: Array<Promise<unknown>>): Promise<unknown> 
 export function settleAll(promises: Array<Promise<unknown>>): Promise<void> {
   return allSettled(promises).then(() => undefined)
 }
+
+/**
+ * 订阅 `matchMedia` 的变化，兼容只提供 `addListener` 的旧内核。
+ *
+ * `MediaQueryList.addEventListener` 到 Safari 14 / Chrome 84 才有；
+ * 在那之前同一功能叫 `addListener`（已废弃但仍在所有浏览器里）。而本仓的
+ * 产物基线是 es2017，命中「能解析产物、但只有 addListener」的内核是真实存在的。
+ *
+ * 这行代码原本分散在 useViewport / WorldMap / theme 三处各自直调 addEventListener。
+ * 收敛到一处，是因为它一旦抛 TypeError，最坏情况不是「某个功能失灵」而是
+ * `useViewport` 的订阅链崩掉——断点判定、底部标签栏、拖拽阈值全部失效。
+ *
+ * 返回取消订阅函数；两者都不存在时退化为空函数，调用方无需再判空。
+ */
+export function onMediaChange(mq: MediaQueryList, handler: (e: MediaQueryListEvent) => void): () => void {
+  const anyMq = mq as any
+  if (typeof anyMq.addEventListener === 'function') {
+    mq.addEventListener('change', handler)
+    return () => mq.removeEventListener('change', handler)
+  }
+  if (typeof anyMq.addListener === 'function') {
+    anyMq.addListener(handler)
+    return () => anyMq.removeListener(handler)
+  }
+  return () => {}
+}

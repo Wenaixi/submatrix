@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import worldLandRings from '../assets/world-land.json';
+import { onMediaChange } from '../lib/compat';
 
 // 国家中心经纬度坐标字典 [lon, lat]
 const GEO_COUNTRY_COORDS: Record<string, [number, number]> = {
@@ -116,7 +117,13 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
     };
     // 初始 resize() 延到 computeArcs/draw 定义之后（见启动处）：此处同步调用会命中 TDZ。
 
-    const ro = new ResizeObserver(() => resize());
+    // 观察器构造器缺失时降级为「不监听」：ResizeObserver 自 Chrome 64 / Safari 13.1、
+    // IntersectionObserver 自 Chrome 51 / Safari 12.1、MutationObserver 自 Chrome 26 才有，
+    // 而产物基线下探到 es2017。直接 new 在这些内核里抛 TypeError，整个 effect 中断，
+    // 同页其余统计卡片一起白掉。降级后静态首帧照旧（resize() 已画），只是不再跟随尺寸变化。
+    const noopObserver = { observe: (..._a: any[]) => {}, disconnect: () => {} };
+    const ro: ResizeObserver | typeof noopObserver =
+      typeof ResizeObserver === 'function' ? new ResizeObserver(() => resize()) : noopObserver;
     ro.observe(container);
 
     // 标准国际墨卡托等距经纬度投影
@@ -462,7 +469,8 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
     }
 
     // 离屏暂停、入屏恢复：地图滚出视口后继续跑 rAF 纯属白烧 CPU。
-    const io = new IntersectionObserver((entries) => {
+    const io: IntersectionObserver | typeof noopObserver = typeof IntersectionObserver === 'function'
+      ? new IntersectionObserver((entries) => {
       for (const entry of entries) {
         inView = entry.isIntersecting;
         if (reducedMotion) continue;
@@ -473,13 +481,15 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
           animId = requestAnimationFrame(loop);
         }
       }
-    });
+      })
+      : noopObserver;
     io.observe(container);
 
     // r8frontui-2：data-theme 变化（深浅模式切换）时重绘，颜色不依赖整页重挂载。
     // 只画当前帧不续帧：已有动画循环会自己续帧，无循环时（如 reduced/离屏）画一帧即可看到新主题。
     // 若走默认 schedule=true，在已有 pending 帧时会再起一条 rAF 链、旧 animId 被覆盖丢失成双循环。
-    const themeObserver = new MutationObserver(() => draw(performance.now(), false));
+    const themeObserver: MutationObserver | typeof noopObserver =
+      typeof MutationObserver === 'function' ? new MutationObserver(() => draw(performance.now(), false)) : noopObserver;
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
     // r8frontui-2：系统减少动效偏好实时变化时切换——开则停帧只留静态单帧，
@@ -494,7 +504,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
         animId = requestAnimationFrame(loop);
       }
     };
-    motionQuery.addEventListener('change', onMotionChange);
+    const offMotion = onMediaChange(motionQuery, onMotionChange);
 
     return () => {
       // distribution 变化触发本 effect 重跑：先复位键盘轮显状态，避免新点位沿用旧下标/旧高亮代码。
@@ -505,7 +515,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({ distribution }) => {
       io.disconnect();
       ro.disconnect();
       themeObserver.disconnect();
-      motionQuery.removeEventListener('change', onMotionChange);
+      offMotion();
       canvas.removeEventListener('mousemove', handleMouseMove);
       canvas.removeEventListener('pointerdown', handlePointerDown);
       canvas.removeEventListener('mouseleave', handleMouseLeave);

@@ -11,6 +11,8 @@
  * - 「自动」下必须监听系统变化，否则用户在系统里切了深浅，页面不会跟随
  */
 
+import { onMediaChange } from '../lib/compat'
+
 export type ThemePreference = 'light' | 'dark' | 'auto'
 /** 实际渲染的主题，只有两种 */
 export type EffectiveTheme = 'light' | 'dark'
@@ -86,8 +88,7 @@ export function watchSystemTheme(onChange: (t: EffectiveTheme) => void): () => v
   const mq = window.matchMedia?.(DARK_QUERY)
   if (!mq) return () => {}
   const handler = (e: MediaQueryListEvent) => onChange(e.matches ? 'dark' : 'light')
-  mq.addEventListener('change', handler)
-  return () => mq.removeEventListener('change', handler)
+  return onMediaChange(mq, handler)
 }
 
 /** 三态的展示文案，主应用与登录页共用，保证措辞一致 */

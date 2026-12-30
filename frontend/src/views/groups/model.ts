@@ -236,13 +236,24 @@ export function renameChainConflict(chains: Map<string, string>, oldName: string
   return false;
 }
 
-/** 规则预设读取：三键兜底，缺失或空串回退 acl4ssr（与后端 DefaultRulePreset 一致，r8frontui-7）。 */
+/**
+ * 规则预设读取：三键兜底，缺失或空串回退 mrs。
+ *
+ * 回退值必须与后端 config.DefaultRulePreset 一致。2026-12-27 起后端已从
+ * acl4ssr 改为 mrs（config/group.go 的 DefaultRulePreset = RulePresetMRS），
+ * 而这里曾停留 acl4ssr —— 后果是「没配预设的组」摘要徽章显示 ACL4SSR、
+ * 实际跑的却是 mrs，用户看到的与真正生效的分叉。注释当时还写着
+ * 「与后端 DefaultRulePreset 一致」，属于注释描述了一个正确意图、值没跟上。
+ *
+ * 两者的一致性由 check-front-fixes.mjs 的 r2-F8-F10 断言锁死：
+ * 改任何一边而不同步，该断言立刻报红。
+ */
 export function getRulePreset(g: GroupItem): string {
   const raw = g.RulePreset ?? g.rule_preset ?? g.rulePreset ?? '';
   // 后端按 trim + ToLower 归一（config/group.go），前端只 trim 会让「MRS」
   // 这类写法在摘要徽章里显示成原样、与真正生效的预设判断分叉。
   const t = raw.trim().toLowerCase();
-  return t || 'acl4ssr';
+  return t || 'mrs';
 }
 
 // 摘要徽章：由若干布尔与枚举推导，不含副作用。
@@ -309,8 +320,10 @@ export function newGroupTemplate(name: string): GroupItem {
   //     NameBlocks=undefined(继承全局, null 与 undefined 在保存 JSON 里
   //     同样省略/变 null, 后端 nil 继承——不写默认块列表免得把全局块压死)。
   //   其余字符串/列表按后端零值默认显式写满，避免保存后组级字段缺键回落不一致。
-  // 注：RulePreset 取 'pro_full' 与既有行为一致（ResolveGroup 空值回落 acl4ssr，
-  // 此处显式 pro_full 是产品默认选择，不是后端默认）。
+  // 注：新建组显式写 RulePreset='pro_full'（产品默认选择，让新组开箱即有完整规则），
+  // 与后端 DefaultRulePreset（现为 mrs）不是同一件事——后者是「配置里没这个键时」
+  // 的回落，前者是「新建组时主动写入」的值。两者不必相等，但 getRulePreset 的
+  // 空值回落值必须与后端一致（见该函数注释）。
   return {
     Name: name, name,
     Remark: remark, remark,

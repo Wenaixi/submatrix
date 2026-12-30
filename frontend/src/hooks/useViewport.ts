@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { onMediaChange } from '../lib/compat';
 
 /** 视口能力标记。断点数值的唯一文档来源是 styles/responsive.css 顶部注释。 */
 export interface ViewportFlags {
@@ -47,8 +48,10 @@ function hasMedia(): boolean {
 function subscribe(onChange: () => void): () => void {
   if (!hasMedia()) return () => {};
   const lists = KEYS.map((k) => window.matchMedia(QUERIES[k]));
-  lists.forEach((l) => l.addEventListener('change', onChange));
-  return () => lists.forEach((l) => l.removeEventListener('change', onChange));
+  // 必须走 compat 的 onMediaChange：旧内核只有 addListener，没有 addEventListener。
+  // 这行若抛错，整条订阅链断掉，断点判定与底栏全部失效。
+  const offs = lists.map((l) => onMediaChange(l, onChange));
+  return () => offs.forEach((off) => off());
 }
 
 function getSnapshot(): ViewportFlags {
