@@ -1131,22 +1131,20 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 			continue
 		}
 		clean := sanitizeProxyForYAML(r.Proxy)
-		// 判定状态：_state 优先；没有则回退看旧标记 skipped:
-		// 两套标记并存是因为 _state 是本轮新增的（携带可读原因），
-		// 而 skipped 是既有字段，历史产物与部分测试仍只带它。
-		// 两者都缺省时视为 alive（成功路径不写标记）。
-		state, _ := clean["_state"].(string)
-		if state == "" {
-			if skipped, _ := clean["skipped"].(bool); skipped {
-				state = "skipped"
-				clean["_state"] = state
+		// 判定状态统一委托 check.NodeState（_state 优先、缺失回退 skipped:bool、
+		// 都缺省视为 alive）。两套标记并存是因为 _state 是本轮新增的（携带可读
+		// 原因），而 skipped 是既有字段，历史产物与部分测试仍只带它。
+		// 判定本身不在本层复刻——节点明细页曾因此与 all.yaml 口径分叉。
+		state := check.NodeState(clean)
+		if _, ok := clean["_state"]; !ok {
+			// 补写 _state 是为了让后续只认 _state 的消费者（前端视图）看到
+			// 与落盘一致的结论；原因文案只在确实因协议过滤跳过时补。
+			if state == "skipped" {
 				if _, ok := clean["_state_reason"]; !ok {
 					clean["_state_reason"] = "协议在过滤列表内"
 				}
-			} else {
-				state = "alive"
-				clean["_state"] = state
 			}
+			clean["_state"] = state
 		}
 		rawList = append(rawList, clean)
 		rawSpeeds = append(rawSpeeds, r.Speed)
@@ -1663,10 +1661,11 @@ func buildNodeViewPayload(groupName string, nodes []map[string]any, speeds []int
 		Nodes: make([]nodeViewItem, 0, len(nodes)),
 	}
 	for i, n := range nodes {
-		state, _ := n["_state"].(string)
-		if state == "" {
-			state = "alive"
-		}
+		// 判定统一委托 check.NodeState：_state 优先、缺失回退 skipped:bool、
+		// 都缺省视为 alive。此前这里自己写一份只认 `_state` 的实现，
+		// 于是只带 skipped:true 的节点（协议过滤直通路径）在 all.yaml 里被排除、
+		// 在这个视图里却被算作可用——两处口径分叉。
+		state := check.NodeState(n)
 		switch state {
 		case "alive":
 			payload.Alive++

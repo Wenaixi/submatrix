@@ -146,22 +146,39 @@ func containsStr(list []string, target string) bool {
 	return false
 }
 
-// isAliveResult 判定结果是否算可用节点，与 save 层 countAlive 同口径：
-// _state 优先；缺失/空时回退看 skipped:bool；两者都缺省视为可用。
-// 协议过滤节点走 skipped:bool 直通（check.go distributeJobs），无 _state，
-// 只看 _state 会误判为 alive，与落盘 all.yaml 口径不一致。
+// NodeState 是节点状态的判定 Module：`_state` 优先；缺失/空时回退看
+// skipped:bool；两者都缺省视为 alive。
+//
+// 为什么必须只有一个实现：协议过滤节点走 skipped:bool 直通
+// （check.go distributeJobs），没有 _state；只认 _state 会把它误判成 alive，
+// 于是同一批节点在 all.yaml 里被排除、在 nodes-view.json 里却被算作可用。
+// 这条口径分叉真实发生过（save.buildNodeViewPayload 曾经自己写一份只认
+// `_state` 的实现），所以现在判定统一收在这里，任何消费方都调用它，
+// 不得自行复刻。
+//
+// 入参是节点 map 而不是 Result，因为消费方有两类：检测层手中是 Result，
+// 落盘层与前端视图手中已经是 map。两者共用同一内核，避免再出现第三份。
+func NodeState(proxy map[string]any) string {
+	if proxy == nil {
+		return ""
+	}
+	st, _ := proxy["_state"].(string)
+	if st != "" {
+		return st
+	}
+	if skipped, _ := proxy["skipped"].(bool); skipped {
+		return "skipped"
+	}
+	return "alive"
+}
+
+// isAliveResult 判定结果是否算可用节点。判据委托 NodeState，
+// 保证与落盘层、前端视图层完全同口径。
 func isAliveResult(r Result) bool {
 	if r.Proxy == nil {
 		return false
 	}
-	st, _ := r.Proxy["_state"].(string)
-	if st == "" {
-		if skipped, _ := r.Proxy["skipped"].(bool); skipped {
-			return false
-		}
-		return true
-	}
-	return st == "alive"
+	return NodeState(r.Proxy) == "alive"
 }
 
 // IsAliveResult 是 isAliveResult 的导出形态：save 层的端口闸与零可用守卫
