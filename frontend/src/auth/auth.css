@@ -36,7 +36,14 @@
    颜色走 --border，浅色主题下是淡灰、深色主题下是淡白。 */
 .auth-grid {
   position: fixed;
-  inset: 0;
+  /* 这里刻意只写四条长写属性，不用 inset 简写。
+     inset 是 Safari 14.1 / Chrome 87 才有的语法，老内核丢弃整条声明后
+     fixed 元素没有任何定位值，退回静态位置、尺寸塌成内容大小，菱格背景整块消失。
+     只写长写属性同时满足新老内核，不依赖任何降级顺序。 */
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   color: var(--border);
   opacity: 0.55;
   pointer-events: none;

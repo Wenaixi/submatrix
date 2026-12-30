@@ -225,7 +225,13 @@ export const GroupSharesPanel: React.FC<GroupSharesPanelProps> = ({ open, groupN
         display: open ? 'flex' : 'none',
         width: 'min(640px, 100vw)',
         margin: 'auto',
-        inset: 0,
+        // 不写 inset 简写（Safari 14.1 起才有）：内联样式不经过 CSS 压缩器，
+        // 老内核会直接把这条忽略掉，面板失去定位值、居中与高度约束一起失效。
+        // 四条长写属性与 inset: 0 等价，新老内核都认。
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
         height: 'auto',
         maxHeight: '80dvh',
         border: '1px solid var(--border)',

@@ -298,7 +298,16 @@ dialog.sheet-swipe::backdrop {
 
   /* 分组详情抽屉：全屏 sheet */
   dialog.group-drawer-dialog:modal {
-    inset: 0 !important;
+    /* 只用四条长写属性，不写 inset 简写。
+       inset（Safari 14.1 / Chrome 87 起）被老内核丢弃后元素没有任何定位值，
+       抽屉退回默认尺寸、无法全屏铺满。
+       这里不能靠「先长写、后 inset」的降级顺序：实测 esbuild 的 CSS 压缩器
+       会把 top/right/bottom/left 四条 0 合并成一条 inset，兜底会被压缩器吃掉。
+       只写长写属性，新老内核都认，且压缩器无从合并。 */
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
     margin: 0 !important;
     width: 100% !important;
     max-width: 100vw !important;

@@ -12,6 +12,18 @@ export default defineConfig({
     // 选 2017 而不是 2015：2017 原生支持 async/await，降到 2015 只会引入 regenerator
     // 运行时把包撑大，对实际兼容面没有增益。
     target: 'es2017',
+    // CSS 有自己的一套目标，它**不受上面 target 约束**。上一轮只改了 target，
+    // 于是 JS 语法降到了 2017，CSS 仍按新语法产出，产物里出现了 `inset: 0`
+    // （Safari 14.1 / Chrome 87 起才有）。老内核丢弃整条声明后，fixed/absolute
+    // 元素没有任何定位值：抽屉不再全屏、登录页菱格背景整块消失。
+    //
+    // 手写兜底（先 top/right/bottom/left 再 inset）这条路行不通：实测 esbuild
+    // 的 CSS 压缩器会把四条 0 合并回一条 inset，源码里的兜底在产物里根本不存在。
+    // 唯一有效的办法是让压缩器知道目标内核不支持 inset，它就不会生成。
+    //
+    // 选 safari13 与 JS 的 es2017 大致同代。实测加上这一项后，产物里 inset 归零，
+    // 而 position:sticky / grid / clamp / env(safe-area) / dvh 的 vh 兜底全部保留。
+    cssTarget: 'safari13',
     outDir: path.resolve(__dirname, '../webui/static/dist'),
     // 单次构建内多入口共享同一 outDir：构建开始时清空一次即可（emptyOutDir:true），
     // 入口之间不会互相清（清空只在构建开始时执行一次），与 Dockerfile 的 rm -rf 对齐防孤儿 hash。

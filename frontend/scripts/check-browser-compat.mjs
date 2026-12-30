@@ -168,6 +168,21 @@ if (!statSync(VITE_CONFIG, { throwIfNoEntry: false })) {
   } else if (m[1] !== REQUIRED_TARGET) {
     fail(`build.target = ${m[1]}，与声明的兼容基线 ${REQUIRED_TARGET} 不一致`);
   }
+
+  // CSS 有一套独立的目标，**不受 build.target 约束**。上一轮只改了 build.target，
+  // JS 语法降到 2017，CSS 却仍按新语法产出，产物里出现 `inset: 0`
+  // （Safari 14.1 / Chrome 87 起才有）——老内核丢弃后元素没有任何定位值，
+  // 抽屉不再全屏、登录页菱格背景整块消失。
+  //
+  // 手写兜底（先 top/right/bottom/left 后 inset）实测无效：esbuild 的 CSS
+  // 压缩器会把四条 0 合并回一条 inset，源码里的兜底在产物里根本不存在。
+  // 唯一有效的办法是显式声明 cssTarget，让压缩器知道目标内核不支持它。
+  if (!/cssTarget\s*:\s*['"`]/.test(cfg)) {
+    fail(
+      'vite.config.ts 未声明 build.cssTarget；CSS 不受 build.target 约束，' +
+        '会按新语法产出 inset / 逻辑属性等老内核不认的写法',
+    );
+  }
 }
 
 // 2) 产物不得残留不可降级的语法
@@ -227,6 +242,23 @@ for (const file of cssFiles) {
   // 范围语法 (width < N) 在 Safari 16.4 前不被解析，整块规则被丢弃
   for (const m of css.matchAll(/@container\s*\(\s*(?:width|height|inline-size|block-size)\s*[<>]/g)) {
     fail(`${name}: 容器查询使用范围语法 @container ${m[0].trim()}；改用 (max-width: N)`);
+  }
+
+  // inset 简写是 Safari 14.1 / Chrome 87 才支持的语法。老内核不认这条声明时
+  // 会**整条丢弃**，fixed/absolute 元素就没有任何定位值，抽屉退回默认尺寸
+  // （不再全屏）、背景层尺寸塌成内容大小（整块消失）——这是「能打开但显示
+  // 不正常」的典型形态，且不产生任何控制台报错。
+  //
+  // 判据是**产物里不得出现 inset**，而不是「inset 要带长写兜底」。原因是
+  // 兜底这条路走不通：实测 esbuild 的 CSS 压缩器会把 top/right/bottom/left
+  // 四条 0 合并回一条 inset，源码里写好的兜底在产物里根本不存在。
+  // 因此源码一律只写四条长写属性，新老内核都认，压缩器也无从合并。
+  for (const m of css.matchAll(/[;{]inset\s*:/g)) {
+    const line = css.slice(0, m.index).split('\n').length;
+    fail(
+      `${name}:${line} 产物出现 inset 简写` +
+        `；老内核丢弃后元素无定位值，改写成 top/right/bottom/left 四条长写`,
+    );
   }
 }
 
