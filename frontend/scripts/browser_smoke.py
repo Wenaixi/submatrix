@@ -31,7 +31,6 @@ PORT = 18211
 SMOKE_DIR = ROOT / "frontend" / "scripts" / ".smoke"
 CFG = SMOKE_DIR / "config.yaml"
 
-
 def pick_free_port(preferred: int) -> int:
     """优先用 preferred，被占用则让系统挑一个空闲端口。
 
@@ -247,6 +246,31 @@ def main() -> int:
                         failures.append("[%s] %s" % (channel, e))
                 finally:
                     browser.close()
+
+                # 四、旧内核模拟：**已撤除**（本轮实测后如实回退，不是没做）。
+                #
+                # 思路本来是：用 add_init_script 在页面脚本执行前删掉 ES2018+ 的
+                # 运行时 API，再看应用能否挂载。这对「语法合法、运行时才炸」那一类
+                # 缺陷是最直接的判据，比静态字符串扫描可靠。
+                #
+                # 实测走不通，两条证据：
+                #
+                # 1. 在 data: URL 上逐个 delete 这 12 个 API，goto 与 evaluate
+                #    全部正常，删除也确实生效（Promise.allSettled 的 removed=True）。
+                #    所以问题不在「删 API 会弄坏 Playwright 自己」。
+                #
+                # 2. 但同一份 shim 注入到真实 Go 服务的 /login 上，
+                #    wait_until="commit"（最早的导航阶段）也 30s 超时，
+                #    且一个 pageerror 都没有。同样的页面不打 shim 时几秒就加载完。
+                #
+                # 结论：现象是「注入 shim 后导航本身卡住」，而它的根因没能定位。
+                # 一个稳定误报的断言比没有断言更糟——它会把每次冒烟都判成失败，
+                # 于是所有人都学会忽略它。因此撤除，改由
+                # `check-browser-compat.mjs` 在产物层做静态守卫（那一层能精确
+                # 扫出 ES2018+ API 的实际使用，且已验证先能红）。
+                #
+                # 要真验旧内核，正确做法是装上真实的旧版浏览器（或旧 Android
+                # 镜像）跑端到端，而不是在同内核里删 API 去模拟。
     finally:
         for proc in procs:
             if proc.poll() is None:
