@@ -44,6 +44,10 @@ type globalAliveNode struct {
 	Name  string
 	Type  string
 	Speed int
+	// Tag 是节点的结构化位置标签（见 NodeTag）。全局报告在检测流水线结束后
+	// 才生成，那时 Result 已经不在手边，只能靠这里留存的结构化信息回退。
+	// 零值表示「没有结构化信息」，统计层会按老规矩从名字里解析。
+	Tag NodeTag
 	// Groups 记录这个物理节点被哪些组引用过。
 	// 同一个节点可能同时出现在 free-a 与 all-in-one（后者聚合了前者产物），
 	// 有这个字段才能按组给出各自的地区分布。
@@ -116,6 +120,16 @@ func CollectGroupAliveNodes(results []Result, groupName string) {
 					changed = true
 				}
 			}
+			// Tag 同样只补缺：结构化角标在检测期确定，后出现的组通常带同样的值，
+			// 先到的那次已经写好了，没必要覆写（覆写反而可能丢掉先到的更完整信息）。
+			if existing.Tag.Tag == "" && r.CountryCodeTag != "" {
+				existing.Tag.Tag = r.CountryCodeTag
+				changed = true
+			}
+			if existing.Tag.Country == "" && r.Country != "" {
+				existing.Tag.Country = r.Country
+				changed = true
+			}
 			if groupName != "" && !containsStr(existing.Groups, groupName) {
 				existing.Groups = append(existing.Groups, groupName)
 				changed = true
@@ -127,7 +141,12 @@ func CollectGroupAliveNodes(results []Result, groupName string) {
 		}
 		name, _ := r.Proxy["name"].(string)
 		pType, _ := r.Proxy["type"].(string)
-		node := globalAliveNode{Name: name, Type: pType, Speed: r.Speed}
+		node := globalAliveNode{
+			Name:  name,
+			Type:  pType,
+			Speed: r.Speed,
+			Tag:   NodeTag{Country: r.Country, Tag: r.CountryCodeTag},
+		}
 		if groupName != "" {
 			node.Groups = []string{groupName}
 		}
@@ -234,6 +253,37 @@ func newAnalysisStats() *AnalysisStats {
 	}
 }
 
+// NodeTag 是节点的结构化位置标签，供统计层在「名字里解析不出角标」时回退。
+//
+// Country 是两位 ISO 码（如 "HK"）；Tag 是带角标的国家码（如 "HK²"）。
+// 两者都来自检测结果 Result，不是从成品名反推的。
+//
+// 为什么单独抽一个类型而不是直接传 Result：统计层还接受「只有成品名」的历史
+// 数据（全局去重池 globalAliveNode 只存 Name/Type/Speed），它拿不到 Result。
+// 用一个可选的小结构体，让「有结构化信息就回退、没有就按老规矩解析名字」
+// 这件事在签名上说得清楚，而不是靠调用方记得传。
+type NodeTag struct {
+	Country string
+	Tag     string
+}
+
+// splitCountryTag 把结构化角标（如 "HK²"）拆成 (类别, 两位国家码)。
+//
+// 这不是新造一套角标语义：类别判定直接复用 classifyByTag 对「两位 ASCII + 标记符」
+// 的单点判定，保证结构化输入与从名字解析出来的结论完全同源。
+// 具体做法——把 tag 原样喂给 classifyByTag：它本来就接受 "HK²" 这种形态，
+// 所以这里只负责「tag 为空 / 不符合两位 ASCII 前缀时返回空」。
+//
+// 为什么不自己 switch 标记符：那会是第二份角标字符表，改一处忘一处，
+// 正是本轮反复在修的「同一语义两份实现」。
+func splitCountryTag(tag string) (category, countryCode string) {
+	cat, code := classifyByTag(tag)
+	if code == "" {
+		return "", ""
+	}
+	return cat, code
+}
+
 // classifyByTag 按角标归类节点，返回 (类别, 国家代码)。
 // 四类互斥，按信号强度优先级只取第一个命中的：
 // block(⁻¹) > incon(⁰) > consistent(¹⁺) > nonCF(²)。
@@ -288,7 +338,14 @@ func classifyByTag(name string) (category, countryCode string) {
 // 抽成独立函数是为了让「单组报告」与「全局合并报告」共用同一套解析口径：
 // 地区来自节点名里的国旗/角标（机场宣称的地区），协议来自 type 字段，
 // 流媒体/AI 解锁来自名称特征。两处若各写一套正则，口径迟早会分叉。
-func applyNodeToStats(s *AnalysisStats, name, pType string, speed int, speedON bool) {
+//
+// tag 是节点的结构化位置标签（Result.Country / CountryCodeTag）。
+// 为什么需要它：CF 四类角标（block/incon/con/noncf）只能从「两位大写 ASCII
+// + 上标标记」里认出来，而命名块模式产出的名字是 `🇭🇰 香港²`（国旗 + 空格 +
+// 中文名 + 上标），国家码已经变成国旗码点、名字里没有 ASCII，于是四类全丢，
+// 全部并进 Countries。传 tag 之后，名里解析不出角标时回退到结构化字段。
+// 传零值（tag 全空）时行为与改造前完全一致，旧调用点与旧测试不受影响。
+func applyNodeToStats(s *AnalysisStats, name, pType string, speed int, speedON bool, tag NodeTag) {
 	s.Total++
 	s.Types[pType]++
 
@@ -306,8 +363,24 @@ func applyNodeToStats(s *AnalysisStats, name, pType string, speed int, speedON b
 	// Countries 加两次，导致地区之和比 Total 多（实测每轮稳定多 2）。
 	// 优先级按「信号强度」排：block(⁻¹) > incon(⁰) > consistent(¹⁺) > nonCF(²)。
 	category, countryCode := classifyByTag(name)
-	hasTag := countryCode != ""
-	if hasTag {
+	// 回退：名里解析不出角标，但检测结果带着结构化角标（块模式就是这一种）。
+	//
+	// 判据必须严格——只有「名字里完全没有角标」才回退，否则会盖掉名字里
+	// 更精确的信息（复合角标 US¹-US⁰ 只有名字里能表达，tag 里只剩主状态）。
+	// 所以这里用 countryCode == "" 而不是 category == ""。
+	if countryCode == "" && tag.Tag != "" {
+		if cat, code := splitCountryTag(tag.Tag); code != "" {
+			category, countryCode = cat, code
+		}
+	}
+	// 仍然没有角标，但结构化字段给了纯国家码（无上标）：
+	// 只补国家、不归入四类角标——没有角标就是 noncf 之外的「未知 CF 状态」，
+	// 按既有语义应从国旗分支计入 Countries，这里只填 countryCode 让它走同一条路。
+	if countryCode == "" && tag.Country != "" {
+		countryCode = tag.Country
+		category = ""
+	}
+	if countryCode != "" {
 		switch category {
 		case "block":
 			s.CFBlock[countryCode]++
@@ -322,7 +395,7 @@ func applyNodeToStats(s *AnalysisStats, name, pType string, speed int, speedON b
 	}
 
 	// 如果没有上角标，从国旗 Emoji 提取
-	if !hasTag {
+	if countryCode == "" {
 		matched := false
 		if flag := reFlag.FindString(name); flag != "" {
 			if code := flagToCode(flag); code != "" {
@@ -411,13 +484,14 @@ func (pc *ProxyChecker) GenerateAnalysisReport() {
 		subURL, _ := result.Proxy["sub_url"].(string)
 		pType, _ := result.Proxy["type"].(string)
 		name, _ := result.Proxy["name"].(string)
+		tag := NodeTag{Country: result.Country, Tag: result.CountryCodeTag}
 
-		applyNodeToStats(globalAnalysis, name, pType, result.Speed, speedON)
+		applyNodeToStats(globalAnalysis, name, pType, result.Speed, speedON, tag)
 		if subURL != "" {
 			if _, ok := subAnalysis[subURL]; !ok {
 				subAnalysis[subURL] = newAnalysisStats()
 			}
-			applyNodeToStats(subAnalysis[subURL], name, pType, result.Speed, speedON)
+			applyNodeToStats(subAnalysis[subURL], name, pType, result.Speed, speedON, tag)
 		}
 	}
 
@@ -571,13 +645,13 @@ func WriteGlobalAnalysisReport(totalPulled int) {
 		// 各组配置不同时会把前面组已测出的速度全部丢弃。
 		// applyNodeToStats 内部还会判 speed > 0，所以「没测速的组」其节点
 		// Speed 为 0，自然不会污染平均速度——按数据判定比按配置判定更准。
-		applyNodeToStats(globalAnalysis, n.Name, n.Type, n.Speed, true)
+		applyNodeToStats(globalAnalysis, n.Name, n.Type, n.Speed, true, n.Tag)
 
 		for _, g := range n.Groups {
 			if _, ok := perGroup[g]; !ok {
 				perGroup[g] = newAnalysisStats()
 			}
-			applyNodeToStats(perGroup[g], n.Name, n.Type, n.Speed, true)
+			applyNodeToStats(perGroup[g], n.Name, n.Type, n.Speed, true, n.Tag)
 		}
 	}
 
@@ -593,7 +667,7 @@ func WriteGlobalAnalysisReport(totalPulled int) {
 			for _, k := range keys {
 				n := nodes[k]
 				probe := newAnalysisStats()
-				applyNodeToStats(probe, n.Name, n.Type, n.Speed, true)
+				applyNodeToStats(probe, n.Name, n.Type, n.Speed, true, n.Tag)
 				pc := 0
 				for _, v := range probe.Countries {
 					pc += v

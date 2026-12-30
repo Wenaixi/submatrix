@@ -42,7 +42,7 @@ func TestR8CheckJobLocationRealQueryFailed(t *testing.T) {
 	}
 	// 不变式：无旗无角标名计 Unknown 一次，sum(geography)==alive_count。
 	st := newAnalysisStats()
-	applyNodeToStats(st, "node-unknown", "ss", 0, false)
+	applyNodeToStats(st, "node-unknown", "ss", 0, false, NodeTag{})
 	sum := 0
 	for _, v := range st.Countries {
 		sum += v

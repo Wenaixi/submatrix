@@ -81,7 +81,7 @@ func TestApplyNodeToStatsCountries(t *testing.T) {
 	}
 	for _, c := range cases {
 		s := newAnalysisStats()
-		applyNodeToStats(s, c.name, "vless", 0, false)
+		applyNodeToStats(s, c.name, "vless", 0, false, NodeTag{})
 		if s.Countries[c.wantCode] == 0 {
 			t.Errorf("节点名 %q 应解析出地区 %s，实际 Countries=%v", c.name, c.wantCode, s.Countries)
 		}

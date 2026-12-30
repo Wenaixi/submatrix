@@ -22,7 +22,7 @@ func TestInvariantCountrySumEqualsTotal(t *testing.T) {
 	}
 	for _, n := range cases {
 		s := newAnalysisStats()
-		applyNodeToStats(s, n, "vless", 0, false)
+		applyNodeToStats(s, n, "vless", 0, false, NodeTag{})
 		sum := 0
 		for _, v := range s.Countries {
 			sum += v
@@ -69,7 +69,7 @@ func TestReportYAMLWithQuotes(t *testing.T) {
 	}()
 
 	global := newAnalysisStats()
-	applyNodeToStats(global, "🇯🇵JP_1|X", "vless", 0, false)
+	applyNodeToStats(global, "🇯🇵JP_1|X", "vless", 0, false, NodeTag{})
 	saveDetailedAnalysis(global, map[string]*AnalysisStats{}, []string{subURL}, 0, nil, 0, 0, false, nil)
 
 	if len(captured) == 0 {
@@ -109,7 +109,7 @@ func TestCompoundTagNotDoubleCounted(t *testing.T) {
 	}
 	for _, n := range cases {
 		s := newAnalysisStats()
-		applyNodeToStats(s, n, "http", 0, false)
+		applyNodeToStats(s, n, "http", 0, false, NodeTag{})
 		sum := 0
 		for _, v := range s.Countries {
 			sum += v

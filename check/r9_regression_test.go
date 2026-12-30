@@ -168,7 +168,7 @@ func TestSaveDetailedAnalysisUsesParamNotGlobalSpeed(t *testing.T) {
 	speedON = false // 包级关，但入参开
 	defer func() { speedON = prev }()
 	global := newAnalysisStats()
-	applyNodeToStats(global, "🇭🇰HK_1", "ss", 2048, true)
+	applyNodeToStats(global, "🇭🇰HK_1", "ss", 2048, true, NodeTag{})
 	var captured []byte
 	orig := saveStats
 	defer func() { saveStats = orig }()
@@ -182,7 +182,7 @@ func TestSaveDetailedAnalysisUsesParamNotGlobalSpeed(t *testing.T) {
 	speedON = true
 	captured = nil
 	global2 := newAnalysisStats()
-	applyNodeToStats(global2, "🇭🇰HK_1", "ss", 2048, true)
+	applyNodeToStats(global2, "🇭🇰HK_1", "ss", 2048, true, NodeTag{})
 	saveDetailedAnalysis(global2, nil, nil, 0, nil, 42, 99, false, nil)
 	if !strings.Contains(string(captured), "check_min_speed: 0") {
 		t.Fatalf("入参关闭时应写 check_min_speed: 0，片段: %.400s", string(captured))

@@ -66,7 +66,7 @@ func TestSkippedBoolExcludedFromCollectAndReport(t *testing.T) {
 
 func TestApplyNodeToStatsDoubleFlagCountedOnce(t *testing.T) {
 	s := newAnalysisStats()
-	applyNodeToStats(s, "🇭🇰🇸🇬 HK-SG中转_1", "vless", 0, false)
+	applyNodeToStats(s, "🇭🇰🇸🇬 HK-SG中转_1", "vless", 0, false, NodeTag{})
 	sum := 0
 	for _, v := range s.Countries {
 		sum += v
@@ -95,7 +95,7 @@ func TestSaveDetailedAnalysisLogsSaveFailure(t *testing.T) {
 		}
 	}()
 	global := newAnalysisStats()
-	applyNodeToStats(global, "🇭🇰🇸🇬 HK-SG中转_1", "vless", 0, false)
+	applyNodeToStats(global, "🇭🇰🇸🇬 HK-SG中转_1", "vless", 0, false, NodeTag{})
 	saveDetailedAnalysis(global, nil, nil, 0, nil, 0, 0, false, nil)
 	if !strings.Contains(logBuf.String(), "subs-analysis.yaml") || !strings.Contains(logBuf.String(), "inject-fail") {
 		t.Fatalf("SaveToStats 失败应有日志且带文件名，实得 %q", logBuf.String())

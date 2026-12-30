@@ -140,7 +140,7 @@ func TestReportThresholdUsesParamsInsteadOfGlobal(t *testing.T) {
 	config.Mutate(func(c *config.Config) { c.MinSpeed = 999999 })
 	config.Mutate(func(c *config.Config) { c.SuccessLimit = 777777 })
 	global := newAnalysisStats()
-	applyNodeToStats(global, "🇭🇰HK_1", "vless", 0, false)
+	applyNodeToStats(global, "🇭🇰HK_1", "vless", 0, false, NodeTag{})
 	var captured []byte
 	origSave := saveStats
 	defer func() { saveStats = origSave }()

@@ -105,7 +105,7 @@ func BenchmarkReviewApplyNodeToStats(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		s := newAnalysisStats()
 		for _, name := range names {
-			applyNodeToStats(s, name, "vless", 1024, true)
+			applyNodeToStats(s, name, "vless", 1024, true, NodeTag{})
 		}
 		reviewBenchStatsSink = s.Total
 	}

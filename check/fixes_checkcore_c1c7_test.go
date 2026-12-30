@@ -397,7 +397,7 @@ func TestGateMediaAcquireRespectsTimeoutCtx(t *testing.T) {
 // C6: 双旗只计首旗且 sum(Countries)==Total（首旗=主地区语义固化，不双计）。
 func TestApplyNodeToStatsDoubleFlagCountsFirstOnly(t *testing.T) {
 	s := newAnalysisStats()
-	applyNodeToStats(s, "\U0001F1FA\U0001F1F8US_1\u00b7\U0001F1EF\U0001F1F5JP_2|X", "vless", 0, false)
+	applyNodeToStats(s, "\U0001F1FA\U0001F1F8US_1\u00b7\U0001F1EF\U0001F1F5JP_2|X", "vless", 0, false, NodeTag{})
 	sum := 0
 	for _, v := range s.Countries {
 		sum += v
