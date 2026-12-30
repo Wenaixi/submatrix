@@ -24,11 +24,19 @@ const fail = (msg) => failures.push(msg);
 /**
  * 剥离 JS 里的字符串、模板字符串与注释，只留代码结构。
  * 状态机而非正则：正则处理不了 `'it\'s'` 与嵌套模板。
+ *
+ * 必须同时处理**正则字面量**，否则会大面积误吞真实代码：
+ * 压缩产物里有 `/["'&<>]/.test(x)` 这类写法，它内部的双引号会被当成字符串开头，
+ * 状态机于是一路扫到文件末尾找不到配对的引号，产出只剩 14% 的代码
+ * （131847 → 18823 字节，实测）。所有依赖本函数的断言都会因此**静默失效**：
+ * 扫不到不代表没有，只是没看见。这类「守卫自己瞎了」比缺陷本身更危险。
  */
 function stripLiterals(src) {
   let out = '';
   let i = 0;
   const n = src.length;
+  // 上一个非空白字符（含关键字），用来判断 `/` 是除号还是正则开头。
+  let prevSignificant = '';
   while (i < n) {
     const ch = src[i];
     // 行注释
@@ -43,6 +51,35 @@ function stripLiterals(src) {
       i += 2;
       continue;
     }
+    // 正则字面量：`/` 前面若是「不能作为表达式结尾」的字符，则它是正则开头。
+    // 这是 JS 词法里区分除法与正则的标准启发式，够用且不会误伤正常除法。
+    if (ch === '/' && (prevSignificant === '' || '([{,;:=!&|?+-*%<>~^'.includes(prevSignificant))) {
+      i++;
+      let closed = false;
+      while (i < n) {
+        if (src[i] === '\\') { i += 2; continue; }
+        if (src[i] === '\n') break; // 正则不能跨行，未闭合就是普通除号，退回
+        if (src[i] === '[') { // 字符类内部允许出现未转义的 /
+          i++;
+          while (i < n && src[i] !== ']') {
+            if (src[i] === '\\') i += 2;
+            else i++;
+          }
+          i++;
+          continue;
+        }
+        if (src[i] === '/') { i++; closed = true; break; }
+        i++;
+      }
+      if (closed) {
+        while (i < n && /[a-z]/.test(src[i])) i++; // 跳过 gimsuy 等标志
+        out += '""';
+        prevSignificant = 'x';
+        continue;
+      }
+      // 没闭合（跨行）退回原处，当作普通除号继续走
+      i = Math.max(i, 0);
+    }
     if (ch === '"' || ch === "'" || ch === '`') {
       const quote = ch;
       i++;
@@ -52,18 +89,49 @@ function stripLiterals(src) {
         i++;
       }
       out += '""'; // 占位，保持相邻符号不被粘连
+      prevSignificant = '"';
       continue;
     }
     out += ch;
+    if (!/\s/.test(ch)) prevSignificant = ch;
     i++;
   }
   return out;
 }
 
+/**
+ * 剥离结果自检：剥完之后必须**仍然是代码**。
+ *
+ * 这里不能用「保留字节比例」做判据——实测该判据是错的：
+ * `AnalysisView` 只有 22.6%、`vendor`（lucide 图标库）只有 28%，
+ * 原因却是它们含大段地图坐标 / 图标路径等真实**数据字面量**，
+ * 剥离掉本来就该剥离的内容。按比例卡会把正常产物判成故障。
+ *
+ * 真正要防的是「剥离器在代码中途迷失」：一旦它把某个 `/` 误判成正则开头，
+ * 就会一路吞到文件末尾，剥出来的东西里再也不会有 `function` / `return` 这类结构。
+ * 因此判据改为「剥完后还剩下可识别的代码骨架」。
+ *
+ * 历史上这个 bug 真实发生过：正则字面量里的 `"` 被当成字符串开头，
+ * app.js 从 131847 字节剥到 18823 字节（剩 14%），所有断言照常「通过」——
+ * 因为扫不到的东西永远不会报错。
+ */
+const CODE_SKELETON = /\b(?:function|return|const|let|var|if|for|while)\b/;
+function assertStripSane(file, rawLen, kept) {
+  if (rawLen > 2000 && !CODE_SKELETON.test(kept)) {
+    fail(
+      `${relative(DIST, file)} 剥离后已无可识别的代码骨架` +
+        `（${rawLen} → ${kept.length} 字节）；剥离器中途迷失，本文件的断言全部不算数`,
+    );
+  }
+}
+
 /** 禁用的语法。每条形如 { name, re, hint }。 */
 const FORBIDDEN = [
   { name: '空值合并 ??', re: /[^?]\?\?[^?=]/g, hint: '用 || 或显式判空替代' },
-  { name: '可选链 ?.', re: /\?\./g, hint: '用 && 链或显式判空替代（注意区分三元 ? .5 : 1）' },
+  // 可选链后面必须跟属性名、`[` 或 `(`；跟数字的是三元 `cond ? .5 : 1`，
+  // 压缩后写作 `x?.5:l?1:.6`，裸 `\?\.` 会把它误报成可选链。
+  // 实测这个误报在剥离器修好之后立刻浮现（此前整段代码被吞掉，看不见）。
+  { name: '可选链 ?.', re: /\?\.(?![0-9])/g, hint: '用 && 链或显式判空替代' },
   { name: '逻辑赋值 ||=', re: /\|\|=|&&=|\?\?=/g, hint: '用显式 if 赋值替代' },
 ];
 
@@ -107,7 +175,9 @@ const entries = collectJs(DIST);
 if (entries.length === 0) fail(`产物目录里没有 JS：${DIST}`);
 
 for (const file of entries) {
-  const code = stripLiterals(readFileSync(file, 'utf8'));
+  const raw = readFileSync(file, 'utf8');
+  const code = stripLiterals(raw);
+  assertStripSane(file, raw.length, code);
   for (const { name, re, hint } of FORBIDDEN) {
     re.lastIndex = 0;
     let hit;
@@ -160,7 +230,59 @@ for (const file of cssFiles) {
   }
 }
 
-// 4) 分包契约：React 运行时必须独立成块
+// 4) 产物不得使用 ES2018 及更新的**运行时 API**
+//
+// 与第 2 段（语法）是两件不同的事，必须分开守：esbuild 只降语法、不做 API polyfill。
+// `Promise.allSettled`（ES2020）与 `.finally`（ES2018）的代码能被老内核**解析**成功，
+// 于是整份 JS 照常执行，直到跑到那一行才 TypeError——表现是「页面能打开，
+// 点某个按钮就坏」，比白屏更难归因，用户也难以描述给我们。
+//
+// 实测教训：上一轮把 build.target 降到 es2017，但静态扫描只盯语法，
+// 仍漏掉 3 处 Promise.allSettled 与 3 处 .finally。更根本的是 tsconfig 的 lib
+// 当时写 ES2020，TypeScript 一路放行。现在 tsconfig 已对齐 ES2017，
+// 配合本段构成两道网：类型层拦新增，产物层拦住漏网。
+//
+// 唯一豁免：lib/compat.ts 自己那个 `typeof x.allSettled === 'function'` 探测。
+// 它是守卫本身，按「带 typeof 判断」的形态放行。
+const RUNTIME_APIS = [
+  { name: 'Promise.allSettled（ES2020）', re: /\ballSettled\b/g, fix: '用 lib/compat.ts 的 allSettled/settleAll' },
+  { name: 'Promise.any（ES2021）', re: /\bPromise\.any\b/g, fix: '改 allSettled 或手写竞速' },
+  { name: '.finally（ES2018）', re: /\bfinally\(/g, fix: '用 then(onOk, onErr) 两条分支收尾' },
+  { name: 'Object.fromEntries（ES2019）', re: /\bObject\.fromEntries\b/g, fix: '用 reduce 或手写循环构造对象' },
+  { name: '.flat/.flatMap（ES2019）', re: /\.\s*(?:flat|flatMap)\s*\(/g, fix: '用 concat + 展开或嵌套 map 替代' },
+  { name: 'String.matchAll（ES2020）', re: /\.matchAll\s*\(/g, fix: '用带 g 的正则 exec 循环' },
+  { name: 'String.replaceAll（ES2021）', re: /\.replaceAll\s*\(/g, fix: '用 split/join 或全局正则 replace' },
+  { name: 'Object.hasOwn（ES2022）', re: /\bObject\.hasOwn\b/g, fix: '用 Object.prototype.hasOwnProperty.call' },
+  { name: '.findLast/.findLastIndex（ES2023）', re: /\.\s*(?:findLast|findLastIndex)\s*\(/g, fix: '用倒序 for 循环' },
+  { name: 'structuredClone（最新）', re: /\bstructuredClone\b/g, fix: '用 JSON 深拷贝或手写递归' },
+];
+
+/** 兼容层的能力探测形态：`typeof <标识符>.<api>` 是守卫本身，不是缺陷。 */
+const PROBE_OK = /typeof\s+[A-Za-z_$][\w$]*\.(?:allSettled|any|finally)/;
+
+for (const file of entries) {
+  const raw = readFileSync(file, 'utf8');
+  const code = stripLiterals(raw);
+  assertStripSane(file, raw.length, code);
+  for (const { name, re, fix } of RUNTIME_APIS) {
+    re.lastIndex = 0;
+    let hit;
+    let count = 0;
+    let firstAt = -1;
+    while ((hit = re.exec(code)) !== null) {
+      const around = code.slice(Math.max(0, hit.index - 40), hit.index + 30);
+      if (PROBE_OK.test(around)) continue;
+      count++;
+      if (firstAt < 0) firstAt = hit.index;
+    }
+    if (count > 0) {
+      const line = code.slice(0, firstAt).split('\n').length;
+      fail(`${relative(DIST, file)}:${line} 使用了 ${name}（${count} 处）；${fix}`);
+    }
+  }
+}
+
+// 5) 分包契约：React 运行时必须独立成块
 //
 // 不拆时 Vite 按「谁被最多入口共享」挑一个业务 chunk 当公共容器，
 // 实测把整份 react + react-dom（约 147 KB）塞进了 ErrorBoundary 块。
@@ -173,7 +295,7 @@ if (!hasVendorReact) {
   fail('产物缺少独立的 vendor-react 块；React 运行时被塞进业务 chunk 会让长期缓存失效');
 }
 
-// 5) 结论
+// 6) 结论
 if (failures.length > 0) {
   console.error('浏览器兼容性检查失败：');
   for (const f of failures) console.error('  - ' + f);

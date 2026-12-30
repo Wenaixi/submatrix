@@ -43,10 +43,15 @@ export const GroupNodesPanel: React.FC<{ groupName: string; stats?: GroupStat }>
     // r8frontviews-11：切组先清数据，loading 期间不显示上一组计数。
     setData(null);
     setLoading(true);
-    getNodesView(groupName)
-      .then((d) => { if (!cancelled) setData(d); })
-      .catch((e: any) => { if (!cancelled) { showToast(`加载节点失败: ${e.message}`, true); setData(null); } })
-      .finally(() => { if (!cancelled) setLoading(false); });
+      getNodesView(groupName)
+        .then((d) => { if (!cancelled) setData(d); })
+        .catch((e: any) => { if (!cancelled) { showToast(`加载节点失败: ${e.message}`, true); setData(null); } })
+        // 不用 .finally（ES2018）：Safari 13 / 旧 Android WebView 上没有它，
+        // 到这里会 TypeError，节点面板永远停在加载态。改用 then 的两个分支覆盖成败。
+        .then(
+          () => { if (!cancelled) setLoading(false); },
+          () => { if (!cancelled) setLoading(false); },
+        );
     return () => { cancelled = true; };
   }, [groupName]);
 

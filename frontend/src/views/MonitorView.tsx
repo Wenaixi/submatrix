@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { TelemetryStatus, getStatus, getLogs, clearLogs, triggerCheck, forceClose } from '../api/client';
 import { Play, Square, Trash2, Copy, RefreshCw } from 'lucide-react';
 import { useToast } from '../components/Toast';
+import { allSettled } from '../lib/compat';
 
 export const MonitorView: React.FC = () => {
   const { showToast } = useToast();
@@ -39,7 +40,9 @@ export const MonitorView: React.FC = () => {
         // 两个接口互不依赖，并行取以避免两次串行往返把单轮时间翻倍。
         // 用 allSettled 而不是 all：一个失败不能把另一个已成功的结果一起丢掉，
         // 否则日志接口挂了连检测进度都跟着停更。
-        const [sr, lr] = await Promise.allSettled([getStatus(), getLogs()]);
+        // 用本地 allSettled 而不是 Promise.allSettled：后者是 ES2020 才有的 API，
+        // 构建目标 es2017 不补 API，老内核走到这里 TypeError，监控页每 2 秒轮询就整页崩。
+        const [sr, lr] = await allSettled([getStatus(), getLogs()]);
         if (epoch !== epochRef.current) return;
         if (sr.status === 'fulfilled') setStatus(sr.value);
         if (lr.status === 'fulfilled') setLogs(lr.value.logs || []);

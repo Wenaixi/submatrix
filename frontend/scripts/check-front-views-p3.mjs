@@ -67,7 +67,11 @@ check('FV-04-zero-is-valid', '检测中的 0 不再被 || 换成上一轮旧值'
 // FV-S2：轮询失败不得静默吞掉，且两个接口各自处理（一个失败不丢另一个的成功结果）。
 check('FV-S2-poll-allsettled', '轮询失败可见且不丢弃另一半成功结果', () => {
   const src = read('src/views/MonitorView.tsx');
-  assert(/Promise\.allSettled\(\[getStatus\(\), getLogs\(\)\]\)/.test(src), '仍在用 Promise.all');
+  // 意图：两个接口并行、且一个失败不丢另一个的成功结果。
+  // 实现改为 lib/compat.ts 的 allSettled（两者语义等价；原生的 ES2020 API
+  // 在 Safari 13 / 旧 Android WebView 上不存在，走到那行就 TypeError）。
+  assert(/allSettled\(\[getStatus\(\), getLogs\(\)\]\)/.test(src), '仍在用 Promise.all');
+  assert(!/Promise\.allSettled\(/.test(src), '仍在直接调用 ES2020 的 Promise.allSettled');
   assert(!/catch \(e\) \{\s*\/\/ 静默/.test(src), '仍静默吞错');
   assert(/if \(sr\.status === 'fulfilled'\)/.test(src), '状态结果未单独处理');
   assert(/if \(lr\.status === 'fulfilled'\)/.test(src), '日志结果未单独处理');
@@ -147,9 +151,16 @@ check('FV-BATCH-MUTEX-source', '批量按钮先上锁再排空在途 toggle，�
   const start = src.indexOf('const handleBatchEnabled');
   assert(start >= 0, '缺少批量启停处理函数');
   const fn = src.slice(start, src.indexOf('\n  };', start));
-  const lock = fn.indexOf('savingRef.current');
-  const drain = fn.indexOf('await Promise.allSettled(pending)');
-  assert(lock >= 0 && drain > lock, '未先上锁再等待在途 toggle');
+  // 判据必须是「**赋值** savingRef.current = true」，不是「出现 savingRef.current」：
+  // 函数开头的 `if (savingRef.current) { ... return }` 是一次读取，
+  // 用 indexOf('savingRef.current') 会把它当成上锁，于是「上锁被挪到排空之后」
+  // 这种真实顺序违规照样 PASS——本会话实测抓到过这个假绿。
+  const lock = fn.search(/savingRef\.current\s*=\s*true/);
+  // 排空在途 toggle 的锚点改用兼容层 settleAll（语义等价，避开 ES2020 API）。
+  // 校验的仍是同一件事：先上锁、后等待。
+  const drain = fn.indexOf('await settleAll(pending)');
+  assert(lock >= 0, '批量处理未加保存锁');
+  assert(drain > lock, '未先上锁再等待在途 toggle');
   assert(/const pending = Array\.from\(pendingTogglesRef\.current\)/.test(fn), '未取在途 toggle 快照');
   assert(/ackEnabledByGroup\.current = plan\.ack/.test(fn), '批量后未重建 ack 基线');
   assert(/applyGroups\(\(\) => plan\.groups\)/.test(fn), '批量结果未应用');

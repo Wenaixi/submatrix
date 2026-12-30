@@ -75,7 +75,10 @@ export function LoginPage() {
       .catch(() => {
         /* 版本号取不到不影响登录 */
       })
-      .finally(() => clearTimeout(timer))
+        .then(
+          () => clearTimeout(timer),
+          () => clearTimeout(timer),
+        )
     return () => {
       live = false
       ctrl.abort()

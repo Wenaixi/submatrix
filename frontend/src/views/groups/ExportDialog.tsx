@@ -73,10 +73,13 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({ open, groupName, onC
         setLinkInfo(null);
         showToast(`获取链接信息失败: ${e?.message || '请稍后重试'}`, true);
       })
-      .finally(() => {
-        if (seq !== reqSeqRef.current) return;
-        setLoading(false);
-      });
+      // 收尾放在 then 的第二参而不是 .finally：ES2018 才有的 .finally
+      // 在 Safari 13 / 旧 Android WebView 上不存在，走到这里会 TypeError，
+      // 表现为「导出面板一直转圈」。成功与失败两条路都要走到这里。
+      .then(
+        () => { if (seq === reqSeqRef.current) setLoading(false); },
+        () => { if (seq === reqSeqRef.current) setLoading(false); },
+      );
   }, [open, groupName]);
 
   // 链接由 base + 文件名 + token + #组名 拼成。

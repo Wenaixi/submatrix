@@ -9,6 +9,7 @@ import { GroupDetailDrawer } from './GroupDetailDrawer';
 import { GroupNodesPanel } from './GroupNodesPanel';
 import { GroupSharesPanel } from './GroupSharesPanel';
 import { ExportDialog } from './ExportDialog';
+import { settleAll } from '../../lib/compat';
 import {
   patchGroup, getGroupName, getGroupUrls, hasLocalContent, newGroupTemplate, validateGroupName,
   parsePlatforms, shouldRollback, isGroupEnabled, rollbackEnabled, renameChainConflict, planBatchEnabled,
@@ -391,7 +392,9 @@ const { showToast } = useToast();
     savingRef.current = true;
     try {
       const pending = Array.from(pendingTogglesRef.current);
-      if (pending.length > 0) await Promise.allSettled(pending);
+      // Promise.allSettled 是 ES2020 才有的 API，构建目标降到 es2017 只降语法不补 API，
+      // 老内核会在这行 TypeError。settleAll 等全部结束且永不 reject，语义等价。
+      if (pending.length > 0) await settleAll(pending);
       const plan = planBatchEnabled(groupsRef.current, enabled);
       applyGroups(() => plan.groups);
       ackEnabledByGroup.current = plan.ack;
@@ -521,7 +524,7 @@ const { showToast } = useToast();
     try {
       // 保存前等待在途 toggle 全部落定，避免保存发出中间状态。
       const pending = Array.from(pendingTogglesRef.current);
-      if (pending.length > 0) await Promise.allSettled(pending);
+      if (pending.length > 0) await settleAll(pending);
       const latestGroups = groupsRef.current;
       // 空列表保存会把 config.yaml 的 groups 清空，后端随后按空列表剪除默认分享，
       // 已发出的 /share/<code> 全部失效，而分享码是随机生成、无法恢复。这里挡死。

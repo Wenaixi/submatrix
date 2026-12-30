@@ -159,7 +159,10 @@ await check('front-ui-06', '运行日志轮询有在途标记且并行取数', a
   assert(/if \(inflightRef\.current \|\| document\.hidden\) return/.test(src), '未在入口拦在途请求');
   assert(/inflightRef\.current = true/.test(src), '未置位');
   assert(/finally \{\s*inflightRef\.current = false;\s*\}/.test(src), '未复位');
-  assert(/await Promise\.all(?:Settled)?\(\[getStatus\(\), getLogs\(\)\]\)/.test(src), '两次取数未并行');
+  // 并行取数，且不能因一个接口失败丢掉另一个的成功结果。
+  // 实现已从 Promise.allSettled（ES2020，老内核 TypeError）改为 lib/compat.ts 的
+  // allSettled（原生有就用、没有就用 Promise.all 等价实现）。意图不变，只换实现匹配。
+  assert(/await allSettled\(\[getStatus\(\), getLogs\(\)\]\)/.test(src), '两次取数未并行');
 });
 
 // ---------- front-ui-08：行内开关失败回滚 ----------
@@ -642,7 +645,10 @@ await check('r3-F3-toggle-save-ordering', '保存等待在途 toggle、保存中
   assert(/pendingTogglesRef\.current\.add\(task\)/.test(src), 'toggle 未登记在途');
   assert(/if \(savingRef\.current\) \{\s*\n\s*showToast\('正在保存配置/.test(src), '保存中未禁止 toggle');
   const save = src.slice(src.indexOf('const handleSave = async'), src.indexOf('const clampIdx'));
-  const waitIdx = save.indexOf('await Promise.allSettled(pending)');
+  // 锚点：保存前必须先把在途 toggle 排空。实现已改为 lib/compat.ts 的 settleAll
+  // （原生的 Promise.allSettled 是 ES2020 API，老内核 TypeError），
+  // 但「先上锁 → 排空 → 取 gen → 提交」这条顺序不变式一字未动。
+  const waitIdx = save.indexOf('await settleAll(pending)');
   const genIdx = save.indexOf('const genAtSave = dirtyGenRef.current');
   const sendIdx = save.indexOf('await saveGroups(latestGroups, renames)');
   assert(waitIdx > 0 && genIdx > waitIdx && sendIdx > genIdx, '保存必须在等待 toggle 之后取 gen 并提交');
