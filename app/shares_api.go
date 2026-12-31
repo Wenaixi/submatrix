@@ -134,16 +134,16 @@ func (app *App) createShareHandler(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "必须指定分享的组"})
 		return
 	}
-	// 校验组存在（配置未加载时 currentConfig 返回零值 → 走下方「尚未配置分组」）
-	cfg := currentConfig()
+	// 校验组存在（配置未加载或零配置时 EffectiveGroups 为空 → 走下方「尚未配置分组」）
+	groups := config.EffectiveGroups(*currentConfig())
 	groupExists := false
-	for _, g := range cfg.Groups {
+	for _, g := range groups {
 		if g.Name == req.Group {
 			groupExists = true
 			break
 		}
 	}
-	if len(cfg.Groups) == 0 {
+	if len(groups) == 0 {
 		// 【修复 2026-12-12】修复前这里把 groupExists 置真，等于跳过全部校验：
 		// 任意组名都能建出一条分享，而读取侧要求组名合法且
 		// output/groups/<name>/all.yaml 存在 —— 那条链接永远 403/404，

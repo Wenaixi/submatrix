@@ -23,11 +23,11 @@ func (app *App) triggerGroupCheckHandler(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "组名非法"})
 		return
 	}
-	cfg := config.Current()
-	var grp *config.GroupConfig
-	for i := range cfg.Groups {
-		if cfg.Groups[i].Name == name {
-			grp = &cfg.Groups[i]
+	groups := config.EffectiveGroups(*config.Current())
+	var grp *config.ResolvedGroupConfig
+	for i := range groups {
+		if groups[i].Name == name {
+			grp = &groups[i]
 			break
 		}
 	}
@@ -36,9 +36,9 @@ func (app *App) triggerGroupCheckHandler(c *gin.Context) {
 		return
 	}
 	// 禁用组不得回 200「已触发」：checkProxies 的组循环会跳过它，实际零检测。
-	// Enabled 是三态指针：nil 表示沿用默认（启用），显式 false 才是禁用。
+	// ResolvedGroupConfig.Enabled 已按三态解析（nil 继承默认启用），false 才是禁用。
 	// 判断在 claim 之前，checking 根本不会被置位，更谈不上泄漏。
-	if grp.Enabled != nil && !*grp.Enabled {
+	if !grp.Enabled {
 		c.JSON(http.StatusConflict, gin.H{"error": "分组已禁用: " + name})
 		return
 	}

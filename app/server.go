@@ -1656,7 +1656,7 @@ func (app *App) getNodesView(c *gin.Context) {
 	}
 	var allNodes []any
 	total, alive, skipped, slow := 0, 0, 0, 0
-	for _, g := range currentConfig().Groups {
+	for _, g := range config.EffectiveGroups(*currentConfig()) {
 		// 组名直接参与路径拼接：非法名（如 ../escape）会让 filepath.Join
 		// 清理到组目录之外，读到任意位置的 nodes-view.json。
 		// 单组模式上面已有同一道闸，全部组模式必须同口径。

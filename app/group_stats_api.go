@@ -109,7 +109,7 @@ func loadNodesView(path string) (view nodesViewFile, modTime time.Time, ok bool)
 // groupSourceKeys 把组配置里的来源按实际拉取口径归一成有序、去重的净键：
 // 远程 URL 用 proxy.CanonicalSourceKey（相对引用先展开为站内入口再脱敏），
 // 本地内容固定为 local://<组名>，与 FetchGroupProxies 写入节点的 sub_url 一致。
-func groupSourceKeys(grp config.GroupConfig) []string {
+func groupSourceKeys(grp config.ResolvedGroupConfig) []string {
 	keys := make([]string, 0, len(grp.URLs)+1)
 	seen := make(map[string]bool, len(grp.URLs)+1)
 	add := func(k string) {
@@ -135,7 +135,7 @@ func groupSourceKeys(grp config.GroupConfig) []string {
 
 // aggregateGroupStat 读取一个组的 nodes-view.json 并汇总来源对照。
 // 文件缺失或损坏只降级成 HasData=false，不让整个统计接口 500。
-func aggregateGroupStat(outputPath string, grp config.GroupConfig) groupStat {
+func aggregateGroupStat(outputPath string, grp config.ResolvedGroupConfig) groupStat {
 	keys := groupSourceKeys(grp)
 	stat := groupStat{Sources: make([]sourceStat, 0, len(keys))}
 	// 本轮拉取失败原因。SubStats 以「一轮检测」为生命周期（app.resetSubStats
@@ -237,8 +237,8 @@ func snapshotSubStatErrors() map[string]string {
 // 不读历史池、不返回节点明细，供分组表格与抽屉/节点面板轻量轮询。
 func (app *App) getGroupStats(c *gin.Context) {
 	out := make(map[string]groupStat)
-	cfg := config.Current()
-	if len(cfg.Groups) == 0 {
+	groups := config.EffectiveGroups(*config.Current())
+	if len(groups) == 0 {
 		c.JSON(http.StatusOK, gin.H{"groups": out})
 		return
 	}
@@ -247,7 +247,7 @@ func (app *App) getGroupStats(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取输出目录失败"})
 		return
 	}
-	for _, grp := range cfg.Groups {
+	for _, grp := range groups {
 		// 组名来自配置，仍校验字符集：拼路径前挡住手工改配置写出的 ../ 之类路径。
 		if !groupNamePattern.MatchString(grp.Name) {
 			continue

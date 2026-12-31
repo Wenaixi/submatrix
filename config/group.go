@@ -1038,6 +1038,23 @@ func ResolveAllGroups(global Config) []ResolvedGroupConfig {
 	return res
 }
 
+// EffectiveGroups 返回对外可见的生效组：显式 groups 交给 ResolveAllGroups 解析；
+// 仅当没有 groups 且老配置 sub-urls 至少有一条非空条目时，返回合成的 default 组；
+// 零配置（既无 groups 也无 sub-urls）返回空。
+//
+// 与 ResolveAllGroups 的差别只在零配置：检测与导出的既有兜底是「空配置也可能有
+// 一个 default 组」（已被测试锁死），API 读取层则必须用本函数判断组是否存在——
+// 否则未配置时会凭空冒出一个可以建分享、取统计的 default 组。
+func EffectiveGroups(global Config) []ResolvedGroupConfig {
+	if len(global.Groups) > 0 {
+		return ResolveAllGroups(global)
+	}
+	if len(filterCleanUrls(global.SubUrls)) == 0 {
+		return nil
+	}
+	return ResolveAllGroups(global)
+}
+
 // sortResolvedGroups 按 Priority 升序稳定排序（priority 相同保持配置声明顺序）。
 func sortResolvedGroups(groups []ResolvedGroupConfig) {
 	sort.SliceStable(groups, func(i, j int) bool {
