@@ -101,6 +101,24 @@ func (app *App) handleLogin(c *gin.Context) {
 	})
 }
 
+// verifySessionLocked 在已持有 authMu 写锁的临界区内，取当前凭据快照并用它复检会话 Cookie。
+//
+// 为什么必须在锁内复检：handler 入口读到的 a 是取锁前的快照；从 a.VerifySession 通过到
+// 抢到 authMu 之间，并发登出/改密会轮换 session_secret，让这份 Cookie 已经失效。
+// 只校验旧快照挡不住这个窗口——登出处理函数早就有锁内复检，setup 与 change-password
+// 此前只复检业务条件（Initialized、旧密码），漏了会话这一道。
+//
+// 接口只收 cookie：把「读哪份快照 + 拿它校验」收在一处，避免每个写入口各写一份而漏掉。
+// 调用方必须已持有 authMu，并自行处理 cur==nil（凭据未加载）与 ok==false（会话已失效）。
+func (app *App) verifySessionLocked(cookie string) (*AuthConfig, bool) {
+	cur := app.auth
+	if cur == nil {
+		return nil, false
+	}
+	_, ok := cur.VerifySession(cookie)
+	return cur, ok
+}
+
 // handleLogout 清除会话 Cookie，并轮换会话密钥。
 //
 // 轮换是必须的：无状态 HMAC 会话没有服务端会话表，只清浏览器 Cookie 的话，
@@ -151,14 +169,14 @@ func (app *App) handleLogout(c *gin.Context) {
 	// 落盘失败回 500 且不报 ok、不替换内存、不清 Cookie——浏览器仍持旧会话，
 	// 与「还没轮换成功」这一事实一致；假报成功会让用户以为旧会话已失效。
 	app.authMu.Lock()
-	cur := app.auth
+	cur, sessionOK := app.verifySessionLocked(cookie)
 	if cur == nil {
 		app.authMu.Unlock()
 		app.clearSessionCookie(c)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "凭据未加载"})
 		return
 	}
-	if _, ok := cur.VerifySession(cookie); !ok {
+	if !sessionOK {
 		app.authMu.Unlock()
 		app.clearSessionCookie(c)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "会话无效或已过期"})
@@ -294,10 +312,16 @@ func (app *App) handleSetup(c *gin.Context) {
 	// 否则并发改密/登出基于旧快照落盘会互相覆盖（原子写只保单文件完整，不防丢更新）。
 	dir := filepath.Dir(app.configPath)
 	app.authMu.Lock()
-	cur := app.auth
+	cur, sessionOK := app.verifySessionLocked(cookie)
 	if cur == nil {
 		app.authMu.Unlock()
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "凭据未加载"})
+		return
+	}
+	// 锁内会话复检，与登出同口径：旧快照上通过的会话可能已被并发登出/改密轮换作废。
+	if !sessionOK {
+		app.authMu.Unlock()
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录"})
 		return
 	}
 	// r8appweb-7：锁内对当前凭据复检 Initialized（与 change-password 的
@@ -382,11 +406,19 @@ func (app *App) handleChangePassword(c *gin.Context) {
 	// 并发改密若各持旧快照先后 Save，后写者会用旧快照覆盖先写者的新密码
 	// （丢更新）。校验必须在锁内对当前凭据做，锁外校验无意义。
 	app.authMu.Lock()
-	cur := app.auth
+	cur, sessionOK := app.verifySessionLocked(cookie)
 	if cur == nil {
 		app.authMu.Unlock()
 		throttle.release(source)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "凭据未加载"})
+		return
+	}
+	// 锁内会话复检，与登出同口径：旧快照上通过的会话可能已被并发登出/改密轮换作废。
+	// release 撤销上面 allow 的预占：会话失效不是密码猜错，不该消耗限流额度。
+	if !sessionOK {
+		app.authMu.Unlock()
+		throttle.release(source)
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录"})
 		return
 	}
 	if !cur.VerifyPassword(req.OldPassword) {
