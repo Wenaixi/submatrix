@@ -108,6 +108,9 @@ func loonLine(p model.Proxy) (string, bool) {
 			if sni := sniOf(p); sni != "" {
 				parts = append(parts, "tls-name="+sanitizeLineValue(sni))
 			}
+			if p.Get("skip-cert-verify") == true {
+				parts = append(parts, "skip-cert-verify=true")
+			}
 		}
 		if networkLower(p) == "ws" {
 			parts = append(parts, "transport=ws")
@@ -126,6 +129,9 @@ func loonLine(p model.Proxy) (string, bool) {
 			parts = append(parts, "over-tls=true")
 			if sni := sniOf(p); sni != "" {
 				parts = append(parts, "tls-name="+sanitizeLineValue(sni))
+			}
+			if p.Get("skip-cert-verify") == true {
+				parts = append(parts, "skip-cert-verify=true")
 			}
 		}
 		// vless 的 ws 传输此前完全没处理，vless+ws 节点被降级成裸 TCP。
@@ -148,11 +154,15 @@ func loonLine(p model.Proxy) (string, bool) {
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "tls-name="+sanitizeLineValue(sni))
 		}
+		// hysteria2 隐含 TLS：与 Surge 同一口径，skip-cert-verify 不依赖节点的 tls 字段。
+		if p.Get("skip-cert-verify") == true {
+			parts = append(parts, "skip-cert-verify=true")
+		}
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "http", "socks5":
 		typ := "HTTP"
-		if p.Type() == "socks5" {
+		if strings.EqualFold(p.Type(), "socks5") {
 			typ = "Socks5"
 		}
 		// 官方 loon.js：HTTP 启用 TLS 时类型直接写 HTTPS；Socks5 类型不变，

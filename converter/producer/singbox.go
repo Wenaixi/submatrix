@@ -147,7 +147,7 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 		}
 	case "vmess":
 		ob["uuid"] = p.GetString("uuid")
-		ob["security"] = "auto"
+		ob["security"] = vmessSecurity(p)
 		// alterId 已由 NormalizeNode 归一成 int 或省略；nil 时不写 null，
 		// sing-box 的 alter_id 是整数，缺省即 0。
 		if aid := p.Get("alterId"); aid != nil {

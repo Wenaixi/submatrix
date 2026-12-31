@@ -224,7 +224,7 @@ func qxLine(p model.Proxy) (string, bool) {
 
 	case "http", "socks5":
 		typ := "http"
-		if p.Type() == "socks5" {
+		if strings.EqualFold(p.Type(), "socks5") {
 			typ = "socks5"
 		}
 		parts = []string{typ + "=" + hostPort}

@@ -96,7 +96,7 @@ func egernProxyObject(p model.Proxy, m map[string]any) (map[string]any, bool) {
 	case "vmess":
 		key = "vmess"
 		obj["user_id"] = p.GetString("uuid")
-		obj["security"] = egernVmessSecurity(p)
+		obj["security"] = vmessSecurity(p)
 		if egernVmessLegacy(p) {
 			obj["legacy"] = true
 		}
@@ -626,12 +626,16 @@ func egernSSMethod(method string) string {
 	return method
 }
 
-// egernVmessSecurity 取 vmess 的 security，缺省 auto（官方 normalize 的默认语义）。
-func egernVmessSecurity(p model.Proxy) string {
-	if c := cipherOf(p); c != "" {
+// vmessSecurity 取 vmess 的 security 字段：节点 cipher 有值就用它，缺省 auto。
+// 只接受 VMess 标准的 security 取值，未知值一律回退 auto——把任意字符串原样
+// 写进严格解码的客户端配置，会让整份产物的解析直接失败。
+func vmessSecurity(p model.Proxy) string {
+	switch c := strings.ToLower(strings.TrimSpace(cipherOf(p))); c {
+	case "auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305":
 		return c
+	default:
+		return "auto"
 	}
-	return "auto"
 }
 
 // egernVmessLegacy 对应官方 legacy 判定：aead 显式为 false，或 alterId 非 0。
