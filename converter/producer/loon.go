@@ -207,10 +207,6 @@ func loonLine(p model.Proxy) (string, bool) {
 					parts = append(parts, `alpn="`+alpn+`"`)
 				}
 			}
-			// 官方 loon.js:786：socks5 的 tfo 键是 tfo=（不是 fast-open）。
-			if v := p.Get("tfo"); v != nil {
-				parts = append(parts, "tfo="+fmt.Sprint(v))
-			}
 		} else if p.Get("tls") == true {
 			if sni := sniOf(p); sni != "" {
 				parts = append(parts, "sni="+sanitizeLineValue(sni))
@@ -219,6 +215,7 @@ func loonLine(p model.Proxy) (string, bool) {
 				parts = append(parts, "skip-cert-verify=true")
 			}
 		}
+		parts = appendLoonL4Flags(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
 	default:
@@ -226,15 +223,31 @@ func loonLine(p model.Proxy) (string, bool) {
 	}
 }
 
-// appendLoonL4Flags 只追加与 TLS 无关的传输开关（udp / fast-open）。
-// tls-name 由各协议分支自己写：vmess/vless/trojan/hysteria2 都已写过，整段复用
-// appendLoonCommon 会把 tls-name 重复一遍。
+// appendLoonL4Flags 只追加与 TLS 无关的传输开关，按协议把键名差异收在一处：
+// ss/ssr/trojan/vmess/vless/hysteria2 用 udp=true / fast-open=true（true-only）；
+// http/socks5 的 TCP Fast Open 键是 tfo=（官方 appendIfPresent：存在即写，
+// tfo=false 也写，不依赖 tls）；http 不认 udp，socks5 在 udp=true 时写 udp=true。
+// tls-name 仍由各协议分支自己写：整段复用 appendLoonCommon 会把 tls-name 写重复。
 func appendLoonL4Flags(parts []string, p model.Proxy) []string {
-	if p.Get("udp") == true {
-		parts = append(parts, "udp=true")
-	}
-	if p.Get("tfo") == true {
-		parts = append(parts, "fast-open=true")
+	switch strings.ToLower(p.Type()) {
+	case "http":
+		if v := p.Get("tfo"); v != nil {
+			parts = append(parts, "tfo="+fmt.Sprint(v))
+		}
+	case "socks5":
+		if v := p.Get("tfo"); v != nil {
+			parts = append(parts, "tfo="+fmt.Sprint(v))
+		}
+		if p.Get("udp") == true {
+			parts = append(parts, "udp=true")
+		}
+	default:
+		if p.Get("udp") == true {
+			parts = append(parts, "udp=true")
+		}
+		if p.Get("tfo") == true {
+			parts = append(parts, "fast-open=true")
+		}
 	}
 	return parts
 }

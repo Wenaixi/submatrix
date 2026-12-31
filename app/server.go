@@ -1414,6 +1414,38 @@ func (app *App) updateConfig(c *gin.Context) {
 			return writeErr
 		}
 
+		// ④e 监听端口与无分组时全局订阅来源：与 subctl collectProblems 同口径。
+		// 省略 listen-port 时 probe 保留默认 :8199；显式空/非法值在运行期会静默回落
+		// 或跳过 HTTP（subctl 与 GUI 已拒绝），保存前拦下。
+		if _, err := config.ParseListenPort(probe.ListenPort); err != nil {
+			writeErr = err
+			writeIsReject = true
+			return writeErr
+		}
+		// 仅当没有 groups 时全局 sub-urls / sub-urls-remote 才会被 default 组使用；
+		// 有 groups 时与 subctl 一致不校验已忽略字段。不搬「至少一个来源」总量闸：
+		// WebUI 允许保存空 groups 的未完成配置。URL 文案经 app 现有脱敏，避免回显 token。
+		if len(probe.Groups) == 0 {
+			validateSources := func(field string, urls []string) error {
+				for _, u := range urls {
+					if err := config.ValidateSubURL(strings.TrimSpace(u)); err != nil {
+						return fmt.Errorf("全局 %s 不合法 %s: %s", field, redactPreviewURL(u), redactPreviewErrText(err.Error()))
+					}
+				}
+				return nil
+			}
+			if err := validateSources("sub-urls", probe.SubUrls); err != nil {
+				writeErr = err
+				writeIsReject = true
+				return writeErr
+			}
+			if err := validateSources("sub-urls-remote", probe.SubUrlsRemote); err != nil {
+				writeErr = err
+				writeIsReject = true
+				return writeErr
+			}
+		}
+
 		// ⑤ 备份 → 原子替换。备份失败不阻断（可能是只读目录），但要留日志。
 		if bakPath, err := backupConfigFile(app.configPath); err != nil {
 			slog.Warn("配置写入前备份失败，继续写入", "err", err)

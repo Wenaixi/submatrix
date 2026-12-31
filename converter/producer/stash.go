@@ -57,7 +57,7 @@ func produceStash(ps []model.Proxy, opts Options) ([]byte, error) {
 // sanitizeStashProxy 按官方 stash.js 的字段约定清洗单个节点（在 mihomo 清洗之后）。
 //
 // Stash 与 mihomo 同属 Clash 体系，多数字段一致，但若干协议有专属名字：
-// hysteria2 认 auth 不认 password，vmess/vless 认 servername 不认 sni，
+// hysteria2 认 auth 不认 password，vmess 认 servername 不认 sni（vless 相反，认 sni），
 // tuic 无 token 时需补 version 5，trojan/tuic/hysteria/hysteria2/anytls 等
 // TLS 隐含协议不接受 tls 字段。
 //
@@ -77,10 +77,13 @@ func sanitizeStashProxy(m map[string]any, t string) map[string]any {
 			delete(m, "sni")
 		}
 	case "vless":
-		// 官方 stash.js 与 vmess 同向：sni → servername。
-		if stashPresent(m, "sni") {
-			m["servername"] = m["sni"]
-			delete(m, "sni")
+		// 官方 stash.js 与 Stash 文档认 sni（与 vmess 相反）：sni ??= servername 后删 servername；
+		// 已有 sni 优先，只在 sni 缺失/null 时迁入 servername。
+		if stashPresent(m, "servername") {
+			if !stashPresent(m, "sni") {
+				m["sni"] = m["servername"]
+			}
+			delete(m, "servername")
 		}
 	case "tuic":
 		m["alpn"] = stashALPN(m["alpn"])

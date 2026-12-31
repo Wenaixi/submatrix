@@ -51,13 +51,13 @@ func TestStashFieldMapping(t *testing.T) {
 			absent: []string{"password", "servername"},
 		},
 		{
-			name: "vless sni 转 servername（与 vmess 同向）",
+			name: "vless 保留 sni（官方认 sni，与 vmess 相反）",
 			raw: map[string]any{
 				"type": "vless", "name": "v", "server": "1.2.3.4", "port": 443,
 				"uuid": "u", "sni": "b.com",
 			},
-			want:   map[string]any{"servername": "b.com"},
-			absent: []string{"sni"},
+			want:   map[string]any{"sni": "b.com"},
+			absent: []string{"servername"},
 		},
 		{
 			name: "vmess sni 转 servername 且其它字段不误删",
