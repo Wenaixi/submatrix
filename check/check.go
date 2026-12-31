@@ -1121,21 +1121,13 @@ func (pc *ProxyChecker) runAliveStage(ctx context.Context, db *maxminddb.Reader)
 						}
 					}()
 					if checkCtxDone(ctx) {
-						if job.aliveMarked.CompareAndSwap(false, true) {
-							pc.pt.CountAlive(false)
-						}
-						pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
-						job.Close()
+						pc.finishAliveFailure(job, "untested") // 取消未测，保留历史分
 						return
 					}
 					// 自适应闸门（net-guard 关闭或网络健康时几乎零开销）：
 					// 仅当本机网络真的连不上外网时才收紧同时在途的测活数（最低保留 1/2），恢复后自动加回。
 					if !utils.NetGuard.Acquire(ctx, utils.GateAlive) {
-						if job.aliveMarked.CompareAndSwap(false, true) {
-							pc.pt.CountAlive(false)
-						}
-						pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
-						job.Close()
+						pc.finishAliveFailure(job, "untested") // 未获闸门同样未测，保留历史分
 						return
 					}
 					acquired = true
@@ -1159,12 +1151,13 @@ func (pc *ProxyChecker) runAliveStage(ctx context.Context, db *maxminddb.Reader)
 					acquired = false
 
 					if !isAlive {
-						// 记录非存活
-						if job.aliveMarked.CompareAndSwap(false, true) {
-							pc.pt.CountAlive(false)
+						if checkCtxDone(ctx) {
+							// 在途测活被取消（达 SuccessLimit 或外部停止）：取消不是节点死亡，
+							// 记 untested 保留历史分，与入口取消口径一致。
+							pc.finishAliveFailure(job, "untested")
+							return
 						}
-						pc.scoreAndRecycle(job.Result.Proxy, "alive_fail", 0, nil) // 失败打分扣除
-						job.Close()
+						pc.finishAliveFailure(job, "alive_fail") // 失败打分扣除
 						return // 不进入 speed/media
 					}
 
@@ -1173,12 +1166,12 @@ func (pc *ProxyChecker) runAliveStage(ctx context.Context, db *maxminddb.Reader)
 						ok, loc, ip := checkCloudflareSafe(ctx, job.Client.Client, nil)
 						job.IsCfAccessible, job.CfLoc, job.CfIP = ok, loc, ip
 						if config.Current().DropBadCfNodes && !job.IsCfAccessible {
-							// 记录丢弃
-							if job.aliveMarked.CompareAndSwap(false, true) {
-								pc.pt.CountAlive(false)
+							if checkCtxDone(ctx) {
+								// CF 检查途中被取消：同样不是节点故障，记 untested。
+								pc.finishAliveFailure(job, "untested")
+								return
 							}
-							pc.scoreAndRecycle(job.Result.Proxy, "alive_fail", 0, nil) // 视为故障
-							job.Close()
+							pc.finishAliveFailure(job, "alive_fail") // 视为故障
 							return
 						}
 					}
@@ -1264,22 +1257,12 @@ func (pc *ProxyChecker) runSpeedStage(ctx context.Context, cancel context.Cancel
 						}
 					}()
 					if checkCtxDone(ctx) {
-						if job.speedMarked.CompareAndSwap(false, true) {
-							pc.pt.CountSpeed(false)
-						}
-						pc.rollbackCountedJob(job)
-						pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
-						job.Close()
+						pc.abandonJob(job, "测速阶段取消丢弃", abandonStageSpeed)
 						return
 					}
 					// 测速闸门：本机网络拥塞时收紧同时下载的节点数（网络健康时不阻塞）
 					if !utils.NetGuard.Acquire(ctx, utils.GateSpeed) {
-						if job.speedMarked.CompareAndSwap(false, true) {
-							pc.pt.CountSpeed(false)
-						}
-						pc.rollbackCountedJob(job)
-						pc.scoreAndRecycle(job.Result.Proxy, "untested", 0, nil) // 抢救
-						job.Close()
+						pc.abandonJob(job, "测速闸门未获许可，丢弃", abandonStageSpeed)
 						return
 					}
 					acquired = true
@@ -1291,6 +1274,12 @@ func (pc *ProxyChecker) runSpeedStage(ctx context.Context, cancel context.Cancel
 					speed, _, err := platform.CheckSpeed(ctx, job.Client.Client, getBytes, pc.grp.SpeedTestURL, downloadTimeout, pc.grp.DownloadMB)
 					utils.NetGuard.Release(utils.GateSpeed)
 					acquired = false
+					if checkCtxDone(ctx) {
+						// 在途测速被取消：CheckSpeed 因 ctx 取消失败返回 err 时，
+						// 不能当成「速度不达标」写成 slow 并投递——那会把取消误报成慢速节点。
+						pc.abandonJob(job, "测速阶段检测取消", abandonStageSpeed)
+						return
+					}
 					success := err == nil && speed >= pc.grp.MinSpeed
 					if job.speedMarked.CompareAndSwap(false, true) {
 						pc.pt.CountSpeed(success)
@@ -1420,9 +1409,6 @@ func (pc *ProxyChecker) runMediaStageAndCollect(db *maxminddb.Reader, ctx contex
 						// 只在没开启测速时接受媒体检测停止信号
 						// 丢弃结果
 						if checkCtxDone(ctx) {
-							if job.mediaMarked.CompareAndSwap(false, true) {
-								pc.pt.CountMedia()
-							}
 							// 免测速路已在交棒成功后 incrementAvailable，此处丢弃必须配对递减。
 							pc.abandonJob(job, "媒体阶段取消丢弃", abandonStageMedia)
 							return
@@ -1461,6 +1447,14 @@ func (pc *ProxyChecker) runMediaStageAndCollect(db *maxminddb.Reader, ctx contex
 					}
 
 					pc.updateProxyName(&job.Result, job.Client, job.Speed, db, job.CfLoc, job.CfIP, ctx)
+
+					// 改名过程可能发位置/ISP 查询（最长秒级），取消可能落在这段窗口里。
+					// 与入口、投递前两次复查同口径：取消走 abandon、不投递，
+					// 否则取消后仍投递成功结果，可用数会超过 SuccessLimit。
+					if checkCtxDone(ctx) {
+						pc.abandonJob(job, "节点改名阶段检测取消", abandonStageMedia)
+						return
+					}
 
 					// 记录节点下载速度
 					job.Result.Speed = job.Speed
@@ -2826,6 +2820,23 @@ func (pc *ProxyChecker) rollbackCountedJob(job *ProxyJob) {
 // 内部委托 rollbackCountedJob 统一回滚。
 func (pc *ProxyChecker) rollbackCountedAvail(job *ProxyJob) {
 	pc.rollbackCountedJob(job)
+}
+
+// finishAliveFailure 收尾「尚未占名额、尚未投递」的 alive 阶段未通过节点。
+//
+// 固定三步：CAS 标记后计一次非存活（保证 aliveMarked 至多计一次）、按 scoreState
+// 打分回收、关闭连接。scoreState 只能是 "untested"（取消/未获闸门/未测，保留历史分）
+// 或 "alive_fail"（测活失败或 CF 不合格，扣分）——scoreAndRecycle 对两者扣分不同，
+// 不能合并成一个字符串。调用方自己负责 return：本函数只收尾，不改控制流。
+//
+// 本函数只覆盖「占名额之前」的丢弃；handleRegionFiltered（还要投递 skipped）、
+// abandonJob（已占名额要回滚、可能要补阶段计数）各有语义，不走这里。
+func (pc *ProxyChecker) finishAliveFailure(job *ProxyJob, scoreState string) {
+	if job.aliveMarked.CompareAndSwap(false, true) {
+		pc.pt.CountAlive(false)
+	}
+	pc.scoreAndRecycle(job.Result.Proxy, scoreState, 0, nil)
+	job.Close()
 }
 
 // abandonJob 统一处理阶段间交棒被取消时的收尾，按待补阶段配对计数。
