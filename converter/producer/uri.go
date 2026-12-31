@@ -202,7 +202,8 @@ func vmessToURI(p model.Proxy) (string, error) {
 		"port": strconv.Itoa(p.Port()),
 		"id":   p.GetString("uuid"),
 		"aid":  aid,
-		"net":  networkOf(p),
+		"scy":  vmessSecurity(p),
+		"net":  networkLower(p),
 		"type": "none",
 		"host": hostOf(p),
 		"path": pathOf(p),
@@ -226,7 +227,7 @@ func vmessToURI(p model.Proxy) (string, error) {
 
 func vlessToURI(p model.Proxy, name string) (string, error) {
 	q := url.Values{}
-	if n := networkOf(p); n != "" && n != "tcp" {
+	if n := networkLower(p); n != "tcp" {
 		q.Set("type", n)
 	}
 	if path := pathOf(p); path != "" {
@@ -282,7 +283,7 @@ func trojanToURI(p model.Proxy, name string) string {
 	} else if sni := p.GetString("servername"); sni != "" {
 		q.Set("sni", sni)
 	}
-	if n := networkOf(p); n != "" && n != "tcp" {
+	if n := networkLower(p); n != "tcp" {
 		q.Set("type", n)
 	}
 	if path := pathOf(p); path != "" {

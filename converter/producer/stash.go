@@ -135,15 +135,22 @@ func sanitizeStashProxy(m map[string]any, t string) map[string]any {
 		}
 	}
 
-	// ws 的空路径补 /（官方 stash.js）。
-	if n, _ := m["network"].(string); strings.EqualFold(n, "ws") {
-		opts, ok := m["ws-opts"].(map[string]any)
-		if !ok {
-			opts = map[string]any{}
-			m["ws-opts"] = opts
-		}
-		if !stashPresent(opts, "path") {
-			opts["path"] = "/"
+	// ws 的空路径补 /（官方 stash.js）。network 可能带大写或首尾空白：
+	// 判据与输出必须同口径，先把 map 里的 network 归一，再按归一值决定是否补 path。
+	// 只在原本存在 network 键时归一，不给无 network 的节点凭空加 network: tcp。
+	// 用输出 map 自己的 network 归一（networkLower(p) 会把显式空串补成 tcp）。
+	if s, ok := m["network"].(string); ok {
+		n := strings.ToLower(strings.TrimSpace(s))
+		m["network"] = n
+		if n == "ws" {
+			opts, ok := m["ws-opts"].(map[string]any)
+			if !ok {
+				opts = map[string]any{}
+				m["ws-opts"] = opts
+			}
+			if !stashPresent(opts, "path") {
+				opts["path"] = "/"
+			}
 		}
 	}
 	return m

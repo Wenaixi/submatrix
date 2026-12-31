@@ -77,6 +77,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		if obfs := p.GetString("obfs"); obfs != "" {
 			parts = append(parts, "obfs="+sanitizeLineValue(obfs))
 		}
+		parts = appendLoonL4Flags(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "trojan":
@@ -99,10 +100,11 @@ func loonLine(p model.Proxy) (string, bool) {
 		if p.Get("skip-cert-verify") == true {
 			parts = append(parts, "skip-cert-verify=true")
 		}
+		parts = appendLoonL4Flags(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "vmess":
-		parts := []string{"vmess", sanitizeLineValue(normalizedServer(p)), itoa(p.Port()), sanitizeLineValue(cipherOf(p)), sanitizeLineValue(p.GetString("uuid"))}
+		parts := []string{"vmess", sanitizeLineValue(normalizedServer(p)), itoa(p.Port()), sanitizeLineValue(loonVmessSecurity(p)), sanitizeLineValue(p.GetString("uuid"))}
 		if p.Get("tls") == true {
 			parts = append(parts, "over-tls=true")
 			if sni := sniOf(p); sni != "" {
@@ -121,6 +123,7 @@ func loonLine(p model.Proxy) (string, bool) {
 				parts = append(parts, "host="+sanitizeLineValue(host))
 			}
 		}
+		parts = appendLoonL4Flags(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "vless":
@@ -147,6 +150,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		if flow := p.GetString("flow"); flow != "" {
 			parts = append(parts, "flow="+sanitizeLineValue(flow))
 		}
+		parts = appendLoonL4Flags(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "hysteria2":
@@ -158,6 +162,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		if p.Get("skip-cert-verify") == true {
 			parts = append(parts, "skip-cert-verify=true")
 		}
+		parts = appendLoonL4Flags(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "http", "socks5":
@@ -221,19 +226,41 @@ func loonLine(p model.Proxy) (string, bool) {
 	}
 }
 
-func appendLoonCommon(parts []string, p model.Proxy) []string {
+// appendLoonL4Flags 只追加与 TLS 无关的传输开关（udp / fast-open）。
+// tls-name 由各协议分支自己写：vmess/vless/trojan/hysteria2 都已写过，整段复用
+// appendLoonCommon 会把 tls-name 重复一遍。
+func appendLoonL4Flags(parts []string, p model.Proxy) []string {
 	if p.Get("udp") == true {
 		parts = append(parts, "udp=true")
 	}
 	if p.Get("tfo") == true {
 		parts = append(parts, "fast-open=true")
 	}
+	return parts
+}
+
+func appendLoonCommon(parts []string, p model.Proxy) []string {
+	parts = appendLoonL4Flags(parts, p)
 	if p.Get("tls") == true {
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "tls-name="+sanitizeLineValue(sni))
 		}
 	}
 	return parts
+}
+
+// loonVmessSecurity 把节点 cipher 归一成 Loon 的 VMess security 写法。
+// Loon 官方取值是 auto / aes-128-gcm / chacha20-ietf-poly1305 / none：
+// 内部规范名 chacha20-poly1305 要换成 chacha20-ietf-poly1305，zero 与未知值回退 auto。
+func loonVmessSecurity(p model.Proxy) string {
+	switch c := vmessSecurity(p); c {
+	case "zero":
+		return "auto"
+	case "chacha20-poly1305":
+		return "chacha20-ietf-poly1305"
+	default:
+		return c
+	}
 }
 
 // loonTLSProfile 对应官方 getLoonTlsProfile：显式 _loon_tls_profile 命中白名单

@@ -121,6 +121,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 		if p.Get("tls") == true {
 			parts = appendSurgeSkipCertVerify(parts, p)
 		}
+		parts = appendSurgeTFO(parts, p)
 		return name + " = " + strings.Join(parts, ", "), true
 
 	case "vless":
@@ -146,6 +147,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 		if p.Get("tls") == true {
 			parts = appendSurgeSkipCertVerify(parts, p)
 		}
+		parts = appendSurgeTFO(parts, p)
 		return name + " = " + strings.Join(parts, ", "), true
 
 	case "hysteria2":
@@ -201,6 +203,20 @@ func appendCommonSurge(parts []string, p model.Proxy) []string {
 		}
 	}
 	parts = appendSurgeSkipCertVerify(parts, p)
+	return parts
+}
+
+// appendSurgeTFO 按官方 surge.js 的取键顺序追加 TCP Fast Open：tfo 优先，缺省才看
+// fast-open 别名；只有显式 true 才输出。vmess/vless 的 UDP 由协议本身承载，
+// 不能用 appendCommonSurge（它会写 udp-relay 和重复 sni）。
+func appendSurgeTFO(parts []string, p model.Proxy) []string {
+	v := p.Get("tfo")
+	if v == nil {
+		v = p.Get("fast-open")
+	}
+	if v == true {
+		parts = append(parts, "tfo=true")
+	}
 	return parts
 }
 

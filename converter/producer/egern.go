@@ -110,7 +110,7 @@ func egernProxyObject(p model.Proxy, m map[string]any) (map[string]any, bool) {
 		// 官方 egern.js:455-466 只在 tcp（或无 network）分支里给 flow 赋值，
 		// ws / h2 / http / grpc 即使节点带了 flow 也不输出。
 		if flow := p.GetString("flow"); flow != "" {
-			if n := strings.ToLower(networkOf(p)); n == "" || n == "tcp" {
+			if n := networkLower(p); n == "" || n == "tcp" {
 				obj["flow"] = flow
 			}
 		}
@@ -120,8 +120,9 @@ func egernProxyObject(p model.Proxy, m map[string]any) (map[string]any, bool) {
 	case "trojan":
 		key = "trojan"
 		// 官方 egern.js:85-87 只接受 http / ws / tcp 传输。
-		// 守卫与下方分支必须同口径（都小写），否则 network=WS 会被放行却丢掉 ws。
-		network := strings.ToLower(networkOf(p))
+		// 守卫与下方分支必须同口径（都走 networkLower），否则 network=WS / " WS "
+		// 会被放行却丢掉 ws。
+		network := networkLower(p)
 		if network != "" && network != "tcp" && network != "ws" && network != "http" {
 			return nil, false
 		}
@@ -195,7 +196,7 @@ func egernProxyObject(p model.Proxy, m map[string]any) (map[string]any, bool) {
 		}
 	case "anytls":
 		// 官方 Egern 的 anytls 只支持 tcp 传输。
-		if n := strings.ToLower(networkOf(p)); n != "" && n != "tcp" {
+		if n := networkLower(p); n != "" && n != "tcp" {
 			return nil, false
 		}
 		key = "anytls"
@@ -451,7 +452,7 @@ func egernSnellVersion(v any) (int, bool) {
 
 // egernTransport 按官方 egern.js 构造 vmess/vless 的 transport。
 func egernTransport(p model.Proxy) map[string]any {
-	network := strings.ToLower(networkOf(p))
+	network := networkLower(p)
 	tls := p.Get("tls") == true
 	sni := sniOf(p)
 	scv, hasSCV := p.Get("skip-cert-verify").(bool)
@@ -549,7 +550,7 @@ func egernTransport(p model.Proxy) map[string]any {
 
 // egernTransportSupported 报告传输层是否有 Egern 可表达的形态。
 func egernTransportSupported(p model.Proxy) bool {
-	switch strings.ToLower(networkOf(p)) {
+	switch networkLower(p) {
 	case "", "tcp", "ws", "http", "h2", "grpc":
 		return true
 	default:
@@ -631,7 +632,9 @@ func egernSSMethod(method string) string {
 // 写进严格解码的客户端配置，会让整份产物的解析直接失败。
 func vmessSecurity(p model.Proxy) string {
 	switch c := strings.ToLower(strings.TrimSpace(cipherOf(p))); c {
-	case "auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305":
+	case "chacha20-poly1305", "chacha20-ietf-poly1305":
+		return "chacha20-poly1305"
+	case "auto", "none", "zero", "aes-128-gcm":
 		return c
 	default:
 		return "auto"
