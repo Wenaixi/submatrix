@@ -131,6 +131,9 @@ const trustedHistoryKey = "_trusted_history"
 // 保证漏消费时也会被落盘层剥除，随机令牌保证订阅源无法伪造。
 const historySourceKey = "_history_source"
 
+// maxHistoryScore 是历史分上限，与 scoreAndRecycle 写回时的上限同口径。
+const maxHistoryScore = 20
+
 // takeHistoryProvenance 消费节点上的历史来源凭据，返回它是否确由本实例历史池并入。
 // 正常路径读清洗时写入的 historySourceKey；尚未清洗、仍带合法 trustedHistoryKey
 // 的直接调用也认。任何值不等于本实例令牌的凭据一律删除，并沿用入口防线删掉
@@ -174,19 +177,42 @@ func mergeHistoryPoolWithGroupToken(current []map[string]any, history []map[stri
 	if len(history) == 0 {
 		return current
 	}
-	seen := make(map[string]struct{}, len(current)+len(history))
+	seen := make(map[string]map[string]any, len(current)+len(history))
 	for _, p := range current {
-		seen[utils.GenerateProxyKey(p)] = struct{}{}
+		key := utils.GenerateProxyKey(p)
+		if _, exists := seen[key]; !exists {
+			seen[key] = p
+		}
 	}
 	merged := current
 	added := 0
 	skippedAdded := 0
+	inherited := 0
 	for _, p := range history {
 		key := utils.GenerateProxyKey(p)
-		if _, exists := seen[key]; exists {
+		if cur, exists := seen[key]; exists {
+			// 同指纹：本轮订阅源数据优先（端口/凭据/SNI 可能已变），但仍在源的
+			// 活跃节点必须继承历史分，否则每轮从 10 重算，跨轮累计与衰减失效。
+			// 只在本实例令牌下继承：合法历史分必须经令牌打标才能在入站清洗存活；
+			// raw_name 由本轮命名链重新捕获，不把当前或历史自带的原名借可信通道放行。
+			// 只继承正分：loadGroupHistory 会把非法值归一成 0，0/负分不是可继承的健康分，
+			// 覆盖 current 反而会让它错过默认的 10 分起点。上限与评分写回同口径。
+			if cur != nil && trustedToken != "" {
+				if score, ok := historyScoreValue(p); ok && score > 0 {
+					if score > maxHistoryScore {
+						score = maxHistoryScore
+					}
+					cur["history_score"] = score
+					delete(cur, "raw_name")
+					cur[trustedHistoryKey] = trustedToken
+					inherited++
+				}
+			}
 			continue
 		}
-		seen[key] = struct{}{}
+		// 历史已补入的 key 用 nil 占位：后续同指纹历史条目只跳过，
+		// 不能被当成 current 继承（否则会改写已补入节点的分数与令牌）。
+		seen[key] = nil
 		// 打可信标记：本节节点来自本机 history.yaml（见 loadGroupHistory），
 		// 其 history_score 与 raw_name 是上一轮检测的真实记录，须在入站清洗时保留。
 		// 标记值为本实例随机令牌；订阅源自带 bool/猜测值会在清洗时被删并删两键。
@@ -203,8 +229,8 @@ func mergeHistoryPoolWithGroupToken(current []map[string]any, history []map[stri
 		merged = append(merged, p)
 		added++
 	}
-	if added > 0 {
-		slog.Info("已并入历史节点", "数量", added, "其中本轮过滤跳过", skippedAdded, "历史池总数", len(history))
+	if added > 0 || inherited > 0 {
+		slog.Info("已并入历史节点", "数量", added, "其中本轮过滤跳过", skippedAdded, "继承历史分", inherited, "历史池总数", len(history))
 	}
 	return merged
 }

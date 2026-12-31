@@ -2147,7 +2147,8 @@ func validateGroupName(name string) string {
 // validateGroupEntries 校验一份组列表的全部字段约束，两个保存入口共用。
 //
 // 覆盖：组名（字符集、Windows 保留名、大小写不敏感判重）、至少一个订阅
-// 来源（URL 或本地内容）、订阅 URL 协议、本地内容大小、规则预设。
+// 来源（URL 或本地内容）、订阅 URL 协议、本地内容大小、规则预设、
+// name-blocks 块类型与组级 isp-mode 枚举。
 // 组名必须由调用方先修剪：saveGroupsHandler 会落盘修剪值，所以它先修剪；
 // updateConfig 原样写回用户文本，因此带首尾空白的组名应当被拒绝。
 //
@@ -2178,6 +2179,16 @@ func validateGroupEntries(groups []config.GroupConfig) string {
 		}
 		if !config.IsKnownRulePreset(g.RulePreset) {
 			return "规则预设不合法: " + g.RulePreset + "（合法取值：" + strings.Join(config.KnownRulePresets(), "/") + "）"
+		}
+		// 未知块类型在运行期会被 NormalizeNameBlocks / EffectiveNameBlocks 静默丢弃，
+		// 保存成功却少了块甚至退回旧命名；入口必须在这里拦住（与 subctl 同口径）。
+		for _, b := range g.NameBlocks {
+			if !config.IsKnownNameBlockType(b.Type) {
+				return "组 " + g.Name + " name-blocks 未知类型: " + b.Type + "（合法值：" + strings.Join(config.KnownNameBlockTypes(), "/") + "）"
+			}
+		}
+		if g.ISPMode != nil && !config.IsKnownISPMode(*g.ISPMode) {
+			return "组 " + g.Name + " isp-mode 不合法: " + *g.ISPMode + "（合法值：" + strings.Join(config.KnownISPModes(), "/") + "）"
 		}
 	}
 	return ""
