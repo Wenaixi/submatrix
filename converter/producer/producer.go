@@ -639,3 +639,11 @@ func lineSkipReason(p model.Proxy) string {
 	}
 	return ""
 }
+
+// anytlsNetworkOK 是 QX/Loon 共用的 anytls 传输层判据：官方两个 producer
+// 都只支持 tcp（network 缺省视为 tcp）。共享闸 lineSkipReason 为其它协议
+// 放行 ws，因此 anytls 必须单独过这一关，不能降级写成裸 TCP 行。
+func anytlsNetworkOK(p model.Proxy) bool {
+	n := networkLower(p)
+	return n == "" || n == "tcp"
+}

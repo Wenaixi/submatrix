@@ -35,7 +35,7 @@ func produceQX(ps []model.Proxy, opts Options) ([]byte, error) {
 			continue
 		}
 		// 官方 qx.js:568-573：anytls 不支持非 tcp 传输，整条跳过并计数。
-		if t == "anytls" && !qxAnytlsNetworkOK(p) {
+		if t == "anytls" && !anytlsNetworkOK(p) {
 			skipped++
 			continue
 		}
@@ -134,12 +134,6 @@ func appendQXNetOpts(parts []string, p model.Proxy) []string {
 		parts = qxAppendKV(parts, "udp-relay", fmt.Sprint(v))
 	}
 	return parts
-}
-
-// qxAnytlsNetworkOK 对应官方 qx.js:568-573：anytls 只支持 tcp 传输。
-func qxAnytlsNetworkOK(p model.Proxy) bool {
-	n := networkLower(p)
-	return n == "" || n == "tcp"
 }
 
 // qxLine 把单个节点转成 QX 的一行配置。

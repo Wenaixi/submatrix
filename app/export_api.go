@@ -27,15 +27,15 @@ func exportBaseURL(c *gin.Context, groupName string) string {
 // handleExportLinks 返回每组拼链接所需的 base 与 token。
 // 只返回已启用的组：禁用组的产物可能过期，导出它会误导用户。
 //
-// 组的解析走 config.ResolveAllGroups 而不是直接遍历 Groups：
-// 后者是用户原始配置，Enabled 为 nil 表示启用、组列表为空时还隐含一个 default 组，
-// 这些语义 ResolveAllGroups 已经处理过，与检测流程 app.checkProxies 同口径。
+// 组的解析走 config.EffectiveGroups：显式 groups 由它委托 ResolveAllGroups
+// 解析 Enabled 三态；只写全局 sub-urls 的旧配置仍合成 default；零配置
+// （无 groups 且无有效 sub-urls）返回空，不再导出 UI 不可见的幻影 default。
 func (app *App) handleExportLinks(c *gin.Context) {
 	if config.Current() == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "配置未加载"})
 		return
 	}
-	groups := config.ResolveAllGroups(*config.Current())
+	groups := config.EffectiveGroups(*config.Current())
 	out := make(map[string]gin.H, len(groups))
 	for _, g := range groups {
 		if !g.Enabled || g.Name == "" {

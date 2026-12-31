@@ -23,6 +23,7 @@ func produceLoon(ps []model.Proxy, opts Options) ([]byte, error) {
 	supported := map[string]bool{
 		"ss": true, "ssr": true, "trojan": true, "vmess": true,
 		"vless": true, "http": true, "socks5": true, "hysteria2": true,
+		"anytls": true,
 	}
 
 	var b strings.Builder
@@ -34,6 +35,12 @@ func produceLoon(ps []model.Proxy, opts Options) ([]byte, error) {
 		}
 		// REALITY / 无法表达的 ss 混淆 / hysteria2 混淆：整条跳过，不写降级行。
 		if lineSkipReason(p) != "" {
+			skipped++
+			continue
+		}
+		// 官方 loon.js 的 anytls 只支持 tcp/空 network；通用闸放行 ws，
+		// 必须在协议入口拒绝，否则会写出客户端按裸 TCP 连接的坏行。
+		if t == "anytls" && !anytlsNetworkOK(p) {
 			skipped++
 			continue
 		}
@@ -165,6 +172,46 @@ func loonLine(p model.Proxy) (string, bool) {
 		parts = appendLoonL4Flags(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
+	case "anytls":
+		// 官方 loon.js anytls：隐含 TLS，位置参数是 server/port/password，
+		// 不写 over-tls/transport；只输出当前官方分支仍保留的字段。
+		parts := []string{"anytls", sanitizeLineValue(normalizedServer(p)), itoa(p.Port()), sanitizeLineValue(p.GetString("password"))}
+		for _, key := range []string{"idle-session-timeout", "max-stream-count"} {
+			// Number.isInteger 语义：只接受整数值（含整值浮点/无符号量），数字字符串不写。
+			if v := numericString(p.Get(key)); v != "" {
+				parts = append(parts, key+"="+v)
+			}
+		}
+		if p.Get("skip-cert-verify") == true {
+			parts = append(parts, "skip-cert-verify=true")
+		}
+		if profile := loonTLSProfile(p); profile != "" {
+			parts = append(parts, "tls-profile="+profile)
+		}
+		if alpn := loonALPN(p); alpn != "" {
+			parts = append(parts, `alpn="`+loonALPNReplacer.Replace(alpn)+`"`)
+		}
+		if sni := sniOf(p); sni != "" {
+			parts = append(parts, "tls-name="+sanitizeLineValue(sni))
+		}
+		if fingerprint := p.GetString("tls-fingerprint"); fingerprint != "" {
+			parts = append(parts, "tls-cert-sha256="+sanitizeLineValue(fingerprint))
+		}
+		if pubkey := p.GetString("tls-pubkey-sha256"); pubkey != "" {
+			parts = append(parts, "tls-pubkey-sha256="+sanitizeLineValue(pubkey))
+		}
+		parts = appendLoonL4Flags(parts, p)
+		switch p.GetString("block-quic") {
+		case "on":
+			parts = append(parts, "block-quic=true")
+		case "off":
+			parts = append(parts, "block-quic=false")
+		}
+		if v := loonIPMode(p); v != "" {
+			parts = append(parts, "ip-mode="+sanitizeLineValue(v))
+		}
+		return name + " = " + strings.Join(parts, ","), true
+
 	case "http", "socks5":
 		typ := "HTTP"
 		if strings.EqualFold(p.Type(), "socks5") {
@@ -224,7 +271,7 @@ func loonLine(p model.Proxy) (string, bool) {
 }
 
 // appendLoonL4Flags 只追加与 TLS 无关的传输开关，按协议把键名差异收在一处：
-// ss/ssr/trojan/vmess/vless/hysteria2 用 udp=true / fast-open=true（true-only）；
+// ss/ssr/trojan/vmess/vless/hysteria2/anytls 用 udp=true / fast-open=true（true-only）；
 // http/socks5 的 TCP Fast Open 键是 tfo=（官方 appendIfPresent：存在即写，
 // tfo=false 也写，不依赖 tls）；http 不认 udp，socks5 在 udp=true 时写 udp=true。
 // tls-name 仍由各协议分支自己写：整段复用 appendLoonCommon 会把 tls-name 写重复。
@@ -324,4 +371,27 @@ func loonALPN(p model.Proxy) string {
 		}
 	}
 	return strings.Join(out, ",")
+}
+
+// loonIPMode 按官方 loon.js 的 ipVersions 映射输出 ip-mode；
+// 未知值原样保留，字段缺失/null 不输出。
+func loonIPMode(p model.Proxy) string {
+	v := p.Get("ip-version")
+	if v == nil {
+		return ""
+	}
+	switch s := fmt.Sprint(v); s {
+	case "dual":
+		return "dual"
+	case "ipv4":
+		return "v4-only"
+	case "ipv6":
+		return "v6-only"
+	case "ipv4-prefer":
+		return "prefer-v4"
+	case "ipv6-prefer":
+		return "prefer-v6"
+	default:
+		return s
+	}
 }
