@@ -623,7 +623,7 @@ func lineSkipReason(p model.Proxy) string {
 	// 传输层：surge/loon/qx 的节点行只有 tcp 与 ws 两种形态（各分支仅在
 	// network==ws 时写传输参数）。grpc / http(h2) / xhttp 等写出的行语法合法，
 	// 但客户端会按 TCP 直连，必然连不上且日志无任何线索。
-	switch strings.ToLower(networkOf(p)) {
+	switch networkLower(p) {
 	case "", "tcp", "ws":
 	default:
 		return "传输层无法表达"

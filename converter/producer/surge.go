@@ -109,7 +109,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 				parts = append(parts, "sni="+sanitizeLineValue(sni))
 			}
 		}
-		if n := networkOf(p); n == "ws" {
+		if networkLower(p) == "ws" {
 			parts = append(parts, "ws=true")
 			if path := pathOf(p); path != "" {
 				parts = append(parts, "ws-path="+sanitizeLineValue(path))
@@ -134,7 +134,7 @@ func surgeLine(p model.Proxy) (string, bool) {
 		if flow := p.GetString("flow"); flow != "" {
 			parts = append(parts, "flow="+sanitizeLineValue(flow))
 		}
-		if n := networkOf(p); n == "ws" {
+		if networkLower(p) == "ws" {
 			parts = append(parts, "ws=true")
 			if path := pathOf(p); path != "" {
 				parts = append(parts, "ws-path="+sanitizeLineValue(path))

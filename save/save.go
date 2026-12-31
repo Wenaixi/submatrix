@@ -428,8 +428,7 @@ func readFileWithinDir(root, target string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("产物目录不可达: %w", err)
 	}
-	rel, err := filepath.Rel(evalRoot, evalPath)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if !utils.WithinDir(evalRoot, evalPath) {
 		return nil, fmt.Errorf("本地模板符号链接逃逸出产物目录: %s", target)
 	}
 	return os.ReadFile(evalPath)

@@ -83,7 +83,7 @@ func loonLine(p model.Proxy) (string, bool) {
 		parts := []string{"Trojan", sanitizeLineValue(normalizedServer(p)), itoa(p.Port()), sanitizeLineValue(p.GetString("password"))}
 		// 官方 loon.js 的 trojan ws 分支：transport=ws + path + host。
 		// trojan 的 TLS 是隐含的，官方不输出 over-tls，这里也不加。
-		if networkOf(p) == "ws" {
+		if networkLower(p) == "ws" {
 			parts = append(parts, "transport=ws")
 			if path := pathOf(p); path != "" {
 				parts = append(parts, "path="+sanitizeLineValue(path))
@@ -109,7 +109,7 @@ func loonLine(p model.Proxy) (string, bool) {
 				parts = append(parts, "tls-name="+sanitizeLineValue(sni))
 			}
 		}
-		if networkOf(p) == "ws" {
+		if networkLower(p) == "ws" {
 			parts = append(parts, "transport=ws")
 			if path := pathOf(p); path != "" {
 				parts = append(parts, "path="+sanitizeLineValue(path))
@@ -129,7 +129,7 @@ func loonLine(p model.Proxy) (string, bool) {
 			}
 		}
 		// vless 的 ws 传输此前完全没处理，vless+ws 节点被降级成裸 TCP。
-		if networkOf(p) == "ws" {
+		if networkLower(p) == "ws" {
 			parts = append(parts, "transport=ws")
 			if path := pathOf(p); path != "" {
 				parts = append(parts, "path="+sanitizeLineValue(path))

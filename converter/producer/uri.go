@@ -453,6 +453,17 @@ func networkOf(p model.Proxy) string {
 	return "tcp"
 }
 
+// networkLower 返回归一化（小写、去空白）的传输层名，供所有「按 network 分支」
+// 的判据统一使用。
+//
+// 判据与写出必须同口径：安全闸 lineSkipReason 用小写判定放行 ws，写出侧若再拿
+// 原始 networkOf 精确比较 "ws"，network=WS 就会通过闸门却被写成语法合法、却
+// 连不上的裸 TCP 行（日志也不会有线索）。Egern 早已因此修过一次，其余平台
+// 一并收进这里，不得再各自 ToLower 或各自比较。
+func networkLower(p model.Proxy) string {
+	return strings.ToLower(strings.TrimSpace(networkOf(p)))
+}
+
 // hostOf 从 ws-opts / h2-opts 里读出 host 头。
 func hostOf(p model.Proxy) string {
 	for _, key := range []string{"ws-opts", "h2-opts"} {

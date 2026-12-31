@@ -82,7 +82,7 @@ func qxBoolValue(key string, v any) (bool, bool) {
 // 此前 vmess 先追加 obfs=over-tls、ws 分支再追加 obfs=ws，同一行出现两个 obfs 键，
 // 严格解析的客户端会整行丢弃；vmess+ws+tls 是免费订阅里最常见的组合。
 func appendQXWS(parts []string, p model.Proxy) []string {
-	if networkOf(p) == "ws" {
+	if networkLower(p) == "ws" {
 		obfs := "ws"
 		if p.Get("tls") == true {
 			obfs = "wss"
@@ -138,7 +138,7 @@ func appendQXNetOpts(parts []string, p model.Proxy) []string {
 
 // qxAnytlsNetworkOK 对应官方 qx.js:568-573：anytls 只支持 tcp 传输。
 func qxAnytlsNetworkOK(p model.Proxy) bool {
-	n := strings.ToLower(strings.TrimSpace(networkOf(p)))
+	n := networkLower(p)
 	return n == "" || n == "tcp"
 }
 
@@ -172,7 +172,7 @@ func qxLine(p model.Proxy) (string, bool) {
 	case "trojan":
 		parts = []string{"trojan=" + hostPort, "password=" + sanitizeLineValue(p.GetString("password"))}
 		// 官方 qx.js:305-315：ws 时用 obfs 承载传输层（TLS 时 wss），并带 uri/host。
-		if networkOf(p) == "ws" {
+		if networkLower(p) == "ws" {
 			obfs := "ws"
 			if p.Get("tls") == true {
 				obfs = "wss"
@@ -186,7 +186,7 @@ func qxLine(p model.Proxy) (string, bool) {
 			}
 		}
 		// ws 的 TLS 已由 obfs=wss 表达，官方只在非 ws 时才追加 over-tls。
-		if p.Get("tls") == true && networkOf(p) != "ws" {
+		if p.Get("tls") == true && networkLower(p) != "ws" {
 			parts = qxAppendKV(parts, "over-tls", "true")
 		}
 		// 官方 qx.js:328-350：tls-host 与 tls-verification 只在 tls 时输出。
@@ -236,7 +236,7 @@ func qxLine(p model.Proxy) (string, bool) {
 		}
 		// 官方 qx.js：非 ws 且启用 TLS 时补 over-tls 与 tls-host，否则客户端按明文连接。
 		if p.Get("tls") == true {
-			if networkOf(p) != "ws" {
+			if networkLower(p) != "ws" {
 				parts = qxAppendKV(parts, "over-tls", "true")
 			}
 			parts = appendQXTLSVerification(parts, p)

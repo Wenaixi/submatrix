@@ -395,16 +395,12 @@ func isLoopbackHostname(host string) bool {
 
 // validateUnderDir 判断 target 是否位于 dir 之内（且不是 dir 自身）。
 //
-// 判据与 gateway 的路径穿越检查同口径：filepath.Rel 后拒绝绝对路径、
-// "." 与以 ".." 开头的相对路径。字符串前缀比较（HasPrefix）做不到这件事：
+// 判据收在 utils.WithinDir 一处（全仓唯一的词法判界内核），这里只是 app 包内
+// 的旧入口名，保留以让既有调用点与测试不改名。字符串前缀比较（HasPrefix）做不到这件事：
 // output/groups/g10/x.yaml 以 output/groups/g1 开头，却是兄弟目录不是子路径；
 // 分隔符写法差异（正反斜杠、大小写）也会让前缀比较失真。
 func validateUnderDir(dir, target string) bool {
-	rel, err := filepath.Rel(dir, target)
-	if err != nil || filepath.IsAbs(rel) || rel == "." {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+	return utils.WithinDir(dir, target)
 }
 
 // resolveUnderDir 在 validateUnderDir 的词法判界之后再按**真实路径**判一次。
@@ -700,8 +696,7 @@ func readShareGroupFile(groupName, fileName string) ([]byte, error) {
 	}
 	base := outputDir()
 	target := filepath.Join(base, "groups", groupName, fileName)
-	rel, err := filepath.Rel(base, target)
-	if err != nil || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
+	if !utils.WithinDir(base, target) {
 		return nil, os.ErrPermission
 	}
 	resolved, err := filepath.EvalSymlinks(target)
@@ -712,8 +707,7 @@ func readShareGroupFile(groupName, fileName string) ([]byte, error) {
 	if err != nil {
 		realBase = base
 	}
-	rel, err = filepath.Rel(realBase, resolved)
-	if err != nil || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
+	if !utils.WithinDir(realBase, resolved) {
 		return nil, os.ErrPermission
 	}
 	st, err := os.Stat(resolved)

@@ -214,7 +214,7 @@ func toSingBoxOutbound(p model.Proxy) (map[string]any, bool) {
 	// 客户端必然连不上且日志无线索。宁可整条跳过，由 produceSingBox 统一计数告警。
 	if tr := buildSingBoxTransport(p); tr != nil {
 		ob["transport"] = tr
-	} else if n := strings.ToLower(networkOf(p)); n != "" && n != "tcp" {
+	} else if n := networkLower(p); n != "" && n != "tcp" {
 		return nil, false
 	}
 	return ob, true
@@ -301,7 +301,7 @@ func buildSingBoxTLS(p model.Proxy) map[string]any {
 }
 
 func buildSingBoxTransport(p model.Proxy) map[string]any {
-	switch networkOf(p) {
+	switch networkLower(p) {
 	case "ws":
 		tr := map[string]any{"type": "ws"}
 		if path := pathOf(p); path != "" {
