@@ -100,7 +100,7 @@ func (app *App) handleExportFile(c *gin.Context) {
 		return
 	}
 	// APPWEB-7：真实路径判界，读写都用解析后的路径。
-	realTarget, ok := resolveUnderDir(groupDir, target)
+	realTarget, ok := resolveGroupFile(dir, groupName, fileName)
 	if !ok {
 		c.String(http.StatusForbidden, "非法路径")
 		return

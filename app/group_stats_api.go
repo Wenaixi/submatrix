@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -145,8 +144,14 @@ func aggregateGroupStat(outputPath string, grp config.ResolvedGroupConfig) group
 	// 可能被并发写入，遍历必须在锁内完成。
 	fetchErrors := snapshotSubStatErrors()
 
-	path := filepath.Join(outputPath, "groups", grp.Name, "nodes-view.json")
-	if view, modTime, ok := loadNodesView(path); ok {
+	path, within := resolveGroupFile(outputPath, grp.Name, "nodes-view.json")
+	var view nodesViewFile
+	var modTime time.Time
+	loaded := false
+	if within {
+		view, modTime, loaded = loadNodesView(path)
+	}
+	if loaded {
 		stat.HasData = true
 		stat.Total = view.Total
 		stat.Alive = view.Alive

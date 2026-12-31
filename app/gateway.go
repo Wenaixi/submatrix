@@ -181,7 +181,7 @@ func RegisterGroupRoutes(router *gin.Engine, outputPath string, authMiddleware g
 			return
 		}
 		// APPWEB-7：词法判界挡不住软链，按真实路径再判一次并使用解析后的路径。
-		realFile, ok := resolveUnderDir(groupDir, targetFile)
+		realFile, ok := resolveGroupFile(outputPath, groupName, relPath)
 		if !ok {
 			c.String(http.StatusBadRequest, "文件路径非法")
 			return

@@ -1665,8 +1665,11 @@ func (app *App) getNodesView(c *gin.Context) {
 	}
 
 	readOne := func(name string) (map[string]any, bool) {
-		p := filepath.Join(saver.OutputPath, "groups", name, "nodes-view.json")
-		data, err := os.ReadFile(p)
+		realPath, ok := resolveGroupFile(saver.OutputPath, name, "nodes-view.json")
+		if !ok {
+			return nil, false
+		}
+		data, err := os.ReadFile(realPath)
 		if err != nil {
 			return nil, false
 		}

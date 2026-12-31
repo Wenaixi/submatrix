@@ -428,6 +428,30 @@ func resolveUnderDir(dir, target string) (string, bool) {
 	return realTarget, true
 }
 
+// resolveGroupFile 把组内相对路径解析为真实文件路径，并确认结果仍落在该组的
+// 预期目录内。outputRoot 必须是受信任的输出根（不能是从请求拼出的组目录）：
+// 先以 outputRoot 的真实路径构造 groups/<name>，再校验 EvalSymlinks(target)
+// 仍位于该目录。组目录自身软链、文件软链逃出组目录、跨组目录链接都会拒绝。
+func resolveGroupFile(outputRoot, groupName, relPath string) (string, bool) {
+	if groupName == "" || !groupNamePattern.MatchString(groupName) {
+		return "", false
+	}
+	realRoot, err := filepath.EvalSymlinks(outputRoot)
+	if err != nil {
+		return "", false
+	}
+	groupDir := filepath.Join(realRoot, "groups", groupName)
+	target := filepath.Join(groupDir, relPath)
+	if !validateUnderDir(groupDir, target) {
+		return "", false
+	}
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err != nil || !validateUnderDir(groupDir, realTarget) {
+		return "", false
+	}
+	return realTarget, true
+}
+
 // serveShareFile 校验并返回分享文件：
 // 鉴权链：码校验 → 分享存在 → 启用 → 未过期 → 文件白名单 → 记统计 → 返回
 func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
@@ -458,7 +482,8 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 	}
 
 	// 定位组产物目录
-	groupDir := filepath.Join(outputDir(), "groups", sh.GroupName)
+	outRoot := outputDir()
+	groupDir := filepath.Join(outRoot, "groups", sh.GroupName)
 	if sh.GroupName == "" {
 		// 空组名 = 全部组？此处兼容：仅允许根产物目录（实际为 groups 下全部，简化：拒绝）
 		c.String(http.StatusForbidden, "分享未绑定组")
@@ -478,7 +503,7 @@ func serveShareFile(c *gin.Context, code, fileName, clientIP string) {
 		return
 	}
 	// APPWEB-7：词法判界挡不住软链，按真实路径再判一次并使用解析后的路径。
-	realPath, ok := resolveUnderDir(groupDir, absPath)
+	realPath, ok := resolveGroupFile(outRoot, sh.GroupName, fileName)
 	if !ok {
 		c.String(http.StatusForbidden, "非法路径")
 		return
@@ -694,20 +719,8 @@ func readShareGroupFile(groupName, fileName string) ([]byte, error) {
 	if !groupNamePattern.MatchString(groupName) || groupName == "" {
 		return nil, os.ErrPermission
 	}
-	base := outputDir()
-	target := filepath.Join(base, "groups", groupName, fileName)
-	if !utils.WithinDir(base, target) {
-		return nil, os.ErrPermission
-	}
-	resolved, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		return nil, err
-	}
-	realBase, err := filepath.EvalSymlinks(base)
-	if err != nil {
-		realBase = base
-	}
-	if !utils.WithinDir(realBase, resolved) {
+	resolved, ok := resolveGroupFile(outputDir(), groupName, fileName)
+	if !ok {
 		return nil, os.ErrPermission
 	}
 	st, err := os.Stat(resolved)
