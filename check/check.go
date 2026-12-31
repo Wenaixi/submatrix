@@ -985,7 +985,9 @@ func (pc *ProxyChecker) distributeJobs(proxies []map[string]any, ctx context.Con
 				if skipped, _ := mapping["skipped"].(bool); skipped {
 					r := Result{Proxy: mapping}
 					pc.pt.CountSkipped()
-					pc.scoreAndRecycle(mapping, "success", 0, &r)
+					// 协议过滤命中不是检测成功：按 untested 处理（历史节点保留原分，
+					// 尚未测过的新鲜节点不进历史池），与地区过滤 skipped 同口径。
+					pc.scoreAndRecycle(mapping, "untested", 0, &r)
 					pc.resultChan <- r
 					continue
 				}
@@ -1591,18 +1593,23 @@ func sanitizeInboundStateToken(m map[string]any, filtered bool, trustedToken str
 	delete(m, "_state")
 	delete(m, "_state_reason")
 	delete(m, "skipped")
+	// 来源凭据恒先删：订阅源自带的同名键不得把新鲜节点伪装成历史节点。
+	delete(m, historySourceKey)
 	// 入站可伪造并直读的内部键：
 	// history_score 被 scoreAndRecycle 直读计入历史池，伪造顶格分会污染评分；
 	// group_proxy 在组未配 Proxy 时经 CreateClient 被选作拨号器，伪造等于未授权任意代理；
 	// raw_name 仅在缺失时才回填，伪造值会被保留并顶替真实原始名回填 name。
 	// 例外：标记值等于本实例随机令牌，才保留 history_score/raw_name（本机历史池
 	// merge 时以该实例令牌打标）。订阅源自带 bool_true、空串或猜测值一律不命中；
-	// 令牌每实例随机，源端无法预知。标记恒删，不往下流。
+	// 令牌每实例随机，源端无法预知。标记恒删，不往下流；通过校验的改写为
+	// historySourceKey（同令牌），供 scoreAndRecycle 判定来源后立即消费。
 	tokenVal, _ := m[trustedHistoryKey].(string)
 	trusted := trustedToken != "" && tokenVal == trustedToken
 	delete(m, trustedHistoryKey)
 	delete(m, "group_proxy")
-	if !trusted {
+	if trusted {
+		m[historySourceKey] = trustedToken
+	} else {
 		delete(m, "history_score")
 		delete(m, "raw_name")
 	}
@@ -3092,25 +3099,25 @@ func containsLocation(filterLocs []string, country string) bool {
 // 入口防线：若节点仍带 _trusted_history 标记而值不等于本实例令牌，说明未经本实例
 // 合法 merge / 清洗——删伪造分与标记后再评分（取消早回收路径已先清洗，此为纵深）。
 func (pc *ProxyChecker) scoreAndRecycle(proxy map[string]any, state string, speed int, result *Result) {
-	if v, exists := proxy[trustedHistoryKey]; exists {
-		tokenVal, _ := v.(string)
-		if pc == nil || pc.trustedHistoryToken == "" || tokenVal != pc.trustedHistoryToken {
-			delete(proxy, trustedHistoryKey)
-			delete(proxy, "history_score")
-			delete(proxy, "raw_name")
-		} else {
-			// 合法令牌但尚未清洗（理论上分发已清洗）：删标记后保留两键继续评分。
-			delete(proxy, trustedHistoryKey)
-		}
+	token := ""
+	if pc != nil {
+		token = pc.trustedHistoryToken
 	}
-	// 识别是否是历史节点或刚成功的节点
-	// 历史来源仅限本机回环 URL（旧全局产物回灌），公网组 URL（/group/<name>/all.yaml）不算历史
-	urlStr, _ := proxy["sub_url"].(string)
-	isLocalHistoryURL := strings.Contains(urlStr, "127.0.0.1") ||
-		strings.Contains(urlStr, "localhost") ||
-		strings.Contains(urlStr, "::1")
-	isHistory := isLocalHistoryURL &&
-		(strings.Contains(urlStr, "/history.yaml") || strings.Contains(urlStr, "/all.yaml"))
+	// 历史来源判定收在 takeHistoryProvenance：入站清洗把本实例可信令牌转成
+	// historySourceKey，打分入口校验并消费；未经清洗、仍带合法令牌的直接调用也认。
+	isHistory := takeHistoryProvenance(proxy, token)
+
+	// 旧局部回灌口径仍保留：本机回环 URL 的历史/聚合产物节点（过去按 sub_url 识别）。
+	// 新历史池载入的节点保留原始订阅 URL（通常 https://...），不能靠 URL 判据，
+	// 否则失败/取消既不计分也不回收，use-history-result 的衰减与续命对普通组失效。
+	if !isHistory {
+		urlStr, _ := proxy["sub_url"].(string)
+		isLocalHistoryURL := strings.Contains(urlStr, "127.0.0.1") ||
+			strings.Contains(urlStr, "localhost") ||
+			strings.Contains(urlStr, "::1")
+		isHistory = isLocalHistoryURL &&
+			(strings.Contains(urlStr, "/history.yaml") || strings.Contains(urlStr, "/all.yaml"))
+	}
 
 	// 如果是全新抓取来的节点，且本次检测失败，直接无视不记录入历史
 	if !isHistory && state != "success" {

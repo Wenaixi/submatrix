@@ -122,6 +122,46 @@ func sortHistoryPoolByScore(pool []map[string]any) {
 // 键名带下划线前缀：save 层的 stripInternalState 会剥除所有 _ 前缀键，不进产物。
 const trustedHistoryKey = "_trusted_history"
 
+// historySourceKey 是入站清洗确认「本实例历史池」身份后留下的来源凭据，值即实例令牌。
+//
+// 为什么需要第二个键：trustedHistoryKey 的令牌必须在入站清洗时销毁（不得下流），
+// 但 scoreAndRecycle 还要知道节点是否来自历史池——只按 sub_url 猜会漏掉
+// 普通订阅（https://...）载入的历史节点，使失败/取消既不扣分也不回收。
+// 这里把同一随机令牌转存到本键，打分入口校验相等后立即消费；下划线前缀
+// 保证漏消费时也会被落盘层剥除，随机令牌保证订阅源无法伪造。
+const historySourceKey = "_history_source"
+
+// takeHistoryProvenance 消费节点上的历史来源凭据，返回它是否确由本实例历史池并入。
+// 正常路径读清洗时写入的 historySourceKey；尚未清洗、仍带合法 trustedHistoryKey
+// 的直接调用也认。任何值不等于本实例令牌的凭据一律删除，并沿用入口防线删掉
+// 同节点伪造的 history_score / raw_name。
+func takeHistoryProvenance(proxy map[string]any, trustedToken string) bool {
+	valid := func(v any) bool {
+		s, ok := v.(string)
+		return ok && trustedToken != "" && s == trustedToken
+	}
+	fromHistory := false
+	if v, exists := proxy[trustedHistoryKey]; exists {
+		delete(proxy, trustedHistoryKey)
+		if valid(v) {
+			fromHistory = true
+		} else {
+			delete(proxy, "history_score")
+			delete(proxy, "raw_name")
+		}
+	}
+	if v, exists := proxy[historySourceKey]; exists {
+		delete(proxy, historySourceKey)
+		if valid(v) {
+			fromHistory = true
+		} else {
+			delete(proxy, "history_score")
+			delete(proxy, "raw_name")
+		}
+	}
+	return fromHistory
+}
+
 // mergeHistoryPool 把历史节点并入本轮候选池，按物理指纹去重，并按当前组协议过滤重打 skipped。
 //
 // 本轮订阅源带来的节点优先：同一个节点如果这次也拉到了，用新鲜数据
