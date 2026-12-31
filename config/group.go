@@ -637,8 +637,8 @@ func (r ResolvedGroupConfig) EffectiveNameBlocks() []NameBlock {
 //   - 出现厂商独立块 → 检测平台清单 Platforms 收敛为块内厂商（按出现顺序）；
 //     没有厂商块时保留继承来的 Platforms（旧聚合块或旧命名分支继续生效）。
 //
-// 调用点只允许两处解析出口：ResolveGroup 与 ResolveAllGroups 的默认组分支，
-// 保证检测层拿到的 Platforms 与命名层实际会输出的厂商块始终是同一份清单。
+// 唯一调用点是 ResolveGroup：默认组（无 groups 的兼容分支）也经由它解析，
+// 因此检测层拿到的 Platforms 与命名层实际会输出的厂商块始终是同一份清单。
 func applyNameBlockSemantics(res *ResolvedGroupConfig) {
 	if res.NameBlocks == nil {
 		return
@@ -1010,48 +1010,24 @@ func ResolveGroup(g GroupConfig, global Config) ResolvedGroupConfig {
 	return res.CloneResolved()
 }
 
-// ResolveAllGroups 解析全局配置并导出所有生效的组配置
+// ResolveAllGroups 解析全局配置并导出所有生效的组配置。
+//
+// 没有 groups 的老配置（只写了 sub-urls）也要有组可跑：这里造一个「默认组」，
+// 走与普通组**同一个 ResolveGroup**。ResolveGroup 的「未配置就继承全局」语义
+// 恰好就是默认组要的全部语义，不必再手写一份字段对照表。
+//
+// 此前这里是一份 31 个字段的 ResolvedGroupConfig 字面量（与 ResolveGroup 逐字
+// 对应的手抄本）。两份实现行为等价，但每加一个组级字段都要记得改两处——
+// 这正是本仓 NodeState 三份实现漂移过的同型风险。现在只有一份实现，
+// 守卫见 config/resolve_all_groups_single_source_test.go。
 func ResolveAllGroups(global Config) []ResolvedGroupConfig {
 	if len(global.Groups) == 0 {
-		cleanUrls := filterCleanUrls(global.SubUrls)
-		def := ResolvedGroupConfig{
-			Name:       "default",
-			Remark:     "默认组",
-			Enabled:    true, // 必须显式写：布尔零值是 false，app/app.go 会跳过禁用组
-			CheckAlive: true,
-			// 与 ResolveGroup 保持一致：测速地址为空时不得开启测速，
-			// 否则测速环节会构造空 URL 请求并必然失败，把可用节点全判成 speed_fail。
-			CheckSpeed:         strings.TrimSpace(global.SpeedTestURL) != "",
-			MinSpeed:           global.MinSpeed,
-			Timeout:            GroupDefaultTimeout,
-			DropOnFail:         true,
-			MediaCheck:         global.MediaCheck,
-			EnhancedTag:        global.EnhancedTag,
-			RulePreset:         DefaultRulePreset,
-			OverwriteURL:       "",
-			URLs:               cleanUrls,
-			Proxy:              "",
-			FetchProxy:         "",
-			FetchProxyExplicit: false,
-			FilterProtocols:    []string{"http"},
-			SuccessLimit:       global.SuccessLimit,
-			DownloadMB:         GroupDefaultDownloadMB,
-			DownloadTimeout:    GroupDefaultDownloadTimeout,
-			MediaCheckTimeout:  GroupDefaultMediaCheckTimeout,
-			UseHistoryResult:   true,
-			// 组级继承（default 组等价于全局配置）
-			SpeedTestURL: global.SpeedTestURL,
-			Platforms:    global.Platforms,
-			NodePrefix:   global.NodePrefix,
-			Suffix:       global.Suffix,
-			UnifyName:    global.UnifyName,
-			ISPCheck:     global.ISPCheck,
-			ISPMode:      global.ISPMode,
-			NameBlocks:   global.NameBlocks,
-			Separator:    global.Separator,
-		}
-		applyNameBlockSemantics(&def)
-		return []ResolvedGroupConfig{def.CloneResolved()}
+		return []ResolvedGroupConfig{ResolveGroup(GroupConfig{
+			Name:   "default",
+			Remark: "默认组",
+			// 老配置的订阅源列表：空白条目在解析前过滤掉（历史行为）。
+			URLs: filterCleanUrls(global.SubUrls),
+		}, global)}
 	}
 
 	res := make([]ResolvedGroupConfig, 0, len(global.Groups))
