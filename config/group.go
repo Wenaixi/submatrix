@@ -341,6 +341,36 @@ func NormalizePlatforms(in []string) []string {
 // 消费端 ISPModeOf 已做 ToLower，但落盘归一后全局/组级两处口径一致。
 func NormalizeISPMode(mode string) string { return strings.ToLower(strings.TrimSpace(mode)) }
 
+// ValidateGlobalEnums 校验全局配置的枚举字段（isp-mode、progress-mode、
+// s3-bucket-lookup、platforms、name-blocks），按固定顺序返回全部问题。
+//
+// WebUI 的整份 YAML 保存与 subctl 的 validate/set 共用这一份判据与文案，
+// 避免保存入口漏检后运行期静默过滤/回落。前三个字符串枚举的空串、以及
+// nil/空切片合法；name-blocks 的类型大小写严格（countryTag 属兼容白名单）。
+func ValidateGlobalEnums(cfg Config) []string {
+	var problems []string
+	if !IsKnownISPMode(cfg.ISPMode) {
+		problems = append(problems, fmt.Sprintf("全局 isp-mode 未知: %s（合法值: %s）", cfg.ISPMode, strings.Join(KnownISPModes(), ", ")))
+	}
+	if !IsKnownProgressMode(cfg.ProgressMode) {
+		problems = append(problems, fmt.Sprintf("全局 progress-mode 未知: %s（合法值: %s）", cfg.ProgressMode, strings.Join(KnownProgressModes(), ", ")))
+	}
+	if !IsKnownS3BucketLookup(cfg.S3BucketLookup) {
+		problems = append(problems, fmt.Sprintf("全局 s3-bucket-lookup 未知: %s（合法值: %s）", cfg.S3BucketLookup, strings.Join(KnownS3BucketLookups(), ", ")))
+	}
+	for _, p := range cfg.Platforms {
+		if !IsKnownPlatform(p) {
+			problems = append(problems, fmt.Sprintf("全局 platforms 未知平台: %s（合法值: %s）", p, strings.Join(KnownPlatforms(), ", ")))
+		}
+	}
+	for _, b := range cfg.NameBlocks {
+		if !IsKnownNameBlockType(b.Type) {
+			problems = append(problems, fmt.Sprintf("全局 name-blocks 未知类型: %s（合法值: %s）", b.Type, strings.Join(KnownNameBlockTypes(), ", ")))
+		}
+	}
+	return problems
+}
+
 // KnownRulePresets 返回合法 rule-preset 取值全集（空值不算，保存时回退默认）。
 func KnownRulePresets() []string {
 	return []string{

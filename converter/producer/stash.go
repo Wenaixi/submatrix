@@ -21,7 +21,7 @@ func produceStash(ps []model.Proxy, opts Options) ([]byte, error) {
 	// Stash 支持的协议白名单，取自官方 stash.js
 	supported := map[string]bool{
 		"ss": true, "ssr": true, "vmess": true, "socks5": true, "http": true,
-		"snell": true, "trojan": true, "tuic": true, "vless": true,
+		"snell": true, "trojan": true, "tuic": true, "vless": true, "naive": true,
 		"wireguard": true, "hysteria": true, "hysteria2": true, "ssh": true,
 		"juicity": true, "anytls": true, "tailscale": true,
 		"trusttunnel": true, "masque": true, "mieru": true,
@@ -40,6 +40,9 @@ func produceStash(ps []model.Proxy, opts Options) ([]byte, error) {
 		}
 		m := p.ToMap()
 		m = sanitizeMihomoProxy(m, opts)
+		if t == "naive" && !normalizeStashNaive(m) && !opts.IncludeUnsupportedProxy {
+			continue
+		}
 		m = sanitizeStashProxy(m, t)
 		cleaned = append(cleaned, m)
 	}

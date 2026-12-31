@@ -53,25 +53,7 @@ func collectProblems(cfg *config.Config) []string {
 	if err := config.ValidatePublicBaseURL(cfg.PublicURL); err != nil {
 		problems = append(problems, err.Error())
 	}
-	if !config.IsKnownISPMode(cfg.ISPMode) {
-		problems = append(problems, fmt.Sprintf("全局 isp-mode 未知: %s（合法值: %s）", cfg.ISPMode, strings.Join(config.KnownISPModes(), ", ")))
-	}
-	if !config.IsKnownProgressMode(cfg.ProgressMode) {
-		problems = append(problems, fmt.Sprintf("全局 progress-mode 未知: %s（合法值: %s）", cfg.ProgressMode, strings.Join(config.KnownProgressModes(), ", ")))
-	}
-	if !config.IsKnownS3BucketLookup(cfg.S3BucketLookup) {
-		problems = append(problems, fmt.Sprintf("全局 s3-bucket-lookup 未知: %s（合法值: %s）", cfg.S3BucketLookup, strings.Join(config.KnownS3BucketLookups(), ", ")))
-	}
-	for _, p := range cfg.Platforms {
-		if !config.IsKnownPlatform(p) {
-			problems = append(problems, fmt.Sprintf("全局 platforms 未知平台: %s（合法值: %s）", p, strings.Join(config.KnownPlatforms(), ", ")))
-		}
-	}
-	for _, b := range cfg.NameBlocks {
-		if !config.IsKnownNameBlockType(b.Type) {
-			problems = append(problems, fmt.Sprintf("全局 name-blocks 未知类型: %s（合法值: %s）", b.Type, strings.Join(config.KnownNameBlockTypes(), ", ")))
-		}
-	}
+	problems = append(problems, config.ValidateGlobalEnums(*cfg)...)
 	// 全局订阅地址同组 urls 口径逐条校验，但仅在没有分组时真正被使用；
 	// 有分组时全局 sub-urls / sub-urls-remote 会被忽略，坏值不应阻塞组配置保存。
 	if len(cfg.Groups) == 0 {
@@ -779,24 +761,8 @@ func isGlobalSeparatorPath(path string) bool {
 // 全局 isp-mode 已知。EffectiveNameBlocks 的静默过滤仅作运行时兜底，
 // 入口（set/validate）必须在此与组级同口径拦截，禁止坏值落盘后被悄悄丢弃。
 func validateGlobalsForSave(cfg *config.Config) error {
-	if !config.IsKnownISPMode(cfg.ISPMode) {
-		return fmt.Errorf("全局 isp-mode 未知: %s（合法值: %s）", cfg.ISPMode, strings.Join(config.KnownISPModes(), ", "))
-	}
-	if !config.IsKnownProgressMode(cfg.ProgressMode) {
-		return fmt.Errorf("全局 progress-mode 未知: %s（合法值: %s）", cfg.ProgressMode, strings.Join(config.KnownProgressModes(), ", "))
-	}
-	if !config.IsKnownS3BucketLookup(cfg.S3BucketLookup) {
-		return fmt.Errorf("全局 s3-bucket-lookup 未知: %s（合法值: %s）", cfg.S3BucketLookup, strings.Join(config.KnownS3BucketLookups(), ", "))
-	}
-	for _, p := range cfg.Platforms {
-		if !config.IsKnownPlatform(p) {
-			return fmt.Errorf("全局 platforms 未知平台: %s（合法值: %s）", p, strings.Join(config.KnownPlatforms(), ", "))
-		}
-	}
-	for _, b := range cfg.NameBlocks {
-		if !config.IsKnownNameBlockType(b.Type) {
-			return fmt.Errorf("全局 name-blocks 未知类型: %s（合法值: %s）", b.Type, strings.Join(config.KnownNameBlockTypes(), ", "))
-		}
+	if problems := config.ValidateGlobalEnums(*cfg); len(problems) > 0 {
+		return fmt.Errorf("%s", problems[0])
 	}
 	return nil
 }

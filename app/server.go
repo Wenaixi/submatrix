@@ -1405,6 +1405,15 @@ func (app *App) updateConfig(c *gin.Context) {
 			return err
 		}
 
+		// ④d 全局枚举校验：与 subctl validate/set 共用 config.ValidateGlobalEnums。
+		// 未知值若放行，运行期会被静默过滤或回落默认（全局 name-blocks/isp-mode/
+		// progress-mode/platforms 均有消费点）；在写盘前 400。
+		if problems := config.ValidateGlobalEnums(probe); len(problems) > 0 {
+			writeErr = errors.New(problems[0])
+			writeIsReject = true
+			return writeErr
+		}
+
 		// ⑤ 备份 → 原子替换。备份失败不阻断（可能是只读目录），但要留日志。
 		if bakPath, err := backupConfigFile(app.configPath); err != nil {
 			slog.Warn("配置写入前备份失败，继续写入", "err", err)
