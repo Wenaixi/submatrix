@@ -125,10 +125,9 @@ func TestProduceQXAliases(t *testing.T) {
 	}
 }
 
-// Loon 的 http/socks5 必须按 tls 输出不同字段：
-// HTTP 启用 TLS 时类型写 HTTPS 并带 sni / skip-cert-verify；
-// Socks5 类型不变，官方 loon.js:770-778 的键是 over-tls（取 tls 布尔值）、
-// sni（不是 tls-name）与 skip-cert-verify。
+// Loon 的 http/socks5 字段：官方 loon.js 的 sni / skip-cert-verify 不依赖 tls；
+// HTTP 启用 TLS 时类型写 HTTPS（tls-profile/alpn 也仅 tls 时写）；
+// Socks5 类型不变，键是 over-tls（取 tls 布尔值）、sni（不是 tls-name）。
 func TestLoonHTTPAndSocks5TLS(t *testing.T) {
 	base := map[string]any{
 		"name": "PX", "server": "1.2.3.4", "port": 8080,
@@ -145,8 +144,8 @@ func TestLoonHTTPAndSocks5TLS(t *testing.T) {
 			[]string{"HTTPS,1.2.3.4,8080,u,pw", "sni=a.example.com", "skip-cert-verify=true"},
 			[]string{"HTTP,", "over-tls"}},
 		{"http", false,
-			[]string{"HTTP,1.2.3.4,8080,u,pw"},
-			[]string{"HTTPS,", "sni=", "over-tls", "skip-cert-verify"}},
+			[]string{"HTTP,1.2.3.4,8080,u,pw", "sni=a.example.com", "skip-cert-verify=true"},
+			[]string{"HTTPS,", "over-tls", "tls-profile", "alpn="}},
 		{"socks5", true,
 			[]string{"Socks5,1.2.3.4,8080,u,pw", "over-tls=true", "sni=a.example.com", "skip-cert-verify=true"},
 			[]string{"tls-name", "HTTPS,"}},

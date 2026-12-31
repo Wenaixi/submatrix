@@ -71,6 +71,11 @@ func loonLine(p model.Proxy) (string, bool) {
 		parts := []string{"Shadowsocks", sanitizeLineValue(normalizedServer(p)), itoa(p.Port()), sanitizeLineValue(cipherOf(p)), sanitizeLineValue(p.GetString("password"))}
 		obfs, _ := parseSSObfs(p)
 		parts = append(parts, ssObfsParams(obfs)...)
+		// 官方 loon.js shadowsocks：UDP-over-TCP 只在 truthy、version 严格数值 2、
+		// 且没有 obfs 插件时输出；其它情况仅报错，不写该键。
+		if jsTruthy(p.Get("udp-over-tcp")) && numericString(p.Get("udp-over-tcp-version")) == "2" && obfs.mode == "" {
+			parts = append(parts, "udp-over-tcp=true")
+		}
 		parts = appendLoonCommon(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
@@ -107,6 +112,8 @@ func loonLine(p model.Proxy) (string, bool) {
 		if p.Get("skip-cert-verify") == true {
 			parts = append(parts, "skip-cert-verify=true")
 		}
+		parts = appendLoonTLSProfileALPN(parts, p)
+		parts = appendLoonTLSCertPins(parts, p)
 		parts = appendLoonL4Flags(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
@@ -130,6 +137,21 @@ func loonLine(p model.Proxy) (string, bool) {
 				parts = append(parts, "host="+sanitizeLineValue(host))
 			}
 		}
+		parts = appendLoonTLSProfileALPN(parts, p)
+		parts = appendLoonTLSCertPins(parts, p)
+		alterID := "0"
+		if s := numericString(p.Get("alterId")); s != "" {
+			alterID = s
+		}
+		// 官方 isPresent('aead') 时以 JS 真值覆盖 alterId：true→0，false→1。
+		if v := p.Get("aead"); v != nil {
+			if jsTruthy(v) {
+				alterID = "0"
+			} else {
+				alterID = "1"
+			}
+		}
+		parts = append(parts, "alterId="+alterID)
 		parts = appendLoonL4Flags(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
@@ -157,6 +179,8 @@ func loonLine(p model.Proxy) (string, bool) {
 		if flow := p.GetString("flow"); flow != "" {
 			parts = append(parts, "flow="+sanitizeLineValue(flow))
 		}
+		parts = appendLoonTLSProfileALPN(parts, p)
+		parts = appendLoonTLSCertPins(parts, p)
 		parts = appendLoonL4Flags(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
@@ -169,6 +193,8 @@ func loonLine(p model.Proxy) (string, bool) {
 		if p.Get("skip-cert-verify") == true {
 			parts = append(parts, "skip-cert-verify=true")
 		}
+		parts = appendLoonTLSProfileALPN(parts, p)
+		parts = appendLoonTLSCertPins(parts, p)
 		parts = appendLoonL4Flags(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
@@ -185,31 +211,12 @@ func loonLine(p model.Proxy) (string, bool) {
 		if p.Get("skip-cert-verify") == true {
 			parts = append(parts, "skip-cert-verify=true")
 		}
-		if profile := loonTLSProfile(p); profile != "" {
-			parts = append(parts, "tls-profile="+profile)
-		}
-		if alpn := loonALPN(p); alpn != "" {
-			parts = append(parts, `alpn="`+loonALPNReplacer.Replace(alpn)+`"`)
-		}
+		parts = appendLoonTLSProfileALPN(parts, p)
+		parts = appendLoonTLSCertPins(parts, p)
 		if sni := sniOf(p); sni != "" {
 			parts = append(parts, "tls-name="+sanitizeLineValue(sni))
 		}
-		if fingerprint := p.GetString("tls-fingerprint"); fingerprint != "" {
-			parts = append(parts, "tls-cert-sha256="+sanitizeLineValue(fingerprint))
-		}
-		if pubkey := p.GetString("tls-pubkey-sha256"); pubkey != "" {
-			parts = append(parts, "tls-pubkey-sha256="+sanitizeLineValue(pubkey))
-		}
 		parts = appendLoonL4Flags(parts, p)
-		switch p.GetString("block-quic") {
-		case "on":
-			parts = append(parts, "block-quic=true")
-		case "off":
-			parts = append(parts, "block-quic=false")
-		}
-		if v := loonIPMode(p); v != "" {
-			parts = append(parts, "ip-mode="+sanitizeLineValue(v))
-		}
 		return name + " = " + strings.Join(parts, ","), true
 
 	case "http", "socks5":
@@ -232,36 +239,20 @@ func loonLine(p model.Proxy) (string, bool) {
 			// 用户名可为空，但位置不能省，否则密码错位
 			parts = append(parts, user, pass)
 		}
-		// 官方 loon.js:770-778：Socks5 不改类型名，over-tls 取 tls 的布尔值，
-		// SNI 键是 sni=（不是 tls-name），skip-cert-verify 原样跟随。
+		// 官方 loon.js：Socks5 不改类型名，over-tls 取 tls 的布尔值；
+		// http/socks5 的 sni 与 skip-cert-verify 都不依赖 tls，键是 sni=。
 		if typ == "Socks5" {
 			if tls, ok := p.Get("tls").(bool); ok {
 				parts = append(parts, "over-tls="+strconv.FormatBool(tls))
 			}
-			if sni := sniOf(p); sni != "" {
-				parts = append(parts, "sni="+sanitizeLineValue(sni))
-			}
-			if p.Get("skip-cert-verify") == true {
-				parts = append(parts, "skip-cert-verify=true")
-			}
-			// 官方 loon.js:780-783：仅在 tls 时补 tls-profile 与带引号的 alpn。
-			if p.Get("tls") == true {
-				if profile := loonTLSProfile(p); profile != "" {
-					parts = append(parts, "tls-profile="+profile)
-				}
-				if alpn := loonALPN(p); alpn != "" {
-					alpn = loonALPNReplacer.Replace(alpn)
-					parts = append(parts, `alpn="`+alpn+`"`)
-				}
-			}
-		} else if p.Get("tls") == true {
-			if sni := sniOf(p); sni != "" {
-				parts = append(parts, "sni="+sanitizeLineValue(sni))
-			}
-			if p.Get("skip-cert-verify") == true {
-				parts = append(parts, "skip-cert-verify=true")
-			}
 		}
+		if sni := sniOf(p); sni != "" {
+			parts = append(parts, "sni="+sanitizeLineValue(sni))
+		}
+		if p.Get("skip-cert-verify") == true {
+			parts = append(parts, "skip-cert-verify=true")
+		}
+		parts = appendLoonTLSProfileALPN(parts, p)
 		parts = appendLoonL4Flags(parts, p)
 		return name + " = " + strings.Join(parts, ","), true
 
@@ -274,6 +265,7 @@ func loonLine(p model.Proxy) (string, bool) {
 // ss/ssr/trojan/vmess/vless/hysteria2/anytls 用 udp=true / fast-open=true（true-only）；
 // http/socks5 的 TCP Fast Open 键是 tfo=（官方 appendIfPresent：存在即写，
 // tfo=false 也写，不依赖 tls）；http 不认 udp，socks5 在 udp=true 时写 udp=true。
+// 所有行式协议还共用 block-quic（只认字符串 on/off）与 ip-mode（ip-version 映射）。
 // tls-name 仍由各协议分支自己写：整段复用 appendLoonCommon 会把 tls-name 写重复。
 func appendLoonL4Flags(parts []string, p model.Proxy) []string {
 	switch strings.ToLower(p.Type()) {
@@ -296,7 +288,79 @@ func appendLoonL4Flags(parts []string, p model.Proxy) []string {
 			parts = append(parts, "fast-open=true")
 		}
 	}
+	switch p.GetString("block-quic") {
+	case "on":
+		parts = append(parts, "block-quic=true")
+	case "off":
+		parts = append(parts, "block-quic=false")
+	}
+	if v := loonIPMode(p); v != "" {
+		parts = append(parts, "ip-mode="+sanitizeLineValue(v))
+	}
 	return parts
+}
+
+// appendLoonTLSProfileALPN 按官方 loon.js 的协议条件追加 tls-profile/alpn：
+// http/socks5/vmess 仅 tls；vless 仅 tls 或 flow；trojan/hysteria2/anytls
+// 隐含 TLS 无条件。REALITY 已被 lineSkipReason 整条拒绝，不在此处理。
+func appendLoonTLSProfileALPN(parts []string, p model.Proxy) []string {
+	var enabled bool
+	switch strings.ToLower(p.Type()) {
+	case "http", "socks5", "vmess":
+		enabled = p.Get("tls") == true
+	case "vless":
+		enabled = p.Get("tls") == true || p.GetString("flow") != ""
+	case "trojan", "hysteria2", "anytls":
+		enabled = true
+	}
+	if !enabled {
+		return parts
+	}
+	if profile := loonTLSProfile(p); profile != "" {
+		parts = append(parts, "tls-profile="+profile)
+	}
+	if alpn := loonALPN(p); alpn != "" {
+		parts = append(parts, `alpn="`+loonALPNReplacer.Replace(alpn)+`"`)
+	}
+	return parts
+}
+
+// appendLoonTLSCertPins 追加证书钉：tls-cert-sha256 取官方 tls-fingerprint，
+// 缺失时回退 Clash/Mihomo 常用的 fingerprint；tls-pubkey-sha256 同名读取。
+func appendLoonTLSCertPins(parts []string, p model.Proxy) []string {
+	fingerprint := p.GetString("tls-fingerprint")
+	if fingerprint == "" {
+		fingerprint = p.GetString("fingerprint")
+	}
+	if fingerprint != "" {
+		parts = append(parts, "tls-cert-sha256="+sanitizeLineValue(fingerprint))
+	}
+	if pubkey := p.GetString("tls-pubkey-sha256"); pubkey != "" {
+		parts = append(parts, "tls-pubkey-sha256="+sanitizeLineValue(pubkey))
+	}
+	return parts
+}
+
+// jsTruthy 对应 JS 对常见标量的真值语义（aead、udp-over-tcp 官方条件用）。
+// nil/空串/false/数值 0/NaN 为假，其余标量与非空对象为真。
+func jsTruthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	case float64:
+		return x != 0 && x == x
+	case float32:
+		return x != 0 && x == x
+	}
+	if s := numericString(v); s != "" {
+		f, err := strconv.ParseFloat(s, 64)
+		return err != nil || f != 0
+	}
+	return true
 }
 
 func appendLoonCommon(parts []string, p model.Proxy) []string {
