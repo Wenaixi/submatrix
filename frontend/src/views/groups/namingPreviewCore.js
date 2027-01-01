@@ -873,8 +873,9 @@ function fallbackEmptyName(name, rawName, groupName, showPlaceholders, n, hasInd
  * 逐节点预览最终名字。
  *
  * 每个节点用自身的 rawName/country/countryCodeTag/speed/ispTag 覆盖 input 的对应输入，
- * 其余（组名、块、开关、平台等）沿用现有规则。块模式按 index 占位符左侧基名分组回填，
- * legacy 分支每节点以 n=1 生成基础名与标签，最后由重名去重补 -1/-2。
+ * 其余（组名、块、开关、平台等）沿用现有规则。块模式按 index 占位符左侧基名分组回填；
+ * legacy 的 EnhancedTag 按 Go proxy/rename.go 的 key 计数器生成 _N，其余 legacy 分支
+ * 每节点以 n=1 生成基础名与标签；最后由重名去重补 -1/-2。
  */
 export function previewNodeNamesForNodes(input, nodes) {
   const list = Array.isArray(nodes) ? nodes : [];
@@ -887,15 +888,39 @@ export function previewNodeNamesForNodes(input, nodes) {
     : String(input.separator);
 
   const rawNames = [];
+  const legacyEnhancedCounters = new Map();
   for (const node of list) {
     const perNode = previewInputForNode(input, node);
     if (legacy || blocks.length === 0) {
-      rawNames.push(legacyName(perNode, 1, false));
+      // EnhancedTag 与 Go Rename 对齐：同 key 依次 _1/_2，计数发生在标签拼接之前；
+      // UnifyName 优先于 EnhancedTag，仍走 n=1 + 最终重名去重。
+      let legacyNum = 1;
+      if (perNode.enhancedTag && !perNode.unifyName) {
+        const key = enhancedTagCounterKey(perNode);
+        const next = (legacyEnhancedCounters.get(key) ?? 0) + 1;
+        legacyEnhancedCounters.set(key, next);
+        legacyNum = next;
+      }
+      rawNames.push(legacyName(perNode, legacyNum, false));
     } else {
       rawNames.push(blockNameWithPlaceholder(perNode, blocks, sep));
     }
   }
   return dedupeFinalNames(resolveIndexPlaceholdersForNodes(rawNames, sep));
+}
+
+// legacy EnhancedTag 的计数器 key，与 Go proxy/rename.go 的 Rename 对齐：
+// countryCodeTag 非空用角标，否则用国家标签 country+"ˣ"，再否则空串。
+function enhancedTagCounterKey(input) {
+  const tag = input.countryCodeTag === undefined || input.countryCodeTag === null
+    ? ''
+    : String(input.countryCodeTag);
+  if (tag !== '') return tag;
+  const country = input.country === undefined || input.country === null
+    ? ''
+    : String(input.country);
+  if (country !== '') return country + 'ˣ';
+  return country;
 }
 
 // 逐节点字段覆盖：只覆盖 rawName/country/countryCodeTag/sample.speed/sample.ispTag。

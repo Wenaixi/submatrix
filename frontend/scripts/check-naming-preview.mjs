@@ -879,6 +879,40 @@ check('legacy UnifyName + 速度标签：序号在整串末尾',
   }),
   ['mtf|80KB/s', 'mtf|80KB/s-1']);
 
+// 二十八之二、legacy EnhancedTag 的 _N 编号：与 Go proxy/rename.go 的 key 计数器一致。
+// key 优先 countryCodeTag，否则国家标签 country+"ˣ"；同 key 依次 _1/_2，
+// 最终重名去重只处理完全重名，不会把 _1-1 变成 _2。
+const enhancedBase = {
+  ...base, blocks: [], enhancedTag: true, checkSpeed: true,
+};
+check('legacy EnhancedTag 同 key 同速度：_1/_2，不是 _1-1',
+  previewNodeNames({ ...enhancedBase, sample: { speed: 80 }, count: 2 }),
+  ['🇭🇰HK¹_1|80KB/s', '🇭🇰HK¹_2|80KB/s']);
+check('legacy EnhancedTag 逐节点同 key 同速度：_1/_2',
+  previewNodeNamesForNodes(enhancedBase, [
+    { rawName: 'HK-hy2-01', country: 'HK', countryCodeTag: 'HK¹', speed: 80, ispTag: '' },
+    { rawName: 'HK-hy2-01', country: 'HK', countryCodeTag: 'HK¹', speed: 80, ispTag: '' },
+  ]),
+  ['🇭🇰HK¹_1|80KB/s', '🇭🇰HK¹_2|80KB/s']);
+check('legacy EnhancedTag 逐节点同 key 不同速度：_1/_2 且无重复 _1',
+  previewNodeNamesForNodes(enhancedBase, [
+    { rawName: 'HK-hy2-01', country: 'HK', countryCodeTag: 'HK¹', speed: 80, ispTag: '' },
+    { rawName: 'HK-hy2-01', country: 'HK', countryCodeTag: 'HK¹', speed: 90, ispTag: '' },
+  ]),
+  ['🇭🇰HK¹_1|80KB/s', '🇭🇰HK¹_2|90KB/s']);
+check('legacy EnhancedTag 无角标按国家标签计数：HKˣ_1/_2',
+  previewNodeNamesForNodes({ ...enhancedBase, countryCodeTag: '' }, [
+    { rawName: 'HK-hy2-01', country: 'HK', countryCodeTag: '', speed: 80, ispTag: '' },
+    { rawName: 'HK-hy2-01', country: 'HK', countryCodeTag: '', speed: 90, ispTag: '' },
+  ]),
+  ['🇭🇰HKˣ_1|80KB/s', '🇭🇰HKˣ_2|90KB/s']);
+check('legacy EnhancedTag 不同 key 各自从 _1 计数',
+  previewNodeNamesForNodes(enhancedBase, [
+    { rawName: 'HK-hy2-01', country: 'HK', countryCodeTag: 'HK¹', speed: 80, ispTag: '' },
+    { rawName: 'JP-hy2-01', country: 'JP', countryCodeTag: 'JP¹', speed: 90, ispTag: '' },
+  ]),
+  ['🇭🇰HK¹_1|80KB/s', '🇯🇵JP¹_1|90KB/s']);
+
 // 二十九、跨语言最终化契约：直接读共享样本，Go runner 读同一份文件
 const namingPipelineContract = JSON.parse(
   readFileSync(path.join(scriptDir, '../../testdata/naming_pipeline_contract.json'), 'utf8'));
