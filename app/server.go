@@ -882,6 +882,9 @@ func (app *App) registerAPIRoutes(router *gin.Engine) {
 	groupsSave.Use(bodyLimitMiddleware(groupsBodyBytes))
 	groupsSave.Use(noStoreMiddleware())
 	groupsSave.POST("", app.saveGroupsHandler)
+	// 旧默认组（仅全局 sub-urls）的确认式窄迁移：静态路径，注册在 POST "" 之后，
+	// 与 :name/check、toggle 共存；继承本组鉴权、10MB body limit 与 no-store。
+	groupsSave.POST("/migrate-legacy", app.migrateLegacyDefaultHandler)
 	// r8appweb-3：预览响应含注入凭据后的渲染字节，单独小分组挂 no-store，
 	// 不给整/api 组一刀切。鉴权仍走 api 组的 authMiddleware + bodyLimit
 	// 由独立分组不自动继承（Group.Use 只挂本组），这里补上同等两件套。
