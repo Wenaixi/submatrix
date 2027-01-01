@@ -1083,6 +1083,7 @@ func (pc *ProxyChecker) handleRegionFiltered(job *ProxyJob) {
 	if job.Result.Proxy != nil {
 		job.Result.Proxy["_state"] = "skipped"
 		job.Result.Proxy["_state_reason"] = "地区不在允许列表内"
+		job.Result.Proxy[utils.NodeStateReasonCodeKey] = utils.NodeSkipReasonRegionFilter
 		pc.resultChan <- job.Result
 	}
 	job.Close()
@@ -1602,6 +1603,7 @@ func sanitizeInboundState(m map[string]any, filtered bool) {
 func sanitizeInboundStateToken(m map[string]any, filtered bool, trustedToken string) {
 	delete(m, "_state")
 	delete(m, "_state_reason")
+	delete(m, utils.NodeStateReasonCodeKey)
 	delete(m, "skipped")
 	// 来源凭据恒先删：订阅源自带的同名键不得把新鲜节点伪装成历史节点。
 	delete(m, historySourceKey)
@@ -1630,6 +1632,7 @@ func sanitizeInboundStateToken(m map[string]any, filtered bool, trustedToken str
 		m["skipped"] = true
 		m["_state"] = "skipped"
 		m["_state_reason"] = "协议在过滤列表内"
+		m[utils.NodeStateReasonCodeKey] = utils.NodeSkipReasonProtocolFilter
 	}
 }
 

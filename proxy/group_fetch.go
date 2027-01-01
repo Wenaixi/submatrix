@@ -624,6 +624,7 @@ func markProtocolSkip(node map[string]any, typ string, grp config.ResolvedGroupC
 	node["skipped"] = true
 	node["_state"] = "skipped"
 	node["_state_reason"] = reason
+	node[utils.NodeStateReasonCodeKey] = utils.NodeSkipReasonProtocolFilter
 }
 
 // SourceOutcome 是本次组拉取中单个来源的公开净键与已脱敏错误汇总。
@@ -822,10 +823,11 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) (GroupFetchResult, error)
 			// 组协议过滤：命中的节点不丢弃，打 skipped 标记保留（不检测但落盘）。
 			// _state 是给前端看的统一状态字段：alive / skipped(协议禁用) / slow(速度禁用)。
 			// 死节点不进任何产物，因此没有 dead 状态。
-			// R8 check NEW-1：拉取总入口先无条件删除上游可能伪造的三键，
+			// R8 check NEW-1：拉取总入口先无条件删除上游可能伪造的状态键，
 			// 再按本组协议过滤重写本程序口径（与 check 层 sanitizeInboundState 总闸一致）。
 			delete(node, "_state")
 			delete(node, "_state_reason")
+			delete(node, utils.NodeStateReasonCodeKey)
 			delete(node, "skipped")
 			markProtocolSkip(node, typ, grp)
 			// 字段语义修正；返回 false 表示该节点无效
@@ -912,9 +914,10 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) (GroupFetchResult, error)
 					invalid++
 					continue
 				}
-				// R8 check NEW-1：本地路与远程路同口径，先无条件删除上游伪造三键。
+				// R8 check NEW-1：本地路与远程路同口径，先无条件删除上游伪造状态键。
 				delete(node, "_state")
 				delete(node, "_state_reason")
+				delete(node, utils.NodeStateReasonCodeKey)
 				delete(node, "skipped")
 				markProtocolSkip(node, typ, grp)
 				if !parse.NormalizeNode(node) {

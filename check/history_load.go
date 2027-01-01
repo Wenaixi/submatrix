@@ -51,11 +51,12 @@ func loadGroupHistory(groupName string) []map[string]any {
 		if p == nil {
 			continue
 		}
-		// 这三个字段记录的是「上一轮为什么没出线」。原样带进新一轮会被
+		// 这些字段记录的是「上一轮为什么没出线」。原样带进新一轮会被
 		// distributeJobs 当成「协议被过滤」直接放行（skipped 直通），
 		// 等于把「上轮失败」伪造成「本轮通过」。
 		delete(p, "_state")
 		delete(p, "_state_reason")
+		delete(p, utils.NodeStateReasonCodeKey)
 		delete(p, "skipped")
 		// history_score 刻意保留：scoreAndRecycle 靠它给节点续命。
 		// 名字必须还原成机场原名再参与新一轮：history.yaml 里存的是上一轮的
@@ -224,6 +225,7 @@ func mergeHistoryPoolWithGroupToken(current []map[string]any, history []map[stri
 			p["skipped"] = true
 			p["_state"] = "skipped"
 			p["_state_reason"] = "协议命中本轮过滤"
+			p[utils.NodeStateReasonCodeKey] = utils.NodeSkipReasonProtocolFilter
 			skippedAdded++
 		}
 		merged = append(merged, p)

@@ -11,6 +11,7 @@ import (
 	"github.com/Wenaixi/submatrix/config"
 	proxies "github.com/Wenaixi/submatrix/proxy"
 	"github.com/Wenaixi/submatrix/save/method"
+	"github.com/Wenaixi/submatrix/utils"
 	"github.com/gin-gonic/gin"
 )
 
@@ -32,11 +33,13 @@ type sourceStat struct {
 
 // groupStat 是一组节点统计与按订阅来源拆分的明细。
 type groupStat struct {
-	Total   int  `json:"total"`
-	Alive   int  `json:"alive"`
-	Skipped int  `json:"skipped"`
-	Slow    int  `json:"slow"`
-	HasData bool `json:"hasData"`
+	Total   int `json:"total"`
+	Alive   int `json:"alive"`
+	Skipped int `json:"skipped"`
+	Slow    int `json:"slow"`
+	// SkipReasons 按固定四个原因码汇总 skipped 与未知状态，缺省值全为 0。
+	SkipReasons map[string]int `json:"skipReasons"`
+	HasData     bool           `json:"hasData"`
 	// SourcesKnown 标记 nodes-view 里的节点是否带 source 字段：
 	// 旧版产物整组都有总量但没有任何来源归属，前端据此提示「重新检测后可见」。
 	SourcesKnown bool         `json:"sourcesKnown"`
@@ -55,9 +58,10 @@ type nodesViewFile struct {
 	Skipped int `json:"skipped"`
 	Slow    int `json:"slow"`
 	Nodes   []struct {
-		State  string `json:"state"`
-		Source string `json:"source"`
-		Type   string `json:"type"`
+		State      string `json:"state"`
+		Source     string `json:"source"`
+		Type       string `json:"type"`
+		ReasonCode string `json:"reason_code"`
 	} `json:"nodes"`
 }
 
@@ -141,7 +145,10 @@ func groupSourceKeys(grp config.ResolvedGroupConfig) []string {
 // 来源错误只属于组级完成/失败快照，本函数不读取活的 SubStats。
 func aggregateGroupStat(outputPath string, grp config.ResolvedGroupConfig) groupStat {
 	keys := groupSourceKeys(grp)
-	stat := groupStat{Sources: make([]sourceStat, 0, len(keys))}
+	stat := groupStat{
+		Sources:     make([]sourceStat, 0, len(keys)),
+		SkipReasons: utils.NewSkipReasons(),
+	}
 
 	path, within := resolveGroupFile(outputPath, grp.Name, "nodes-view.json")
 	var view nodesViewFile
@@ -188,6 +195,7 @@ func aggregateGroupStat(outputPath string, grp config.ResolvedGroupConfig) group
 			default:
 				// 未知状态与 save.buildNodeViewPayload 同口径归入 skipped，保住 total 不变式。
 				st.Skipped++
+				stat.SkipReasons[utils.NormalizeNodeSkipReason(n.ReasonCode)]++
 			}
 			if t := strings.TrimSpace(n.Type); t != "" {
 				st.Protocols[t]++

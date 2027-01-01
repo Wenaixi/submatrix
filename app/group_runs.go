@@ -6,6 +6,7 @@ import (
 
 	"github.com/Wenaixi/submatrix/config"
 	proxies "github.com/Wenaixi/submatrix/proxy"
+	"github.com/Wenaixi/submatrix/utils"
 )
 
 // groupSourceOutcome 是组级运行快照里的单条来源结果：净键与已脱敏错误。
@@ -167,11 +168,17 @@ func cloneGroupCompleted(completed *groupCompleted) *groupCompleted {
 	}
 }
 
-// cloneGroupStat 深拷贝统计摘要的来源切片与协议映射，并清掉 Run/Completed 元数据。
+// cloneGroupStat 深拷贝统计摘要的来源切片、协议映射与跳过原因计数，并清掉 Run/Completed 元数据。
 func cloneGroupStat(stat groupStat) groupStat {
 	out := stat
 	out.Run = nil
 	out.Completed = nil
+	out.SkipReasons = utils.NewSkipReasons()
+	for reason, count := range stat.SkipReasons {
+		if _, ok := out.SkipReasons[reason]; ok {
+			out.SkipReasons[reason] = count
+		}
+	}
 	if stat.Sources != nil {
 		out.Sources = make([]sourceStat, len(stat.Sources))
 		for i, src := range stat.Sources {

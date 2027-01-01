@@ -1085,6 +1085,7 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 			badPortCount++
 			r.Proxy["_state"] = "skipped"
 			r.Proxy["_state_reason"] = "端口非法"
+			r.Proxy[utils.NodeStateReasonCodeKey] = utils.NodeSkipReasonPortInvalid
 		}
 	}
 	if badPortCount > 0 {
@@ -1137,13 +1138,7 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 		// 判定本身不在本层复刻——节点明细页曾因此与 all.yaml 口径分叉。
 		state := check.NodeState(clean)
 		if _, ok := clean["_state"]; !ok {
-			// 补写 _state 是为了让后续只认 _state 的消费者（前端视图）看到
-			// 与落盘一致的结论；原因文案只在确实因协议过滤跳过时补。
-			if state == "skipped" {
-				if _, ok := clean["_state_reason"]; !ok {
-					clean["_state_reason"] = "协议在过滤列表内"
-				}
-			}
+			// 只补三态对齐；旧 skipped 没有可信原因时保持空，由视图归一成 unknown。
 			clean["_state"] = state
 		}
 		rawList = append(rawList, clean)
@@ -1598,10 +1593,12 @@ type nodeViewItem struct {
 	Type    string `json:"type"`
 	State   string `json:"state"`            // alive | skipped | slow
 	Reason  string `json:"reason,omitempty"` // 软禁用原因（可恢复的提示）
-	SERVER  string `json:"server,omitempty"` // 服务器地址（不是凭据）
-	Port    any    `json:"port,omitempty"`
-	Speed   int    `json:"speed,omitempty"` // KB/s，仅测过速的有值
-	Network string `json:"network,omitempty"`
+	// ReasonCode 是 skipped 的结构化原因码；alive/slow 不输出。
+	ReasonCode string `json:"reason_code,omitempty"`
+	SERVER     string `json:"server,omitempty"` // 服务器地址（不是凭据）
+	Port       any    `json:"port,omitempty"`
+	Speed      int    `json:"speed,omitempty"` // KB/s，仅测过速的有值
+	Network    string `json:"network,omitempty"`
 	// Source 是节点来源订阅的净地址（sub_url：无查询串、无 userinfo），
 	// 供前端按订阅链接汇总对照；不能放原始订阅 URL，避免把 token 带到界面。
 	Source string `json:"source,omitempty"`
@@ -1656,6 +1653,9 @@ func buildNodeViewPayload(groupName string, nodes []map[string]any, speeds []int
 			// 历史池里的旧 sub_url 可能仍带查询串/userinfo（旧版未脱敏），
 			// 出口前统一按当前 stripQuery 口径清洗，绝不把凭据带进 nodes-view。
 			Source: proxyutils.CanonicalSourceKey(toStringField(n["sub_url"])),
+		}
+		if state == "skipped" {
+			item.ReasonCode = utils.NormalizeNodeSkipReason(n[utils.NodeStateReasonCodeKey])
 		}
 		item.Port = n["port"]
 		// 速度来自 check 层的 Result.Speed，经独立切片传入。
