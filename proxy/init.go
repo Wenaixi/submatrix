@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/url"
 
+	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/utils"
 )
 
@@ -31,7 +32,7 @@ func InitEnvironment() {
 	slog.Info("获取系统代理和 Github 代理状态")
 	utils.IsSysProxyAvailable.Store(utils.GetSysProxy())
 	utils.IsGhProxyAvailable.Store(utils.GetGhProxy())
-	cfg := globalConfigOrEmpty()
+	cfg := config.Current()
 	if utils.IsSysProxyAvailable.Load() {
 		slog.Info("", "-system-proxy", proxyLogEndpoint(cfg.SystemProxy))
 	}

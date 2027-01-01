@@ -44,27 +44,6 @@ var geoAPIsMe = []string{
 	"https://ip.122911.xyz/api/ipinfo",
 }
 
-// ispCheckEnabled 决定本次 ISP 打标是否真的执行。
-//
-// 参数语义（这是本函数存在的全部理由，改之前先读）：
-//   - groupResolved 是 config.ResolveGroup 解析后的 pc.grp.ISPCheck，
-//     **已经包含「组级 nil 继承全局」这一层**，即它就是最终生效值。
-//   - globalRaw 只在 groupResolved 语义失效时兜底（见下），生产路径上
-//     它会被 ResolveGroup 的继承覆盖，不该再单独参与判断。
-//
-// 这里曾经直接写 `globalRaw || groupResolved`，理由是「任一层想打标就生效」。
-// 那个理由只覆盖了一半：组级 true + 全局 false 确实生效，
-// 但全局 true + 组级**显式 false** 时，组级的 false 会被 OR 吞掉，
-// 用户明明关掉了打标，检测仍在为此发请求 —— 与 ISPModeOf 的承诺冲突
-// （「isp-check 关闭时一律不查，否则用户关了打标却还在消耗网络请求」）。
-//
-// 保留 globalRaw 参数而不是删掉它，是为了让「全局只作兜底」这件事
-// 在签名上可见：现在它的取值不影响结果，只有 groupResolved 说了算。
-// 若哪天 ResolveGroup 不再负责继承，才需要把 globalRaw 接回来。
-func ispCheckEnabled(globalRaw, groupResolved bool) bool {
-	return groupResolved
-}
-
 // NewIPInfoClient 创建 ipinfo 检测客户端。
 //
 // ispEnabled 必须是**已解析的组级生效值**（config.ResolveGroup 的输出
@@ -80,16 +59,9 @@ func ispCheckEnabled(globalRaw, groupResolved bool) bool {
 //
 // 所以合并动作**不在这里做**：契约由 ResolveGroup 负责（组级显式值覆盖全局继承），
 // 本函数只消费结果，不再复制一份判据。
-func globalConfigOrEmpty() *config.Config {
-	if config.Current() == nil {
-		return &config.Config{}
-	}
-	return config.Current()
-}
-
 func NewIPInfoClient(httpClient *http.Client, db *maxminddb.Reader, ipList, geoList []string, groupISPCheck bool) (*ipinfo.Client, error) {
 	// 从当前项目 (subs-check-pro) 的全局配置中读取 ISP 设置
-	c := globalConfigOrEmpty()
+	c := config.Current()
 
 	// ISPTimeout 用局部变量归一化，绝不回写全局配置：
 	// 三个调用点分属不同 goroutine，写共享配置是无锁数据竞态（-race 必报）。
@@ -104,8 +76,7 @@ func NewIPInfoClient(httpClient *http.Client, db *maxminddb.Reader, ipList, geoL
 	ispCfg := ipinfo.ISPConfig{
 		// 直接用已解析的组级生效值，不再与全局做 OR：
 		// 组级显式 false 必须能关掉全局 true（见函数注释）。
-		// 判据收在 ispCheckEnabled 一个函数里，测试直接打它。
-		ISPCheck:                 ispCheckEnabled(c.ISPCheck, groupISPCheck),
+		ISPCheck:                 groupISPCheck,
 		ISPTimeout:               time.Duration(ispTimeout) * time.Second,
 		ISPCheckAPIKeyIPAPI:      c.ISPCheckAPIKeyIPAPI,
 		ISPCheckAPIKeyProxyCheck: c.ISPCheckAPIKeyProxyCheck,
@@ -135,7 +106,7 @@ func NewIPInfoClient(httpClient *http.Client, db *maxminddb.Reader, ipList, geoL
 //
 // - 前两位字母是实际浏览网站识别的位置, -US⁰为使用CF CDN服务的网站识别的位置, 比如GPT, X等
 func GetProxyCountry(httpClient *http.Client, db *maxminddb.Reader, getAnalyzedCtx context.Context, cfLoc string, cfIP string, groupISPCheck bool) (loc, ip, countryCodeTag, ispTag string, err error) {
-	return GetProxyCountryWithMode(httpClient, db, getAnalyzedCtx, cfLoc, cfIP, groupISPCheck, globalConfigOrEmpty().ISPMode)
+	return GetProxyCountryWithMode(httpClient, db, getAnalyzedCtx, cfLoc, cfIP, groupISPCheck, config.Current().ISPMode)
 }
 
 // GetProxyCountryWithMode 与 GetProxyCountry 相同，但显式指定 ISP 模式。
@@ -174,7 +145,7 @@ func GetProxyCountryWithMode(httpClient *http.Client, db *maxminddb.Reader, getA
 	// 总尝试次数 = max(0, n) + 1，0 表示不重试但仍尝试一次。
 	// 此前写成 max(1, ...)，配置 1 时这里只打一轮、下载却打两轮，两处语义分叉。
 	// 负数按 0 处理，避免一轮都不跑时 err 保持 nil、上层无法区分「检测失败」和「没检测」。
-	for range max(0, globalConfigOrEmpty().SubUrlsReTry) + 1 {
+	for range max(0, config.Current().SubUrlsReTry) + 1 {
 		loc, ip, countryCodeTag, ispTag, err = cliMe.GetAnalyzed(getAnalyzedCtx, cfLoc, cfIP)
 		if err != nil {
 			slog.Debug("MeAPI 获取节点位置失败", "error", err)
