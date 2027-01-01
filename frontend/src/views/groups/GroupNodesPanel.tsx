@@ -3,6 +3,7 @@ import { getNodesView, GroupStat, NodesViewResponse } from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { SourceStatBadges } from './SourceBlocks';
 import { aggregateNodeSources, mergeSourceStats, runSourceError, sourceShort } from './sourceUtils';
+import { explainGroupStat } from './statExplain';
 
 // ---------- 组内节点明细面板 ----------
 // 就地展开在组卡片下方，不遮挡上方的组配置——用户改完配置能立刻对比节点变化。
@@ -68,6 +69,7 @@ export const GroupNodesPanel: React.FC<{ groupName: string; stats?: GroupStat }>
   const aggregatedSources = useMemo(() => aggregateNodeSources(nodes), [nodes]);
   const configuredSources = stats && stats.hasData && stats.sourcesKnown ? stats.sources : undefined;
   const sourceStats = useMemo(() => mergeSourceStats(aggregatedSources, configuredSources), [aggregatedSources, configuredSources]);
+  const statExp = stats ? explainGroupStat(stats) : null;
   const filtered = useMemo(() => {
     const k = debouncedKeyword.toLowerCase();
     return nodes.filter((n) => {
@@ -89,6 +91,19 @@ export const GroupNodesPanel: React.FC<{ groupName: string; stats?: GroupStat }>
 
   return (
     <div style={{ marginTop: '12px', borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
+      {/* 与表格、抽屉共用同一份诊断；有 stats 时显示，逐节点原因表与来源卡片保持原样 */}
+      {statExp?.text && (
+        <div
+          style={{
+            marginBottom: '10px',
+            fontSize: '11px',
+            lineHeight: 1.45,
+            color: statExp.level === 'bad' ? 'var(--danger, #dc2626)' : 'var(--text-secondary)',
+          }}
+        >
+          {statExp.text}
+        </div>
+      )}
       {/* 订阅链接对照：每条订阅来源独立成块，点选即筛选该来源节点 */}
       {!loading && data && nodes.length > 0 && (
         sourceStats.length > 0 ? (

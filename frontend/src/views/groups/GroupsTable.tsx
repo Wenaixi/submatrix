@@ -115,35 +115,40 @@ export const GroupsTable: React.FC<GroupsTableProps> = (p) => {
                   </div>
                 </td>
                 <td className="stack-label" style={{ ...TD, ['--stack-label' as any]: "'节点统计：'" }}>
-                  {stat?.hasData ? (
+                  {stat ? (
                     (() => {
-                      // 「可用 0」有四种成因（没拉到/被协议过滤/被速度挡/真死），
-                      // 修法完全不同。原来只显示数字，用户无从判断该改什么。
                       const exp = explainGroupStat(stat);
                       const badge = statBadge(stat);
+                      // 诊断只看结构化事实：即使 hasData=false 也要调用，不能只在有数据时才显示。
                       return (
                         <div
                           style={{ display: 'flex', flexDirection: 'column', gap: '2px', whiteSpace: 'nowrap' }}
-                          title={`总节点 ${stat.total} · 可用 ${stat.alive} · 跳过 ${stat.skipped} · 慢速 ${stat.slow}${stat.updatedAt ? ` · 更新于 ${stat.updatedAt}` : ''}${exp.text ? `\n${exp.text}` : ''}`}
+                          title={stat.hasData
+                            ? `总节点 ${stat.total} · 可用 ${stat.alive} · 跳过 ${stat.skipped} · 慢速 ${stat.slow}${stat.updatedAt ? ` · 更新于 ${stat.updatedAt}` : ''}${exp.text ? `\n${exp.text}` : ''}`
+                            : exp.text}
                         >
-                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
-                            总节点 <strong>{stat.total}</strong> · 可用 <strong>{stat.alive}</strong>
-                            {badge && (
-                              <span
-                                style={{
-                                  marginLeft: '6px',
-                                  fontSize: '10px',
-                                  color: exp.level === 'bad' ? 'var(--danger, #dc2626)' : 'var(--text-secondary)',
-                                }}
-                              >
-                                {badge}
+                          {stat.hasData && (
+                            <>
+                              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                                总节点 <strong>{stat.total}</strong> · 可用 <strong>{stat.alive}</strong>
+                                {badge && (
+                                  <span
+                                    style={{
+                                      marginLeft: '6px',
+                                      fontSize: '10px',
+                                      color: exp.level === 'bad' ? 'var(--danger, #dc2626)' : 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {badge}
+                                  </span>
+                                )}
                               </span>
-                            )}
-                          </span>
-                          <span style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>
-                            跳过 {stat.skipped} · 慢速 {stat.slow}
-                          </span>
-                          {/* 异常态把成因直接写在行里：只靠 title 悬停对触屏与键盘用户不可达 */}
+                              <span style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>
+                                跳过 {stat.skipped} · 慢速 {stat.slow}
+                              </span>
+                            </>
+                          )}
+                          {/* 异常态把成因直接写在行里：只靠 title 悬停对触屏与键盘用户不可达；无数据时同样显示 */}
                           {exp.text && (
                             <span
                               style={{

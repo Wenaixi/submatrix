@@ -5,11 +5,27 @@
  * 与本仓 namingPreviewCore / sourceUtils 同一范式。
  */
 
+export interface GroupStatRunLike {
+  round?: number;
+  state?: string;
+  error?: string;
+  candidates?: number;
+  sources?: Array<{ error?: string }>;
+}
+
+export interface GroupStatCompletedLike {
+  round?: number;
+}
+
 export interface GroupStatLike {
+  hasData?: boolean;
   total?: number;
   alive?: number;
   skipped?: number;
   slow?: number;
+  skipReasons?: Record<string, number>;
+  run?: GroupStatRunLike;
+  completed?: GroupStatCompletedLike;
 }
 
 export type ExplainLevel = 'ok' | 'warn' | 'bad';

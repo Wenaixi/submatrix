@@ -407,6 +407,8 @@ export interface GroupStat {
   alive: number;
   skipped: number;
   slow: number;
+  /** 按原因码汇总的 skipped 计数（protocol_filter / region_filter / port_invalid / unknown） */
+  skipReasons?: Record<string, number>;
   hasData: boolean;
   /** 旧版 nodes-view 没有 source 字段时为 false，界面据此提示重新检测 */
   sourcesKnown?: boolean;

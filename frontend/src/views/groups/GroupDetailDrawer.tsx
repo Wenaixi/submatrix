@@ -12,6 +12,7 @@ import {
   getGroupName, getGroupUrls, getLocalContent, hasLocalContent, validateGroupName, patchGroup, getRulePreset,
 } from './model';
 import { validateGroupUrlList } from './sourceUtils';
+import { explainGroupStat } from './statExplain';
 import {
   previewNodeNames, namingFieldsFromDraft, sampleTags,
   editorPreview, resolveEffectiveBlocks, resolveDraftBlocks, BLOCK_LABELS,
@@ -354,6 +355,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
   };
 
   const name = getGroupName(draft);
+  const statExp = explainGroupStat(groupStats);
   const urls = getGroupUrls(draft);
   const preset = getRulePreset(draft);
   const checkAlive = (draft.CheckAlive ?? draft.check_alive ?? draft.checkAlive) !== false;
@@ -791,12 +793,15 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
             </div>
             <div style={{ fontSize: '11px', color: 'var(--text-secondary)', display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
               <span>详细编辑</span>
-              {groupStats?.hasData ? (
+              {groupStats?.hasData && (
                 <span title={`跳过 ${groupStats.skipped} · 慢速 ${groupStats.slow}${groupStats.updatedAt ? ` · 更新于 ${groupStats.updatedAt}` : ''}`}>
                   总节点 {groupStats.total} · 可用 {groupStats.alive}
                 </span>
-              ) : (
-                <span>尚未检测</span>
+              )}
+              {statExp.text && (
+                <span style={{ color: statExp.level === 'bad' ? 'var(--danger, #dc2626)' : 'var(--text-secondary)' }}>
+                  {statExp.text}
+                </span>
               )}
             </div>
           </div>

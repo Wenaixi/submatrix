@@ -1536,6 +1536,45 @@ await check('fv-S5-toast-readable', '提示停留时长自适应且可关闭', a
     '手动关闭未清掉定时器（到点会重复 setState）');
 });
 
+// Task 9：组统计诊断必须由同一个纯函数驱动表格、抽屉与节点面板。
+// 只匹配真实的 import / 调用 / 渲染形态；注释里提到函数名不算。
+await check('T9-STAT-DIAG-WIRING', '三处入口共用 explainGroupStat 且不在 hasData 分支里吞掉失败', async () => {
+  const stripComments = (src) => src
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+
+  const tableSrc = stripComments(read('src/views/groups/GroupsTable.tsx'));
+  assert(/import \{[^}]*explainGroupStat[^}]*\} from '\.\/statExplain'/.test(tableSrc),
+    'GroupsTable 未从 ./statExplain 引入 explainGroupStat');
+  const cellStart = tableSrc.indexOf("'节点统计：'");
+  const cellEnd = tableSrc.indexOf("'源数：'", cellStart);
+  assert(cellStart >= 0 && cellEnd > cellStart, '找不到 GroupsTable 的节点统计单元格');
+  const cell = tableSrc.slice(cellStart, cellEnd);
+  assert(/stat \? \(\s*\(\(\) => \{\s*const exp = explainGroupStat\(stat\);/.test(cell),
+    'GroupsTable 未在 stat 存在时（即使 hasData=false）调用 explainGroupStat(stat)');
+  assert(!/stat\?\.hasData \?/.test(cell), 'GroupsTable 仍把诊断放在 hasData 旧分支里，无数据失败会被吞掉');
+  assert(/\{exp\.text && \(/.test(cell) && /\{exp\.text\}/.test(cell),
+    'GroupsTable 未把 explainGroupStat 返回的诊断文本渲染到行内');
+  assert(/\{stat\.hasData && \(/.test(cell),
+    'GroupsTable 计数与诊断未分开：计数应只在 hasData 时显示，诊断不能跟着被门控');
+
+  const drawerSrc = stripComments(read('src/views/groups/GroupDetailDrawer.tsx'));
+  assert(/import \{[^}]*explainGroupStat[^}]*\} from '\.\/statExplain'/.test(drawerSrc),
+    'GroupDetailDrawer 未从 ./statExplain 引入 explainGroupStat');
+  const drawerExp = drawerSrc.match(/const (\w+) = explainGroupStat\(groupStats\);/);
+  assert(drawerExp, 'GroupDetailDrawer 未调用 explainGroupStat(groupStats)');
+  assert(new RegExp('\\{' + drawerExp[1] + '\\.text\\}').test(drawerSrc),
+    'GroupDetailDrawer 未渲染 explainGroupStat(groupStats) 的 text');
+
+  const nodesSrc = stripComments(read('src/views/groups/GroupNodesPanel.tsx'));
+  assert(/import \{[^}]*explainGroupStat[^}]*\} from '\.\/statExplain'/.test(nodesSrc),
+    'GroupNodesPanel 未从 ./statExplain 引入 explainGroupStat');
+  const nodesExp = nodesSrc.match(/const (\w+) = stats \? explainGroupStat\(stats\) : null;/);
+  assert(nodesExp, 'GroupNodesPanel 未在有 stats 时调用 explainGroupStat(stats)');
+  assert(new RegExp('\\{' + nodesExp[1] + '\\?\\.text &&').test(nodesSrc),
+    'GroupNodesPanel 未渲染 explainGroupStat(stats) 的 text');
+});
+
 console.log('');
 if (failed > 0) {
   console.log('结果：' + failed + ' 条检查失败');
