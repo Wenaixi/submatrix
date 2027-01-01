@@ -19,6 +19,50 @@ function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
 
+// 源码断言去注释：跳过字符串/模板字面量，避免引号内的 "/*"（如路径 /group/default/*）被当成块注释开头。
+function stripSourceComments(src) {
+  let out = '';
+  let i = 0;
+  let quote = '';
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < src.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = '';
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = src.indexOf('*/', i + 2);
+      if (end < 0) break;
+      i = end + 2;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      const end = src.indexOf('\n', i + 2);
+      if (end < 0) break;
+      out += '\n';
+      i = end + 1;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 // 可控 Promise 与微任务排空：队列核心测试用它确定性地验证先后顺序，不依赖计时。
 function deferred() {
   let resolve;
@@ -1653,9 +1697,7 @@ await check('T9-STAT-DIAG-WIRING', '三处入口共用 explainGroupStat 且不�
 
 // Task 11：旧配置只写全局 sub-urls 时，只读 default 组不进表格，新增与整份保存必须禁用。
 await check('legacy-default-readonly-ui', '旧默认组只读提示可见且新增/保存被禁用', async () => {
-  const stripComments = (src) => src
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '');
+  const stripComments = stripSourceComments;
 
   const client = read('src/api/client.ts');
   assert(/export interface LegacyDefaultInfo\s*\{[\s\S]*?present:\s*boolean;[\s\S]*?name\?:\s*string;[\s\S]*?source\?:\s*string;[\s\S]*?\}/.test(client),
@@ -1708,6 +1750,96 @@ await check('legacy-default-readonly-ui', '旧默认组只读提示可见且新�
       assert(!/legacyDefault/.test(m[1]), name + ' 把 legacyDefault 写入了 groups 数组');
     }
   }
+});
+
+// Task 13：旧全局 sub-urls 的窄迁移——仅用户确认后发 POST；pending 期间不可重复提交。
+await check('legacy-default-migration-ui', '旧默认组确认式迁移的接线与状态守卫', async () => {
+  const stripComments = stripSourceComments;
+
+  const client = stripComments(read('src/api/client.ts'));
+  assert(/export interface LegacyMigrationResponse\s*\{[\s\S]*?ok:\s*boolean;[\s\S]*?pending:\s*boolean;[\s\S]*?message:\s*string;[\s\S]*?\}/.test(client),
+    'client.ts 缺少 LegacyMigrationResponse 接口（ok/pending/message）');
+  assert(/export const migrateLegacyDefault\s*=\s*\(\s*\)\s*=>\s*apiRequest<LegacyMigrationResponse>\(\s*['"]\/api\/groups\/migrate-legacy['"]\s*,\s*\{\s*method:\s*['"]POST['"]\s*\}\s*\)/.test(client),
+    'client.ts 未导出 POST /api/groups/migrate-legacy 的 migrateLegacyDefault');
+
+  const gv = stripComments(read('src/views/groups/GroupsView.tsx'));
+  assert(/import \{[^}]*\bmigrateLegacyDefault\b[^}]*\} from '\.\.\/\.\.\/api\/client'/.test(gv),
+    'GroupsView 未引入 migrateLegacyDefault');
+  assert(/const confirm = useConfirm\(\);/.test(gv), 'GroupsView 未保留现有 useConfirm');
+  assert(!/window\.confirm\s*\(/.test(gv), '迁移确认不得使用 window.confirm');
+  assert(/const \[migrating, setMigrating\] = useState\(false\);/.test(gv), 'GroupsView 缺少 migrating state');
+  assert(/const \[migrationPending, setMigrationPending\] = useState\(false\);/.test(gv), 'GroupsView 缺少 migrationPending state');
+  assert(/useEffect\(\(\) => \{\s*if \(legacyDefault\?\.present === false\) setMigrationPending\(false\);\s*\}, \[legacyDefault\?\.present\]\);/.test(gv),
+    'legacyDefault.present === false 时未用 effect 清理 migrationPending');
+
+  // 迁移按钮必须在只读提示区内（legacyPresent 块），不能用别处入口。
+  const promptAt = gv.indexOf('{legacyPresent && (');
+  assert(promptAt >= 0, '缺少 legacyPresent 只读提示区');
+  const tableAt = gv.indexOf('<GroupsTable', promptAt);
+  assert(tableAt > promptAt, '只读提示区后找不到 GroupsTable');
+  const prompt = gv.slice(promptAt, tableAt);
+  const migrateBtn = prompt.match(/<button[^>]*onClick=\{\(\) => \{ void handleMigrateLegacy\(\); \}\}[\s\S]*?<\/button>/);
+  assert(migrateBtn, '旧默认组提示区内缺少「迁移为显式分组」按钮');
+  assert(/迁移为显式分组/.test(migrateBtn[0]), '迁移按钮文案应为「迁移为显式分组」');
+  const disabledMatch = migrateBtn[0].match(/disabled=\{([^}]+)\}/);
+  assert(disabledMatch, '迁移按钮缺少 disabled 守卫');
+  for (const cond of ['migrating', 'migrationPending', 'saving', 'dirty > 0']) {
+    assert(disabledMatch[1].includes(cond), '迁移按钮 disabled 缺少 ' + cond + ' 守卫');
+  }
+  assert(/title=\{dirty > 0 \? ['"][^'"]*未保存/.test(migrateBtn[0]),
+    '迁移按钮在 dirty 时缺少「先处理未保存改动」的 title 提示');
+  assert(/migrationPending\s*&&/.test(prompt) && /已提交待生效/.test(prompt),
+    'pending 时提示区未显示「已提交待生效」');
+
+  // 处理函数：先 confirm 并检查返回值，才允许发迁移 POST。
+  const handlerAt = gv.indexOf('const handleMigrateLegacy = async () => {');
+  assert(handlerAt >= 0, '缺少 handleMigrateLegacy 处理函数');
+  const braceStart = gv.indexOf('{', gv.indexOf('=>', handlerAt));
+  let depth = 0;
+  let handlerEnd = -1;
+  for (let i = braceStart; i < gv.length; i++) {
+    if (gv[i] === '{') depth++;
+    else if (gv[i] === '}') {
+      depth--;
+      if (depth === 0) { handlerEnd = i + 1; break; }
+    }
+  }
+  assert(handlerEnd > 0, 'handleMigrateLegacy 函数体未闭合');
+  const handler = gv.slice(handlerAt, handlerEnd);
+  const confirmAt = handler.indexOf('await confirm({');
+  const postAt = handler.indexOf('await migrateLegacyDefault()');
+  assert(confirmAt >= 0, '迁移处理未调用 confirm({...})');
+  assert(postAt > confirmAt, '必须先 confirm 再调用 migrateLegacyDefault（确认前不得发 POST）');
+  const confirmOpts = handler.slice(confirmAt, postAt);
+  for (const literal of [
+    "title: '迁移旧默认组？'",
+    "message: '迁移后 default 会出现在分组表并可直接编辑。只创建名称、备注与来源列表，其它参数继续继承全局；旧 sub-urls 会保留但不再被读取；默认分享码与 /group/default/* 地址保持不变。'",
+    "confirmLabel: '迁移为显式分组'",
+  ]) {
+    assert(confirmOpts.includes(literal), '确认框缺少指定文案：' + literal.slice(0, 20));
+  }
+  assert(/if \(!ok\) return;/.test(confirmOpts), 'confirm 返回 false 时未直接 return');
+
+  const tryAt = handler.indexOf('try {');
+  const catchAt = handler.indexOf('} catch', tryAt);
+  const finallyAt = handler.indexOf('finally {', catchAt);
+  assert(tryAt > confirmAt && postAt > tryAt && catchAt > postAt && finallyAt > catchAt,
+    '迁移处理缺少 try/catch/finally 结构或 POST 不在确认之后、try 之内');
+  const success = handler.slice(tryAt, catchAt);
+  assert(/setMigrating\(true\)/.test(handler.slice(confirmAt, tryAt)), '确认后未置 migrating=true');
+  assert(/setMigrationPending\(res\.pending\);/.test(success), '成功后未保存 res.pending 到 migrationPending');
+  assert(/showToast\(res\.message\);/.test(success), '成功后未 showToast(res.message)');
+  assert(/onRefresh\(\);/.test(success), '成功后未调用 onRefresh()');
+
+  const failure = handler.slice(catchAt, finallyAt);
+  assert(/showToast\(`迁移失败: \$\{[^}]+\}`, true\)/.test(failure), '失败分支未 toast「迁移失败: ...」');
+  assert(!/setGroups|applyGroups|setMigrationPending|onRefresh|markDirty/.test(failure),
+    '失败分支只能 toast，不得写本地 groups、改 pending 或刷新');
+  assert(/setMigrating\(false\);/.test(handler.slice(finallyAt)), 'finally 未清 migrating');
+
+  // 成功路径不得顺手改 dirty 账本、改名清单或分享状态，也不得把解析值塞回 groups。
+  assert(!/setGroups|applyGroups|markDirty|bumpDirty|setDirty|dirtyRef|dirtyGenRef|pendingRenames|setShares/.test(handler),
+    '迁移处理不得修改 groups、dirty 账本、pendingRenames 或分享状态');
 });
 
 console.log('');

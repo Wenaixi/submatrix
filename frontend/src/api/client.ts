@@ -239,7 +239,15 @@ export interface GroupsResponse {
   legacyDefault?: LegacyDefaultInfo;
 }
 
+export interface LegacyMigrationResponse {
+  ok: boolean;
+  pending: boolean;
+  message: string;
+}
+
 export const getGroups = () => apiRequest<GroupsResponse>("/api/groups");
+export const migrateLegacyDefault = () =>
+  apiRequest<LegacyMigrationResponse>('/api/groups/migrate-legacy', { method: 'POST' });
 /**
  * 组名变更清单：显式告诉后端「哪个组改成了哪个组」。
  * 后端不自行推断——删 A 加 B 与把 A 改名为 B 在数据上同形，

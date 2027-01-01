@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Save } from 'lucide-react';
 import { useViewport } from '../../hooks/useViewport';
-import { GroupItem, GroupStat, getConfig, getGroupStats, saveGroups, toggleGroup, triggerGroupCheck } from '../../api/client';
+import { GroupItem, GroupStat, getConfig, getGroupStats, migrateLegacyDefault, saveGroups, toggleGroup, triggerGroupCheck } from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { useConfirm } from '../../components/ConfirmDialog';
 import { GroupsTable } from './GroupsTable';
@@ -58,6 +58,12 @@ const { showToast } = useToast();
   const { compact } = useViewport();
   // 只在显式组为空且后端确认存在旧全局 sub-urls 合成组时成立；此时不许新增或整份保存。
   const legacyPresent = groups.length === 0 && legacyDefault?.present === true;
+  const [migrating, setMigrating] = useState(false);
+  const [migrationPending, setMigrationPending] = useState(false);
+  // 后续 GET 确认旧状态已消失（显式 default 已生效）后，解除 pending 对迁移按钮的锁定。
+  useEffect(() => {
+    if (legacyDefault?.present === false) setMigrationPending(false);
+  }, [legacyDefault?.present]);
   // 窄屏工具栏的「更多」菜单：Esc 或选中一项后收起
   const moreRef = useRef<HTMLDetailsElement | null>(null);
   const [saving, setSaving] = useState(false);
@@ -525,6 +531,26 @@ const { showToast } = useToast();
     return true;
   };
 
+  const handleMigrateLegacy = async () => {
+    const ok = await confirm({
+      title: '迁移旧默认组？',
+      message: '迁移后 default 会出现在分组表并可直接编辑。只创建名称、备注与来源列表，其它参数继续继承全局；旧 sub-urls 会保留但不再被读取；默认分享码与 /group/default/* 地址保持不变。',
+      confirmLabel: '迁移为显式分组',
+    });
+    if (!ok) return;
+    setMigrating(true);
+    try {
+      const res = await migrateLegacyDefault();
+      setMigrationPending(res.pending);
+      showToast(res.message);
+      onRefresh();
+    } catch (err) {
+      showToast(`迁移失败: ${err instanceof Error ? err.message : String(err)}`, true);
+    } finally {
+      setMigrating(false);
+    }
+  };
+
   const handleSave = async () => {
     if (legacyPresent) {
       showToast('当前配置只写了旧全局 sub-urls，请先迁移为显式分组后再保存', true);
@@ -704,7 +730,19 @@ const { showToast } = useToast();
           <div style={{ color: 'var(--text-secondary)', marginTop: '4px' }}>
             来源：{legacyDefault?.source || 'sub-urls'}；只读分组：{legacyDefault?.name || 'default'}。
             它不在下表中列出，不能在表中编辑或启停。新增分组或整份保存配置会清掉它的默认分享（旧默认分享码将失效），
-            因此这两项操作已禁用；如需保留该分组，请先在 YAML 配置中编辑迁移为显式分组。
+            因此这两项操作已禁用；如需保留该分组，请点击下方「迁移为显式分组」并由你确认后执行迁移。
+          </div>
+          <div style={{ marginTop: '8px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              onClick={() => { void handleMigrateLegacy(); }}
+              disabled={migrating || migrationPending || saving || dirty > 0}
+              title={dirty > 0 ? '请先处理未保存的改动（保存或放弃），再迁移旧默认组' : undefined}
+            >
+              {migrating ? '迁移中...' : '迁移为显式分组'}
+            </button>
+            {migrationPending && (
+              <span style={{ color: 'var(--text-secondary)' }}>已提交待生效，本轮检测结束后自动刷新。</span>
+            )}
           </div>
         </div>
       )}
