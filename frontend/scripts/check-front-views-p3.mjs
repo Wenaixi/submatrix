@@ -180,10 +180,102 @@ check('FV-NODES-CAPTION', '节点明细表有与表头列名一致的 caption', 
   for (const col of cols) assert(cap[1].includes(col), `caption 缺列名 ${col}`);
 });
 
+// 按 JS/TS 词法剥离注释，保留普通/模板字符串与正则字面量的内容：
+// 字符串里的 http://、/* ... */ 不是注释，注释掉的旧 const 与清单条目不得参与解析。
+function stripTSComments(src) {
+  let out = '';
+  let i = 0;
+  let prev = '';
+  let prevWord = '';
+  const regexPrefix = '([{,;:=!&|?+-*%^~';
+  const regexWords = new Set([
+    'return', 'case', 'in', 'of', 'typeof', 'instanceof', 'new',
+    'delete', 'void', 'yield', 'await', 'else', 'do', 'throw',
+  ]);
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === '/' && next === '/') {
+      const end = src.indexOf('\n', i + 2);
+      if (end < 0) break;
+      out += '\n';
+      i = end + 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = src.indexOf('*/', i + 2);
+      if (end < 0) break;
+      out += ' ';
+      i = end + 2;
+      continue;
+    }
+    if (ch === '/' && (regexPrefix.includes(prev) || regexWords.has(prevWord))) {
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < src.length) {
+        const c = src[j];
+        if (c === '\\') { j += 2; continue; }
+        if (c === '\n') break;
+        if (c === '[') inClass = true;
+        else if (c === ']') inClass = false;
+        else if (c === '/' && !inClass) { j += 1; closed = true; break; }
+        j += 1;
+      }
+      if (closed) {
+        while (j < src.length && /[a-z]/i.test(src[j])) j += 1;
+        out += src.slice(i, j);
+        prev = 'x';
+        prevWord = '';
+        i = j;
+        continue;
+      }
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      let j = i + 1;
+      while (j < src.length) {
+        if (src[j] === '\\') { j += 2; continue; }
+        if (src[j] === quote) { j += 1; break; }
+        j += 1;
+      }
+      out += src.slice(i, j);
+      prev = quote;
+      prevWord = '';
+      i = j;
+      continue;
+    }
+    out += ch;
+    if (!/\s/.test(ch)) {
+      if (/[A-Za-z0-9_$]/.test(ch)) {
+        prevWord = /[A-Za-z0-9_$]/.test(prev) ? prevWord + ch : ch;
+      } else {
+        prevWord = '';
+      }
+      prev = ch;
+    }
+    i += 1;
+  }
+  return out;
+}
+
+// 剥离器自检：字符串里的注释样文本必须原样保留，真实注释必须移除。
+{
+  const probe = stripTSComments([
+    "const a = 'http://label/*keep*/'; // drop-line",
+    'const b = `//keep ${1}`;',
+    'const c = /a\\/\\/b/; /* drop-block */',
+  ].join('\n'));
+  assert(probe.includes("'http://label/*keep*/'"), '注释剥离器误伤普通字符串');
+  assert(probe.includes('`//keep ${1}`'), '注释剥离器误伤模板字符串');
+  assert(probe.includes('/a\\/\\/b/'), '注释剥离器误伤正则字面量');
+  assert(!probe.includes('drop-line') && !probe.includes('drop-block'), '注释剥离器未移除注释');
+}
+
 // 解析 TSX 中形如 const NAME = [ { key: '...', label: '...' }, ... ]; 的有序清单。
 // 只提取真实的 { key, label } 对象，不靠整文件子串搜索，避免假通过。
 function extractOrderedKeyLabels(rel, name) {
-  const src = read(rel);
+  const src = stripTSComments(read(rel));
   const start = src.match(new RegExp(`const\\s+${name}\\s*=\\s*\\[`));
   assert(start, `找不到 ${name}`);
   const begin = start.index + start[0].length;
@@ -201,6 +293,11 @@ function extractOrderedKeyLabels(rel, name) {
 function assertOrderedKeyLabels(id, actual, expected) {
   assert(actual.length === expected.length,
     `${id} 条目数不同：期望 ${expected.length}，实际 ${actual.length}`);
+  const seen = new Set();
+  for (const item of actual) {
+    assert(!seen.has(item.key), `${id} 出现重复 key：${item.key}`);
+    seen.add(item.key);
+  }
   for (let i = 0; i < expected.length; i += 1) {
     const a = actual[i];
     const e = expected[i];
