@@ -16,7 +16,44 @@
 
 ---
 
-## [0.1.0-beta.18] - 2026-12-28
+## [0.1.0-beta.19] - 2027-01-01
+
+本版自动发布产物仍为 Docker Hub 多架构镜像；GitHub Release 页面只提供版本说明，不含预编译二进制或压缩包。
+
+### Added
+
+- **Loon 配置支持 AnyTLS（纯 TLS）**：输出密码、TLS 名称、会话参数与证书参数；带 WebSocket、gRPC 等非 TCP 传输的节点仍按不支持跳过。
+- **Loon 节点可选参数补齐**：为已支持的 Loon 协议补上 TLS profile/ALPN、证书指纹与公钥、VMess alterId 与 AEAD、Shadowsocks udp-over-tcp、`block-quic`、`ip-mode` 等字段。
+- **Stash 配置支持 naive 节点**：补齐 protocol/quic、UDP/udp-over-tcp、拥塞控制与 extra-headers 的转换。仅免检组与已有 `all.yaml` 重建的组会走到这条路径；普通测活组仍受上游 mihomo 不支持 naive 的限制。
+- **旧配置的隐式 `default` 组补齐入口**：只写顶层 `sub-urls` 的旧配置现在会自动生成默认分享、可创建分享，并出现在节点统计、节点明细合并与单组检测中。WebUI 组列表仍不显示 `default`，页面上的启停入口也未补齐。
+
+### Changed
+
+- **危险操作确认更清楚**：删除分组等操作改用说明后果的确认框，默认焦点在「取消」，不再依赖可能被移动端拦截的浏览器原生确认框。
+- **界面反馈更易读**：提示停留时长按文案长度自适应且可手动关闭；单组拉取显示「拉取中」并禁用重复触发；「可用 0」区分订阅没拉到、被协议过滤、低于速度门槛或测活失败；节点明细分清「筛选滤空」与「本来没有节点」。
+- **保存配置时直接指出非法项**：WebUI 会拒绝未知的命名块类型与全局枚举值、非法监听端口，以及无分组时非法的全局订阅地址，返回带字段名的错误，不再表面保存成功而配置静默失效。
+- **前端按需加载**：设置页改为懒加载，React 运行时单独分包，首屏脚本更小；业务更新不再让运行时代码缓存失效。
+
+### Fixed
+
+- **老浏览器不再白屏或控件失效**：WebUI 产物降到 ES2017，并为 `.finally`、`Promise.allSettled`、旧版媒体查询监听、`ResizeObserver` 与缺少原生 `<dialog>` 的浏览器提供兼容处理；补齐 `100dvh` 与 CSS `inset` 的降级。页面脚本未能加载时显示静态提示，不再是一片纯白。
+- **拉取失败原因可见**：订阅来源卡片与节点面板都会显示「拉取失败：原因」，空壳响应不再只显示 0 节点；中文错误文案不再被 URL 编码成乱码。
+- **取消检测不再误伤结果**：检测中途取消时，节点不再被记成测活失败或慢速；取消后的节点也不会在 `success-limit` 之外继续计入可用。
+- **历史节点评分恢复连续**：仍出现在订阅里的同指纹节点会继承历史分，测活失败或取消时按规则扣分并回到历史池；协议过滤跳过的节点不再被当成检测成功而涨分。
+- **ISP 打标开关按组生效**：全局开启、组内显式关闭时，不再向第三方接口查询节点出口 IP。
+- **块命名模式下 CF 状态统计不再丢失**：`country` 块输出带角标的中文名（如 `香港²`）时，统计仍正确计入四类 CF 角标。
+- **过期会话不能再改凭据**：并发登出或改密使会话失效后，初始化与改密请求无法再完成。
+- **转换产物修正**：Loon 的 vmess/vless/hysteria2 补回 `skip-cert-verify`，http 补 `tfo`，socks5 补 `udp`；Surge 的 vmess/vless 补 `tfo`；Stash VLESS 的 TLS 名称改用 `sni`，已有 `sni` 时优先；`WS`、带空白写法等 network 值统一归一，WebSocket 传输不再丢失；VMess 的 cipher 在 sing-box/Egern/URI 输出中保留；大写 `SOCKS5` 类型不再误判。
+- **零配置导出不再出现死链**：`/api/export/links` 不再返回不存在的 `default` 组链接。
+- **组产物越界读取收紧**：组目录自身是指向外部的软链或 junction 时，节点视图、统计、分享、导出与订阅出口不再读取外部或其它组的文件。
+
+### Removed
+
+- 本版没有移除用户可见的功能或配置项。
+
+---
+
+## [0.1.0-beta.18] - 2026-12-29
 
 ### Changed
 
@@ -678,7 +715,8 @@
 
 ---
 
-[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.18...HEAD
+[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.19...HEAD
+[0.1.0-beta.19]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.19
 [0.1.0-beta.18]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.18
 [0.1.0-beta.17]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.17
 [0.1.0-beta.16]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.16
