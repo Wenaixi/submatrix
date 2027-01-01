@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createToggleQueue } from '../src/views/groups/toggleQueueCore.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(join(root, rel), 'utf8');
@@ -17,6 +18,15 @@ let failed = 0;
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
+
+// 可控 Promise 与微任务排空：队列核心测试用它确定性地验证先后顺序，不依赖计时。
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 async function check(id, desc, fn) {
   try {
@@ -680,48 +690,179 @@ await check('r3-F3-toggle-save-ordering', '保存等待在途 toggle、保存中
   assert(/dirtyGenRef\.current\+\+/.test(catchPart), '失败回滚未递增 gen');
   const catchLatest = catchPart.slice(0, catchPart.indexOf('} finally'));
   assert(!/settleDirty\(\)/.test(catchLatest.slice(catchLatest.indexOf('dirtyGenRef'))), '失败回滚不应把 dirty 扣掉（保留待保存/刷新不覆盖）');
-  // 序1：toggle 在途 → 保存等待其落定后再提交，提交的是 toggle 最终状态
-  const log = [];
-  let uiEnabled = true;
-  let diskEnabled = true;
-  let dirty = 0;
-  let pending = null;
-  let savedEnabled = null;
-  const toggleTask = (async () => {
-    uiEnabled = false;
-    dirty++;
-    await new Promise((r) => setTimeout(r, 5));
-    diskEnabled = false;
-    dirty--;
-    log.push('toggle-done');
+});
+
+// ---------- Task 10：同组 toggle 单飞队列（真实核心任务与接线守卫） ----------
+await check('toggle-queue-fifo', '同组严格 FIFO、前一笔失败不阻断后续、不同组并行、调用方各自收到 reject', async () => {
+  const q = createToggleQueue();
+  const calls = [];
+  const d1 = deferred();
+  const d2 = deferred();
+  const outcomes = [];
+  const p1 = q.enqueue('g', () => { calls.push('f'); return d1.promise; });
+  const p2 = q.enqueue('g', () => { calls.push('t'); return d2.promise; });
+  p1.then(() => outcomes.push('p1:ok'), (e) => outcomes.push('p1:' + e.message));
+  p2.then(() => outcomes.push('p2:ok'), (e) => outcomes.push('p2:' + e.message));
+  await tick();
+  assert(calls.join(',') === 'f', '同组第二笔应在第一笔 resolve 前保持未调用，实际调用=' + calls.join(','));
+  d1.reject(new Error('first-fail'));
+  await tick();
+  assert(calls.join(',') === 'f,t', '第一笔 reject 后第二笔仍须执行且顺序为 f/t，实际=' + calls.join(','));
+  d2.reject(new Error('second-fail'));
+  await tick();
+  assert(outcomes.includes('p1:first-fail'), '第一笔调用方应收到自己的 reject，实际=' + outcomes.join(','));
+  assert(outcomes.includes('p2:second-fail'), '第二笔调用方应收到自己的 reject，实际=' + outcomes.join(','));
+  // 成功路径同样按 f -> t 顺序启动
+  const okCalls = [];
+  const a = deferred();
+  const b = deferred();
+  const r1 = q.enqueue('ok', () => { okCalls.push('f'); return a.promise; });
+  const r2 = q.enqueue('ok', () => { okCalls.push('t'); return b.promise; });
+  await tick();
+  assert(okCalls.join(',') === 'f', '成功路径第二笔也不得提前启动，实际=' + okCalls.join(','));
+  a.resolve();
+  await tick();
+  assert(okCalls.join(',') === 'f,t', '第一笔完成后才调用第二笔，实际=' + okCalls.join(','));
+  b.resolve();
+  await Promise.all([r1, r2]);
+  // 不同组的第一笔互不等待
+  const gCalls = [];
+  const c = deferred();
+  const d = deferred();
+  const rc = q.enqueue('A', () => { gCalls.push('A'); return c.promise; });
+  const rd = q.enqueue('B', () => { gCalls.push('B'); return d.promise; });
+  await tick();
+  assert(gCalls.join(',') === 'A,B', '不同组第一笔不应互等，实际=' + gCalls.join(','));
+  d.resolve();
+  await rd;
+  c.resolve();
+  await rc;
+});
+
+await check('toggle-queue-rename', '改名迁移旧队尾、合并新旧在途、连续改名不丢队尾', async () => {
+  const q = createToggleQueue();
+  const calls = [];
+  const oldD = deferred();
+  const pOld = q.enqueue('old', () => { calls.push('old'); return oldD.promise; });
+  await tick();
+  assert(calls.join(',') === 'old', '旧任务应已开始，实际=' + calls.join(','));
+  q.rename('old', 'new');
+  const newD = deferred();
+  const pNew = q.enqueue('new', () => { calls.push('new'); return newD.promise; });
+  await tick();
+  assert(calls.join(',') === 'old', 'rename 后入队 new 不得在旧任务完成前发送，实际=' + calls.join(','));
+  oldD.resolve();
+  await tick();
+  assert(calls.join(',') === 'old,new', '旧任务完成后应启动 new，实际=' + calls.join(','));
+  // 连续改名：new 在途时 new -> mid -> final，随后入队 final 不得提前发送
+  q.rename('new', 'mid');
+  q.rename('mid', 'final');
+  const pFinal = q.enqueue('final', () => { calls.push('final'); });
+  await tick();
+  assert(calls.join(',') === 'old,new', '连续改名不得丢队尾：final 应等待 new 在途任务，实际=' + calls.join(','));
+  newD.resolve();
+  await Promise.all([pOld, pNew, pFinal]);
+  assert(calls.join(',') === 'old,new,final', '旧任务与新任务最终都应完成，实际=' + calls.join(','));
+  // 合并 old 与 new 两条在途 tail：新入队要等两者都 settled
+  const q2 = createToggleQueue();
+  const waitCalls = [];
+  const aD = deferred();
+  const bD = deferred();
+  const pA = q2.enqueue('a', () => { waitCalls.push('a'); return aD.promise; });
+  const pB = q2.enqueue('b', () => { waitCalls.push('b'); return bD.promise; });
+  await tick();
+  q2.rename('a', 'b');
+  const pC = q2.enqueue('b', () => { waitCalls.push('c'); });
+  await tick();
+  assert(waitCalls.join(',') === 'a,b', '合并后 c 不得提前启动，实际=' + waitCalls.join(','));
+  aD.resolve();
+  await tick();
+  assert(waitCalls.join(',') === 'a,b', 'new 原有在途任务也要等，c 不得提前启动，实际=' + waitCalls.join(','));
+  bD.resolve();
+  await Promise.all([pA, pB, pC]);
+  assert(waitCalls.join(',') === 'a,b,c', '两条旧 tail 都完成后才应运行 c，实际=' + waitCalls.join(','));
+});
+
+await check('toggle-queue-save-wait', '保存读取的 pending 集合包含排队任务，队列全部 settle 后才继续', async () => {
+  const q = createToggleQueue();
+  const pending = new Set();
+  const calls = [];
+  const d1 = deferred();
+  const d2 = deferred();
+  let snapshot = null;
+  let saveDone = false;
+  const p1 = q.enqueue('g', () => { calls.push('first'); return d1.promise; });
+  pending.add(p1);
+  const p2 = q.enqueue('g', () => { calls.push('second'); return d2.promise; });
+  pending.add(p2);
+  assert(pending.size === 2, 'pending 集合应同时包含已发与排队任务');
+  await tick();
+  assert(calls.join(',') === 'first', '第二笔应仍在排队，实际=' + calls.join(','));
+  const save = (async () => {
+    const tasks = Array.from(pending);
+    assert(tasks.length === 2, '保存读取的 pending 应包含排队任务');
+    await Promise.all(tasks.map((t) => t.then(() => undefined, () => undefined)));
+    snapshot = calls.slice();
+    saveDone = true;
   })();
-  pending = toggleTask;
-  const saveTask = (async () => {
-    if (pending) await pending;
-    log.push('save-after-toggle');
-    savedEnabled = uiEnabled;
-    dirty = 0;
-  })();
-  await Promise.all([toggleTask, saveTask]);
-  assert(log.join(',') === 'toggle-done,save-after-toggle', '保存未等待在途 toggle');
-  assert(savedEnabled === false && uiEnabled === diskEnabled, '保存提交的不是 toggle 完成后状态');
-  // 序2：toggle 失败回滚后保留 dirty+gen，刷新不得用旧乐观快照覆盖回滚态；下次保存按回滚态收尾
-  let gen2 = 0;
-  let dirty2 = 0;
-  let ui2 = true;
-  ui2 = false;
-  gen2++;
-  dirty2++;
-  gen2++;
-  ui2 = true;
-  const applyRefresh = (dirtyNow, current, staleSnapshot) => (dirtyNow > 0 ? current : staleSnapshot);
-  assert(applyRefresh(dirty2, ui2, false) === true, 'toggle 失败回滚被刷新快照覆盖');
-  let nextSaved = null;
-  if (dirty2 > 0) {
-    nextSaved = ui2;
-    dirty2 = 0;
-  }
-  assert(nextSaved === true && dirty2 === 0 && gen2 === 2, '回滚后 dirty/gen 或下次保存语义不符');
+  await tick();
+  assert(!saveDone && snapshot === null, '队列未 settle 时保存不得继续');
+  d1.resolve();
+  await tick();
+  assert(calls.join(',') === 'first,second', '第一笔完成应启动第二笔，实际=' + calls.join(','));
+  assert(!saveDone && snapshot === null, '仍有排队任务未 settle，保存不得继续');
+  d2.resolve();
+  await Promise.all([p1, p2, save]);
+  assert(saveDone === true, '全部 settle 后保存应继续');
+  assert(snapshot !== null && snapshot.join(',') === 'first,second',
+    '保存应看到全部意图完成后的状态，实际=' + snapshot);
+});
+
+await check('toggle-queue-groupsview-wiring', 'GroupsView 用 createToggleQueue：同步登记 enqueue 返回的 task、改名迁移队列、保存等待 pending', async () => {
+  const src = read('src/views/groups/GroupsView.tsx');
+  assert(/import \{ createToggleQueue \} from '\.\/toggleQueueCore';/.test(src), '未从 ./toggleQueueCore 引入 createToggleQueue');
+  assert(/const toggleQueueRef = useRef\(createToggleQueue\(\)\)/.test(src), '未用 useRef(createToggleQueue()) 持有单飞队列');
+  const toggle = src.slice(src.indexOf('const handleToggleEnabled'), src.indexOf('const handleTriggerGroupCheck'));
+  assert(/toggleQueueRef\.current\.enqueue\(/.test(toggle), 'handleToggleEnabled 未把发送体交给队列 enqueue');
+  const enqueueAssign = toggle.search(/task\s*=\s*toggleQueueRef\.current\.enqueue\(/);
+  assert(enqueueAssign >= 0, '未用 task = ...enqueue(...) 保存返回 Promise');
+  assert(!/await\s+toggleQueueRef\.current\.enqueue\(/.test(toggle), '不应直接 await enqueue 而绕过 pending 登记');
+  const firstAdd = toggle.indexOf('pendingTogglesRef.current.add(task)');
+  const firstAwait = toggle.search(/await\s+task\s*;/);
+  assert(firstAdd > enqueueAssign, 'task 未在 enqueue 返回后同步加入 pendingTogglesRef');
+  assert(firstAwait > firstAdd, 'pending 登记必须早于 await task');
+  const rehangStart = src.indexOf('const rehangToggleSeq');
+  assert(rehangStart >= 0, '找不到 rehangToggleSeq');
+  const rehang = src.slice(rehangStart, src.indexOf('const recordRename', rehangStart));
+  const ackIdx = rehang.indexOf('ackEnabledByGroup.current.get(oldName)');
+  const renameIdx = rehang.search(/toggleQueueRef\.current\.rename\(oldName,\s*newName\)/);
+  assert(renameIdx >= 0, 'rehangToggleSeq 末尾未调用 toggleQueueRef.current.rename(oldName, newName)');
+  assert(renameIdx > ackIdx, 'rename 应与 seq/inflight/ack 迁移放在同一动作中');
+  const save = src.slice(src.indexOf('const handleSave = async'), src.indexOf('const clampIdx'));
+  const pendingRead = save.indexOf('const pending = Array.from(pendingTogglesRef.current)');
+  const wait = save.indexOf('await settleAll(pending)');
+  const latest = save.search(/const latestGroups = groupsRef\.current/);
+  assert(pendingRead >= 0, '保存未读取 pendingTogglesRef 集合');
+  assert(wait > pendingRead, '保存未用 settleAll 等待 pending');
+  assert(latest > wait, '保存必须等待 pending 全部 settle 后再取 groupsRef.current');
+});
+
+await check('toggle-queue-rollback-pure', '回滚纯函数：shouldRollback 身份判定与 rollbackEnabled 以最后确认值为准', async () => {
+  const model = read('src/views/groups/model.ts');
+  const grab = (name) => {
+    const start = model.indexOf('export function ' + name);
+    assert(start >= 0, '缺少 ' + name);
+    const fn = model.slice(start, model.indexOf('\n}', start) + 2);
+    return fn.slice(fn.indexOf('{') + 1, fn.lastIndexOf('}'));
+  };
+  const shouldRollback = new Function('seqMap', 'liveName', 'seq', grab('shouldRollback'));
+  const rollback = new Function('ack', 'checked', grab('rollbackEnabled'));
+  assert(shouldRollback(new Map([['A', 1], ['B', 2]]), 'B', 1) === false, '旧请求不应覆盖新请求的身份');
+  assert(shouldRollback(new Map([['A', 1], ['B', 2]]), 'B', 2) === true, '最新请求应能回滚');
+  assert(shouldRollback(new Map([['A', 1]]), 'B', 1) === true, '改名后没有新请求时仍应回滚');
+  assert(rollback(true, false) === true, '确认值 true 时失败应回滚到 true');
+  assert(rollback(false, true) === false, '确认值 false 时失败应回滚到 false');
+  assert(rollback(undefined, true) === false, '无确认值时应退回 !checked（与旧行为一致）');
 });
 
 // ---------- 第四轮：F1 改名清单清理时序 / F3 触屏 tooltip ----------
@@ -872,34 +1013,7 @@ await check('r5-9-toggle-rollback-chain', 'toggle 失败回滚沿 pendingRenames
 });
 
 // ---------- 第六轮：toggle 身份判定 / platforms 解析 / isp-mode 空串 / 规则预设 / 错误分离 ----------
-await check('r6-1-toggle-rollback-identity', '改名后在途 toggle 回滚按目标名身份判定，两种完成顺序终态都等于磁盘值', async () => {
-  const model = read('src/views/groups/model.ts');
-  assert(/export function shouldRollback/.test(model), '缺少 shouldRollback 纯函数');
-  const start = model.indexOf('export function shouldRollback');
-  const fn = model.slice(start, model.indexOf('\n}', start) + 2);
-  const body = fn.slice(fn.indexOf('{') + 1, fn.lastIndexOf('}'));
-  const shouldRollback = new Function('seqMap', 'liveName', 'seq', body);
-  // A→B 改名后：旧请求 seq=1 记在 A，新请求 seq=2 记在 B；UI 已被后一次乐观切到 false。
-  const seqMap = new Map([['A', 1], ['B', 2]]);
-  const live = (n) => (n === 'A' ? 'B' : n);
-  const run = (order) => {
-    let ui = false;
-    const reqs = [
-      { name: 'A', seq: 1, checked: true },
-      { name: 'B', seq: 2, checked: false },
-    ];
-    for (const i of order) {
-      const r = reqs[i];
-      if (!shouldRollback(seqMap, live(r.name), r.seq)) continue;
-      ui = !r.checked;
-    }
-    return ui;
-  };
-  assert(run([0, 1]) === true, '旧请求后落地时终态与磁盘相反');
-  assert(run([1, 0]) === true, '新请求后落地时终态与磁盘相反');
-  assert(shouldRollback(new Map([['A', 1]]), 'B', 1) === true, '改名后无新请求时不应放弃回滚');
-  assert(shouldRollback(seqMap, 'B', 1) === false, '旧请求覆盖了新请求的身份');
-  assert(shouldRollback(seqMap, 'B', 2) === true, '最新请求应能回滚');
+await check('r6-1-toggle-rollback-identity', 'toggle 序号全局单调、改名沿链重挂（回滚纯函数见 toggle-queue-rollback-pure）', async () => {
   const gv = read('src/views/groups/GroupsView.tsx');
   assert(/const seq = \+\+toggleSeqRef\.current/.test(gv), '序号未全局单调（跨命名空间会撞号）');
   assert(/rehangToggleSeq\(oldN, newN\)/.test(gv), '改名未把在途序号沿链重挂');
@@ -984,45 +1098,7 @@ await check('r5-10-worldmap-tooltip-clamp', 'tooltip 坐标按容器宽高夹取
   assert(tiny.left === 0 && tiny.top === 0, '容器小于提示框时应以 0 兜底');
 });
 
-// ---------- 第七轮：开关确认值回滚 / 改名链互斥 / 浮层失焦 ----------
-await check('r7-1-toggle-ack-rollback', '连点 f/t/f 首笔成功、后两笔失败后开关值等于磁盘值', async () => {
-  const model = read('src/views/groups/model.ts');
-  const grab = (name) => {
-    const start = model.indexOf('export function ' + name);
-    assert(start >= 0, '缺少 ' + name);
-    const fn = model.slice(start, model.indexOf('\n}', start) + 2);
-    return fn.slice(fn.indexOf('{') + 1, fn.lastIndexOf('}'));
-  };
-  const rollback = new Function('ack', 'checked', grab('rollbackEnabled'));
-  const shouldRollback = new Function('seqMap', 'liveName', 'seq', grab('shouldRollback'));
-
-  // 与 GroupsView 同一状态机：点击先乐观改 UI，落定按成败结算。
-  const run = (values, oks) => {
-    let disk = true;
-    let ui = true;
-    let ack = true;
-    const seqMap = new Map();
-    let seq = 0;
-    const reqs = values.map((v) => { seq++; seqMap.set('g', seq); ui = v; return { seq, v }; });
-    reqs.forEach((r, i) => {
-      if (oks[i]) { disk = r.v; ack = r.v; return; }
-      if (!shouldRollback(seqMap, 'g', r.seq)) return;
-      ui = rollback(ack, r.v);
-    });
-    return { ui, disk };
-  };
-
-  // mock toggle 依次 resolve/reject/reject：首笔落盘 false，后两笔失败。
-  const r = run([false, true, false], [true, false, false]);
-  assert(r.ui === r.disk, '开关 ' + r.ui + ' 与磁盘 ' + r.disk + ' 不一致');
-  assert(r.ui === false, '终态应为磁盘值 false');
-  // 旧写法 !checked 在最后一笔得到 true，与磁盘相反：证明这条断言真能红。
-  assert(!false === true && true !== r.disk, '旧写法应得出与磁盘相反的值');
-  // 全部失败时回滚到初始确认值，而不是相邻一次的相反值。
-  const allFail = run([false, true], [false, false]);
-  assert(allFail.ui === allFail.disk && allFail.ui === true, '全部失败应回滚到初始值 true');
-});
-
+// ---------- 第七轮：改名链互斥 / 浮层失焦 ----------
 await check('r7-2-rename-chain-conflict', '共享节点的改名链被拒绝，链保持互不相交', async () => {
   const model = read('src/views/groups/model.ts');
   const start = model.indexOf('export function renameChainConflict');

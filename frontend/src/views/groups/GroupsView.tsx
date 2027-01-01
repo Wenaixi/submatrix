@@ -10,6 +10,7 @@ import { GroupNodesPanel } from './GroupNodesPanel';
 import { GroupSharesPanel } from './GroupSharesPanel';
 import { ExportDialog } from './ExportDialog';
 import { settleAll } from '../../lib/compat';
+import { createToggleQueue } from './toggleQueueCore';
 import {
   patchGroup, getGroupName, getGroupUrls, hasLocalContent, newGroupTemplate, validateGroupName,
   parsePlatforms, shouldRollback, isGroupEnabled, rollbackEnabled, renameChainConflict, planBatchEnabled,
@@ -216,6 +217,8 @@ const { showToast } = useToast();
   // 全局单调序号：A→B 改名后两个命名空间若各自从 1 起，
   // 身份判定会把旧请求误认成新请求。全局递增保证任意两个在途请求的 seq 不同。
   const toggleSeqRef = useRef(0);
+  // 同组 toggle 单飞队列：前后确认值必须按发送顺序落地，排队未发意图随改名迁移。
+  const toggleQueueRef = useRef(createToggleQueue());
   // 在途 toggle 请求集合：保存前先等它们全部落定，避免保存发出半新半旧状态。
   const pendingTogglesRef = useRef<Set<Promise<void>>>(new Set());
   // 每组在途 toggle 计数：为 0 时 UI 值就是磁盘值，可据此刷新回滚基线。
@@ -245,6 +248,7 @@ const { showToast } = useToast();
       ackEnabledByGroup.current.delete(oldName);
       ackEnabledByGroup.current.set(newName, ack);
     }
+    toggleQueueRef.current.rename(oldName, newName);
   };
 
   // 记录一次改名（含链式收敛与「改一圈回原点即整条撤销」）。
@@ -317,7 +321,7 @@ const { showToast } = useToast();
     // 仅回滚/toast 用 isLatest 守卫。
     const settleDirty = () => bumpDirty(-1);
     let task: Promise<void> | null = null;
-    task = (async () => {
+    task = toggleQueueRef.current.enqueue(name, async () => {
       try {
         await toggleGroup(name, checked);
         // 服务端已确认这个值：无论是否最新请求都要记下，它才是失败回滚的基线。
@@ -360,7 +364,7 @@ const { showToast } = useToast();
         }
         if (task) pendingTogglesRef.current.delete(task);
       }
-    })();
+    });
     pendingTogglesRef.current.add(task);
     await task;
   };
