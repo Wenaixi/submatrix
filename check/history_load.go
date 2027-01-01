@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/Wenaixi/submatrix/config"
 	"github.com/Wenaixi/submatrix/save/method"
@@ -164,6 +165,90 @@ func takeHistoryProvenance(proxy map[string]any, trustedToken string) bool {
 		}
 	}
 	return fromHistory
+}
+
+// claimInboundHistory 在入站清洗时认领本实例历史池来源。
+// 先删源端自带的 historySourceKey，再消费可信标记：仅当标记为非空实例令牌的字符串时，
+// 留下同值的 historySourceKey 供评分入口消费；否则删掉伪造的 history_score 与 raw_name。
+// 不碰 _state、group_proxy 与 sub_url。
+func claimInboundHistory(proxy map[string]any, trustedToken string) {
+	delete(proxy, historySourceKey)
+	tokenVal, _ := proxy[trustedHistoryKey].(string)
+	trusted := trustedToken != "" && tokenVal == trustedToken
+	delete(proxy, trustedHistoryKey)
+	if trusted {
+		proxy[historySourceKey] = trustedToken
+		return
+	}
+	delete(proxy, "history_score")
+	delete(proxy, "raw_name")
+}
+
+// recordHistoryOutcome 消费历史来源并计算健康分。
+// 入口先经 takeHistoryProvenance 校验并消费凭据；旧本机回环 /history.yaml 或 /all.yaml
+// 的聚合产物节点继续按 URL 兜底识别。非历史节点失败直接丢弃；正分才剥离 group_proxy
+// 并写回 history_score。返回 true 表示已回收到可投递状态，由调用方投递 historyChan。
+func recordHistoryOutcome(proxy map[string]any, trustedToken, state string, speed int, result *Result) bool {
+	isHistory := takeHistoryProvenance(proxy, trustedToken)
+
+	// 旧局部回灌口径仍保留：本机回环 URL 的历史/聚合产物节点（过去按 sub_url 识别）。
+	// 新历史池载入的节点保留原始订阅 URL（通常 https://...），不能靠 URL 判据，
+	// 否则失败/取消既不计分也不回收，use-history-result 的衰减与续命对普通组失效。
+	if !isHistory {
+		urlStr, _ := proxy["sub_url"].(string)
+		isLocalHistoryURL := strings.Contains(urlStr, "127.0.0.1") ||
+			strings.Contains(urlStr, "localhost") ||
+			strings.Contains(urlStr, "::1")
+		isHistory = isLocalHistoryURL &&
+			(strings.Contains(urlStr, "/history.yaml") || strings.Contains(urlStr, "/all.yaml"))
+	}
+
+	// 如果是全新抓取来的节点，且本次检测失败，直接无视不记录入历史
+	if !isHistory && state != "success" {
+		return false
+	}
+
+	// 提取当前分数：统一口径归一，首次打分（缺失/非法）赋予初始值 10
+	score := initialHistoryScore(proxy)
+
+	// 动态调整分值
+	switch state {
+	case "alive_fail":
+		score -= 2 // 连通性彻底断开，重罚 (-2)
+	case "speed_fail":
+		score -= 1 // 速度不达标，轻罚 (-1)
+	case "success":
+		score += 1 // 存活奖励 (+1)
+		// 速度奖励附加
+		if speed > 50*1024*1024 { // > 50MB/s 额外 +2
+			score += 2
+		} else if speed > 20*1024*1024 { // > 20MB/s 额外 +1
+			score += 1
+		}
+		// 流媒体与AI高质量奖励附加
+		if result != nil && (result.Openai || result.OpenaiWeb || result.Netflix || result.Disney || result.Gemini.Region != "") {
+			score += 1
+		}
+	case "untested":
+		// 未测试(例如达到上限提前终止或被地区强行过滤)，不增不减，保留原分数
+	}
+
+	// 锁定最高分限制
+	if score > maxHistoryScore {
+		score = maxHistoryScore
+	}
+
+	// 如果扣除后大于 0 就能留在历史库中
+	if score > 0 {
+		// 入池前剥离 group_proxy：历史池走的是与 results 不同的路径，
+		// CleanupMetadata 只清理 pc.results，覆盖不到这里。
+		// 该字段是组级前置代理的完整 URL，可能含 user:pass，而 history.yaml 会落盘分发。
+		// 注意 sub_url / history_score 必须保留，历史池靠它们做归属与评分复用。
+		delete(proxy, "group_proxy")
+		proxy["history_score"] = score
+		return true
+	}
+	return false
 }
 
 // mergeHistoryPool 把历史节点并入本轮候选池，按物理指纹去重，并按当前组协议过滤重打 skipped。

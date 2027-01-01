@@ -1605,29 +1605,12 @@ func sanitizeInboundStateToken(m map[string]any, filtered bool, trustedToken str
 	delete(m, "_state_reason")
 	delete(m, utils.NodeStateReasonCodeKey)
 	delete(m, "skipped")
-	// 来源凭据恒先删：订阅源自带的同名键不得把新鲜节点伪装成历史节点。
-	delete(m, historySourceKey)
-	// 入站可伪造并直读的内部键：
-	// history_score 被 scoreAndRecycle 直读计入历史池，伪造顶格分会污染评分；
 	// group_proxy 在组未配 Proxy 时经 CreateClient 被选作拨号器，伪造等于未授权任意代理；
-	// raw_name 仅在缺失时才回填，伪造值会被保留并顶替真实原始名回填 name。
-	// 例外：标记值等于本实例随机令牌，才保留 history_score/raw_name（本机历史池
-	// merge 时以该实例令牌打标）。订阅源自带 bool_true、空串或猜测值一律不命中；
-	// 令牌每实例随机，源端无法预知。标记恒删，不往下流；通过校验的改写为
-	// historySourceKey（同令牌），供 scoreAndRecycle 判定来源后立即消费。
-	tokenVal, _ := m[trustedHistoryKey].(string)
-	trusted := trustedToken != "" && tokenVal == trustedToken
-	delete(m, trustedHistoryKey)
-	delete(m, "group_proxy")
-	if trusted {
-		m[historySourceKey] = trustedToken
-	} else {
-		delete(m, "history_score")
-		delete(m, "raw_name")
-	}
 	// sub_url 不删：上游 group_fetch 已无条件覆写为本组拉取 URL，伪造值在第一遍
 	// 不存活，故不宣称主漏洞；此处删了会误杀拉取层写入的合法 sub_url，
-	// 破坏流量归属与报告分组。本函数只删 history_score/group_proxy/raw_name 三键。
+	// 破坏流量归属与报告分组。来源标记与 history_score/raw_name 由 claimInboundHistory 处理。
+	claimInboundHistory(m, trustedToken)
+	delete(m, "group_proxy")
 	if filtered {
 		m["skipped"] = true
 		m["_state"] = "skipped"
@@ -3108,73 +3091,14 @@ func containsLocation(filterLocs []string, country string) bool {
 	})
 }
 
-// scoreAndRecycle 计算节点健康度分数。若分数 > 0，回收至 historyChan 以便后续统一排序保存。
-// 入口防线：若节点仍带 _trusted_history 标记而值不等于本实例令牌，说明未经本实例
-// 合法 merge / 清洗——删伪造分与标记后再评分（取消早回收路径已先清洗，此为纵深）。
+// scoreAndRecycle 回收可投递的历史节点到 historyChan。
+// 来源认定、评分与写回由 recordHistoryOutcome 负责。
 func (pc *ProxyChecker) scoreAndRecycle(proxy map[string]any, state string, speed int, result *Result) {
 	token := ""
 	if pc != nil {
 		token = pc.trustedHistoryToken
 	}
-	// 历史来源判定收在 takeHistoryProvenance：入站清洗把本实例可信令牌转成
-	// historySourceKey，打分入口校验并消费；未经清洗、仍带合法令牌的直接调用也认。
-	isHistory := takeHistoryProvenance(proxy, token)
-
-	// 旧局部回灌口径仍保留：本机回环 URL 的历史/聚合产物节点（过去按 sub_url 识别）。
-	// 新历史池载入的节点保留原始订阅 URL（通常 https://...），不能靠 URL 判据，
-	// 否则失败/取消既不计分也不回收，use-history-result 的衰减与续命对普通组失效。
-	if !isHistory {
-		urlStr, _ := proxy["sub_url"].(string)
-		isLocalHistoryURL := strings.Contains(urlStr, "127.0.0.1") ||
-			strings.Contains(urlStr, "localhost") ||
-			strings.Contains(urlStr, "::1")
-		isHistory = isLocalHistoryURL &&
-			(strings.Contains(urlStr, "/history.yaml") || strings.Contains(urlStr, "/all.yaml"))
-	}
-
-	// 如果是全新抓取来的节点，且本次检测失败，直接无视不记录入历史
-	if !isHistory && state != "success" {
-		return
-	}
-
-	// 提取当前分数：统一口径归一，首次打分（缺失/非法）赋予初始值 10
-	score := initialHistoryScore(proxy)
-
-	// 动态调整分值
-	switch state {
-	case "alive_fail":
-		score -= 2 // 连通性彻底断开，重罚 (-2)
-	case "speed_fail":
-		score -= 1 // 速度不达标，轻罚 (-1)
-	case "success":
-		score += 1 // 存活奖励 (+1)
-		// 速度奖励附加
-		if speed > 50*1024*1024 { // > 50MB/s 额外 +2
-			score += 2
-		} else if speed > 20*1024*1024 { // > 20MB/s 额外 +1
-			score += 1
-		}
-		// 流媒体与AI高质量奖励附加
-		if result != nil && (result.Openai || result.OpenaiWeb || result.Netflix || result.Disney || result.Gemini.Region != "") {
-			score += 1
-		}
-	case "untested":
-		// 未测试(例如达到上限提前终止或被地区强行过滤)，不增不减，保留原分数
-	}
-
-	// 锁定最高分限制
-	if score > 20 {
-		score = 20
-	}
-
-	// 如果扣除后大于 0 就能留在历史库中
-	if score > 0 {
-		// 入池前剥离 group_proxy：历史池走的是与 results 不同的路径，
-		// CleanupMetadata 只清理 pc.results，覆盖不到这里。
-		// 该字段是组级前置代理的完整 URL，可能含 user:pass，而 history.yaml 会落盘分发。
-		// 注意 sub_url / history_score 必须保留，历史池靠它们做归属与评分复用。
-		delete(proxy, "group_proxy")
-		proxy["history_score"] = score
+	if recordHistoryOutcome(proxy, token, state, speed, result) {
 		pc.historyChan <- proxy
 	}
 }
