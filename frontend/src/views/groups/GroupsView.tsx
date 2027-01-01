@@ -741,7 +741,7 @@ const { showToast } = useToast();
               {migrating ? '迁移中...' : '迁移为显式分组'}
             </button>
             {migrationPending && (
-              <span style={{ color: 'var(--text-secondary)' }}>已提交待生效，本轮检测结束后自动刷新。</span>
+              <span style={{ color: 'var(--text-secondary)' }}>已提交待生效，本轮检测结束后请刷新页面查看。</span>
             )}
           </div>
         </div>

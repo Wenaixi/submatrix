@@ -1790,6 +1790,8 @@ await check('legacy-default-migration-ui', '旧默认组确认式迁移的接线
     '迁移按钮在 dirty 时缺少「先处理未保存改动」的 title 提示');
   assert(/migrationPending\s*&&/.test(prompt) && /已提交待生效/.test(prompt),
     'pending 时提示区未显示「已提交待生效」');
+  assert(!/自动刷新/.test(prompt),
+    'pending 提示不得承诺自动刷新（检测结束不会触发 loadData，需用户手动刷新）');
 
   // 处理函数：先 confirm 并检查返回值，才允许发迁移 POST。
   const handlerAt = gv.indexOf('const handleMigrateLegacy = async () => {');
