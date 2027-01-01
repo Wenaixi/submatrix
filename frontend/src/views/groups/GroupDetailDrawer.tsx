@@ -1323,6 +1323,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({ open, grou
                   urls={urls}
                   onChange={(next) => set({ urls: next })}
                   sourceStats={groupStats?.sources}
+                  runSources={groupStats?.run?.sources}
                   probe={probe}
                 />
               </div>

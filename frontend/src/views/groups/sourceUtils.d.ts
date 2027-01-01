@@ -1,5 +1,5 @@
 // sourceUtils.js 的类型声明（纯 JS 核心供断言脚本直接 import）。
-import type { GroupSourceStat, NodeViewItem } from '../../api/client';
+import type { GroupSourceOutcome, GroupSourceStat, NodeViewItem } from '../../api/client';
 
 export interface SourceImportResult {
   inputCount: number;
@@ -23,3 +23,8 @@ export function mergeSourceStats(
   primary: GroupSourceStat[],
   extra: GroupSourceStat[] | undefined,
 ): GroupSourceStat[];
+export function runSourceError(runSources: GroupSourceOutcome[] | undefined, source: string): string;
+export function sourceErrorLines(
+  stat: GroupSourceStat | null | undefined,
+  runError?: string,
+): Array<{ kind: 'run' | 'completed'; text: string }>;

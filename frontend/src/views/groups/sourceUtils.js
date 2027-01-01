@@ -223,3 +223,26 @@ export function mergeSourceStats(primary, extra) {
   add(extra);
   return out;
 }
+
+// 本轮来源错误按净键对齐；只读传入的这一组来源，不跨组共享状态。
+export function runSourceError(runSources, source) {
+  if (!Array.isArray(runSources)) return '';
+  const wanted = String(source ?? '').trim();
+  if (!wanted) return '';
+  for (const outcome of runSources) {
+    if (!outcome || !sourceMatches(wanted, outcome.source)) continue;
+    const message = String(outcome.error ?? '').trim();
+    if (message) return message;
+  }
+  return '';
+}
+
+// 本轮错误与上次完成错误分开生成展示行，本轮在前；是否显示与 stat.total 无关。
+export function sourceErrorLines(stat, runError) {
+  const lines = [];
+  const current = String(runError ?? '').trim();
+  if (current) lines.push({ kind: 'run', text: `本轮拉取失败：${current}` });
+  const completed = String(stat?.error ?? '').trim();
+  if (completed) lines.push({ kind: 'completed', text: `上次完成拉取失败：${completed}` });
+  return lines;
+}

@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { Copy, Plus, Trash2 } from 'lucide-react';
-import type { GroupSourceStat, ProbeSourceResult } from '../../api/client';
+import type { GroupSourceOutcome, GroupSourceStat, ProbeSourceResult } from '../../api/client';
 import { useToast } from '../../components/Toast';
-import { findSourceStat, parseSourceImport, sourceMatches } from './sourceUtils';
+import { findSourceStat, parseSourceImport, runSourceError, sourceErrorLines, sourceMatches } from './sourceUtils';
 
 interface GroupSourceListProps {
   /** 当前草稿里的订阅链接（顺序即界面顺序） */
@@ -11,6 +11,8 @@ interface GroupSourceListProps {
   onChange: (next: string[]) => void;
   /** 当前组最近一轮的按来源统计（来自 /api/groups/stats） */
   sourceStats?: GroupSourceStat[];
+  /** 当前组最近一次检测尝试的按来源结果（用于区分本轮失败与上次完成错误） */
+  runSources?: GroupSourceOutcome[];
   /** 当前草稿的「测试导入」逐条结果（null=尚未测试） */
   probe?: ProbeSourceResult[] | null;
 }
@@ -21,12 +23,20 @@ const SMALL_BTN: React.CSSProperties = {
 
 // 单条来源的统计徽章：总节点 / 可用 / 跳过 / 慢速 + 可用率。
 // stat 为 undefined 表示配置里有这条链接，但最近一轮检测还没有它的来源归属（新导入或尚未检测）。
-export const SourceStatBadges: React.FC<{ stat?: GroupSourceStat | null }> = ({ stat }) => {
+export const SourceStatBadges: React.FC<{ stat?: GroupSourceStat | null; runError?: string }> = ({ stat, runError }) => {
+  const lines = sourceErrorLines(stat, runError);
   if (!stat) {
     return (
-      <span style={{ fontSize: 11, color: 'var(--warning, #d97706)' }}>
-        待检测（尚无这条链接的节点统计）
-      </span>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: 11 }}>
+        <span style={{ color: 'var(--warning, #d97706)' }}>
+          待检测（尚无这条链接的节点统计）
+        </span>
+        {lines.map((line) => (
+          <span key={line.kind} style={{ color: 'var(--danger, #dc2626)', whiteSpace: 'normal', lineHeight: 1.5 }}>
+            {line.text}
+          </span>
+        ))}
+      </div>
     );
   }
   const rate = stat.total > 0 ? `${Math.round((stat.alive / stat.total) * 1000) / 10}%` : '—';
@@ -48,23 +58,21 @@ export const SourceStatBadges: React.FC<{ stat?: GroupSourceStat | null }> = ({ 
         </span>
       ))}
       <span style={{ color: 'var(--text-secondary)' }}>可用率 {rate}</span>
-      {/* 拉取失败原因只在「真的失败过」时出现，不与正常态抢注意力。
-          没有它时这里只有「0 节点」，用户分不清是链接失效、代理不通还是被墙——
-          三种情况的修法完全不同。原因由后端 SubStat.ErrMsg 按来源对齐传来，
-          写入侧已脱敏（不含 token）。 */}
-      {stat.error && stat.total === 0 && (
+      {/* 本轮错误来自 run.sources，上次完成错误来自完成快照；两者都显示，且不受 total 影响。
+          原因写入侧已脱敏（不含 token）。 */}
+      {lines.map((line) => (
         <span
+          key={line.kind}
           style={{
             flexBasis: '100%',
             color: 'var(--danger, #dc2626)',
             whiteSpace: 'normal',
             lineHeight: 1.5,
           }}
-          title={`本轮拉取失败：${stat.error}`}
         >
-          拉取失败：{stat.error}
+          {line.text}
         </span>
-      )}
+      ))}
     </div>
   );
 };
@@ -91,7 +99,7 @@ function probeStatus(p: ProbeSourceResult): { text: string; color: string } {
  * 合法链接按净来源去重后追加到草稿，原样保留 token 查询串（拉取需要）。
  * 每条链接一个块：可单独编辑/复制/删除，展示最近一轮检测的节点统计与测试结果。
  */
-export const GroupSourceList: React.FC<GroupSourceListProps> = ({ urls, onChange, sourceStats = [], probe }) => {
+export const GroupSourceList: React.FC<GroupSourceListProps> = ({ urls, onChange, sourceStats = [], runSources, probe }) => {
   const { showToast } = useToast();
   const [importText, setImportText] = useState('');
   const [importErr, setImportErr] = useState('');
@@ -261,7 +269,10 @@ export const GroupSourceList: React.FC<GroupSourceListProps> = ({ urls, onChange
               onChange={(e) => updateAt(i, e.target.value)}
               style={{ width: '100%', fontFamily: 'var(--font-mono)', fontSize: 12 }}
             />
-            <SourceStatBadges stat={stat} />
+            <SourceStatBadges
+              stat={stat}
+              runError={runSourceError(runSources, stat?.source || url)}
+            />
             {ps && <div style={{ fontSize: 11, color: ps.color }}>测试结果：{ps.text}</div>}
             {stat && stat.total === 0 && !pr && (
               <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>

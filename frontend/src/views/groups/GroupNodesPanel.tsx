@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { getNodesView, GroupStat, NodesViewResponse } from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { SourceStatBadges } from './SourceBlocks';
-import { aggregateNodeSources, mergeSourceStats, sourceShort } from './sourceUtils';
+import { aggregateNodeSources, mergeSourceStats, runSourceError, sourceShort } from './sourceUtils';
 
 // ---------- 组内节点明细面板 ----------
 // 就地展开在组卡片下方，不遮挡上方的组配置——用户改完配置能立刻对比节点变化。
@@ -144,7 +144,10 @@ export const GroupNodesPanel: React.FC<{ groupName: string; stats?: GroupStat }>
                     <div style={{ fontSize: '11px', color: 'var(--text-secondary)', wordBreak: 'break-all', lineHeight: 1.4 }}>
                       {s.source.startsWith('local://') ? '本地导入的节点文本' : s.source}
                     </div>
-                    <SourceStatBadges stat={s} />
+                    <SourceStatBadges
+                      stat={s}
+                      runError={runSourceError(stats?.run?.sources, s.source)}
+                    />
                     {protocols.length > 0 && (
                       <div style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>
                         协议：{protocols.slice(0, 5).map(([k, v]) => `${k} ${v}`).join(' · ')}

@@ -1325,19 +1325,74 @@ await check('fv-S3-every-duration-units', '@every 只接受后端可解析的时
 // fv-S10：拉取失败原因必须传到界面。
 //
 // 没有它时来源卡片只显示「0 节点」，用户分不清是链接失效、代理不通还是被墙。
-// 后端 SubStat.ErrMsg 早有这份数据（group_fetch 8 个失败分支都写），
-// 本轮把它接到 /api/groups/stats 与来源徽章上。
-await check('fv-S10-source-fetch-error', '拉取失败原因传到界面且只在失败时出现', async () => {
+// Task 7 起 error 语义是「上次完成」错误，本轮错误由 run.sources 单独传入；
+// 两种错误都只在文本非空时显示，不再由 total 是否为 0 门控。
+await check('fv-S10-source-fetch-error', '拉取失败原因区分本轮与上次完成且只在错误非空时显示', async () => {
   const client = read('src/api/client.ts');
-  assert(/interface GroupSourceStat[\s\S]{0,260}?error\?: string/.test(client),
-    'GroupSourceStat 缺 error 字段（后端传了前端也读不到）');
+  assert(/interface GroupSourceStat[\s\S]{0,320}?error\?: string/.test(client),
+    'GroupSourceStat 缺 error 字段（上次完成来源错误传了前端也读不到）');
   const sb = read('src/views/groups/SourceBlocks.tsx');
-  assert(/stat\.error && stat\.total === 0/.test(sb),
-    '失败原因未限定到「0 节点且有错误」——正常态会被刷屏');
-  assert(/拉取失败：\{stat\.error\}/.test(sb), '未把失败原因渲染出来');
+  const badgeStart = sb.indexOf('export const SourceStatBadges');
+  const badgeEnd = sb.indexOf('\nfunction probeStatus', badgeStart);
+  assert(badgeStart >= 0 && badgeEnd > badgeStart, '找不到 SourceStatBadges 组件');
+  const badges = sb.slice(badgeStart, badgeEnd);
+  assert(/const lines = sourceErrorLines\(stat, runError\);/.test(badges),
+    '未用 sourceErrorLines(stat, runError) 生成本轮/上次完成错误行');
+  assert(/lines\.map\(\(line\) =>/.test(badges) && /\{line\.text\}/.test(badges),
+    '未把 sourceErrorLines 生成的错误文本渲染出来');
+  assert(!/stat\.total\s*===\s*0/.test(badges),
+    '错误展示仍按「0 节点」门控，会隐藏有节点完成统计时的本轮失败');
+  assert(!/\{stat\.error\}/.test(badges),
+    '仍在直接渲染旧 stat.error，未区分上次完成错误');
   // 原因来自后端已脱敏字段，前端不得再拼原始 URL 或 token
   assert(!/source\}.*error|error.*\$\{stat\.source\}/.test(sb),
     '失败原因里拼了原始来源地址，可能带 token');
+});
+
+// Task 7：来源错误必须区分本轮与上次完成，不能用 total === 0 隐藏；三处入口传入真实快照。
+await check('T7-SOURCE-ERROR-badges', 'SourceStatBadges 用 sourceErrorLines 渲染全部错误且不再按 total 门控', async () => {
+  const src = read('src/views/groups/SourceBlocks.tsx');
+  const start = src.indexOf('export const SourceStatBadges');
+  const end = src.indexOf('\nfunction probeStatus', start);
+  assert(start >= 0 && end > start, '找不到 SourceStatBadges 组件');
+  const body = src.slice(start, end);
+  assert(/runError\?: string/.test(body), 'SourceStatBadges 缺少可选 runError prop');
+  assert(/const lines = sourceErrorLines\(stat, runError\);/.test(body), '未用 sourceErrorLines(stat, runError) 生成错误行');
+  assert(/lines\.map\(\(line\) =>/.test(body), '错误行不是由 sourceErrorLines 的结果渲染');
+  assert(/line\.text/.test(body), '错误行未渲染 line.text');
+  assert(!/stat\.total\s*===\s*0/.test(body), '错误展示仍以 stat.total === 0 门控');
+  assert(/import \{[^}]*sourceErrorLines[^}]*\} from '\.\/sourceUtils'/.test(src), 'SourceBlocks 未从 sourceUtils 引入 sourceErrorLines');
+});
+
+await check('T7-SOURCE-ERROR-wiring', '来源卡片按来源对齐本轮错误，抽屉与节点面板接入 run 快照', async () => {
+  const blocks = read('src/views/groups/SourceBlocks.tsx');
+  const propsStart = blocks.indexOf('interface GroupSourceListProps');
+  const propsEnd = blocks.indexOf('\n}', propsStart);
+  assert(propsStart >= 0 && propsEnd > propsStart, '找不到 GroupSourceListProps 接口');
+  assert(/runSources\?: GroupSourceOutcome\[\]/.test(blocks.slice(propsStart, propsEnd)), 'GroupSourceList 缺少 runSources prop');
+  const listStart = blocks.indexOf('export const GroupSourceList');
+  assert(listStart >= 0, '找不到 GroupSourceList 组件');
+  const listBody = blocks.slice(listStart);
+  assert(/import type \{[^}]*GroupSourceOutcome[^}]*\} from '\.\.\/\.\.\/api\/client'/.test(blocks), 'SourceBlocks 未引入 GroupSourceOutcome 类型');
+  assert(
+    /<SourceStatBadges\s+stat=\{stat\}\s+runError=\{runSourceError\(runSources, stat\?\.source \|\| url\)\}\s*\/>/.test(listBody),
+    '每条来源卡片未按 stat?.source || url 计算并传入本轮错误',
+  );
+
+  const drawer = read('src/views/groups/GroupDetailDrawer.tsx');
+  const gsStart = drawer.indexOf('<GroupSourceList');
+  assert(gsStart >= 0, '抽屉未渲染 GroupSourceList');
+  const gsEnd = drawer.indexOf('/>', gsStart);
+  assert(gsEnd > gsStart, 'GroupSourceList 标签未闭合');
+  const tag = drawer.slice(gsStart, gsEnd + 2);
+  assert(/runSources=\{groupStats\?\.run\?\.sources\}/.test(tag), '抽屉未传 groupStats?.run?.sources');
+
+  const nodes = read('src/views/groups/GroupNodesPanel.tsx');
+  assert(/import \{[^}]*runSourceError[^}]*\} from '\.\/sourceUtils'/.test(nodes), '节点面板未引入 runSourceError');
+  assert(
+    /<SourceStatBadges\s+stat=\{s\}\s+runError=\{runSourceError\(stats\?\.run\?\.sources, s\.source\)\}\s*\/>/.test(nodes),
+    '节点面板来源卡片未按每个来源的 source 传入本轮错误',
+  );
 });
 
 // fv-S9：用到的 CSS 变量必须已定义，或明确由运行时注入。

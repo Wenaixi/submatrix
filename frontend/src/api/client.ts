@@ -371,6 +371,26 @@ export const getNodesView = (group: string) => {
 };
 
 // 分组统计：每组最近一轮落盘的节点总量与可用数，以及按订阅来源拆分的对照。
+export interface GroupSourceOutcome {
+  source: string;
+  error?: string;
+}
+
+export interface GroupAttempt {
+  round: number;
+  state: 'running' | 'completed' | 'failed' | 'aborted' | string;
+  startedAt?: string;
+  finishedAt?: string;
+  error?: string;
+  candidates: number;
+  sources?: GroupSourceOutcome[];
+}
+
+export interface GroupCompleted {
+  round: number;
+  finishedAt?: string;
+}
+
 export interface GroupSourceStat {
   source: string;
   total: number;
@@ -378,7 +398,7 @@ export interface GroupSourceStat {
   skipped: number;
   slow: number;
   protocols?: Record<string, number>;
-  /** 本轮拉取这条来源失败的原因（后端已脱敏，不含 token）。空/缺省表示没失败过 */
+  /** 上次完成时的来源错误（后端已脱敏，不含 token）。空/缺省表示上次完成没有失败 */
   error?: string;
 }
 
@@ -392,6 +412,8 @@ export interface GroupStat {
   sourcesKnown?: boolean;
   updatedAt?: string;
   sources?: GroupSourceStat[];
+  run?: GroupAttempt;
+  completed?: GroupCompleted;
 }
 
 export interface GroupStatsResponse {

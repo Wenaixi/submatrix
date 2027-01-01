@@ -2,6 +2,7 @@
 import {
   stripSourceKey, sourceMatches, findSourceStat, parseSourceImport,
   aggregateNodeSources, sourceShort, mergeSourceStats,
+  runSourceError, sourceErrorLines,
 } from '../src/views/groups/sourceUtils.js';
 
 let passed = 0;
@@ -177,6 +178,62 @@ check('mergeSourceStats：写时复制，primary 不被污染且失败消失后�
     secondClean: second[0].error === undefined,
   };
 })(), { primaryClean: true, firstHasError: true, secondClean: true });
+
+// Task 7：本轮来源错误按净键对齐，且只读传入的这一组来源；上次完成错误由独立字段提供。
+check('runSourceError：按净键匹配并忽略配置链接里的 token',
+  runSourceError([{ source: 'https://a/x', error: '本轮超时' }], 'https://a/x?token=x'),
+  '本轮超时');
+check('runSourceError：相对引用与已展开的绝对来源仍能对齐',
+  runSourceError([{ source: 'https://sub.example.com/group/a/all.yaml', error: 'HTTP 502' }], '/group/a/all.yaml?token=x'),
+  'HTTP 502');
+check('runSourceError：找不到来源、空错误或缺省输入都返回空串',
+  [
+    runSourceError([{ source: 'https://a/x', error: '本轮超时' }], 'https://b/x'),
+    runSourceError([{ source: 'https://a/x', error: '   ' }], 'https://a/x'),
+    runSourceError([{ source: 'https://a/x' }], 'https://a/x'),
+    runSourceError(undefined, 'https://a/x'),
+    runSourceError([{ source: 'https://a/x', error: '本轮超时' }], ''),
+  ],
+  ['', '', '', '', '']);
+check('runSourceError：两个组同净键的输入互不引用，且不修改传入列表', (() => {
+  const runA = [{ source: 'https://same.example/x', error: 'A 组本轮失败' }];
+  const runB = [{ source: 'https://same.example/x', error: 'B 组本轮失败' }];
+  const firstA = runSourceError(runA, 'https://same.example/x?token=a');
+  const firstB = runSourceError(runB, 'https://same.example/x?token=b');
+  const againA = runSourceError(runA, 'https://same.example/x');
+  return [firstA, firstB, againA, runA[0].error, runB[0].error];
+})(), ['A 组本轮失败', 'B 组本轮失败', 'A 组本轮失败', 'A 组本轮失败', 'B 组本轮失败']);
+
+const bothErrorLines = [
+  { kind: 'run', text: '本轮拉取失败：本轮失败' },
+  { kind: 'completed', text: '上次完成拉取失败：上次失败' },
+];
+check('sourceErrorLines：本轮与上次完成错误同时给出，顺序固定为本轮在前',
+  sourceErrorLines({ total: 5, error: '上次失败' }, '本轮失败'),
+  bothErrorLines);
+check('sourceErrorLines：total 为 0 或 5 都不隐藏两种错误',
+  [
+    sourceErrorLines({ total: 0, error: '上次失败' }, '本轮失败'),
+    sourceErrorLines({ total: 5, error: '上次失败' }, '本轮失败'),
+  ],
+  [bothErrorLines, bothErrorLines]);
+check('sourceErrorLines：只有本轮错误时也能单独显示（含尚无 stat）',
+  [
+    sourceErrorLines({ total: 0 }, '本轮失败'),
+    sourceErrorLines(undefined, '本轮失败'),
+  ],
+  [
+    [{ kind: 'run', text: '本轮拉取失败：本轮失败' }],
+    [{ kind: 'run', text: '本轮拉取失败：本轮失败' }],
+  ]);
+check('sourceErrorLines：无错误、空白错误或空输入返回空数组',
+  [
+    sourceErrorLines({ total: 5 }, ''),
+    sourceErrorLines({ total: 5, error: '   ' }, '   '),
+    sourceErrorLines(undefined, undefined),
+    sourceErrorLines(null, null),
+  ],
+  [[], [], [], []]);
 
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
 if (failed > 0) process.exit(1);
