@@ -138,28 +138,8 @@ jobs:
           npm ci
           npm run build
 
-      - name: Check front fixes
-        run: node frontend/scripts/check-front-fixes.mjs
-
-      - name: Check naming preview
-        run: node frontend/scripts/check-naming-preview.mjs
-
-      - name: Check source utils
-        run: node frontend/scripts/check-source-utils.mjs
-
-      - name: Check numeric fields
-        run: node frontend/scripts/check-num-fields.mjs
-
-      - name: Check front views p3
-        run: node frontend/scripts/check-front-views-p3.mjs
-
-      - name: Check prune-orphan-chunks
-        run: node frontend/scripts/check-prune-orphan-chunks.mjs
-
-      # Cloudflare worker 的转发/重定向/头白名单是真断言，docker.yml 只做 node --check，
-      # 语法通过不代表行为正确，这里补跑 node --test。
-      - name: Test Cloudflare worker
-        run: node --test doc/cloudflare/worker_test.mjs
+      - name: Run required frontend checks
+        run: node frontend/scripts/run-checks.mjs
 
       - name: Verify committed dist is up to date
         run: |

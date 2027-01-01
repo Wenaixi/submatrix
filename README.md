@@ -315,8 +315,7 @@ go vet ./...
 go test ./... -count=1
 
 # 前端，产物落到 webui/static/dist/
-cd frontend && npm install && npm run build
-node scripts/check-naming-preview.mjs   # 命名预览与后端的对照断言
+cd frontend; npm ci; npm run build; cd ..; node frontend/scripts/run-checks.mjs
 
 # Docker，国内网络要清掉代理 build-arg
 docker build \
@@ -324,6 +323,8 @@ docker build \
   --build-arg GO_HTTP_PROXY= --build-arg GO_NO_PROXY= \
   -t wenxiloveyou/submatrix:latest .
 ```
+
+`node frontend/scripts/run-checks.mjs` 需要 Node 22.18+。检查脚本本身不依赖 npm 包，但必须先构建产物；CI 的 `frontend` job 与 Docker 的 `verify` job 使用同一入口，清单在 `frontend/scripts/checks.json`。race、跨平台矩阵、docs-site 与真实浏览器审计仍各自归属独立任务，不由这条清单覆盖。
 
 `go.mod` 声明的 Go 版本较新，本机工具链版本偏低时由 `GOTOOLCHAIN=auto` 自动拉取。`-race` 需要 cgo 的 race runtime（gcc），本机没有编译器时交给 CI。CI（`.github/workflows/ci.yml`）跑 build、vet、`go test ./...`、race、跨平台编译与文档站类型检查/构建；镜像只在 `master` 推送和 `v*` 标签时构建（`.github/workflows/docker.yml`）。
 

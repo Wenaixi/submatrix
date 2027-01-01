@@ -57,6 +57,9 @@ jobs:
           npm ci
           npm run build
 
+      - name: Run required frontend checks
+        run: node frontend/scripts/run-checks.mjs
+
       - name: Verify committed dist is up to date
         run: |
           test -s webui/static/dist/app.js
