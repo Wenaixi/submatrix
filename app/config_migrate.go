@@ -1275,34 +1275,7 @@ func marshalGroupsBlock(groups []config.GroupConfig) (string, error) {
 // name-blocks / filter-protocols 键删掉。仅当某组的对应字段为 nil 时才走
 // 通用 map 重序列化；无 nil 字段时原样返回，落盘文本与改动前逐字一致。
 func dropNilTristateKeys(out []byte, groups []config.GroupConfig) ([]byte, error) {
-	hasNil := false
-	for _, g := range groups {
-		if g.NameBlocks == nil || g.FilterProtocols == nil {
-			hasNil = true
-			break
-		}
-	}
-	if !hasNil {
-		return out, nil
-	}
-	var probe struct {
-		Groups []map[string]any `yaml:"groups"`
-	}
-	if err := yaml.Unmarshal(out, &probe); err != nil {
-		return nil, err
-	}
-	if len(probe.Groups) != len(groups) {
-		return out, nil
-	}
-	for i, g := range groups {
-		if g.NameBlocks == nil {
-			delete(probe.Groups[i], "name-blocks")
-		}
-		if g.FilterProtocols == nil {
-			delete(probe.Groups[i], "filter-protocols")
-		}
-	}
-	return yaml.Marshal(map[string]any{"groups": probe.Groups})
+	return config.StripNilGroupTristateKeys(out, groups)
 }
 
 // hasAnyLegacyNameKey 判断配置文本里是否还有任何旧的命名字段。
