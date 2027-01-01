@@ -2121,12 +2121,27 @@ func (app *App) checkGhProxyHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
+// legacyDefaultInfo 是旧配置只写全局 sub-urls 时合成只读 default 组的只读事实。
+// 它不进入 groups 数组，避免把隐式组当成可编辑的显式组保存或写盘。
+type legacyDefaultInfo struct {
+	Present bool   `json:"present"`
+	Name    string `json:"name,omitempty"`
+	Source  string `json:"source,omitempty"`
+}
+
 // getGroupsHandler 获取当前所有分组配置与端口信息
 func (app *App) getGroupsHandler(c *gin.Context) {
 	cfg := currentConfig()
+	legacyDefault := legacyDefaultInfo{}
+	if len(cfg.Groups) == 0 {
+		if groups := config.EffectiveGroups(*cfg); len(groups) > 0 {
+			legacyDefault = legacyDefaultInfo{Present: true, Name: groups[0].Name, Source: "sub-urls"}
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"groups":     cfg.Groups,
-		"listenPort": cfg.ListenPort,
+		"groups":        cfg.Groups,
+		"listenPort":    cfg.ListenPort,
+		"legacyDefault": legacyDefault,
 	})
 }
 

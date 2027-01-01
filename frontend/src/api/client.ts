@@ -226,9 +226,17 @@ export interface GroupItem {
   Priority?: number;
 }
 
+/** 旧配置只写全局 sub-urls 时，后端合成的只读 default 组事实（不在 groups 数组内）。 */
+export interface LegacyDefaultInfo {
+  present: boolean;
+  name?: string;
+  source?: string;
+}
+
 export interface GroupsResponse {
   groups: GroupItem[];
   listenPort: string;
+  legacyDefault?: LegacyDefaultInfo;
 }
 
 export const getGroups = () => apiRequest<GroupsResponse>("/api/groups");

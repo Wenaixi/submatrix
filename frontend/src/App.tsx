@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import {
   GroupItem,
+  LegacyDefaultInfo,
   TelemetryStatus,
   ReportData,
   getGroups,
@@ -123,6 +124,8 @@ export const App: React.FC = () => {
   const [themePref, setThemePref] = useState<ThemePreference>(() => readPreference());
 
   const [groups, setGroups] = useState<GroupItem[]>([]);
+  // 旧配置只写全局 sub-urls 时后端合成的只读 default 组事实；它不进 groups 数组。
+  const [legacyDefault, setLegacyDefault] = useState<LegacyDefaultInfo>({ present: false });
   // 分组列表是否加载成功。失败时 groups 是空数组，界面上看不出异常，
   // 用户一旦点保存就会把磁盘上的组全删了（GroupsView 会据此禁用保存）。
   const [groupsError, setGroupsError] = useState('');
@@ -255,6 +258,8 @@ export const App: React.FC = () => {
         // 点保存提交的是磁盘值却收到「已保存」；pendingRenames 也会与列表脱节，
         // 改名记录的旧组消失后后端会当成「删旧组 + 加新组」，默认分享被剪除。
         if (!groupsDirtyRef.current) setGroups(gRes.groups || []);
+        // 只读事实不受 dirty 保护：有未保存改动时也要跟上服务端状态。
+        setLegacyDefault(gRes.legacyDefault ?? { present: false });
         if (gRes.listenPort) setListenPort(gRes.listenPort);
       } else {
         // 401 由 client.ts 的全局回调统一跳登录，这里不再单独处理。
@@ -557,6 +562,7 @@ export const App: React.FC = () => {
             <MemoGroupsView
               groups={groups}
               setGroups={setGroups}
+              legacyDefault={legacyDefault}
               onRefresh={loadData}
               onDirtyChange={handleGroupsDirty}
               groupsError={groupsError}

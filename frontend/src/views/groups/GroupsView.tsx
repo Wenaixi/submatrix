@@ -26,6 +26,8 @@ interface GroupsViewProps {
   onDirtyChange?: (dirty: boolean) => void;
   /** 分组列表加载失败时的提示；非空表示列表可能不是磁盘真实状态，禁止保存 */
   groupsError?: string;
+  /** 旧配置只写全局 sub-urls 时后端合成的只读 default 组事实，不在 groups 数组内 */
+  legacyDefault?: { present: boolean; name?: string; source?: string };
   /** 当前是否是该标签页。非当前页被 display:none 隐藏时 document.hidden 仍为 false，需显式传入。 */
   active: boolean;
 }
@@ -50,10 +52,12 @@ const DEMO_SAMPLE = {
   },
 } as const;
 
-export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRefresh, onDirtyChange, groupsError, active }) => {
+export const GroupsView: React.FC<GroupsViewProps> = ({ groups, setGroups, onRefresh, onDirtyChange, groupsError, legacyDefault, active }) => {
 const { showToast } = useToast();
   const confirm = useConfirm();
   const { compact } = useViewport();
+  // 只在显式组为空且后端确认存在旧全局 sub-urls 合成组时成立；此时不许新增或整份保存。
+  const legacyPresent = groups.length === 0 && legacyDefault?.present === true;
   // 窄屏工具栏的「更多」菜单：Esc 或选中一项后收起
   const moreRef = useRef<HTMLDetailsElement | null>(null);
   const [saving, setSaving] = useState(false);
@@ -433,6 +437,10 @@ const { showToast } = useToast();
   };
 
   const handleAdd = () => {
+    if (legacyPresent) {
+      showToast('当前配置只写了旧全局 sub-urls，请先迁移为显式分组后再新增', true);
+      return;
+    }
     let i = groups.length + 1;
     while (groups.some((g) => getGroupName(g) === 'group-' + i)) i++;
     applyGroups((prev) => [...prev, newGroupTemplate('group-' + i)]);
@@ -518,6 +526,10 @@ const { showToast } = useToast();
   };
 
   const handleSave = async () => {
+    if (legacyPresent) {
+      showToast('当前配置只写了旧全局 sub-urls，请先迁移为显式分组后再保存', true);
+      return;
+    }
     // 重入保护：保存期间忽略再次点击。
     // 只靠按钮 disabled 不够——saving 是异步 state，第一次点击后到重新渲染之前
     // 按钮仍可点，连点会并发发出两次保存，重复写盘并重复触发刷新。
@@ -668,12 +680,34 @@ const { showToast } = useToast();
               <button className="btn-ghost" onClick={() => { void handleBatchEnabled(false); }}>全部停用</button>
             </>
           )}
-          <button onClick={handleAdd}><Plus size={14} aria-hidden="true" /> 新增分组</button>
-          <button onClick={handleSave} className="btn-primary" disabled={saving || !!groupsError}>
+          <button onClick={handleAdd} disabled={legacyPresent}><Plus size={14} aria-hidden="true" /> 新增分组</button>
+          <button onClick={handleSave} className="btn-primary" disabled={saving || !!groupsError || legacyPresent}>
             <Save size={14} aria-hidden="true" /> {saving ? '正在保存...' : '保存配置'}
           </button>
         </div>
       </div>
+
+      {legacyPresent && (
+        <div
+          role="status"
+          style={{
+            padding: '12px 16px',
+            border: '1px solid var(--border)',
+            background: 'var(--surface-2)',
+            fontSize: '13px',
+            lineHeight: 1.6,
+          }}
+        >
+          <div style={{ fontWeight: 500, color: 'var(--text-primary)' }}>
+            当前只写旧全局 sub-urls，系统合成只读的 default 分组
+          </div>
+          <div style={{ color: 'var(--text-secondary)', marginTop: '4px' }}>
+            来源：{legacyDefault?.source || 'sub-urls'}；只读分组：{legacyDefault?.name || 'default'}。
+            它不在下表中列出，不能在表中编辑或启停。新增分组或整份保存配置会清掉它的默认分享（旧默认分享码将失效），
+            因此这两项操作已禁用；如需保留该分组，请先在 YAML 配置中编辑迁移为显式分组。
+          </div>
+        </div>
+      )}
 
       <GroupsTable
         groups={groups}

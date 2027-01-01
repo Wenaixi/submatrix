@@ -1651,6 +1651,65 @@ await check('T9-STAT-DIAG-WIRING', '三处入口共用 explainGroupStat 且不�
     'GroupNodesPanel 未渲染 explainGroupStat(stats) 的 text');
 });
 
+// Task 11：旧配置只写全局 sub-urls 时，只读 default 组不进表格，新增与整份保存必须禁用。
+await check('legacy-default-readonly-ui', '旧默认组只读提示可见且新增/保存被禁用', async () => {
+  const stripComments = (src) => src
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+
+  const client = read('src/api/client.ts');
+  assert(/export interface LegacyDefaultInfo\s*\{[\s\S]*?present:\s*boolean;[\s\S]*?name\?:\s*string;[\s\S]*?source\?:\s*string;[\s\S]*?\}/.test(client),
+    'client.ts 缺少 LegacyDefaultInfo 接口');
+  assert(/export interface GroupsResponse\s*\{[\s\S]*?legacyDefault\?:\s*LegacyDefaultInfo;[\s\S]*?\}/.test(client),
+    'GroupsResponse 缺少 legacyDefault?: LegacyDefaultInfo');
+
+  const app = stripComments(read('src/App.tsx'));
+  assert(/import \{[\s\S]*?LegacyDefaultInfo[\s\S]*?\} from '\.\/api\/client'/.test(app),
+    'App.tsx 未引入 LegacyDefaultInfo');
+  assert(/const \[legacyDefault, setLegacyDefault\] = useState<LegacyDefaultInfo>\(\{ present: false \}\)/.test(app),
+    'App 缺少 legacyDefault state');
+  assert(/if \(!groupsDirtyRef\.current\) setGroups\(gRes\.groups \|\| \[\]\);\s*setLegacyDefault\(gRes\.legacyDefault \?\? \{ present: false \}\)/.test(app),
+    'getGroups 成功后未更新 legacyDefault（需与 dirty 保护分开）');
+  assert(/<MemoGroupsView[\s\S]*?legacyDefault=\{legacyDefault\}/.test(app),
+    'App 未把 legacyDefault 传给 GroupsView');
+
+  const gv = stripComments(read('src/views/groups/GroupsView.tsx'));
+  assert(/legacyDefault\?: \{ present: boolean; name\?: string; source\?: string \};/.test(gv),
+    'GroupsViewProps 缺少 legacyDefault');
+  assert(/const legacyPresent = groups\.length === 0 && legacyDefault\?\.present === true;/.test(gv),
+    'GroupsView 未按 groups 为空且 legacyDefault.present 计算 legacyPresent');
+  assert(/const handleAdd = \(\) => \{\s*if \(legacyPresent\) \{\s*showToast\([^\n]*\);\s*return;\s*\}/.test(gv),
+    'handleAdd 入口缺少 legacyPresent 拦截');
+  assert(/const handleSave = async \(\) => \{\s*if \(legacyPresent\) \{\s*showToast\([^\n]*\);\s*return;\s*\}/.test(gv),
+    'handleSave 入口缺少 legacyPresent 拦截');
+  assert(/<button[^>]*onClick=\{handleAdd\}[^>]*disabled=\{legacyPresent\}/.test(gv),
+    '新增分组按钮未在旧状态下禁用');
+  const saveBtn = gv.match(/<button[^>]*onClick=\{handleSave\}[^>]*>/);
+  assert(saveBtn, '找不到保存配置按钮');
+  assert(/disabled=\{saving \|\| !!groupsError \|\| legacyPresent\}/.test(saveBtn[0]),
+    '保存配置按钮未保留 saving/groupsError 保护并加入 legacyPresent 禁用');
+
+  const promptAt = gv.indexOf('{legacyPresent && (');
+  assert(promptAt >= 0, '缺少 legacyPresent 只读提示区');
+  const tableAt = gv.indexOf('<GroupsTable', promptAt);
+  assert(tableAt > promptAt, '只读提示区必须位于 GroupsTable 之前（不是表格行）');
+  const toolbarAt = gv.indexOf('onClick={handleAdd}');
+  assert(toolbarAt >= 0 && toolbarAt < promptAt, '只读提示区必须位于工具条之后');
+  const prompt = gv.slice(promptAt, tableAt);
+  assert(/role="status"/.test(prompt), '只读提示区缺少 status 语义');
+  assert(/legacyDefault\?\.source/.test(prompt) && /legacyDefault\?\.name/.test(prompt),
+    '只读提示区未渲染来源与名称值');
+  assert(/只读/.test(prompt) && /默认分享/.test(prompt) && /迁移/.test(prompt),
+    '只读提示区未说明只读状态、默认分享后果与迁移方式');
+
+  // 不把 legacyDefault 塞进 groups 数组：两处 setGroups 实参不得出现它。
+  for (const [name, src] of [['src/App.tsx', app], ['src/views/groups/GroupsView.tsx', gv]]) {
+    for (const m of src.matchAll(/setGroups\(([^()]*)\)/g)) {
+      assert(!/legacyDefault/.test(m[1]), name + ' 把 legacyDefault 写入了 groups 数组');
+    }
+  }
+});
+
 console.log('');
 if (failed > 0) {
   console.log('结果：' + failed + ' 条检查失败');
