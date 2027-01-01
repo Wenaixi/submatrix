@@ -86,10 +86,11 @@ func TestFetchGroupProxiesFetchesConcurrently(t *testing.T) {
 	})
 
 	grp := config.ResolvedGroupConfig{Name: "conc", URLs: groupTestURLs("conc.test", 8)}
-	nodes, _, err := FetchGroupProxies(grp)
+	res, err := FetchGroupProxies(grp)
 	if err != nil {
 		t.Fatalf("FetchGroupProxies 失败: %v", err)
 	}
+	nodes := res.Nodes
 	if len(nodes) != 8 {
 		t.Fatalf("应合并 8 个节点，实际 %d", len(nodes))
 	}
@@ -112,10 +113,11 @@ func TestFetchGroupProxiesPreservesURLOrder(t *testing.T) {
 	})
 
 	grp := config.ResolvedGroupConfig{Name: "order", URLs: groupTestURLs("order.test", 4)}
-	nodes, rawCount, err := FetchGroupProxies(grp)
+	res, err := FetchGroupProxies(grp)
 	if err != nil {
 		t.Fatalf("FetchGroupProxies 失败: %v", err)
 	}
+	nodes, rawCount := res.Nodes, res.RawCount
 	if rawCount != 8 {
 		t.Fatalf("原始计数应为 8，实际 %d", rawCount)
 	}
@@ -149,10 +151,11 @@ func TestFetchGroupProxiesErrorAndStatsSemantics(t *testing.T) {
 	})
 
 	grp := config.ResolvedGroupConfig{Name: "err-sem", URLs: keys}
-	nodes, rawCount, err := FetchGroupProxies(grp)
+	res, err := FetchGroupProxies(grp)
 	if err != nil {
 		t.Fatalf("仍有成功源时不应整体报错: %v", err)
 	}
+	nodes, rawCount := res.Nodes, res.RawCount
 	if len(nodes) != 4 || rawCount != 4 {
 		t.Fatalf("应保留两个成功源的 4 个节点，实际 nodes=%d raw=%d", len(nodes), rawCount)
 	}
@@ -181,7 +184,7 @@ func TestFetchGroupProxiesAllFailReportsLastError(t *testing.T) {
 	})
 
 	grp := config.ResolvedGroupConfig{Name: "all-fail", URLs: groupTestURLs("allfail.test", 3)}
-	_, _, err := FetchGroupProxies(grp)
+	_, err := FetchGroupProxies(grp)
 	if err == nil {
 		t.Fatal("全部源失败必须报错")
 	}
@@ -227,7 +230,7 @@ func TestFetchGroupProxiesBoundsBufferedResults(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		defer close(fetchDone)
-		_, _, err := FetchGroupProxies(grp)
+		_, err := FetchGroupProxies(grp)
 		done <- err
 	}()
 

@@ -24,10 +24,11 @@ func TestLocalContentMixed(t *testing.T) {
 		URLs:         nil,
 	}
 
-	nodes, rawCount, err := FetchGroupProxies(grp)
+	res, err := FetchGroupProxies(grp)
 	if err != nil {
 		t.Fatalf("本地内容混写拉取失败: %v", err)
 	}
+	nodes, rawCount := res.Nodes, res.RawCount
 	if rawCount < 4 {
 		t.Fatalf("原始计数应 ≥4（2 URI + 1 Base64 + 1 YAML），得到 %d, 节点=%v", rawCount, len(nodes))
 	}

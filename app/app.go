@@ -943,7 +943,7 @@ func (app *App) checkProxies(onlyGroup string) error {
 		slog.Info("开始检测组", "组", grp.Name, "优先级", grp.Priority)
 		check.CurrentStepName.Store("检测组: " + grp.Name)
 
-		results, historyNodes, err := check.CheckGroup(grp)
+		results, historyNodes, _, err := check.CheckGroup(grp)
 		if err != nil {
 			slog.Error("组检测失败", "组", grp.Name, "err", err)
 			continue

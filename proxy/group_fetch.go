@@ -626,6 +626,19 @@ func markProtocolSkip(node map[string]any, typ string, grp config.ResolvedGroupC
 	node["_state_reason"] = reason
 }
 
+// SourceOutcome 是本次组拉取中单个来源的公开净键与已脱敏错误汇总。
+type SourceOutcome struct {
+	Source string
+	Error  string
+}
+
+// GroupFetchResult 是单次 FetchGroupProxies 调用的组内结果，不跨调用共享。
+type GroupFetchResult struct {
+	Nodes    []map[string]any
+	RawCount int
+	Sources  []SourceOutcome
+}
+
 // FetchGroupProxies 按单个组的配置拉取其全部 URL，合并去重后返回节点列表。
 //
 //   - 只拉取本组的 URLs（不涉及 sub-urls-remote / last-result / history）
@@ -633,15 +646,41 @@ func markProtocolSkip(node map[string]any, typ string, grp config.ResolvedGroupC
 //   - 每个 URL 独立拉取，失败只记 Warn 不中断
 //   - 组内跨 URL 用凭证指纹去重（同 IP 不同账号保留）
 //
-// 返回节点列表与原始节点计数（去重前）。
-func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, error) {
+// 返回节点列表、原始节点计数（去重前）与本次拉取的组内来源结果。
+func FetchGroupProxies(grp config.ResolvedGroupConfig) (GroupFetchResult, error) {
 	if len(grp.URLs) == 0 && strings.TrimSpace(grp.LocalContent) == "" {
-		return nil, 0, fmt.Errorf("组 %s 没有配置任何订阅来源（URL 与本地内容皆为空）", grp.Name)
+		return GroupFetchResult{}, fmt.Errorf("组 %s 没有配置任何订阅来源（URL 与本地内容皆为空）", grp.Name)
 	}
 
 	var all []map[string]any
 	rawCount := 0
 	var lastErr error
+
+	// 本次调用的来源结果按净键首次出现顺序合并；与全局 SubStats 分开维护，
+	// 不读取其中可能残留的上一组或上一轮错误。
+	var sourceOrder []string
+	sourceByKey := make(map[string]*SourceOutcome)
+	recordSource := func(statKey, errMsg string) {
+		if statKey == "" {
+			return
+		}
+		out, ok := sourceByKey[statKey]
+		if !ok {
+			out = &SourceOutcome{Source: statKey}
+			sourceByKey[statKey] = out
+			sourceOrder = append(sourceOrder, statKey)
+		}
+		if msg := strings.TrimSpace(errMsg); msg != "" {
+			out.Error = mergeSubStatErrMsg(out.Error, msg)
+		}
+	}
+	sourceOutcomes := func() []SourceOutcome {
+		out := make([]SourceOutcome, 0, len(sourceOrder))
+		for _, key := range sourceOrder {
+			out = append(out, *sourceByKey[key])
+		}
+		return out
+	}
 
 	// 待拉取的 URL：去空白行与注释行，与串行版的过滤口径一致。
 	items := make([]string, 0, len(grp.URLs))
@@ -717,9 +756,11 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			lastErr = redactErrURL(err)
 			// 与拉取/解析失败分支对称留痕：否则展开失败的源在报告里整条消失。
 			statKey := canonicalSubStatKey(u)
+			errMsg := fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error())
+			recordSource(statKey, errMsg)
 			SubStatsMutex.Lock()
 			st := SubStats[statKey]
-			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error()))
+			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, errMsg)
 			SubStats[statKey] = st
 			SubStatsMutex.Unlock()
 			continue
@@ -733,9 +774,11 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			lastErr = redactErrURL(err)
 			// 拉取失败也要在统计里留痕，否则报告里该订阅源会整条消失
 			statKey := canonicalSubStatKey(fetchURL)
+			errMsg := fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error())
+			recordSource(statKey, errMsg)
 			SubStatsMutex.Lock()
 			st := SubStats[statKey]
-			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, fmt.Sprintf("%s: %s", failKindOf(err), redactErrURL(err).Error()))
+			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, errMsg)
 			SubStats[statKey] = st
 			SubStatsMutex.Unlock()
 			continue
@@ -746,9 +789,11 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 			slog.Warn("组订阅解析失败，跳过", "组", grp.Name, "url", stripQuery(fetchURL), "err", redactErrURL(err), "类型", failKindOf(err), "失败节点", chunkFailed)
 			lastErr = redactErrURL(err)
 			statKey := canonicalSubStatKey(fetchURL)
+			errMsg := fmt.Sprintf("%s（失败节点 %d）: %s", failKindOf(err), chunkFailed, redactErrURL(err).Error())
+			recordSource(statKey, errMsg)
 			SubStatsMutex.Lock()
 			st := SubStats[statKey]
-			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, fmt.Sprintf("%s（失败节点 %d）: %s", failKindOf(err), chunkFailed, redactErrURL(err).Error()))
+			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, errMsg)
 			SubStats[statKey] = st
 			SubStatsMutex.Unlock()
 			continue
@@ -824,6 +869,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 				parts = append(parts, msg)
 			}
 		}
+		recordSource(statKey, strings.Join(parts, "；"))
 		if len(parts) > 0 {
 			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, strings.Join(parts, "；"))
 		} else {
@@ -845,9 +891,11 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 		if perr != nil && len(localNodes) == 0 {
 			slog.Warn("组本地内容解析失败，跳过", "组", grp.Name, "err", redactErrURL(perr), "类型", failKindOf(perr), "分块失败节点", localFailed)
 			lastErr = redactErrURL(perr)
+			errMsg := fmt.Sprintf("%s（失败节点 %d）: %s", failKindOf(perr), localFailed, redactErrURL(perr).Error())
+			recordSource(localKey, errMsg)
 			SubStatsMutex.Lock()
 			st := SubStats[localKey]
-			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, fmt.Sprintf("%s（失败节点 %d）: %s", failKindOf(perr), localFailed, redactErrURL(perr).Error()))
+			st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, errMsg)
 			SubStats[localKey] = st
 			SubStatsMutex.Unlock()
 		} else {
@@ -896,6 +944,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 					parts = append(parts, msg)
 				}
 			}
+			recordSource(localKey, strings.Join(parts, "；"))
 			if len(parts) > 0 {
 				st.ErrMsg = mergeSubStatErrMsg(st.ErrMsg, strings.Join(parts, "；"))
 			} else {
@@ -908,10 +957,11 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 	}
 
 	if len(all) == 0 {
+		out := GroupFetchResult{RawCount: rawCount, Sources: sourceOutcomes()}
 		if lastErr != nil {
-			return nil, rawCount, fmt.Errorf("组 %s 全部 URL 拉取失败: %w", grp.Name, redactErrURL(lastErr))
+			return out, fmt.Errorf("组 %s 全部 URL 拉取失败: %w", grp.Name, redactErrURL(lastErr))
 		}
-		return nil, rawCount, fmt.Errorf("组 %s 未获取到任何节点", grp.Name)
+		return out, fmt.Errorf("组 %s 未获取到任何节点", grp.Name)
 	}
 
 	// 组内跨 URL 去重：凭证指纹（同 IP 不同账号保留），保留先出现的 URL 版本。
@@ -923,7 +973,7 @@ func FetchGroupProxies(grp config.ResolvedGroupConfig) ([]map[string]any, int, e
 	slog.Info("组节点合并完成", "组", grp.Name,
 		"原始", rawCount, "合并去重后", len(deduped))
 
-	return deduped, rawCount, nil
+	return GroupFetchResult{Nodes: deduped, RawCount: rawCount, Sources: sourceOutcomes()}, nil
 }
 
 // expandGroupRelativeURL 把组内相对路径展开为可拉取的绝对地址。

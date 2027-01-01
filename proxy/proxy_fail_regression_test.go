@@ -567,7 +567,7 @@ func TestCanonicalSubStatKeyMixedURLSingleRow(t *testing.T) {
 		Name: "g",
 		URLs: []string{"/group/a/all.yaml", srv.URL + "/group/a/all.yaml"},
 	}
-	_, _, _ = FetchGroupProxies(grp)
+	_, _ = FetchGroupProxies(grp)
 	SubStatsMutex.Lock()
 	defer SubStatsMutex.Unlock()
 	if len(SubStats) != 1 {

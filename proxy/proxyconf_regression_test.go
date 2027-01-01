@@ -53,7 +53,7 @@ func TestParseFailureLeavesTrace(t *testing.T) {
 		Name: "trace-g",
 		URLs: []string{"https://bad.example.com/sub.yaml?token=secret-token"},
 	}
-	_, _, err := FetchGroupProxies(grp)
+	_, err := FetchGroupProxies(grp)
 	if err == nil {
 		t.Fatal("不可达源应报错")
 	}

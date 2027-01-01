@@ -216,7 +216,7 @@ func TestValidateRuntimeConsistencyPROXY4(t *testing.T) {
 func TestFetchGroupProxiesEmptyURLs(t *testing.T) {
 	withGlobalOpts(t, config.Config{PublicURL: "https://sub-s.wenxi.dev", APIKey: "k"})
 
-	_, _, err := FetchGroupProxies(config.ResolvedGroupConfig{Name: "empty", URLs: nil})
+	_, err := FetchGroupProxies(config.ResolvedGroupConfig{Name: "empty", URLs: nil})
 	if err == nil || !strings.Contains(err.Error(), "没有配置") {
 		t.Fatalf("空 URL 组应报错, got %v", err)
 	}

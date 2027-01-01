@@ -394,9 +394,15 @@ func NewProxyChecker(proxyCount int, grp config.ResolvedGroupConfig) *ProxyCheck
 	return pc
 }
 
+// GroupOutcome 是单次 CheckGroup 调用的组内运行事实：候选数与本次来源结果。
+type GroupOutcome struct {
+	Candidates int
+	Sources    []proxyutils.SourceOutcome
+}
+
 // CheckGroup 按单个组的配置执行代理检测
 // 组级字段来自 grp，全局字段仍读全局配置；串行调用，无并发残留。
-func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, error) {
+func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, GroupOutcome, error) {
 	proxyutils.ResetRenameCounter()
 	// 注意：不要在这里清零 ForceClose。
 	// ForceClose 是"整轮检测"级别的手动中止信号，唯一清零点在 app.checkProxies()
@@ -447,10 +453,12 @@ func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, err
 	defer Fetching.Store(false)
 	CurrentStepName.Store("解析组订阅")
 	// 按组拉取节点（不再使用全局 GetProxies · 组 URLs 独立拉取合并去重）
-	proxies, rawCount, err := proxyutils.FetchGroupProxies(grp)
+	fetchResult, err := proxyutils.FetchGroupProxies(grp)
+	outcome := GroupOutcome{Sources: fetchResult.Sources}
 	if err != nil {
-		return nil, nil, fmt.Errorf("获取组订阅失败: %w", err)
+		return nil, nil, outcome, fmt.Errorf("获取组订阅失败: %w", err)
 	}
+	proxies, rawCount := fetchResult.Nodes, fetchResult.RawCount
 	Progress.Store(uint32(len(proxies)))
 	ProxyCount.Store(uint32(rawCount))
 	Available.Store(0)
@@ -480,6 +488,8 @@ func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, err
 		}
 	}
 
+	// 候选数是拉取并并入历史之后、开始测活之前的池子大小，供外层快照与诊断使用。
+	outcome.Candidates = len(proxies)
 	proxyutils.ClearCache()
 
 	debug.FreeOSMemory()
@@ -511,7 +521,7 @@ func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, err
 	CurrentStepName.Store("获取订阅完成")
 	if len(proxies) == 0 {
 		slog.Info("没有需要检测的节点")
-		return nil, nil, nil
+		return nil, nil, outcome, nil
 	}
 
 	// 标记订阅获取阶段结束
@@ -526,7 +536,7 @@ func CheckGroup(grp config.ResolvedGroupConfig) ([]Result, []map[string]any, err
 
 	results, historyPool, err := checker.run(proxies)
 	checker = nil //nolint:ineffassign
-	return results, historyPool, err
+	return results, historyPool, outcome, err
 }
 
 // resultBufferSize 返回 resultChan 的缓冲容量。

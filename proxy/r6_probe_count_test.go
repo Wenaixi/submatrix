@@ -14,10 +14,11 @@ func TestR6ProbeTotalMatchesFetch(t *testing.T) {
 	grp := config.ResolvedGroupConfig{Name: "r6-dup", LocalContent: line + "\n\n" + line}
 
 	_, total := ProbeGroupSources(grp)
-	nodes, _, err := FetchGroupProxies(grp)
+	res, err := FetchGroupProxies(grp)
 	if err != nil {
 		t.Fatalf("拉取失败: %v", err)
 	}
+	nodes := res.Nodes
 	if len(nodes) != 1 {
 		t.Fatalf("两段重复内容应去重为 1，得到 %d", len(nodes))
 	}

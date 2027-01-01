@@ -1025,7 +1025,8 @@ func validGroupName(name string) bool {
 //   - history.yaml 本组历史节点评分池（保留 sub_url）
 //
 // results 为本组本次检测成功节点；historyPool 为本组历史池（含失败但仍有分数的节点）。
-func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPool []map[string]any) {
+// 返回本次是否真正把 nodes-view.json 写入成功：旧文件存在或写入失败都返回 false。
+func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPool []map[string]any) (nodesViewWritten bool) {
 	if grp.Name == "" {
 		return
 	}
@@ -1336,7 +1337,7 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 		if data, err := json.Marshal(buildNodeViewPayload(grp.Name, rawList, rawSpeeds)); err != nil {
 			slog.Error("序列化节点视图失败", "组", grp.Name, "err", err)
 		} else {
-			writeGroupFile(filepath.Join(groupDir, "nodes-view.json"), data)
+			nodesViewWritten = writeGroupFile(filepath.Join(groupDir, "nodes-view.json"), data)
 		}
 	}
 
@@ -1386,6 +1387,7 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	//    逐目标写/删/告警由 helper 自己负责，这里不再有外层扫荡。
 
 	// 成功日志已在调用 writeGroupYAML 之后打印（据其返回值决定），此处不再重复
+	return
 }
 
 // countAlive 统计结果集中「真正 alive」的节点数，判据唯一真源在 check.CountAlive：

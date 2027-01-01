@@ -20,10 +20,11 @@ func TestFetchGroupProxiesStripsForgedState(t *testing.T) {
 		FilterProtocols:  []string{"http"},
 	}
 
-	nodes, _, err := FetchGroupProxies(grp)
+	res, err := FetchGroupProxies(grp)
 	if err != nil {
 		t.Fatalf("FetchGroupProxies 失败: %v", err)
 	}
+	nodes := res.Nodes
 	if len(nodes) != 2 {
 		t.Fatalf("应返回 2 个节点，实际 %d: %v", len(nodes), nodes)
 	}

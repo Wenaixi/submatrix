@@ -57,7 +57,7 @@ func TestFetchGroupProxiesRecordsEmptyShell(t *testing.T) {
 	})
 
 	grp := config.ResolvedGroupConfig{Name: "empty-shell", URLs: []string{rawURL}}
-	if _, _, err := FetchGroupProxies(grp); err == nil {
+	if _, err := FetchGroupProxies(grp); err == nil {
 			// 整组零节点时返回 error 属既有语义，这里不关心正文。
 		_ = err
 	}
@@ -87,7 +87,7 @@ func TestFetchGroupProxiesRecordsLocalEmptyShell(t *testing.T) {
 		// 只有注释行：解析不报错，但没有节点。
 		LocalContent: "# 只有注释，没有任何节点\n",
 	}
-	if _, _, err := FetchGroupProxies(grp); err == nil {
+	if _, err := FetchGroupProxies(grp); err == nil {
 		_ = err
 	}
 

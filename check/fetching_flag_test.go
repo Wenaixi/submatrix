@@ -31,7 +31,7 @@ func TestFetchingClearedOnFetchFailure(t *testing.T) {
 		Timeout: 2000,
 	}
 
-	_, _, err := CheckGroup(grp)
+	_, _, _, err := CheckGroup(grp)
 	if err == nil {
 		// 若居然拉成功了，说明环境异常，这条测试没有意义
 		t.Skip("意外拉取成功，跳过（本测试需要拉取失败路径）")

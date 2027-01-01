@@ -18,10 +18,11 @@ func TestFetchGroupProxiesRespectsGlobalNodeType(t *testing.T) {
 			"  - name: http-skip\n    type: http\n    server: 10.0.0.2\n    port: 8080\n",
 	}
 
-	nodes, _, err := FetchGroupProxies(grp)
+	res, err := FetchGroupProxies(grp)
 	if err != nil {
 		t.Fatalf("FetchGroupProxies 失败: %v", err)
 	}
+	nodes := res.Nodes
 	byName := make(map[string]map[string]any, len(nodes))
 	for _, n := range nodes {
 		if name, ok := n["name"].(string); ok {
