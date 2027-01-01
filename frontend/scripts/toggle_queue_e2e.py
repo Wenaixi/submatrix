@@ -28,6 +28,16 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 PREFERRED_PORT = 18212
+# 基线既有噪声：Vite 产物未配置 base，/admin 下的 modulepreload 相对链接被解析成
+# 根路径 /chunks/<name> 而 404。只精确豁免这 5 个固定基线文件（含当前构建哈希）；
+# /static/dist/chunks/...、其它 /chunks/ 文件或任何其它 404 都不在集合内，必须判失败。
+BASELINE_PRELOAD_PATHS = (
+    "/chunks/ConfigView.DUhCgL3n.js",
+    "/chunks/vendor-react.DfPfl6xF.js",
+    "/chunks/vendor.ny7xfhoJ.js",
+    "/chunks/ErrorBoundary.BslwXZ09.js",
+    "/chunks/shareUrl.C2grNUZ7.js",
+)
 
 
 def pick_free_port(preferred):
@@ -342,20 +352,22 @@ def main():
             errors = []
             preload_noise = []
             bad_responses = []
-            page.on("response", lambda r: bad_responses.append("%s %s" % (r.status, r.url))
+            page.on("response", lambda r: bad_responses.append((r.status, r.url))
                     if r.status >= 400 else None)
+            baseline_preload_urls = {
+                "http://127.0.0.1:%d%s" % (port, p) for p in BASELINE_PRELOAD_PATHS
+            }
 
             def on_console(m):
                 if m.type != "error":
                     return
                 loc = (m.location or {}).get("url", "")
                 msg = "console.error: %s @ %s" % (m.text, loc)
-                # 基线既有噪声：产物未配置 base，app.js 的 modulepreload 链接在 /admin
-                # 下被解析成 /chunks/... 产生 404；与同组开关队列改动无关。只豁免这组
-                # 指向 /chunks/ 的 404，其余任何 console.error / pageerror 都判失败。
+                # 只豁免固定白名单里根路径 /chunks/ 的 404；/static/dist/chunks/...
+                # 或其它任何 404 都必须进 errors 判失败。
                 if "Failed to load resource: the server responded with a status of 404" in m.text \
-                        and "/chunks/" in loc:
-                    preload_noise.append(msg)
+                        and loc in baseline_preload_urls:
+                    preload_noise.append(loc)
                 else:
                     errors.append(msg)
             page.on("console", on_console)
@@ -538,11 +550,25 @@ def main():
             if errors:
                 for e in errors:
                     failures.append("页面错误: %s" % e)
+            expected_bad = {(404, u) for u in baseline_preload_urls}
+            observed_bad = set(bad_responses)
+            if len(bad_responses) != len(expected_bad) or observed_bad != expected_bad:
+                failures.append(
+                    "非 2xx 响应集合/条数与固定基线不一致：期望 %d 条 %s，实际 %d 条 %s"
+                    % (len(expected_bad), sorted(expected_bad), len(bad_responses),
+                       sorted(observed_bad)))
+            if len(preload_noise) != len(BASELINE_PRELOAD_PATHS) \
+                    or set(preload_noise) != baseline_preload_urls:
+                failures.append(
+                    "modulepreload 404 豁免集合/条数与固定白名单不一致：期望 %d 条 %s，实际 %d 条 %s"
+                    % (len(BASELINE_PRELOAD_PATHS), sorted(baseline_preload_urls),
+                       len(preload_noise), sorted(preload_noise)))
             if preload_noise:
-                print("基线既有 modulepreload 404 噪声（非本任务，已豁免）: %d 条"
+                print("基线既有 modulepreload 404 噪声（固定白名单，已豁免）: %d 条"
                       % len(preload_noise))
             if bad_responses:
-                print("非 2xx 响应（诊断）: %s" % "; ".join(bad_responses))
+                print("非 2xx 响应（应恰为固定基线 5 条）: %s"
+                      % "; ".join("%s %s" % (status, url) for status, url in bad_responses))
 
             if not failures:
                 print("真实浏览器验收通过：第二笔 toggle 晚于第一笔响应交还时间、"
