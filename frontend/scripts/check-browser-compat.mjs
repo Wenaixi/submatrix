@@ -11,10 +11,11 @@
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const DIST = new URL('../../webui/static/dist/', import.meta.url).pathname.replace(/^\//, '');
-const VITE_CONFIG = new URL('../vite.config.ts', import.meta.url).pathname.replace(/^\//, '');
-const TEMPLATE_DIR = new URL('../../webui/templates/', import.meta.url).pathname.replace(/^\//, '');
+const DIST = fileURLToPath(new URL('../../webui/static/dist/', import.meta.url));
+const VITE_CONFIG = fileURLToPath(new URL('../vite.config.ts', import.meta.url));
+const TEMPLATE_DIR = fileURLToPath(new URL('../../webui/templates/', import.meta.url));
 
 /** 目标基线。改这个值等于改兼容承诺，必须同步 README 与 CLAUDE.md。 */
 const REQUIRED_TARGET = 'es2017';
@@ -393,7 +394,7 @@ if (!hasVendorReact) {
 //
 // 判据：构造器调用附近（同一行或前两行）必须出现 `typeof <名字>`；
 // matchMedia 的 change 订阅只允许出现在 lib/compat.ts 一处。
-const SRC = new URL('../src/', import.meta.url).pathname.replace(/^\//, '');
+const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const srcFiles = collectByExt(SRC, '.ts').concat(collectByExt(SRC, '.tsx'));
 const COMPAT_FILE = join(SRC, 'lib', 'compat.ts');
 const OBSERVERS = ['ResizeObserver', 'IntersectionObserver', 'MutationObserver'];

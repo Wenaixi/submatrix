@@ -1,0 +1,18 @@
+{
+  "required": [
+    { "id": "required-manifest", "args": ["frontend/scripts/check-required-manifest.mjs"] },
+    { "id": "browser-compat", "args": ["frontend/scripts/check-browser-compat.mjs"] },
+    { "id": "front-fixes", "args": ["frontend/scripts/check-front-fixes.mjs"] },
+    { "id": "front-views-p3", "args": ["frontend/scripts/check-front-views-p3.mjs"] },
+    { "id": "naming-preview", "args": ["frontend/scripts/check-naming-preview.mjs"] },
+    { "id": "num-fields", "args": ["frontend/scripts/check-num-fields.mjs"] },
+    { "id": "source-utils", "args": ["frontend/scripts/check-source-utils.mjs"] },
+    { "id": "stat-explain", "args": ["frontend/scripts/check-stat-explain.mjs"] },
+    { "id": "reorder-core", "args": ["frontend/scripts/check-reorder-core.mjs"] },
+    { "id": "sheet-swipe", "args": ["frontend/scripts/check-sheet-swipe.mjs"] },
+    { "id": "perf-front-core", "args": ["frontend/scripts/check-perf-front-core.mjs"] },
+    { "id": "perf-front-views", "args": ["frontend/scripts/check-perf-front-views.mjs"] },
+    { "id": "prune-orphan-chunks", "args": ["frontend/scripts/check-prune-orphan-chunks.mjs"] },
+    { "id": "worker-behavior", "args": ["--test", "doc/cloudflare/worker_test.mjs"] }
+  ]
+}
