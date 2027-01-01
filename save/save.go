@@ -1205,13 +1205,6 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	if _, statErr := os.Stat(filepath.Join(groupDir, "mihomo.yaml")); statErr == nil {
 		mihomoYamlExists = true
 	}
-	// S1 同代补建完成标志：取 writeGroupMultiFormat 的真实返回值。
-	// 主产物补建成功而六格式全失败时必须为 false，否则后续会误以为六格式已同代。
-	s1Rebuilt := false
-	// sixInSync 记录六格式是否与主产物同代。
-	// true 表示六格式对应磁盘上的主产物（旧代保留或本轮已同步重写），
-	// 此时任何删除六格式的分支都不得执行；false 才允许删旧防跨代分发。
-	sixInSync := true
 	switch {
 	case skipPrimaryArtifacts && allYamlExists && mihomoYamlExists:
 		slog.Warn("已有 all.yaml/mihomo.yaml 且本轮无可用节点，保留其磁盘现状不覆盖", "组", grp.Name)
@@ -1253,10 +1246,8 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 							slog.Error("补建 mihomo.yaml 写入失败", "组", grp.Name)
 						} else {
 							ok = true
-							// 六格式必须与补建后的主产物同代：取真实返回值，
-							// 失败即标记不同代，由末尾分支删旧。
-							s1Rebuilt = writeGroupMultiFormat(groupDir, grp, oldProxies)
-							sixInSync = s1Rebuilt
+							// 六格式由 writeGroupMultiFormat 逐目标写入或清理，本分支不消费返回值。
+							writeGroupMultiFormat(groupDir, grp, oldProxies)
 						}
 					}
 				}
@@ -1315,16 +1306,11 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 		} else {
 			slog.Error("组产物落盘不完整", "组", grp.Name)
 		}
-		switch {
-		case !skipPrimaryArtifacts && len(proxiesList) > 0:
+		if primaryOK {
 			// 成对写成功才动六格式：all 写失败时六格式若先跨代，
 			// 客户端会拿到「旧 all + 新六格式」的矛盾组合。
-			if primaryOK {
-				sixInSync = writeGroupMultiFormat(groupDir, grp, proxiesList)
-			}
-		case skipPrimaryArtifacts && primaryOK:
-			// 新组无旧主产物：主产物已按空集写出，六格式没有对应内容，删旧。
-			sixInSync = false
+			// 逐目标写/删由 writeGroupMultiFormat 负责，空代（len(proxiesList)==0）同样交给它。
+			writeGroupMultiFormat(groupDir, grp, proxiesList)
 		}
 	}
 
@@ -1394,29 +1380,10 @@ func SaveGroup(grp config.ResolvedGroupConfig, results []check.Result, historyPo
 	}
 
 	// 6. 六格式（Surge / Loon / QX / sing-box / Stash / Egern）已在上面按分支处理：
-	//    常规路径在有 alive 且主产物成对写成功后重写；
-	//    S1 补建带 oldProxies 重写并回填 sixInSync。
-	// 这里只剩一种收尾：主产物本轮已被重写、六格式却没跟上（如 S1 主产物补建成功
-	// 但多格式全失败）时，删旧六文件防止跨代分发。
-	//
-	// 反方向同样重要：主产物保留旧代时（全坏 port、旧 all 不可解析、仅有 mihomo），
-	// 六格式必须与主产物同存，不能凭本轮 badPortCount 单方面删掉上一代的六文件。
-	if !sixInSync {
-		removed, failed := 0, 0
-		for _, t := range multiFormatTargets {
-			if rerr := os.Remove(filepath.Join(groupDir, t.file)); rerr == nil {
-				removed++
-			} else if !os.IsNotExist(rerr) {
-				failed++
-				slog.Warn("旧多格式产物删除失败，仍会继续分发", "组", grp.Name, "文件", t.file, "err", rerr)
-			}
-		}
-		if failed > 0 {
-			slog.Warn("六格式与主产物跨代，旧多格式产物未全部移除", "组", grp.Name, "已移除", removed, "未移除", failed)
-		} else {
-			slog.Warn("六格式与主产物跨代，已移除旧多格式产物", "组", grp.Name, "数量", removed)
-		}
-	}
+	//    常规路径在 primaryOK 后调用 writeGroupMultiFormat（含空代）；
+	//    S1 补建带 oldProxies 调用并忽略返回值；
+	//    「仅 mihomo」对称补建与「两主产物都保留」路径不动六格式。
+	//    逐目标写/删/告警由 helper 自己负责，这里不再有外层扫荡。
 
 	// 成功日志已在调用 writeGroupYAML 之后打印（据其返回值决定），此处不再重复
 }
@@ -1907,8 +1874,8 @@ func writeGroupYAML(grp config.ResolvedGroupConfig, proxiesList []map[string]any
 	mihomoPath := filepath.Join(groupDir, "mihomo.yaml")
 	if !writeGroupArtifact(mihomoPath, mihomoData) {
 		// 反方向同样必须成对：mihomo 写失败时新 all 已经落盘，
-		// 不回滚就是「新 all + 旧 mihomo」跨代组合（sixInSync 仍为 true，
-		// 六格式也留在旧代）。用写盘前暂存的旧字节原子还原；
+		// 不回滚就是「新 all + 旧 mihomo」跨代组合（六格式也留在旧代）。
+		// 用写盘前暂存的旧字节原子还原；
 		// 原本没有 all.yaml 时删掉新文件，不留下孤立的 all。
 		rolledBack := false
 		if hasOldAll {
@@ -1920,8 +1887,8 @@ func writeGroupYAML(grp config.ResolvedGroupConfig, proxiesList []map[string]any
 		if rolledBack {
 			return false
 		}
-		// 回滚失败：磁盘上是「新 all + 旧 mihomo」，而调用方 sixInSync 仍为 true，
-		// 错配会被长期冻结。先重试写 mihomo，成功即两者同为新代，
+		// 回滚失败：磁盘上是「新 all + 旧 mihomo」，错配会被长期冻结。
+		// 先重试写 mihomo，成功即两者同为新代，
 		// 按成功返回让六格式跟随新代重写。
 		if writeGroupArtifact(mihomoPath, mihomoData) {
 			return true

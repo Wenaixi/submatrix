@@ -41,10 +41,13 @@ var produceForTarget = producer.Produce
 // Loon / QX / sing-box / Stash / Egern users have nothing to import. Sub-Store
 // used to cover that; this replaces it with a local, offline conversion pass.
 //
-// Returns false when there is nothing to write or every target failed, so callers
-// can tell "no output" apart from "wrote something".
+// Returns false when there is nothing to write, every target failed, or any target's
+// stale file could not be removed. The bool only reports whether every target is
+// known to be from the new generation or confirmed absent; callers must never use it
+// to sweep the other formats.
 func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies []map[string]any) bool {
 	if len(proxies) == 0 {
+		removeMultiFormatTargets(dir, grp.Name)
 		return false
 	}
 
@@ -67,9 +70,7 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 	if len(ps) == 0 {
 		// S9：全坏 port（或入参非空但全被 ValidPort 滤掉）时删六旧文件，与零产出删旧口径一致；
 		// 主产物 all.yaml 不在此加新闸（S1 零 alive 同代补建语义由 save.go 守）。
-		for _, t := range multiFormatTargets {
-			_ = os.Remove(filepath.Join(dir, t.file))
-		}
+		removeMultiFormatTargets(dir, grp.Name)
 		slog.Warn("多格式节点全被端口闸过滤，已移除六旧文件", "组", grp.Name)
 		return false
 	}
@@ -89,7 +90,7 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 			// 转换失败时旧产物继续分发已死节点，必须删掉。
 			// 但只有「旧文件可能仍在」才算跨代：删除成功（或本来就没有）时
 			// 该格式只是缺文件，其余五个新文件必须保留；
-			// 删除失败才置 anyFail，让调用方统一清理。
+			// 删除失败才置 anyFail，让整体返回 false，不触发其它目标的动作。
 			switch rerr := os.Remove(targetPath); {
 			case rerr == nil:
 				slog.Error("生成客户端配置失败，已移除旧产物", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", err)
@@ -108,7 +109,7 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 			// 删除是更诚实的信号（客户端拿到 404，能看出「该平台本轮没有可用节点」）。
 			//
 			// 删除失败时旧产物仍在分发，必须按不同代处理（anyFail），
-			// 不能因为其它格式写成功就让调用方误判六格式整体同代。
+			// 不能因为其它格式写成功就让调用方误判六格式全部为新代。
 			if rerr := os.Remove(targetPath); rerr != nil && !os.IsNotExist(rerr) {
 				slog.Warn("本轮无该平台可用的节点，且旧产物删除失败", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", rerr)
 				anyFail = true
@@ -124,7 +125,7 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 		if !writeGroupFileAtomic(targetPath, data) {
 			// 写失败的目标不能继续分发旧产物：旧文件与主产物不同代。
 			// 与转换失败同一判据：只有删除失败（旧文件可能仍在）才置 anyFail，
-			// 删除成功时该格式只是缺文件，不该让调用方删掉其余五个新文件。
+			// 删除成功时该格式只是缺文件，其余五个新文件必须保留。
 			if rerr := os.Remove(targetPath); rerr != nil && !os.IsNotExist(rerr) {
 				slog.Warn("写入失败且旧产物无法删除", "组", grp.Name, "格式", t.desc, "文件", t.file, "err", rerr)
 				anyFail = true
@@ -133,6 +134,17 @@ func writeGroupMultiFormat(dir string, grp config.ResolvedGroupConfig, proxies [
 		}
 		wrote = true
 	}
-	// 任一转出失败即整体判为不同代：调用方据此删旧六格式，避免「部分新 + 部分旧」。
+	// 各目标独立决定写/删/告警：单个目标失败不得连带删除其它新格式。
+	// 返回 false 只表示未能确认全部目标为新代或已确认缺失，不是跨目标扫荡信号。
 	return wrote && !anyFail
+}
+
+// removeMultiFormatTargets 逐目标删除六个旧格式产物；删除失败只告警点名文件，
+// 不影响其它目标，也不触发额外的跨目标清理。
+func removeMultiFormatTargets(dir, groupName string) {
+	for _, t := range multiFormatTargets {
+		if rerr := os.Remove(filepath.Join(dir, t.file)); rerr != nil && !os.IsNotExist(rerr) {
+			slog.Warn("旧多格式产物删除失败，仍会继续分发", "组", groupName, "文件", t.file, "err", rerr)
+		}
+	}
 }
