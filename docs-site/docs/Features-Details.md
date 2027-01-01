@@ -34,13 +34,13 @@ maxmind-db-path: ""      # 指定位置数据库
 
 ## 3. 内存优化
 
-检测期间与结束后都会主动归还内存，具体幅度随订阅规模与版本而异。内存敏感环境可用 i386 版本，不敏感可用 x64（性能略高、CPU 占用更低）。
+检测期间与结束后都会主动归还内存，具体幅度随订阅规模与版本而异。内存敏感环境可自行交叉编译 i386 版本，不敏感可用 x64（性能略高、CPU 占用更低）。
 
 主要手段：去重后释放原数据、检测结束手动释放节点缓存、每个检测任务结束关闭空闲 TCP 连接。
 
 ```yaml
 memory-limit-mb: 0  # Go 软内存上限；0 = 按容器 cgroup 限制或物理内存自动推算
-gc-percent: 0      # GOGC；0 用 Go 默认值
+gc-percent: 0      # GOGC；0 时使用程序内置默认 70（Go 默认 100）
 gc-threshold: 20000
 ```
 
@@ -56,9 +56,9 @@ gc-threshold: 20000
 threshold: 0.75
 ```
 
-## 5. 历次检测可用节点（history.yaml）
+## 5. 历次检测评分节点（history.yaml）
 
-每轮检测的可用节点会按分数保存到各组产物目录下的 `history.yaml`（历史评分池）。组级配置 `use-history-result`（默认开启）决定下一轮是否把它并入候选池，可缓解网络抖动导致的问题。
+每轮检测后，评分大于 0 的节点（本轮可用节点与仍有分数的旧历史节点）会按分数保存到各组产物目录下的 `history.yaml`（历史评分池）。组级配置 `use-history-result`（默认开启）决定下一轮是否把它并入候选池，可缓解网络抖动导致的问题。
 
 ```yaml
 groups:
@@ -68,10 +68,12 @@ groups:
 
 顶层的 `use-last-result` / `use-history-result` 已废弃、不再生效，可直接删除。
 
-## 6. 自动检查更新，无缝升级新版本
+## 6. 检查更新与自更新
 
-- 软件启动时更新：重启后打开新窗口
-- 定时更新任务：静默重启，如需关闭任务，直接关闭终端控制台即发送关闭信号
+- `update: false`（默认）：启动与定时任务只探测最新版本并提示，不下载、不重启。
+- `update: true`：非 Docker 部署会尝试下载 GitHub Release 的二进制与 checksum 文件，校验通过后替换并重启；Docker 容器内不执行主程序自更新。
+
+示例（其中 `cron-check-update` 是程序内置默认值）：
 
 ```yaml
 update: false
@@ -81,7 +83,7 @@ prerelease: false
 update-timeout: 10
 ```
 
-自更新默认关闭（`update: false`）；确认你的部署有可用的 Release 资产后再开启。
+当前仓库的自动发布只提供 Docker Hub 镜像，GitHub Release 没有预编译二进制与 `submatrix_<版本号>_checksums.txt`，因此 `update: true` 目前无法完成自更新，请保持 `false`，通过更新镜像或重新构建二进制来升级。等发布流水线补齐对应资产后再开启。
 
 ## 7. 订阅统计与分析报告
 
@@ -106,7 +108,7 @@ groups:
     remark: 公网免费 A 组
     enabled: true
     priority: 10
-    rule-preset: mrs           # 8 种预设，默认 mrs（三套自组装的骨架+规则包）
+    rule-preset: mrs           # 8 种预设，默认 mrs（其中三套是骨架+规则包）
     isp-check: false          # 出口 ISP 类型检测
     isp-mode: auto            # auto / local / off
     # name-blocks:            # 精确控制节点名顺序；显式 [] 回退旧字段
@@ -117,6 +119,8 @@ groups:
     urls:
       - https://example.com/subscription/clash.yaml
 ```
+
+`isp-mode` 的 `local` 是兼容旧配置的别名，当前与 `auto` 等价。
 
 `name-blocks` 的块类型：`country`、`groupName`、`rawName`、`speed`、`platform`、`isp`、`index`、`custom`，以及按厂商拆分的 `platform-<厂商>`（厂商取 `openai`、`gemini`、`youtube`、`netflix`、`disney`、`copilot`、`tiktok`、`x`、`iprisk`）。
 
@@ -145,7 +149,7 @@ groups:
 
 WebUI 不假设屏幕宽度：280px 的折叠屏外屏到 32:9 超宽屏都能完整操作，横屏、竖屏与浏览器 200% 缩放同样覆盖。
 
-- **导航三形态**：手机（<640px）底部四项标签栏，拇指可达；平板（640-1023px）图标侧栏；桌面（>=1024px）完整侧栏。切换标签会记住各页的滚动位置。
+- **导航三形态**：手机（宽度小于 640px）底部四项标签栏，拇指可达；平板（640-1023px）图标侧栏；桌面（宽度不低于 1024px）完整侧栏。切换标签会记住各页的滚动位置。
 - **分组表格**：窄屏每行变成卡片，七个操作按钮排成 44px 网格；组名过长自动省略，完整名字保留在提示里。
 - **拖拽排序**：鼠标直接拖，触屏长按 250ms 后拖；靠近屏幕边缘会自动滚动；Esc 或失去指针捕获即取消。键盘用户与触屏都保留上移/下移按钮，拖拽只是增强。
 - **弹层**：手机上分组详情是全屏面板，分享与导出是底部面板；下拉把手可关闭，关闭动作与 Esc、关闭按钮、点击遮罩共用同一套未保存拦截。

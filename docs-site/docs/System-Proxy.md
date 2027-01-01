@@ -1,12 +1,12 @@
 # 系统代理与 GitHub 代理设置（可选）
 
-程序会自动检测并设置系统代理，也会自动检测并筛选 GitHub 代理。
+程序会自动探测可用代理，并为本进程设置 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 等代理环境变量；不会修改操作系统的代理设置。GitHub 代理也会并发探测，按延迟择优使用。
 
 ```yaml
 # 优先级 1.system-proxy;2.github-proxy;3.ghproxy-group
 # 即使未设置,也会检测常见端口(v2ray\clash)的系统代理自动设置
 
-# 系统代理设置: 适用于拉取代理、消息推送、文件上传等等。
+# 系统代理设置: 适用于拉取订阅、消息推送等；远端文件上传当前未接入。
 # 写法跟环境变量一样
 # system-proxy: "http://username:password@192.168.1.1:7890"
 # system-proxy: "socks5://username:password@192.168.1.1:7890"
@@ -27,24 +27,16 @@ ghproxy-group:
 
 | 字段 | 作用范围 | 备注 |
 | --- | --- | --- |
-| `system-proxy` | 全局：拉取订阅、消息推送、文件上传等 | 未配置时自动探测常见本地端口 |
+| `system-proxy` | 全局：拉取订阅、消息推送等（远端文件上传当前未接入） | 未配置时自动探测常见本地端口；只为本进程写入代理环境变量 |
 | `fetch-proxy`（组级） | 只作用于该组从订阅源下载节点列表 | 显式配置后只用它，不再混入 ghproxy 改写与直连策略；显式空串表示强制直连 |
 | `proxy`（组级） | 只作用于该组节点的测活与测速 | 与拉取代理完全独立，互不替代 |
 
-环境变量 `HTTP_PROXY` / `HTTPS_PROXY` 影响程序的 HTTP 客户端，但**不会影响节点测试速度**。如果你在容器里运行，容器内的 `127.0.0.1` 是容器自己，代理地址必须写 `host.docker.internal` 或宿主机实际 IP：
+`HTTP_PROXY`、`HTTPS_PROXY` 等环境变量不是配置入口。程序在每轮检测开始时清理这些变量，再按 `system-proxy` 或自动探测结果重建。请直接配置 `system-proxy`，它支持 `http://`、`https://`、`socks5://`、`socks5h://` 等写法，**不会影响节点测速**。如果在容器里运行，容器内的 `127.0.0.1` 是容器自己，代理地址必须写 `host.docker.internal` 或宿主机实际 IP：
 
-```bash
-# HTTP 代理示例
-export HTTP_PROXY=http://username:password@192.168.1.1:7890
-export HTTPS_PROXY=http://username:password@192.168.1.1:7890
-
-# SOCKS5 代理示例
-export HTTP_PROXY=socks5://username:password@192.168.1.1:7890
-export HTTPS_PROXY=socks5://username:password@192.168.1.1:7890
-
-# SOCKS5H 代理示例
-export HTTP_PROXY=socks5h://username:password@192.168.1.1:7890
-export HTTPS_PROXY=socks5h://username:password@192.168.1.1:7890
+```yaml
+system-proxy: "http://username:password@192.168.1.1:7890"
+# system-proxy: "socks5://username:password@192.168.1.1:7890"
+# system-proxy: "socks5h://username:password@192.168.1.1:7890"
 ```
 
 修改代理配置后，重启服务最稳妥。
@@ -60,7 +52,7 @@ github-proxy: "https://proxy.custom-domain/"
 
 也可使用 GitHub 项目 [CF-Proxy](https://github.com/sinspired/CF-Proxy) 自建：把 [worker.js](https://github.com/sinspired/CF-Proxy/blob/main/worker.js) 复制到 [Cloudflare](https://dash.cloudflare.com/) Workers。
 
-`ghproxy-group` 里列出的候选会被逐个探测，只有可用的才会被使用；`github-proxy` 是首选，`ghproxy-group` 是备选池。
+`ghproxy-group` 里列出的候选会被并发探测，按速度和延迟择优使用可用项；`github-proxy` 是首选，`ghproxy-group` 是备选池。
 
 ## 在容器里排查代理
 

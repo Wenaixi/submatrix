@@ -12,13 +12,13 @@
 | `share-password` | 打开 `/sub` 加密分享 | — | `config.yaml` |
 | 分享码 | 打开对应的 `/share/<分享码>` | 拉其他组的分享 | `output/shares.json` |
 
-`api-key` 与 `subscription-key` 是两个独立的值：订阅链接会分发给每个订阅使用者，若它与管理凭据相同，拿到任意一条订阅链接就能重写服务器配置。`subscription-key` 首次启动自动生成并写回配置；留空或与 `api-key` 相同时，程序会重新生成并把旧订阅链接作废（日志会明确警告需重新分发）。
+`api-key` 与 `subscription-key` 是两个独立的值：订阅链接会分发给每个订阅使用者，若它与管理凭据相同，拿到任意一条订阅链接就能重写服务器配置。`subscription-key` 在首次成功启动服务时自动生成并写回配置；留空或与 `api-key` 相同时，程序会重新生成并把旧订阅链接作废（日志会明确警告需重新分发）。
 
 `api-key` 和 `subscription-key` 都可以通过 `X-API-Key` 头或 `Authorization: Bearer` 传递；订阅端还接受 `?token=` / `?api_key=` 查询参数。两个头同时出现时以 `X-API-Key` 为准。
 
 ## 首次登录与会话
 
-首次启动会在配置文件同目录生成 `auth.json` 和 `auth-initial-password.txt`（0600）。用初始密码登录 `/admin`，按提示设置自己的账号密码，密码文件随即删除。`api-key` 不能登录网页。
+首次成功启动服务时会在配置文件同目录生成 `auth.json` 和 `auth-initial-password.txt`（0600）。用初始密码登录 `/admin`，按提示设置自己的账号密码，密码文件随即删除。`api-key` 不能登录网页。
 
 会话 Cookie 名为 `scp_session`，HMAC-SHA256 签名，有效期 7 天，没有服务端会话表。修改用户名或密码会轮换签名密钥，所有旧会话立即失效。Cookie 的 `Secure` 属性按请求协议动态决定：HTTPS（含反代声明的 `X-Forwarded-Proto: https`）才加，纯 HTTP 部署不加，否则浏览器会拒收 Cookie、登录后立刻掉线。
 
@@ -46,7 +46,8 @@
 
 ```yaml
 trusted-proxy-ips:
-  - 127.0.0.1              # Cloudflare Tunnel 回源
+  - 127.0.0.1              # Cloudflare Tunnel 通过 IPv4 回环回源
+  - ::1                    # 通过 IPv6 回环回源时填写（至少填实际使用的一个）
   - 173.245.48.0/20        # 直连 Cloudflare 边缘时填其网段
 ```
 
@@ -77,7 +78,7 @@ trusted-proxy-ips:
 
 ## 其他安全开关
 
-- `allow-private-targets`（默认 `false`）：测活时禁止拨号到本机 / 内网 / 链路本地地址，防止恶意订阅把检测变成内网端口扫描。只有订阅自建内网中转节点时才设 `true`。
+- `allow-private-targets`（默认 `false`）：节点检测连接时禁止拨号到本机 / 内网 / 链路本地地址，防止恶意订阅把检测变成内网端口扫描。只有订阅自建内网中转节点时才设 `true`。
 - `allow-insecure-sub-url`（默认 `false`）：订阅拉取默认校验证书；只有自签证书的内网源才需要跳过。
 - 配置经 `/api/config` 下发时敏感值会被脱敏，保存时成对还原；`auth.json`、`config.yaml` 与分享数据都不应提交到版本库。
 

@@ -17,16 +17,16 @@
 
 Docker 下 `--restart always` 会自动完成第二次启动，看起来就是一次启动。
 
-启动后会生成两份凭据文件：
+第二次成功启动服务时会生成两份凭据文件（首次运行只写出默认配置并退出）：
 
 | 文件 | 内容 | 权限 |
 | --- | --- | --- |
 | `auth.json` | 管理面板的用户名、密码哈希、会话签名密钥 | 0600 |
-| `auth-initial-password.txt` | 首次启动的随机初始密码 | 0600 |
+| `auth-initial-password.txt` | 首次成功启动服务时生成的随机初始密码 | 0600 |
 
 登录 `http://localhost:8199/admin`，用初始密码进入后按提示完成初始化（设置自己的用户名与密码），密码文件会在初始化成功后自动删除。`auth.json` 丢失或损坏时，删除它并重启即可重新生成初始凭据；程序不会静默重建，因为那会掩盖磁盘或权限问题。
 
-## 三套凭据的分工
+## 凭据与访问凭据的分工
 
 | 凭据 | 用途 | 不能做什么 |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ Docker 下 `--restart always` 会自动完成第二次启动，看起来就是�
 | `share-password` | 打开 `/sub` 加密分享目录 | — |
 | 分享码 | 打开 `/share/<分享码>` 分享页 | — |
 
-`subscription-key` 在首次启动时自动生成并写回配置，**永不回退到 `api-key`**。两者被手动设成同一个值时，启动日志会明确警告，因为此时订阅链接泄露就等于管理凭据泄露。`/more/*` 无鉴权，只应放愿意公开的文件。
+`subscription-key` 在首次成功启动服务时自动生成并写回配置，**永不回退到 `api-key`**。两者被手动设成同一个值时，程序会自动重新生成独立的 `subscription-key` 并写回配置，同时警告现有订阅链接需重新分发；写回失败等极端情况下才会继续共用，应在日志中确认。`/more/*` 无鉴权，只应放愿意公开的文件。
 
 ## WebUI 控制面板
 
@@ -46,11 +46,14 @@ WebUI 集成了配置编辑、分组管理、订阅分享、检测报告与日�
 
 ## 二进制文件运行
 
-下载 Releases 中适合的版本，解压后直接运行：
+当前自动发布只提供 Docker Hub 多架构镜像，GitHub Releases 不含预编译二进制或压缩包。需要直接运行时从源码构建：
 
-```powershell
-./submatrix.exe -f ./config/config.yaml
+```bash
+CGO_ENABLED=0 go build -o submatrix .
+./submatrix -f ./config/config.yaml
 ```
+
+（Windows 下产物名为 `submatrix.exe`。）首次运行仍按上一节所述生成配置并退出，第二次运行才会启动服务。
 
 ## 源码运行
 
@@ -117,21 +120,13 @@ docker run -d \
   wenxiloveyou/submatrix:latest
 ```
 
-确实需要通过宿主机代理访问网络时，写 `host.docker.internal`，不要写 `127.0.0.1`：
+确实需要通过宿主机代理访问网络时，在配置里设置 `system-proxy`（或组级 `fetch-proxy`），地址写 `host.docker.internal`，不要写 `127.0.0.1`：
 
-```bash
-docker run -d \
-  --name submatrix \
-  -p 8199:8199 \
-  -e HTTP_PROXY=http://host.docker.internal:7890 \
-  -e HTTPS_PROXY=http://host.docker.internal:7890 \
-  -v ./config:/app/config \
-  -v ./output:/app/output \
-  --restart always \
-  wenxiloveyou/submatrix:latest
+```yaml
+system-proxy: http://host.docker.internal:7890
 ```
 
-部分 Docker Desktop 版本下 `host.docker.internal` 需要 `--add-host` 写死宿主机当前 IP；换网络后该 IP 会失效，重建容器前重新确认。
+`HTTP_PROXY`、`HTTPS_PROXY` 等环境变量不是配置入口：程序会在每轮检测开始时清理这些变量，再按 `system-proxy` 或自动探测结果重建。部分 Docker Desktop 版本下 `host.docker.internal` 需要 `--add-host` 写死宿主机当前 IP；换网络后该 IP 会失效，重建容器前重新确认。
 
 ### DNS：影响 ECH 节点
 
@@ -154,7 +149,7 @@ docker run -d \
 --memory="500m"
 ```
 
-程序会读取 cgroup 限制并按七五折设置 Go 的软内存上限，也可以用配置里的 `memory-limit-mb` 显式指定。
+程序会在检测期间读取 cgroup 限制并按七五折设置 Go 的软内存上限，也可以用配置里的 `memory-limit-mb` 显式指定；检测结束后恢复。
 
 ## Docker Compose
 

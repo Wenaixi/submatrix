@@ -17,4 +17,4 @@ speed-test-url: https://custom-domain/speedtest?bytes=26214400&token=<AUTH_TOKEN
 speed-test-url: random
 ```
 
-注意：`speed-test-url` 留空会**关闭所有组的测速**（即使组里打开了 `check-speed`）。默认配置和启动迁移都会把它设为 `random`；只有你显式写成空串时才表示有意关闭。
+注意：`speed-test-url` 解析为空会**关闭所有组的测速**（即使组里打开了 `check-speed`）。缺键、`null` 或裸空值会在启动迁移时补为 `random`；只有显式写成带引号的空串（`''` 或 `""`）才保持为空、有意关闭测速。

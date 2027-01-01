@@ -1,10 +1,10 @@
-# 🔔 通知渠道配置（Apprise）
+# 通知渠道配置（Apprise）
 
-📦 支持 100+ 通知渠道，通过 [Apprise](https://github.com/sinspired/apprise_vercel) 发送通知。
+支持 100+ 通知渠道，通过 [Apprise](https://github.com/sinspired/apprise_vercel) 发送通知。
 
 - 中文文档镜像：[文档](https://sinspired.github.io/apprise_vercel/)
 
-## 🌐 Vercel 部署
+## Vercel 部署
 
 点击下方按钮，一键部署到你的 `Vercel` 账户：
 
@@ -14,7 +14,7 @@
 
 建议为 Vercel 项目设置自定义域名（国内访问 Vercel 可能受限）。
 
-## 🐳 Docker 部署（不支持 arm/v7）
+## Docker 部署（不支持 arm/v7）
 
 ```bash
 # 基础运行
@@ -29,7 +29,7 @@ docker run --name apprise \
   -d caronc/apprise:latest
 ```
 
-## 📝 配置示例（config.yaml）
+## 配置示例（config.yaml）
 
 ```yaml
 # -----------通知设置-----------
@@ -57,7 +57,7 @@ recipient-url:
   # - "mailto://xxxxx:xxxxxx@qq.com"
 ```
 
-## 🌍 域名相关
+## 域名相关
 
 通知渠道部署需要域名，可自行注册或点击下方链接注册免费域名
 

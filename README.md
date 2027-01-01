@@ -35,19 +35,20 @@ docker run -d \
 
 镜像以非 root 用户（UID 10001）运行。Linux 宿主机上先 `chown -R 10001:10001 ./config ./output`，否则容器写不了配置与产物；Windows / macOS 的 Docker Desktop 挂载可跳过。
 
-首次启动在 `config/` 生成默认配置、`auth.json` 和初始账号密码文件 `auth-initial-password.txt`。浏览器打开 `http://localhost:8199/login` 用该文件里的初始账号登录，按提示完成初始化（改账号密码），密码文件随后自动删除。
+首次运行先写出默认配置并退出；随后的成功启动才生成 `auth.json` 和初始账号密码文件 `auth-initial-password.txt`。使用 `--restart` 的 Docker 会自动完成第二次启动。浏览器打开 `http://localhost:8199/login` 用该文件里的初始账号登录，按提示完成初始化（改账号密码），密码文件随后自动删除。
 
 国内网络或受限网络下重建容器时的额外参数（清空代理变量、指定 DNS）见[部署注意](#部署注意)。
 
 ### 二进制
 
-下载 Releases 里对应平台的压缩包，解压运行：
+当前自动发布只提供 Docker Hub 多架构镜像，GitHub Releases 不含预编译二进制或压缩包。需要直接运行可执行文件时，从源码构建：
 
 ```bash
+CGO_ENABLED=0 go build -o submatrix .
 ./submatrix -f ./config/config.yaml
 ```
 
-`-f` 指定配置文件路径，留空取默认位置。首次运行生成默认配置，初始账号密码写入 `config/auth-initial-password.txt`（权限 0600，不进日志），完成初始化后自动删除。Go 与 goja 都是纯 Go 实现，不需要 CGO 和 C 编译器，`CGO_ENABLED=0 go build` 直接能编。
+（Windows 下产物名为 `submatrix.exe`。）`-f` 指定配置文件路径，留空取默认位置。首次运行只生成默认配置并退出；再次运行才启动服务，并生成 `auth.json` 与初始账号密码文件 `config/auth-initial-password.txt`（权限 0600，不进日志），完成初始化后自动删除。Go 与 goja 都是纯 Go 实现，不需要 CGO 和 C 编译器。
 
 ## 登录与凭据
 
@@ -96,7 +97,7 @@ groups:
 
 ### 组级配置的生效口径
 
-组配置只有两层：**组级值 + 内置默认**。组里不写，就用下表的值；全局同名项不会再覆盖组级默认（全局 `timeout` 已废弃，不参与任何计算）。
+组级字段的默认来源分两类：`min-speed`、`media-check`、`success-limit` 与命名、ISP 相关字段先继承全局值，再被组级显式值覆盖；`timeout`、`download-timeout`、`media-check-timeout`、`download-mb`、`use-history-result` 等直接使用组级值或内置默认，不继承顶层同名项。全局 `timeout` 已废弃，不参与任何计算。
 
 | 配置项 | 组里不写时 | 说明 |
 |---|---|---|
@@ -104,9 +105,12 @@ groups:
 | `download-timeout` | 10 秒 | 测速下载超时；填 0 或负数同样取默认 |
 | `media-check-timeout` | 10 秒 | 流媒体检测超时 |
 | `download-mb` | 0（不限制） | 单节点测速流量上限；**0 是有效值**，表示不限制 |
-| `min-speed` | 继承全局（默认 128 KB/s） | 0 表示不按速度过滤；新建组在 WebUI 里显式写 0 |
-| `check-speed` | 开（`speed-test-url` 非空时） | `speed-test-url` 为空时强制关闭测速 |
+| `min-speed` | 继承全局（示例配置为 128 KB/s，内置缺省为 0） | 0 表示不按速度过滤；新建组在 WebUI 里显式写 0 |
+| `check-speed` | 按全局 `speed-test-url` 是否非空决定 | `speed-test-url` 为空时强制关闭测速 |
 | `check-alive` | 开 | 关闭后是免检模式：只直连放行，不探测、不打标 |
+| `media-check` | 继承全局 | 是否检测媒体解锁 |
+| `isp-check` | 继承全局 | 是否检测出口 ISP 类型（机房、住宅、移动等） |
+| `isp-mode` | 继承全局 | `auto` / `local` / `off`；未知值保存时拒绝 |
 | `filter-protocols` | `[http]` | 命中协议不检测，但仍进 `all-raw.yaml` |
 | `use-history-result` | 开 | 是否把上一轮 `history.yaml` 的节点并入本轮复检 |
 | `success-limit` | 继承全局 | 0 表示不限制 |
@@ -158,9 +162,9 @@ surge.conf  loon.conf  qx.conf  singbox.json  stash.yaml  egern.yaml
 
 明确拒绝 `history.yaml`（保留上游订阅地址与 token）与 `nodes-view.json`（前端内部视图载荷）。
 
-鉴权只认订阅凭据，三种传递方式任选：`?token=<subscription-key>` 查询参数、`X-API-Key` 头、`Authorization: Bearer`。不接受网页会话 Cookie，也不接受 `api-key`（除非两者被配成同一个值）。
+鉴权只认订阅凭据，可用 `?token=<subscription-key>` 或兼容查询参数 `?api_key=`、`X-API-Key` 头、`Authorization: Bearer`。不接受网页会话 Cookie；`api-key` 不能拉订阅（启动时若发现它与 `subscription-key` 相同，会自动重新生成独立的 `subscription-key`，旧订阅链接需重新分发）。
 
-另外三个对外入口：`/sub/*` 与 `/share/*` 加密分享（先验证密码，再由 Cookie 承载），`/more/*` 读取 `output/more/` 下的公开文件。`/login` 公开；`/setup`、`/admin`、`/analysis` 需要已登录会话。
+另外三个对外入口：`/sub/*` 是需 `share-password` 验证后由 Cookie 访问的加密分享（Cookie 仅作用 `/sub`）；`/share/<分享码>` 是分享码分享，`/share/` 根路径另需 `share-password`；`/more/*` 读取 `output/more/` 下的公开文件。`/login` 公开；`/setup`、`/admin`、`/analysis` 需要已登录会话。
 
 ## 规则预设
 
@@ -177,7 +181,7 @@ surge.conf  loon.conf  qx.conf  singbox.json  stash.yaml  egern.yaml
 
 内置模板的策略组名以中文为主，品牌名采用中文圈通行译法（奈飞视频、油管视频、谷歌服务等）。
 
-`pro_full` 模板共 30 个 provider：5 个 proxy-providers（指向本组产物）与 25 个 rule-providers（blackmatrix7 系列 22 个，加 AdRules 去广告、Privacy 隐私与 BlockPCDN）。rules 头三条是 `RULE-SET,BlockPCDN,REJECT`、`RULE-SET,AdRules,REJECT`、`RULE-SET,Privacy,REJECT`，先拦 PCDN、广告和追踪。
+`pro_full` 模板共 31 个 provider：5 个 proxy-providers（指向本组产物）与 26 个 rule-providers（blackmatrix7 系列 24 个，含 Privacy，加 AdRules 去广告与 BlockPCDN）。rules 头三条是 `RULE-SET,BlockPCDN,REJECT`、`RULE-SET,AdRules,REJECT`、`RULE-SET,Privacy,REJECT`，先拦 PCDN、广告和追踪。
 
 每组可用 `rule-overrides` 微调：`providers` 按名浅合并进预设，`rules` 非空时整段替换预设。渲染后、落盘前会校验占位符残留、悬空的 RULE-SET / provider 引用与策略组目标是否存在；校验失败且旧产物还在时保留旧产物不覆盖。
 
@@ -197,7 +201,7 @@ surge.conf  loon.conf  qx.conf  singbox.json  stash.yaml  egern.yaml
 
 订阅直链 `<基准地址>/group/<name>/all.yaml?token=<凭据>`，Mihomo 配置在 `/group/<name>/mihomo.yaml`。九个可下载文件见[订阅端点](#订阅端点)。
 
-多格式产物是本地 `converter` 包生成的，不需要任何外部转换服务。节点状态只有三种：`alive`、`skipped`（协议过滤）、`slow`（速度不达标）；测活失败的节点直接淘汰，不进任何产物。
+多格式产物是本地 `converter` 包生成的，不需要任何外部转换服务。节点状态只有三种：`alive`、`skipped`（协议过滤）、`slow`（速度不达标）；新抓取且测活失败的节点不会进入 `all.yaml`、`mihomo.yaml` 与六种交付格式；历史池节点失败会扣分，分数仍为正时保留在 `history.yaml` 供下轮复检。
 
 ## 命名
 
@@ -250,7 +254,9 @@ subctl presets                          # 查看预设目录
 | GET | `/api/nodes-view` | 节点明细 |
 | POST | `/api/proxy/check` / `/api/proxy/check-github` | 代理 / GitHub 代理连通性测试 |
 | POST | `/api/notify/test` | 测试通知渠道 |
-| GET/POST | `/api/shares`、`/toggle`、`/delete`、`/stats` | 分享链接管理与统计 |
+| GET/POST | `/api/shares` | 分享链接列表 / 新建分享 |
+| POST | `/api/shares/toggle`、`/api/shares/delete` | 分享启停 / 删除 |
+| GET | `/api/shares/stats` | 分享统计 |
 | POST | `/api/auth/login` / `logout` / `setup` / `change-password`，GET `status` | 登录与会话 |
 | GET | `/api/export/links`、`/api/export/:name/:file` | 订阅导出链接与文件下载 |
 
@@ -263,7 +269,7 @@ public-url: ""            # 公网地址，可留空，浏览器端自动识别
 api-key: ""               # API 凭据，留空则自动生成并落盘；订阅凭据是自动生成的 subscription-key
 subscription-key: ""      # 订阅专用凭据；留空或与 api-key 相同会自动生成并落盘，订阅端点只认它，升级后旧订阅链接需重新分发
 listen-port: ":8199"
-min-speed: 128            # 全局最低测速门槛 KB/s；组级显式 min-speed 覆盖它（新建组默认显式 0），0 表示不限制
+min-speed: 128            # 全局最低测速门槛示例值 KB/s（内置缺省 0）；组级显式 min-speed 覆盖它，新建组默认显式 0
 enhanced-tag: false       # 增强位置角标
 cron-expression: "0 2 * * *"  # 定时检测，填了就忽略 check-interval
 check-interval: 2880      # 间隔分钟，cron 留空时才生效（服务端下限 60）
@@ -289,9 +295,9 @@ allow-private-targets: false # 默认拒绝检测指向内网的节点
 --dns 223.5.5.5 --dns 119.29.29.29
 ```
 
-**反向代理。** 挂在 Cloudflare Tunnel 或其它反代后面时，把回环地址与反代网段写进 `trusted-proxy-ips`，否则所有访客共用一个来源 IP，一人输错密码会让全体被限流；`public-url` 有公网域名而该项为空时，来源也会全部塌缩成同一个。
+**反向代理。** 挂在 Cloudflare Tunnel 或其它反代后面时，把实际使用的回环地址（IPv4 或 IPv6）与反代网段写进 `trusted-proxy-ips`，否则所有访客共用一个来源 IP，一人输错密码会让全体被限流；`public-url` 有公网域名而该项为空时，来源也会全部塌缩成同一个。
 
-**跨平台。** 项目纯 Go，无 CGO，按 `GOOS/GOARCH` 交叉编译即可（Makefile 有 `linux-arm` 目标，适合路由器）。Android 有已发布的手机 APP，也提供 Termux 运行方式，见 [Android 教程](docs-site/docs/android.md)。Docker 官方镜像按多架构构建。
+**跨平台。** 项目纯 Go，无 CGO，按 `GOOS/GOARCH` 交叉编译即可（Makefile 有 `linux-arm` 目标，适合路由器）。Android 上没有本项目的 APK；独立项目 Subs Free 提供 Android APP，SubMatrix 在 Android 上可用 Termux 运行，见 [Android 教程](docs-site/docs/android.md)。Docker 官方镜像按多架构构建。
 
 **数据目录。** 配置、`auth.json`、日志都在 `config/`；全部检测产物在 `output/`。只备份这两个目录就能完整迁移。配置文件损坏时会自动回滚到 `.bak`，日志会打印恢复情况。
 
@@ -319,7 +325,7 @@ docker build \
   -t wenxiloveyou/submatrix:latest .
 ```
 
-`go.mod` 声明的 Go 版本较新，本机工具链版本偏低时由 `GOTOOLCHAIN=auto` 自动拉取。`-race` 需要 cgo 的 race runtime（gcc），本机没有编译器时交给 CI。CI（`.github/workflows/ci.yml`）跑 build、vet、`go test ./...` 与 race；镜像只在 `master` 推送和 `v*` 标签时构建（`.github/workflows/docker.yml`）。
+`go.mod` 声明的 Go 版本较新，本机工具链版本偏低时由 `GOTOOLCHAIN=auto` 自动拉取。`-race` 需要 cgo 的 race runtime（gcc），本机没有编译器时交给 CI。CI（`.github/workflows/ci.yml`）跑 build、vet、`go test ./...`、race、跨平台编译与文档站类型检查/构建；镜像只在 `master` 推送和 `v*` 标签时构建（`.github/workflows/docker.yml`）。
 
 构建期代理只认 `NPM_PROXY` / `NPM_NO_PROXY`（前端）与 `GO_HTTP_PROXY` / `GO_NO_PROXY`（Go）；`HTTP_PROXY` 等预定义变量会被 BuildKit 自动注入，不能当作透传入口。容器**运行时**清代理仍是 `-e HTTP_PROXY=` 等，两者语义不同。
 

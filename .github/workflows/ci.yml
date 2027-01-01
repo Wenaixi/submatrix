@@ -196,3 +196,7 @@ jobs:
       - name: Typecheck docs-site
         working-directory: docs-site
         run: pnpm run typecheck
+
+      - name: Build docs-site
+        working-directory: docs-site
+        run: pnpm run build

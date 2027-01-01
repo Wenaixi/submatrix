@@ -1,6 +1,6 @@
 # subctl 无头运维
 
-`subctl` 是和主程序一起发布的配置命令行工具，适合容器、服务器或没有浏览器的环境：读取、校验、修改 `config.yaml`，不必打开 WebUI。
+`subctl` 的源码随仓库提供，需要自行构建（`go build ./cmd/subctl`）；官方 Docker 镜像与 Release 归档当前不包含它。它适合容器、服务器或没有浏览器的环境：读取、校验、修改 `config.yaml`，不必打开 WebUI。
 
 ## 基本用法
 
@@ -30,7 +30,7 @@ subctl set groups.0.timeout 12000
 subctl set groups.1.rule-preset mrs
 ```
 
-键名大小写不敏感，`name` 与 `Name` 等价。
+Go 字段名对大小写不敏感（`name` 与 `Name` 等价）；带连字符的 YAML 键必须按原样书写，例如 `rule-preset`、`name-blocks`。
 
 ## validate
 
@@ -48,22 +48,22 @@ subctl validate
 | 1 | 配置读不出来（文件缺失、YAML 语法错误） |
 | 2 | 能解析，但内容不合格（组名非法或重名、预设未知、URL 非法等） |
 
-凭据只以掩码形式打印，可以安全地贴进 issue 或聊天记录。
+已知凭据字段会以掩码打印；订阅 URL 的 query 与 userinfo 会被剥离，但路径中的自定义令牌不会被识别。对外粘贴前仍需自行检查。
 
 ## get 与 set
 
-`get` 默认对敏感值（api-key、subscription-key、各类密码与 token、通知地址、本地导入内容等）打码；要查看整段原始配置需显式加 `--raw`，它会明文输出包括敏感值在内的完整内容，注意终端历史。
+`get` 默认对敏感值（api-key、subscription-key、各类密码与 token、通知地址、本地导入内容等）打码。要查看整段或容器路径的原始配置，需显式加 `--raw`，它会明文输出包括敏感值在内的完整内容，注意终端历史；单键标量路径即使加 `--raw` 仍按掩码输出。
 
 `set` 支持的值形态：
 
 - 布尔：`true` / `false`
 - 整数：`8199`、`12000`
 - 字符串：直接写
-- 字符串列表：逗号分隔，如 `subctl set platforms openai,gemini`
+- 字符串列表：部分字段支持逗号分隔（如 `urls`、`platforms`、`filter-protocols`），其余列表字段请使用 YAML 片段
 - YAML 片段：如 `subctl set groups.0.name-blocks '[{type: country}, {type: index}]'`
 - 组级三态字段可以显式写空串（如 `groups.0.separator ''`），表示「本组显式空」而非继承
 
-写入前会做与网页保存同级的校验：枚举值（`rule-preset`、`isp-mode`、`progress-mode`、`s3-bucket-lookup`、`platforms`）、组名合法且不重名、每组 URL 合法、命名块类型已知。任一项失败即中止，不落盘。
+写入前会校验枚举值（`rule-preset`、`isp-mode`、`progress-mode`、`s3-bucket-lookup`、`platforms`）、组名合法且不重名、每组 URL 合法、命名块类型已知；与网页保存的主要校验项一致，但禁用且无订阅来源的组在 `subctl` 中放行。任一项失败即中止，不落盘。
 
 改名（`groups.N.name`）会同时断掉订阅端点与默认分享链接；`subctl` 只给出警告，不做分享迁移（那是 WebUI 保存时的行为）。
 
@@ -76,11 +76,11 @@ subctl validate
 
 ## 典型场景
 
-容器里改一个组的超时并重跑检测：
+在宿主机上修改挂载目录里的配置，再交给容器热重载：
 
 ```bash
-docker exec submatrix subctl -c /app/config/config.yaml set groups.0.timeout 12000
-docker exec submatrix subctl -c /app/config/config.yaml validate
+subctl -c ./config/config.yaml set groups.0.timeout 12000
+subctl -c ./config/config.yaml validate
 ```
 
 CI 里把配置当检查项：

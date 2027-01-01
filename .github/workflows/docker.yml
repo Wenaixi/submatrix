@@ -10,7 +10,8 @@ permissions:
 on:
   # 单生产者原则：Docker Hub 上的同一个版本号只能有一个镜像生产者。
   # Docker Hub 由本工作流发布：master 推送出 latest/sha，tag 推送出无 v 前缀的版本标签。
-  # goreleaser 只负责 ghcr.io 与 release 产物，不再推 Docker Hub（见 .goreleaser.yaml）。
+  # 当前工作流只发布 Docker Hub；GitHub Release、二进制归档与 GHCR 需另行人工或独立工作流处理
+  # （.goreleaser.yaml 目前没有被任何工作流调用）。
   push:
     branches:
       - master

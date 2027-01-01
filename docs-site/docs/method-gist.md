@@ -1,29 +1,17 @@
 # Gist 保存方法
 
-### 部署
+> 当前 Gist 保存未接入调度：以下只说明保留的配置字段，配置后不会上传，检测产物始终保存在本地。
+
+### 保留的配置字段
 
 - 创建一个 Gist
-- 将 Gist ID 配置到 `github-gist-id`
-- 将 Gist Token 配置到 `github-token`
-
-### Worker 反代 GitHub API（可选）
-
-- 将 [worker](https://github.com/Wenaixi/submatrix/blob/master/doc/cloudflare/worker.js) 部署到 Cloudflare Workers
-- 在“变量和机密”设置：
-  - `GITHUB_USER` 为你的 GitHub 用户名
-  - `GITHUB_ID` 为你的 Gist ID
-  - `AUTH_TOKEN` 为访问密钥
-- 将 `github-api-mirror` 配置为你的 Worker 地址
-
-示例：
-
-```
-github-api-mirror: "https://your-worker-url/github"
-```
+- `github-gist-id`：Gist ID
+- `github-token`：Gist Token
+- `github-api-mirror`：可选；当前 [worker](https://github.com/Wenaixi/submatrix/blob/master/doc/cloudflare/worker.js) 的 `/github` 路由转发时不保留 `Authorization`，不能用于写入 Gist，只有在镜像能够转发凭据时才配置。
 
 ### 获取订阅
 
-> 远端保存当前未接入调度（见 [保存方法配置](Storage)），下面是按组产物的本地取用地址。
+> 下面是按组产物的本地取用地址（见 [保存方法配置](Storage)）。
 > `<组名>` 是组的英文标识，`token` 是 `subscription-key`。
 
 - yaml 格式

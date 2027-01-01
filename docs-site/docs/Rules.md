@@ -61,7 +61,7 @@
 
 ## 三套自组装预设的共同行为
 
-`mrs` / `sukka` / `minimal` 共用同一份 `Mihomo-Base.yaml` 骨架，只替换规则段，因此三者行为一致的部分如下：
+`mrs` / `sukka` / `minimal` 共用同一份 `Mihomo-Base.yaml` 骨架，只替换 `rule-providers` 与 `rules` 两段，因此三者行为一致的部分如下：
 
 **AI 专项排在通用 google 与直连之前。** `mrs` 的顺序是 `ai-providers` → `google-gemini` → `ai_global` → `openai`
 → 通用 `google` → 直连 `cn`；`sukka` 是 `ai_global` → `google-gemini` → `sukkA_ai`；
@@ -73,8 +73,9 @@
 `ai_global`（MetaCubeX 的 `category-ai-!cn`，253 条）覆盖 Claude、Perplexity、Copilot、Grok、Midjourney 等。
 只有 `google-gemini` 与 `openai` 时这些服务没有专属规则，会掉进 `MATCH` 兜底，被当成普通流量走默认节点。
 
-**国内可直连的子集（`@cn`）排在对应泛集之前。** `steam@cn`、`microsoft@cn`、`category-games@cn`、
-`category-dev@cn`、`category-finance@cn` 都是「中国有接入点、可直连」的小集合，指向 `DIRECT`；
+**国内可直连的子集（`@cn`）排在对应泛集之前。** `steam@cn`、`microsoft@cn`、`category-dev@cn`、
+`category-finance@cn` 指向 `DIRECT`，`category-games@cn` 指向 `🎮 游戏`。`mrs` 与 `minimal` 五类都有；
+`sukka` 只补 `steam_cn`、`games_cn`、`dev_cn`、`finance_cn`，没有 `microsoft_cn`。
 若排在泛集之后，先被 `steam` / `microsoft` / `category-dev` 收走就会绕一趟代理。
 **不要抄 `GEOSITE,geolocation-!cn@cn`**：该分组只在原版 v2fly 存在，MetaCubeX（Loyalsoldier 分支）返回 404，
 必须像上面这样逐个子集写，否则是一条静默失效的规则。
@@ -89,7 +90,7 @@
 **GitHub 与 Steam 是独立品牌组。** 它们不再被「代码托管」「游戏」「微软」等中文合并组收走。骨架的 `GitHub` 组默认给 `节点选择` 与 `DIRECT`，
 `Steam` 组默认 `DIRECT` 优先（商店与下载在国内直连通常更快，社区与创意工坊再手动切代理）。
 
-`mrs` / `sukka` / `minimal` 走「骨架 + 规则包」：骨架不含 `proxy-providers`，节点以 `proxies` 内联写入，策略组用 `include-all` 匹配，产物里不会出现带凭据的远端直链。其余预设是整份模板，通过 `{{ProviderURL}}` 占位符引用本组节点。
+`mrs` / `sukka` / `minimal` 走「骨架 + 规则包」：骨架不含 `proxy-providers`，节点以 `proxies` 内联写入，策略组用 `include-all` 匹配，产物里不会出现带凭据的远端直链。其余预设是整份模板；仅 `pro_full` 的 126 模板通过 `{{ProviderURL}}` 引用本组产物，`pro_lite`、`acl4ssr` 与 `custom` 默认回退的 CDN 模板不含 provider 直链，节点由保存层内联写入。
 
 骨架的 `tun` 段对三者共同生效，两处默认值不是随手填的：
 
@@ -113,28 +114,28 @@ Denmark    含 de          → 被收进德国组
 ```
 
 后果是 url-test 在错误的池里挑「最快」，用户选「美国节点」实际可能走俄罗斯；
-同时 `其他节点` 的 `exclude-filter` 用同一套裸码，会让这些节点两边都进不去。
+同时 `其他节点` 的 `exclude-filter` 用同一套裸码，会把这类节点从正确的地区组排除。
 
-命中的形态只有三种：`US` 独立成词（`US²_5`、`US-01`、`us-node`）、国旗 emoji、中文国家名（`美国`）。
-`USnode` 这类粘连写法不会命中。
+命中形态包括两字母码独立成词（`US²_5`、`US-01`、`us-node`）、国旗 emoji、中文国家名（`美国`）；
+部分地区组还带英文国名或别名（如 `united states`、`japan`、`hong`）。`USnode` 这类粘连写法不会命中。
 
 ## 模板来源的优先级
 
-同一份模板可能来自多个位置，取用顺序如下：
+整份模板预设（`pro_full`、`pro_lite`、`acl4ssr`，以及未填 `overwrite-url` 的 `custom`）可能来自多个位置，取用顺序如下：
 
 1. 全局 `mihomo-overwrite-url`（若配置且可拉取）；
 2. `output/` 下的同名模板文件（会遮蔽内置版本，日志会给出警告）；
 3. 程序内嵌的 `assets/` 模板（容器镜像里也一定有）；
 4. 以上都失败时的 HTTP 自拉兜底。
 
-把 `assets/` 下的模板复制到 `output/` 即可本地定制，下次检测自动生效，无需重启。清单见 [保存方法配置](Storage) 与仓库 `assets/` 目录。
+`mrs`、`sukka`、`minimal` 固定使用编译期嵌入的骨架与规则包，不读取 `mihomo-overwrite-url` 或 `output/` 同名文件；`custom` 填了 `overwrite-url` 时直接拉取该地址（只接受 `http` / `https`）。整份模板清单见仓库 `assets/` 目录；复制模板到 `output/` 只对上面列出优先级的整份模板预设生效，下次检测生效，无需重启。
 
 ## 占位符与凭据
 
 - 整份模板里的 `{{ProviderURL}}` 会被替换为本组产物的直链。
 - 替换后若仍残留任何 `{{...}}`，本次 `mihomo.yaml` 会降级为本轮的纯节点列表（与新的 `all.yaml` 同代），日志给出错误；上一版保留为 `mihomo.yaml.prev`。
 - 模板含 `{{ProviderURL}}` 而 `public-url` 不合规（或无法推导出可用地址）时，渲染直接失败，不会写出半截配置。
-- 落盘的 `mihomo.yaml` **不含订阅凭据**：写盘后会剥离 provider 直链里的 token。客户端下载时，网关按当前 `subscription-key` 重新注入，并按请求域名自适应。因此 `mihomo.yaml` 可以安全地经分享码分发。
+- 落盘的 `mihomo.yaml` **不含订阅凭据**：写盘后会剥离 provider 直链里的 token。客户端下载时，网关按当前 `subscription-key` 重新注入，并优先使用 `public-url`；未配置时按可信反代头、协议与请求 Host 自适应。因此 `mihomo.yaml` 可以安全地经分享码分发。
 
 ## 覆盖：rule-overrides
 
@@ -176,7 +177,7 @@ rule-overrides:
 
 ## 备份
 
-每次写组文件前会把上一版留为 `mihomo.yaml.prev`，再上一版为 `.prev2`（最近两版）。这是产物备份，与配置文件的 `.bak` 是两套语义。
+组产物内容变化时，任一被改写的组文件都会保留上一版 `.prev` 与再上一版 `.prev2`（最近两版）。这是产物备份，与配置文件的 `.bak` 是两套语义。
 
 ## 自定义模板
 

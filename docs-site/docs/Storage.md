@@ -20,7 +20,7 @@ output/
 │   ├── singbox.json    sing-box
 │   ├── stash.yaml      Stash
 │   ├── egern.yaml      Egern
-│   └── *.prev / *.prev2  上一版、上上版的规则产物备份
+│   └── *.prev / *.prev2  组产物的上一版、上上版备份（写入组内文件时生成）
 ├── stats/
 │   ├── subs-filter.yaml    订阅质量统计
 │   └── subs-analysis.yaml  节点质量分析报告
@@ -53,6 +53,8 @@ http://<地址>/share/<分享码>
 完整的分发文件与鉴权口径见 [订阅使用方法](Subscriptions) 与 [鉴权、凭据与访问控制](Security)。
 
 ## 无头修改
+
+以下示例假设已经自行构建 `subctl`（`go build ./cmd/subctl`）；官方 Docker 镜像与 Release 归档当前不包含它。
 
 ```bash
 subctl get save-method
