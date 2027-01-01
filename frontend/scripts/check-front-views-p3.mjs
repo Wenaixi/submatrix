@@ -180,21 +180,70 @@ check('FV-NODES-CAPTION', '节点明细表有与表头列名一致的 caption', 
   for (const col of cols) assert(cap[1].includes(col), `caption 缺列名 ${col}`);
 });
 
-// front-views-4：导出清单必须与后端 exportableFiles 一一对应。
-check('FV-EXPORT-LIST', '前端导出清单与后端 exportableFiles 完全一致', () => {
-  const src = read('src/views/groups/ExportDialog.tsx');
-  const begin = src.indexOf('const FORMATS = [');
-  assert(begin >= 0, '找不到 FORMATS');
-  const arr = src.slice(begin, src.indexOf('];', begin));
-  const front = new Set([...arr.matchAll(/key: '([^']+)'/g)].map((m) => m[1]));
-  const go = read('../app/export_api.go');
-  const gs = go.indexOf('var exportableFiles = map[string]bool{');
-  assert(gs >= 0, '找不到 exportableFiles');
-  const garr = go.slice(gs, go.indexOf('\n}', gs));
-  const back = new Set([...garr.matchAll(/"([^"]+)":\s*true/g)].map((m) => m[1]));
-  assert(front.has('all-raw.yaml'), '前端清单缺 all-raw.yaml');
-  for (const f of back) assert(front.has(f), `前端清单缺后端允许导出的 ${f}`);
-  for (const f of front) assert(back.has(f), `前端清单多出后端不认识的 ${f}`);
+// 解析 TSX 中形如 const NAME = [ { key: '...', label: '...' }, ... ]; 的有序清单。
+// 只提取真实的 { key, label } 对象，不靠整文件子串搜索，避免假通过。
+function extractOrderedKeyLabels(rel, name) {
+  const src = read(rel);
+  const start = src.match(new RegExp(`const\\s+${name}\\s*=\\s*\\[`));
+  assert(start, `找不到 ${name}`);
+  const begin = start.index + start[0].length;
+  const end = src.indexOf('];', begin);
+  assert(end >= 0, `${name} 缺少数组结束`);
+  const body = src.slice(begin, end);
+  const items = [...body.matchAll(/\{\s*key:\s*'([^']*)'\s*,\s*label:\s*'([^']*)'\s*\}/g)]
+    .map((m) => ({ key: m[1], label: m[2] }));
+  const declared = (body.match(/\bkey\s*:/g) || []).length;
+  assert(items.length > 0 && items.length === declared,
+    `${name} 解析不完整：key 声明 ${declared} 项，解析成功 ${items.length} 项`);
+  return items;
+}
+
+function assertOrderedKeyLabels(id, actual, expected) {
+  assert(actual.length === expected.length,
+    `${id} 条目数不同：期望 ${expected.length}，实际 ${actual.length}`);
+  for (let i = 0; i < expected.length; i += 1) {
+    const a = actual[i];
+    const e = expected[i];
+    assert(a.key === e.key, `${id} 第 ${i + 1} 项 key 不同：期望 ${e.key}，实际 ${a.key}`);
+    assert(a.label === e.label,
+      `${id} 第 ${i + 1} 项 ${e.key} 的 label 不同：期望「${e.label}」，实际「${a.label}」`);
+  }
+}
+
+// front-views-4：导出清单必须与手写九项的顺序和 label 逐项一致。
+check('FV-EXPORT-LIST', '前端导出清单 FORMATS 与手写九项顺序和 label 逐项一致', () => {
+  const expected = [
+    { key: 'mihomo.yaml', label: 'Clash / mihomo' },
+    { key: 'all.yaml', label: '纯节点池' },
+    { key: 'all-raw.yaml', label: '全量原始（含被过滤协议）' },
+    { key: 'surge.conf', label: 'Surge' },
+    { key: 'loon.conf', label: 'Loon' },
+    { key: 'qx.conf', label: 'Quantumult X' },
+    { key: 'singbox.json', label: 'sing-box' },
+    { key: 'stash.yaml', label: 'Stash' },
+    { key: 'egern.yaml', label: 'Egern' },
+  ];
+  const actual = extractOrderedKeyLabels('src/views/groups/ExportDialog.tsx', 'FORMATS');
+  assertOrderedKeyLabels('FV-EXPORT-LIST', actual, expected);
+  assert(!actual.some((x) => x.key === 'history.yaml'), 'FORMATS 不得列出 history.yaml');
+});
+
+// Task 19：分享清单必须与手写九项的顺序和 label 逐项一致，且拒绝 history.yaml。
+check('FV-SHARE-LIST', '前端分享清单 SHARE_FILES 与手写九项顺序和 label 逐项一致', () => {
+  const expected = [
+    { key: 'mihomo.yaml', label: '规则 + 节点（Clash / Mihomo）' },
+    { key: 'stash.yaml', label: 'Stash' },
+    { key: 'all.yaml', label: '纯节点池（all.yaml）' },
+    { key: 'all-raw.yaml', label: '全量原始（含被过滤协议）' },
+    { key: 'surge.conf', label: 'Surge' },
+    { key: 'loon.conf', label: 'Loon' },
+    { key: 'qx.conf', label: 'Quantumult X' },
+    { key: 'singbox.json', label: 'sing-box' },
+    { key: 'egern.yaml', label: 'Egern' },
+  ];
+  const actual = extractOrderedKeyLabels('src/views/groups/GroupSharesPanel.tsx', 'SHARE_FILES');
+  assertOrderedKeyLabels('FV-SHARE-LIST', actual, expected);
+  assert(!actual.some((x) => x.key === 'history.yaml'), 'SHARE_FILES 不得列出 history.yaml');
 });
 
 // front-views-5：明文 HTTP 下复制必须判空并回退 execCommand，且检查返回值。
