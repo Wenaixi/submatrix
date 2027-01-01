@@ -237,6 +237,18 @@ export function editorPreview(input: PreviewInputShape, n?: number): string;
 /** 预览最终节点的名字列表。 */
 export function previewNodeNames(input: PreviewInputShape): string[];
 
+/** 逐节点预览输入：覆盖自身的原始名、国家、角标与示例速度/ISP；其余字段沿用 input。 */
+export interface PreviewNodeShape {
+  rawName?: string;
+  country?: string;
+  countryCodeTag?: string;
+  speed?: number;
+  ispTag?: string;
+}
+
+/** 逐节点预览最终名字：index 按占位符左侧基名分组回填，随后做最终重名去重。 */
+export function previewNodeNamesForNodes(input: PreviewInputShape, nodes: PreviewNodeShape[]): string[];
+
 /** 把块配置统一成类型字符串数组。 */
 export function resolveBlocks(input: PreviewInputShape): NameBlockType[];
 

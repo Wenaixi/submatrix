@@ -654,33 +654,11 @@ export function platformTagsFor(input, baseName = '') {
 // 索引占位符。真实序号由去重逻辑决定，预览只展示它的位置。
 export const INDEX_PLACEHOLDER = '\u0000index\u0000';
 
-/**
- * 按块列表拼装预览用的名字（尚未补序号）。
- *
- * 编辑器里块用 [方括号] 标识，最终名字里不出现方括号：
- * 方括号只是「这块还没换成真实数据」的占位显示，由调用方决定展示还是消掉。
- *
- * 参数 showPlaceholders=true 时返回编辑器形态（[节点原名]、[序号]），
- * false 时返回接近真实产物的形态（序号已按组内次序填入）。
- */
-export function previewNameFromBlocks(input, n, showPlaceholders) {
-  // 三态：undefined 未配置 → 默认块；显式 [] → 旧规则等价预览（不回填默认块）。
-  const blocks = (input.blocks === undefined || input.blocks === null)
-    ? DEFAULT_NAME_BLOCKS.map(t => ({ type: t }))
-    : input.blocks;
-  if (blocks.length === 0) {
-    return legacyName(input, n, showPlaceholders);
-  }
-
-  // 未配置（undefined/null）回退默认 "|"，显式空串 "" 表示不使用分隔符。
-  const sep = (input.separator === undefined || input.separator === null)
-    ? '|'
-    : String(input.separator);
-
+// 按块拼装渲染段。indexToken 为 null 时 index 块不产出内容；
+// editor 控制 rawName 是否显示为 [原名]（编辑器形态）。
+function renderBlockSegments(input, blocks, sep, indexToken, editor) {
   const sample = input.sample || {};
   const segments = [];
-  // index 块无前段（居首）时记下：后端占位符会自成一段，回填语义见循环后的处理。
-  let bareIndex = false;
   const join = (seg) => {
     const v = String(seg === undefined || seg === null ? '' : seg).trim();
     if (v) segments.push(v);
@@ -706,7 +684,7 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
         join(input.groupName);
         break;
       case 'rawName':
-        join(showPlaceholders ? '[' + (input.rawName || '节点原名') + ']' : input.rawName);
+        join(editor ? '[' + (input.rawName || '节点原名') + ']' : input.rawName);
         break;
       case 'speed': {
         if (input.checkSpeed) {
@@ -733,14 +711,11 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
         join(ispLabelFor(input));
         break;
       case 'index':
-        // 序号接在上一段后面，用短横线连接（mtf-1）。
-        // 无上一段时只是占位：普通形态不塞段，等 fallback 在兜底名后补；编辑器形态塞 [n]。
-        if (showPlaceholders) {
-          if (segments.length > 0) segments[segments.length - 1] += '[' + n + ']';
-          else segments.push('[' + n + ']'); // 兜底时 fallbackEmptyName 会改写
-        } else {
-          if (segments.length > 0 && n > 1) segments[segments.length - 1] += '-' + (n - 1);
-          else if (segments.length === 0) bareIndex = true;
+        // 占位符接在 index 前已有段之后；index 位于首段时占位符自成基名段，
+        // 后续用原 separator 连接后面的段（与 Go buildNameFromBlocks 同口径）。
+        if (indexToken !== null && indexToken !== undefined) {
+          if (segments.length > 0) segments[segments.length - 1] += indexToken;
+          else segments.push(indexToken);
         }
         break;
       case 'custom':
@@ -748,18 +723,136 @@ export function previewNameFromBlocks(input, n, showPlaceholders) {
         break;
     }
   }
-  // 空名判定剥掉「无段 index」的裸占位 [n]（编辑器形态）：普通形态无段时本为空串。
-  let joined = segments.join(sep);
-  // index 居首且后面还有段：后端占位符自成一段，首个节点换空并剥掉首尾分隔符
-  // （join 后正好等于其余段），后续节点回填 -1/-2… 仍以分隔符连接后续段
-  // （save/save.go:489-536，实测产物 g、-1|g、-2|g）。
-  if (!showPlaceholders && bareIndex && n > 1 && segments.length > 0) {
-    joined = '-' + (n - 1) + sep + joined;
+  return segments;
+}
+
+// 块模式的占位符名：index 位置写入 NUL 占位符；空名兜底与后端 fallbackEmptyName 同口径
+// （raw_name → 组名；含 index 时在兜底名后保留占位符）。
+function blockNameWithPlaceholder(input, blocks, sep) {
+  const joined = renderBlockSegments(input, blocks, sep, INDEX_PLACEHOLDER, false).join(sep);
+  if (joined.split(INDEX_PLACEHOLDER).join('').trim()) return joined;
+  const hasIndex = blocks.some(b => (typeof b === 'string' ? b : b.type) === 'index');
+  let fb = String(input.rawName || '').trim();
+  if (!fb) fb = String(input.groupName || '').trim();
+  if (!fb) return joined;
+  return hasIndex ? fb + INDEX_PLACEHOLDER : fb;
+}
+
+// 单个节点按组内第 num 个（从 1 起）回填占位符：
+// 首个节点去掉占位符并处理暴露的分隔符，后续节点替换成 -序号。
+function resolveSingleNodePlaceholder(name, num, separator) {
+  if (!name.includes(INDEX_PLACEHOLDER)) return name;
+  if (num > 1) return name.split(INDEX_PLACEHOLDER).join('-' + (num - 1));
+  return dropIndexPlaceholder(name, separator);
+}
+
+// 删除名字里的全部 index 占位符，并按占位符位置处理因删除暴露的分隔符。
+// 与 utils.dropIndexPlaceholder 逐条对齐：占位符在开头或居中且两侧有分隔符时裁掉右侧一个，
+// 在结尾或其余位置不动（rawName 自带的分隔符属于节点名本身）。
+function dropIndexPlaceholder(name, separator) {
+  const ph = INDEX_PLACEHOLDER;
+  for (;;) {
+    const i = name.indexOf(ph);
+    if (i < 0) return name;
+    const before = name.slice(0, i);
+    let after = name.slice(i + ph.length);
+    const atStart = i === 0;
+    const atEnd = i + ph.length === name.length;
+    const leftSep = separator !== '' && before.endsWith(separator);
+    const rightSep = separator !== '' && after.startsWith(separator);
+    if ((atStart && rightSep) || (!atStart && !atEnd && leftSep && rightSep)) {
+      after = after.slice(separator.length);
+    }
+    name = before + after;
   }
+}
+
+// 把逐节点占位符名按「占位符左侧文本」分组回填：
+// 首节点去占位符，后续节点替换 -1/-2…，与 utils.ResolveIndexPlaceholders 同口径。
+function resolveIndexPlaceholdersForNodes(names, separator) {
+  const seen = new Map();
+  const out = [];
+  for (const name of names) {
+    if (!name.includes(INDEX_PLACEHOLDER)) {
+      out.push(name);
+      continue;
+    }
+    const left = name.slice(0, name.indexOf(INDEX_PLACEHOLDER));
+    const cur = seen.get(left) ?? 0;
+    seen.set(left, cur + 1);
+    if (cur === 0) {
+      out.push(dropIndexPlaceholder(name, separator));
+    } else {
+      out.push(name.split(INDEX_PLACEHOLDER).join('-' + cur));
+    }
+  }
+  return out;
+}
+
+// 最终重名去重：与 utils.RenameDuplicateNodes 等价（首现保留，重名从 -1 起找空位；
+// 空白名兜底为 node）。序号追加到最终名字末尾，不参与任何块拼接。
+function dedupeFinalNames(names) {
+  const nameCount = new Map();
+  const out = [];
+  for (let name of names) {
+    if (typeof name !== 'string') {
+      out.push(name);
+      continue;
+    }
+    if (name.trim() === '') name = 'node';
+    if (nameCount.has(name)) {
+      let i = nameCount.get(name);
+      let next;
+      for (;; i++) {
+        next = name + '-' + i;
+        if (!nameCount.has(next)) break;
+      }
+      nameCount.set(name, i + 1);
+      nameCount.set(next, 1);
+      out.push(next);
+    } else {
+      nameCount.set(name, 1);
+      out.push(name);
+    }
+  }
+  return out;
+}
+
+/**
+ * 按块列表拼装预览用的名字（尚未补序号）。
+ *
+ * 编辑器里块用 [方括号] 标识，最终名字里不出现方括号：
+ * 方括号只是「这块还没换成真实数据」的占位显示，由调用方决定展示还是消掉。
+ *
+ * 参数 showPlaceholders=true 时返回编辑器形态（[节点原名]、[序号]），
+ * false 时返回接近真实产物的形态（序号已按组内次序填入）。
+ */
+export function previewNameFromBlocks(input, n, showPlaceholders) {
+  // 三态：undefined 未配置 → 默认块；显式 [] → 旧规则等价预览（不回填默认块）。
+  const blocks = (input.blocks === undefined || input.blocks === null)
+    ? DEFAULT_NAME_BLOCKS.map(t => ({ type: t }))
+    : input.blocks;
+  const num = n || 1;
+  if (blocks.length === 0) {
+    return legacyName(input, num, showPlaceholders);
+  }
+
+  // 未配置（undefined/null）回退默认 "|"，显式空串 "" 表示不使用分隔符。
+  const sep = (input.separator === undefined || input.separator === null)
+    ? '|'
+    : String(input.separator);
+
+  if (!showPlaceholders) {
+    // 内部一律先生成 NUL 占位符名，再按组内第 n 个回填；逐节点 API 直接用占位符名分组。
+    return resolveSingleNodePlaceholder(blockNameWithPlaceholder(input, blocks, sep), num, sep);
+  }
+
+  const joined = renderBlockSegments(input, blocks, sep, '[' + num + ']', true).join(sep);
   const hasIndexBlock = blocks.some(b => (typeof b === 'string' ? b : b.type) === 'index');
-  const isBareIndexPlaceholder = showPlaceholders && /^\[\d+\]$/.test(joined.trim());
+  // 空名判定剥掉「无段 index」的裸占位 [n]（编辑器形态）：普通形态无段时本为空串。
+  const isBareIndexPlaceholder = /^\[\d+\]$/.test(joined.trim());
   const effectiveName = isBareIndexPlaceholder ? '' : joined;
-  return fallbackEmptyName(effectiveName, input.rawName, input.groupName, showPlaceholders, n, hasIndexBlock);
+  return fallbackEmptyName(effectiveName, input.rawName, input.groupName, true, num, hasIndexBlock);
 }
 
 // 块模式空名兜底：与后端 fallbackEmptyName 对齐（raw_name → 组名，保留 index 占位）。
@@ -777,35 +870,69 @@ function fallbackEmptyName(name, rawName, groupName, showPlaceholders, n, hasInd
 }
 
 /**
+ * 逐节点预览最终名字。
+ *
+ * 每个节点用自身的 rawName/country/countryCodeTag/speed/ispTag 覆盖 input 的对应输入，
+ * 其余（组名、块、开关、平台等）沿用现有规则。块模式按 index 占位符左侧基名分组回填，
+ * legacy 分支每节点以 n=1 生成基础名与标签，最后由重名去重补 -1/-2。
+ */
+export function previewNodeNamesForNodes(input, nodes) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const legacy = input.blocks !== undefined && input.blocks !== null && input.blocks.length === 0;
+  const blocks = (input.blocks === undefined || input.blocks === null)
+    ? DEFAULT_NAME_BLOCKS.map(t => ({ type: t }))
+    : input.blocks;
+  const sep = (input.separator === undefined || input.separator === null)
+    ? '|'
+    : String(input.separator);
+
+  const rawNames = [];
+  for (const node of list) {
+    const perNode = previewInputForNode(input, node);
+    if (legacy || blocks.length === 0) {
+      rawNames.push(legacyName(perNode, 1, false));
+    } else {
+      rawNames.push(blockNameWithPlaceholder(perNode, blocks, sep));
+    }
+  }
+  return dedupeFinalNames(resolveIndexPlaceholdersForNodes(rawNames, sep));
+}
+
+// 逐节点字段覆盖：只覆盖 rawName/country/countryCodeTag/sample.speed/sample.ispTag。
+function previewInputForNode(input, node) {
+  const n = node && typeof node === 'object' ? node : {};
+  const sample = { ...(input.sample || {}) };
+  if (n.speed !== undefined) sample.speed = n.speed;
+  if (n.ispTag !== undefined) sample.ispTag = n.ispTag;
+  return {
+    ...input,
+    rawName: n.rawName !== undefined ? n.rawName : input.rawName,
+    country: n.country !== undefined ? n.country : input.country,
+    countryCodeTag: n.countryCodeTag !== undefined ? n.countryCodeTag : input.countryCodeTag,
+    sample,
+  };
+}
+
+/**
  * 预览最终节点的名字（返回纯字符串数组）。
  *
- * 序号只能展示形态，不能展示真值——真实序号取决于整组有多少同形态节点。
- * 这里按「首个是裸名、后续 -1/-2」模拟，与后端 RenameDuplicateNodes 规则一致
- * （utils/dedup.go 首次出现记 1，第二次从 1 起搜）。
- *
- * 没有 index 块时，重名节点仍会由去重逻辑补 -N（旧行为照旧）。
+ * 保留兼容包装：按 input.count（默认 3，上下限 1..8）展开重复节点，
+ * 复用逐节点 API 的最终化（index 位置回填与重名去重）。
  */
 export function previewNodeNames(input) {
   const count = Math.max(1, Math.min(input.count ?? 3, 8));
-  const out = [];
-
-  const blocks = resolveBlocks(input);
-  const legacy = input.blocks !== undefined && input.blocks !== null && input.blocks.length === 0;
-  // legacy 分支已在 legacyName 内按 unify/enhanced 补序号；全关/纯前缀时
-  // RenameDuplicateNodes 仍在末尾补 -N，所以 legacy 不一律视为 hasIndex。
-  const hasIndex = legacy
-    ? (input.unifyName === true || input.enhancedTag === true)
-    : blocks.some(t => t === 'index');
-
-  for (let i = 1; i <= count; i++) {
-    let name = previewNameFromBlocks(input, i, false);
-    if (!hasIndex && i > 1) {
-      // 没有 index 块：去重仍会在末尾补 -N，与后端 RenameDuplicateNodes 一致
-      name = name + '-' + (i - 1);
-    }
-    out.push(name);
+  const sample = input.sample || {};
+  const nodes = [];
+  for (let i = 0; i < count; i++) {
+    nodes.push({
+      rawName: input.rawName,
+      country: input.country,
+      countryCodeTag: input.countryCodeTag,
+      speed: sample.speed,
+      ispTag: sample.ispTag,
+    });
   }
-  return out;
+  return previewNodeNamesForNodes(input, nodes);
 }
 
 // 把块配置统一成类型字符串数组（编辑器与断言脚本都可能传入两种形态）。
@@ -843,7 +970,6 @@ export function legacyName(input, n, showPlaceholders) {
       name = '[' + base + ']';
     } else {
       name = base;
-      if (num > 1) name += '-' + (num - 1);
     }
   } else if (input.enhancedTag) {
     // 与后端 Rename(country, countryTag, true) 对齐；预览序号从 1 起算（后缀 _N）。
@@ -879,5 +1005,8 @@ export function legacyName(input, n, showPlaceholders) {
   const _isp = ispLabelFor(input);
   if (_isp) tags.push(_isp);
   if (tags.length > 0) name += '|' + tags.join('|');
+  // UnifyName 的序号与后端最终化一致：所有标签拼接完成后再追加到整串末尾。
+  // 编辑器形态只显示 [基础名] 占位，不追加真实序号。
+  if (input.unifyName && !showPlaceholders && num > 1) name += '-' + (num - 1);
   return name;
 }

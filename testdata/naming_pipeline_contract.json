@@ -1,0 +1,280 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "default-nil-blocks",
+      "group": {
+        "name": "mtf",
+        "blocks": null,
+        "separator": null,
+        "enhancedTag": false,
+        "unifyName": false,
+        "nodePrefix": "",
+        "suffix": "",
+        "checkSpeed": false,
+        "mediaCheck": false,
+        "ispCheck": false,
+        "ispMode": "auto",
+        "platforms": []
+      },
+      "nodes": [
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 0,
+          "ispTag": ""
+        },
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 0,
+          "ispTag": ""
+        }
+      ],
+      "want": [
+        "🇭🇰 香港",
+        "🇭🇰 香港-1"
+      ]
+    },
+    {
+      "id": "explicit-empty-blocks-legacy",
+      "group": {
+        "name": "mtf",
+        "blocks": [],
+        "separator": null,
+        "enhancedTag": false,
+        "unifyName": false,
+        "nodePrefix": "",
+        "suffix": "",
+        "checkSpeed": false,
+        "mediaCheck": false,
+        "ispCheck": false,
+        "ispMode": "auto",
+        "platforms": []
+      },
+      "nodes": [
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 0,
+          "ispTag": ""
+        },
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 0,
+          "ispTag": ""
+        }
+      ],
+      "want": [
+        "HK-hy2-01",
+        "HK-hy2-01-1"
+      ]
+    },
+    {
+      "id": "legacy-unify-speed",
+      "group": {
+        "name": "mtf",
+        "blocks": [],
+        "separator": null,
+        "enhancedTag": false,
+        "unifyName": true,
+        "nodePrefix": "",
+        "suffix": "免费A",
+        "checkSpeed": true,
+        "mediaCheck": false,
+        "ispCheck": false,
+        "ispMode": "auto",
+        "platforms": []
+      },
+      "nodes": [
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 80,
+          "ispTag": ""
+        },
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 80,
+          "ispTag": ""
+        }
+      ],
+      "want": [
+        "mtf|80KB/s",
+        "mtf|80KB/s-1"
+      ]
+    },
+    {
+      "id": "legacy-unify-suffix-skipped",
+      "group": {
+        "name": "mtf",
+        "blocks": [],
+        "separator": null,
+        "enhancedTag": false,
+        "unifyName": true,
+        "nodePrefix": "",
+        "suffix": "免费A",
+        "checkSpeed": false,
+        "mediaCheck": false,
+        "ispCheck": false,
+        "ispMode": "auto",
+        "platforms": []
+      },
+      "nodes": [
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 0,
+          "ispTag": ""
+        },
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 0,
+          "ispTag": ""
+        }
+      ],
+      "want": [
+        "mtf",
+        "mtf-1"
+      ]
+    },
+    {
+      "id": "legacy-suffix-dedup",
+      "group": {
+        "name": "mtf",
+        "blocks": [],
+        "separator": null,
+        "enhancedTag": false,
+        "unifyName": false,
+        "nodePrefix": "",
+        "suffix": "免费A",
+        "checkSpeed": false,
+        "mediaCheck": false,
+        "ispCheck": false,
+        "ispMode": "auto",
+        "platforms": []
+      },
+      "nodes": [
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 0,
+          "ispTag": ""
+        },
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 0,
+          "ispTag": ""
+        }
+      ],
+      "want": [
+        "HK-hy2-01|免费A",
+        "HK-hy2-01|免费A-1"
+      ]
+    },
+    {
+      "id": "block-index-across-variable-tags",
+      "group": {
+        "name": "mtf",
+        "blocks": [
+          { "type": "groupName" },
+          { "type": "index" },
+          { "type": "isp" }
+        ],
+        "separator": null,
+        "enhancedTag": false,
+        "unifyName": false,
+        "nodePrefix": "",
+        "suffix": "",
+        "checkSpeed": false,
+        "mediaCheck": false,
+        "ispCheck": true,
+        "ispMode": "auto",
+        "platforms": []
+      },
+      "nodes": [
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 0,
+          "ispTag": "机房"
+        },
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 0,
+          "ispTag": "住宅"
+        },
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 0,
+          "ispTag": "商业"
+        }
+      ],
+      "want": [
+        "mtf|机房",
+        "mtf-1|住宅",
+        "mtf-2|商业"
+      ]
+    },
+    {
+      "id": "block-speed-index-position",
+      "group": {
+        "name": "mtf",
+        "blocks": [
+          { "type": "groupName" },
+          { "type": "index" },
+          { "type": "speed" }
+        ],
+        "separator": null,
+        "enhancedTag": false,
+        "unifyName": false,
+        "nodePrefix": "",
+        "suffix": "",
+        "checkSpeed": true,
+        "mediaCheck": false,
+        "ispCheck": false,
+        "ispMode": "auto",
+        "platforms": []
+      },
+      "nodes": [
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 80,
+          "ispTag": ""
+        },
+        {
+          "rawName": "HK-hy2-01",
+          "country": "HK",
+          "countryCodeTag": "HK¹",
+          "speed": 90,
+          "ispTag": ""
+        }
+      ],
+      "want": [
+        "mtf|80KB/s",
+        "mtf-1|90KB/s"
+      ]
+    }
+  ]
+}

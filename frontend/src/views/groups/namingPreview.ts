@@ -3,6 +3,7 @@ import { GroupItem } from '../../api/client';
 // 本文件只负责类型声明与「从抽屉草稿取值」这一层适配。
 import {
   previewNodeNames as corePreviewNodeNames,
+  previewNodeNamesForNodes as corePreviewNodeNamesForNodes,
   previewBranch as corePreviewBranch,
   sampleTags as coreSampleTags,
   previewNameFromBlocks as corePreviewNameFromBlocks,
@@ -29,6 +30,7 @@ import {
   NameBlockShape,
   NameBlockType,
   PreviewSample,
+  PreviewNodeShape,
   SampleTagsResult,
 } from './namingPreviewCore.js';
 
@@ -45,6 +47,7 @@ import {
 // index 块接在上一段后面（短横线），真实序号由去重逻辑决定，预览只展示形态。
 
 export type { NameBlockShape, NameBlockType, PreviewSample };
+export type { PreviewNodeShape };
 export {
   BLOCK_LABELS, BLOCK_TYPES, DEFAULT_NAME_BLOCKS,
   PLATFORM_VENDORS, PLATFORM_LABELS, platformBlockType, platformVendorOfBlock, countryTagSuffix,
@@ -121,6 +124,11 @@ export type PreviewBranch = 'blocks' | 'legacy' | 'raw';
 /** 预览最终节点的名字。 */
 export function previewNodeNames(input: PreviewInput): string[] {
   return corePreviewNodeNames(input);
+}
+
+/** 逐节点预览最终名字：节点覆盖 rawName/country/countryCodeTag/sample.speed/sample.ispTag。 */
+export function previewNodeNamesForNodes(input: PreviewInput, nodes: PreviewNodeShape[]): string[] {
+  return corePreviewNodeNamesForNodes(input, nodes);
 }
 
 /** 判断当前草稿走的是哪条分支。 */

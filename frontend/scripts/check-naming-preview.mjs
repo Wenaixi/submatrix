@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  previewNodeNames, previewBranch, sampleTags,
+  previewNodeNames, previewNodeNamesForNodes, previewBranch, sampleTags,
   previewNameFromBlocks, editorPreview, resolveBlocks,
   countryDisplay, countryCodeToFlag, speedLabel,
   resolveSeparator, resolveIspMode, parseGlobalNaming,
@@ -838,12 +838,11 @@ check('F4 country 小写 hk 与 region HK 等价 → YT',
   }, 1, false),
   'HK-hy2-01|YT');
 
-// 二十七、第四轮：index 居首时预览必须模拟后端占位符回填
+// 二十七、第四轮：index 居首时的纯 JS 形状单测
 //
-// 后端规则：check/check.go:1997-2009 在 index 无前段时让占位符自成一段；
-// save/save.go:489-536 按「占位符左侧基名」分组递增，首个节点占位符换空并
-// 剥掉首尾分隔符，后续节点换成 -N。用 Go 实测（overlay 临时测试）产物为
-// g、-1|g、-2|g，因此预览不能三个都显示 g。
+// backendIndexFirstNames 只是按历史形状生成期望的本地辅助函数，不是后端真源；
+// 权威对齐由 check/naming_pipeline_contract_test.go（Go runner）与共享样本
+// testdata/naming_pipeline_contract.json 承担。这里保留既有预览形状断言。
 function backendIndexFirstNames(groupName, sep, count) {
   const ph = INDEX_PLACEHOLDER;
   const seen = new Map();
@@ -871,6 +870,38 @@ check('index 居首：三个名字互异',
   new Set(indexFirst).size, 3);
 check('index 居首：与后端实测产物对齐',
   indexFirst, ['g', '-1|g', '-2|g']);
+
+// 二十八、legacy UnifyName 的序号位置：与 Go 最终化对齐，序号在所有标签之后
+check('legacy UnifyName + 速度标签：序号在整串末尾',
+  previewNodeNames({
+    ...base, blocks: [], unifyName: true, checkSpeed: true,
+    suffix: '免费A', sample: { speed: 80 }, count: 2,
+  }),
+  ['mtf|80KB/s', 'mtf|80KB/s-1']);
+
+// 二十九、跨语言最终化契约：直接读共享样本，Go runner 读同一份文件
+const namingPipelineContract = JSON.parse(
+  readFileSync(path.join(scriptDir, '../../testdata/naming_pipeline_contract.json'), 'utf8'));
+check('共享命名契约样本非空', namingPipelineContract.cases.length > 0, true);
+for (const c of namingPipelineContract.cases) {
+  const g = c.group;
+  check(`共享命名契约：${c.id}`,
+    previewNodeNamesForNodes({
+      groupName: g.name,
+      blocks: g.blocks,
+      separator: g.separator,
+      enhancedTag: g.enhancedTag,
+      unifyName: g.unifyName,
+      nodePrefix: g.nodePrefix,
+      suffix: g.suffix,
+      checkSpeed: g.checkSpeed,
+      mediaCheck: g.mediaCheck,
+      ispCheck: g.ispCheck,
+      ispMode: g.ispMode,
+      platforms: g.platforms,
+    }, c.nodes),
+    c.want);
+}
 
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
 if (failed > 0) process.exit(1);
