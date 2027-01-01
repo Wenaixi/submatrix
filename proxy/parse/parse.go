@@ -47,6 +47,9 @@ var sortedProtocolKeys = []string{
 	"http", "tuic", "ssr", "ssh", "hy2", "ss", "wg", "hy",
 }
 
+// yamlUnmarshalFull 是整体 YAML 解析的唯一入口，测试可替换它计数以观察短路是否生效。
+var yamlUnmarshalFull = yaml.Unmarshal
+
 // ParseSubscriptionData 智能分发解析器
 func ParseSubscriptionData(data []byte, subURL string) ([]map[string]any, error) {
 	nodes, _, err := ParseSubscriptionDataWithCounter(data, subURL, NewFailCounter())
@@ -84,7 +87,9 @@ func ParseSubscriptionDataWithCounter(data []byte, subURL string, fc *FailCounte
 		slog.Warn("订阅体积超过整份解析上限，跳过整体解析", "订阅", stripURLForLog(subURL), "size", len(data))
 	} else if hasYamlAlias(data) {
 		slog.Warn("订阅含 YAML 别名，跳过整体解析以防内存放大", "订阅", stripURLForLog(subURL))
-	} else if err := yaml.Unmarshal(data, &generic); err != nil {
+	} else if !looksStructured(data) {
+		slog.Debug("订阅正文不是结构化配置，跳过整体解析", "订阅", stripURLForLog(subURL))
+	} else if err := yamlUnmarshalFull(data, &generic); err != nil {
 		yamlErr = err
 	} else {
 		switch val := generic.(type) {
