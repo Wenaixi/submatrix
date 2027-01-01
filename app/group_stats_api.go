@@ -42,6 +42,10 @@ type groupStat struct {
 	SourcesKnown bool         `json:"sourcesKnown"`
 	UpdatedAt    string       `json:"updatedAt,omitempty"`
 	Sources      []sourceStat `json:"sources"`
+	// Run 是最近一次检测尝试；Completed 是最近一次成功完成的轮次元数据。
+	// 两者只来自 App 的组级快照，读接口不会触发拉取或读活 SubStats。
+	Run       *groupAttemptView   `json:"run,omitempty"`
+	Completed *groupCompletedView `json:"completed,omitempty"`
 }
 
 // nodesViewFile 只解出统计接口需要的字段；nodeViewPayload 在 save 包未导出。
@@ -132,17 +136,12 @@ func groupSourceKeys(grp config.ResolvedGroupConfig) []string {
 	return keys
 }
 
-// aggregateGroupStat 读取一个组的 nodes-view.json 并汇总来源对照。
+// aggregateGroupStat 读取一个组的 nodes-view.json 并汇总来源对照（纯磁盘）。
 // 文件缺失或损坏只降级成 HasData=false，不让整个统计接口 500。
+// 来源错误只属于组级完成/失败快照，本函数不读取活的 SubStats。
 func aggregateGroupStat(outputPath string, grp config.ResolvedGroupConfig) groupStat {
 	keys := groupSourceKeys(grp)
 	stat := groupStat{Sources: make([]sourceStat, 0, len(keys))}
-	// 本轮拉取失败原因。SubStats 以「一轮检测」为生命周期（app.resetSubStats
-	// 在每轮开始时清空），键与 groupSourceKeys 同为 CanonicalSourceKey 口径，
-	// 因此可以直接按来源对齐，不需要额外映射。
-	// 锁与解引用都放在这里而不是循环里：SubStats 是全局 map，检测进行中
-	// 可能被并发写入，遍历必须在锁内完成。
-	fetchErrors := snapshotSubStatErrors()
 
 	path, within := resolveGroupFile(outputPath, grp.Name, "nodes-view.json")
 	var view nodesViewFile
@@ -201,46 +200,23 @@ func aggregateGroupStat(outputPath string, grp config.ResolvedGroupConfig) group
 				stat.Sources = append(stat.Sources, sourceStat{Source: k})
 			}
 		}
-		// 失败原因按来源补挂。只对「已配置来源」赋值，节点里额外出现的来源
-		// 不去猜它的错误——那可能是别的组写过同名键，混进来会误导。
-		for i := range stat.Sources {
-			if msg, ok := fetchErrors[stat.Sources[i].Source]; ok {
-				stat.Sources[i].Error = msg
-			}
-		}
 		return stat
 	}
 
 	// 没有可用产物（未检测 / 文件缺失 / 损坏）：配置过的来源仍逐条列零统计，
 	// 前端每条订阅链接都能显示独立的「尚未检测 / 0 节点」块。
 	for _, k := range keys {
-		// 这一支最需要错误原因：没有产物时，「0 节点」很可能正是因为拉取失败。
-		stat.Sources = append(stat.Sources, sourceStat{Source: k, Error: fetchErrors[k]})
+		stat.Sources = append(stat.Sources, sourceStat{Source: k})
 	}
 	return stat
 }
 
-// snapshotSubStatErrors 取一份「来源净键 → 本轮拉取失败原因」的快照。
-//
-// 只复制 Error 非空的条目：SubStats 同时承载总量/流量等统计，整份复制没必要。
-// 返回值是普通 map，调用方无需持锁。
-func snapshotSubStatErrors() map[string]string {
-	proxies.SubStatsMutex.Lock()
-	defer proxies.SubStatsMutex.Unlock()
-	out := make(map[string]string)
-	for key, st := range proxies.SubStats {
-		if msg := strings.TrimSpace(st.ErrMsg); msg != "" {
-			out[key] = msg
-		}
-	}
-	return out
-}
-
 // getGroupStats 返回各组「总节点 / 可用 / 跳过 / 慢速」与每条订阅链接的对照统计。
 //
-// 数据源只有输出目录下的 groups/<name>/nodes-view.json（白名单结构体，无凭据），
+// 一次请求只取一份组运行快照：有完成记录的组用冻结摘要，没有完成记录才读盘。
 // 不读历史池、不返回节点明细，供分组表格与抽屉/节点面板轻量轮询。
 func (app *App) getGroupStats(c *gin.Context) {
+	runs := app.snapshotGroupRuns()
 	out := make(map[string]groupStat)
 	groups := config.EffectiveGroups(*config.Current())
 	if len(groups) == 0 {
@@ -257,7 +233,23 @@ func (app *App) getGroupStats(c *gin.Context) {
 		if !groupNamePattern.MatchString(grp.Name) {
 			continue
 		}
-		out[grp.Name] = aggregateGroupStat(saver.OutputPath, grp)
+		rec, ok := runs[grp.Name]
+		var stat groupStat
+		if ok && rec.Completed != nil {
+			// 有完成记录的组只读冻结摘要，不再读盘或活 SubStats。
+			stat = cloneGroupStat(rec.Completed.Stat)
+			stat.Completed = &groupCompletedView{
+				Round:      rec.Completed.Round,
+				FinishedAt: rec.Completed.FinishedAt,
+			}
+		} else {
+			// 没有完成记录（含重启后）才允许读盘；Completed 保持 nil，前端显示未知。
+			stat = aggregateGroupStat(saver.OutputPath, grp)
+		}
+		if ok {
+			stat.Run = cloneGroupAttempt(rec.Attempt)
+		}
+		out[grp.Name] = stat
 	}
 	c.JSON(http.StatusOK, gin.H{"groups": out})
 }

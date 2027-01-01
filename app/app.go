@@ -20,6 +20,7 @@ import (
 	"github.com/Wenaixi/submatrix/config"
 	proxyutils "github.com/Wenaixi/submatrix/proxy"
 	"github.com/Wenaixi/submatrix/save"
+	"github.com/Wenaixi/submatrix/save/method"
 	"github.com/Wenaixi/submatrix/utils"
 	"github.com/fsnotify/fsnotify"
 	"github.com/gin-gonic/gin"
@@ -142,6 +143,12 @@ type App struct {
 	stopCh        <-chan struct{}
 
 	lastCheck lastCheckResult
+
+	// groupRunsMu 保护组级最近尝试/最近完成快照（见 group_runs.go）。
+	// 锁内只做 map/值/切片/摘要的复制与替换，不调用网络、保存、读文件或配置重载。
+	groupRunsMu sync.Mutex
+	groupRuns   map[string]groupRunRecord
+	groupRound  uint64
 
 	router *gin.Engine
 
@@ -654,6 +661,10 @@ var checkingCASForTest func()
 // 生产恒为 nil（与 checkingCASForTest 等同一约定）。
 var checkProxiesPanicForTest func()
 
+// checkGroupForApp 是组检测入口：生产默认就是真实 check.CheckGroup；
+// 仅包内测试替换，并在 Cleanup 还原。
+var checkGroupForApp = check.CheckGroup
+
 // errAppShuttingDown 是关闭窗口内拒绝启动检测的统一错误。
 var errAppShuttingDown = errors.New("应用正在关闭，无法启动检测")
 
@@ -858,6 +869,15 @@ func (app *App) checkProxies(onlyGroup string) error {
 	if checkProxiesPanicForTest != nil {
 		checkProxiesPanicForTest()
 	}
+	// 本轮组轮次只在此处递增一次；单组和全量都复用同一流水线。
+	round := app.nextGroupRound()
+	defer func() {
+		state := "failed"
+		if app.checkAborted() {
+			state = "aborted"
+		}
+		app.finishOpenGroupAttempts(round, state, "")
+	}()
 	// 【修复 2026-11-30】在这里初始化代理环境，否则 system-proxy 永不生效。
 	//
 	// proxy.InitEnvironment 会设置 utils.IsSysProxyAvailable / IsGhProxyAvailable，
@@ -940,12 +960,15 @@ func (app *App) checkProxies(onlyGroup string) error {
 			break
 		}
 
+		// attempt 仅在真正开始该组时创建；未轮到或禁用组不会出现 running。
+		app.beginGroupAttempt(round, grp.Name)
 		slog.Info("开始检测组", "组", grp.Name, "优先级", grp.Priority)
 		check.CurrentStepName.Store("检测组: " + grp.Name)
 
-		results, historyNodes, _, err := check.CheckGroup(grp)
+		results, historyNodes, outcome, err := checkGroupForApp(grp)
 		if err != nil {
 			slog.Error("组检测失败", "组", grp.Name, "err", err)
+			app.finishGroupAttempt(round, grp.Name, "failed", err.Error(), outcome.Candidates, outcome.Sources, nil)
 			continue
 		}
 
@@ -953,6 +976,7 @@ func (app *App) checkProxies(onlyGroup string) error {
 		// 若照常 save.SaveGroup，客户端拉到的 all.yaml 就是半成品。
 		if app.checkAborted() {
 			slog.Warn("检测已中止，跳过本组落盘，保留上一轮正式产物", "组", grp.Name)
+			app.finishGroupAttempt(round, grp.Name, "aborted", "", outcome.Candidates, outcome.Sources, nil)
 			break
 		}
 
@@ -971,7 +995,21 @@ func (app *App) checkProxies(onlyGroup string) error {
 		check.CollectGroupAliveNodes(results, grp.Name)
 
 		// 组落盘（all.yaml + mihomo.yaml + history.yaml）
-		save.SaveGroup(grp, results, historyNodes)
+		if !save.SaveGroup(grp, results, historyNodes) {
+			// 视图没写成本轮成功就不替换 completed，旧摘要继续代表上次完成。
+			app.finishGroupAttempt(round, grp.Name, "failed", "节点视图写入失败，统计仍为上次完成", outcome.Candidates, outcome.Sources, nil)
+		} else {
+			summaryOK := false
+			var summary groupStat
+			if saver, saverErr := method.NewLocalSaver(); saverErr == nil {
+				summary, summaryOK = aggregateCompletedGroupStat(saver.OutputPath, grp, outcome.Sources)
+			}
+			if summaryOK {
+				app.finishGroupAttempt(round, grp.Name, "completed", "", outcome.Candidates, outcome.Sources, &summary)
+			} else {
+				app.finishGroupAttempt(round, grp.Name, "failed", "节点视图读取失败，统计仍为上次完成", outcome.Candidates, outcome.Sources, nil)
+			}
+		}
 		slog.Info("组检测完成", "组", grp.Name, "可用节点", aliveResults)
 	}
 
