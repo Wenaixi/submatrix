@@ -6,7 +6,7 @@
 
 ## Vercel 部署
 
-点击下方按钮，一键部署到你的 `Vercel` 账户：
+点击下方按钮部署到 `Vercel`：
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/sinspired/apprise_vercel&project-name=apprise-vercel&repository-name=apprise-vercel&demo-title=Apprise%20Vercel%20Notify&demo-description=轻量无服务器消息推送，支持%20Bark、ntfy、Discord%20等%20100%2B%20渠道&envLink=https://github.com/sinspired/apprise_vercel/wiki/Deploy)
 
@@ -57,9 +57,11 @@ recipient-url:
   # - "mailto://xxxxx:xxxxxx@qq.com"
 ```
 
+除检测结果与新版本通知外，在支持更新且所需资产就绪的部署中，GeoDB 等资源更新或程序自更新后还会发送通知。当前正式发布没有可用的程序更新资产，默认 Docker 部署不会自动完成程序自更新。
+
 ## 域名相关
 
-通知渠道部署需要域名，可自行注册或点击下方链接注册免费域名
+通知渠道部署需要域名；可以自行注册，下方是注册入口。
 
 [![域名注册](https://img.shields.io/badge/DigitalPlat-注册免费域名-2563eb?style=flat-square&logo=databricks&logoColor=ffffff)](https://dashboard.digitalplat.org/signup?ref=HZcosTVlmQ)
 

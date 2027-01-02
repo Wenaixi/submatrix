@@ -12,7 +12,7 @@ type FeatureItem = {
 
 const FeatureList: FeatureItem[] = [
   {
-    title: '极速部署，开箱即用',
+    title: '部署',
     icon: (
       // Icon: Rocket / Box
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -24,14 +24,14 @@ const FeatureList: FeatureItem[] = [
     ),
     description: (
       <>
-        原生支持 <strong>Docker</strong> 与二进制直连，无缝集成 <strong>Cloudflare Tunnel</strong>，无需复杂配置即可实现安全的内网穿透与外网访问。
+        提供 <strong>Docker</strong> 镜像与源码构建方式；通过 <strong>Cloudflare Tunnel</strong> 暴露 WebUI 时，部署步骤、回源地址与 <strong>trusted-proxy-ips</strong> 配置见部署文档。
       </>
     ),
     link: '/docs/Deployment',
     linkLabel: '部署指南'
   },
   {
-    title: '智能检测，自动调优',
+    title: '检测与内存',
     icon: (
       // Icon: Gauge / Activity
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -41,14 +41,14 @@ const FeatureList: FeatureItem[] = [
     ),
     description: (
       <>
-        内置高性能并发测速与流媒体解锁检测。全自动化的<strong>内存管理</strong>与<strong>版本更新</strong>机制，确保服务长期稳定、零维护运行。
+        内置并发测活、测速与流媒体检测。检测期间可按 <code>memory-limit-mb</code> 与 <code>gc-percent</code> 控制内存，结束后释放缓存；升级方式是更新 Docker 镜像或从源码重建二进制。
       </>
     ),
     link: '/docs/Features-Details',
     linkLabel: '功能详解'
   },
   {
-    title: '灵活订阅，多端同步',
+    title: '订阅与分享',
     icon: (
       // Icon: Workflow / Share
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -61,7 +61,7 @@ const FeatureList: FeatureItem[] = [
     ),
     description: (
       <>
-        自适应生成 <strong>Mihomo</strong>、<strong>Sing-box</strong> 等主流格式配置。集成 Sub-Store 逻辑，支持私有分享码、文件代理与即时通知。
+        按组生成 <strong>Mihomo</strong>、<strong>sing-box</strong>、Surge、Loon、Quantumult X、Stash、Egern 格式配置；支持分享码、<code>/sub</code> 加密分享、<code>/more</code> 公开目录与 Apprise 通知。
       </>
     ),
     link: '/docs/Subscriptions',

@@ -1,41 +1,45 @@
-# -----------分组配置（核心）-----------
-# 每个组独立拉取自己的 URLs、独立检测、独立落盘到 output/groups/<name>/
+# -----------分组配置-----------
+# 每个组独立拉取自己的来源、独立检测、独立落盘到 output/groups/<name>/
 # 组间按 priority 从小到大串行执行；priority 相同的组按声明顺序
-# 每个组的产物：all.yaml(已检测) / all-raw.yaml(全量含skipped) / mihomo.yaml(融合规则) / history.yaml
+# 每个组的产物：all.yaml(当前可用) / all-raw.yaml(原始层，含软禁用节点) / mihomo.yaml(融合规则) / history.yaml
+# 原始节点仍受保存时端口校验与截取影响；实际落盘还受写入失败和降级影响。保留规则见 README。
 groups:
   # ---- 普通组：直连远程订阅 ----
   - name: free-a                 # 组名（仅允许字母/数字/下划线/连字符，参与文件路径）
     remark: 公网免费 A 组         # 中文备注，纯展示，可为空
     enabled: true                # 是否启用
     priority: 10                 # 执行优先级：越小越先执行
-    check-alive: true            # 是否测活（false = 免检直通，全部放行）
+    check-alive: true            # 是否测活；false = 免检直通，不执行测活、测速和媒体/位置探测，不因位置查询加角标或执行地区过滤。本地命名仍生效；filter-protocols、node-type 与落盘端口校验仍生效，命中或非法计入 skipped，只留在 all-raw
     check-speed: true            # 是否测速
     min-speed: 0                 # 最低测速门槛（KB/s），0 = 不限制；WebUI 默认自动填 0，清空或非法输入回落 0
     media-check: false           # 是否检测流媒体解锁
-    # 命名与打标：三个子项独立生效，优先级 unify-name > enhanced-tag > node-prefix
-    # 三个全为 false/空 时保持机场原始名
-    # 想精确控制名字形态时改用组级 name-blocks（见文件下方全局段的说明），
-    # 配了块之后这四个字段不再参与命名。
-    enhanced-tag: false          # 增强位置角标（国旗 + HK²/HK¹⁺ 这类角标 + 序号）
-    unify-name: false            # 统一命名：基础名取 node-prefix 或组名，自动补 -1/-2 序号
-    node-prefix: ""              # 节点名前缀，加在最终名字最前
-    suffix: ""                   # 追加 |后缀，只影响节点名，不参与组匹配
-    # name-blocks:               # 本组专属的块列表；不写则用内置默认顺序
-    #   - { type: groupName }
+    # 块命名默认启用；字段和回退规则见下方命名段。
+    enhanced-tag: false          # 旧命名下控制位置角标与序号；块模式下控制 country 块的角标
+    unify-name: false            # 旧命名：基础名取 node-prefix 或组名，自动补 -1/-2 序号
+    node-prefix: ""              # 旧命名：节点名前缀，加在最终名字最前
+    suffix: ""                   # 旧命名：追加 |后缀，只影响节点名，不参与组匹配
+    # name-blocks:               # 本组专属块列表；继承与回退规则见下方命名段
+    #   - { type: country }
     #   - { type: index }
+    #   - { type: speed }
+    #   - { type: platform-iprisk }
+    #   - { type: platform-openai }
+    #   - { type: platform-gemini }
+    #   - { type: platform-youtube }
+    #   - { type: isp }
     #   - { type: custom, text: "免费A" }
-    # separator: ""              # 本组分隔符；不写则用 "|"
+    # separator: ""              # 本组分隔符；不写则继承全局，未配置时为 "|"；显式空串表示不加分隔符
     isp-check: false             # 是否检测出口 ISP 类型（机房/住宅/移动）
     drop-on-fail: true           # 检测失败是否淘汰
     use-history-result: true     # 是否把上一轮历史节点并入本轮复检（默认开）
     rule-preset: mrs            # 规则集预设：pro_full/pro_lite/acl4ssr/direct_pure/custom/mrs/sukka/minimal；默认 mrs
     overwrite-url: ""            # rule-preset=custom 时的自定义规则模板地址
-    timeout: 3000                # 单节点超时（毫秒），留空或 0 取默认 8000
+    timeout: 3000                # 单节点连接超时（毫秒），仅组级正数生效，未填或 ≤0 取默认 8000
     success-limit: 0             # 本组最多保留节点数，0 = 不限制
-    download-mb: 10              # 测速下载上限（MB）
+    download-mb: 10              # 测速流量上限（MB）；0 为有效值，表示不限制
     proxy: ""                    # 本组测活测速走的前置代理（如 http://127.0.0.1:7890）
     fetch-proxy: ""              # 本组订阅拉取走的前置代理；留空（不写该键）继承全局走策略链，显式空串 "" = 强制直连
-    # 协议过滤：命中的协议不参与检测，但仍落盘到 all-raw.yaml
+    # 协议过滤：命中的协议不执行测活、测速和媒体探测，仍可由原始层保留用于复检
     # 默认过滤 http 明文协议；置空 [] 则全部节点都检测
     filter-protocols:
       - http
@@ -89,10 +93,8 @@ check-interval: 2880
 # 流水线任务并发数
 # 测活任务受限于CPU和路由器芯片,占用带宽较小,可适当大一点,量力而行
 # 测速阶段占用带宽,如果要设大,建议设置total-speed-limit避免拉满带宽
-# 测速设置了最低两倍缓冲通道,通道占满会阻塞测活任务
-# 测活-测速-媒体检测并行,缓冲通道占满后会成为瓶颈
 
-# 以下任意一个设为 0，将开启自动模式，检测速度将会数倍提高
+# 以下任意一项设为 0 时，该项按自动模式计算并发；自动值随节点数衰减
 
 # 测活阶段，建议：10-1000
 alive-concurrent: 200
@@ -125,13 +127,13 @@ proxy-server-nameserver-policy:
   +.github.com: 223.5.5.5
   +.githubusercontent.com: 223.5.5.5
 
-# 超时时间(毫秒)(节点的最大延迟)，主要影响测活任务
 # 【已废弃 2026-11-21】此全局项不再生效，组级连接超时改由每组 timeout 控制，
-# 未配置的组取默认 8000ms。此行保留仅为兼容旧版配置解析。
+# 仅在组级填大于 0 的值时采用该值；未填或 ≤0 用默认 8000ms，不读取全局 timeout。
+# 此行保留仅为兼容旧版配置解析。
 timeout: 6000
 
-# 并发线程数，用于未设置测活、测速、媒体解锁检测时，自动计算并发数的基准
-# 主要影响获取订阅任务，超过100会设置为100
+# 并发线程数，用于未单独设置测活、测速、媒体解锁检测并发时的自动计算基准
+# 自动模式下由本值与节点数计算并发；计算出的并发超过 1000 时只记录提示，不会把本值钳到 100
 concurrent: 10
 
 # 保存几个成功的节点，为0代表不限制
@@ -139,7 +141,7 @@ concurrent: 10
 # success-limit <= success <= success-limit+concurrent
 success-limit: 100
 
-# 注意：use-last-result 已废弃且不再有任何作用——按组架构下，
+# 注意：use-last-result 已废弃且不再有任何作用。按组架构下，
 # 上一轮的可用节点就保存在 groups/<组名>/all.yaml，客户端直接读它即可，
 # 不需要「加载上次结果」这一步。保留该键只为让老配置仍能解析。
 use-last-result: false
@@ -150,24 +152,25 @@ use-last-result: false
 use-history-result: false
 
 # -----------下载参数-----------
-# 注意: 节点可能被测速测死(暂时或永久), 经过多次测试, 不用怀疑!
-# 强烈建议设置较低的 min-speed
+# 节点可能被测速测死（暂时或永久），min-speed 过高会让更多节点被判慢速。
+# 建议从较低值开始，按检测结果调整。
 # 最低测速结果舍弃(KB/s)
 min-speed: 128
 # 测速下载超时与单节点流量上限已改为组级配置（groups[].download-timeout / download-mb），
-# 顶层同名键已删除，旧配置里写了也会被忽略。
+# 顶层同名键已删除，旧配置里写了也会被忽略。组级下载超时未填或 ≤0 用默认 10 秒；
+# 单节点流量上限的 0 是「不限制」的有效值。
 # 总下载速度速度限制(MB/s)，0为不限
 # 限制与实际情况可能会有一定误差
 total-speed-limit: 0
 
-# 测速地址(注意 并发数*节点速度<最大网速 否则测速结果不准确)
-# 尽量不要使用Speedtest，Cloudflare提供的下载链接，因为很多节点屏蔽测速网站
-# 如果找不到稳定的测速地址，可以自建测速地址
-# speed-test-url: 'https://github.com/2dust/v2rayN/releases/download/7.16.2/v2rayN-windows-64-SelfContained.zip'
-# 'random' 表示从内置测速地址里随机挑一个（推荐，开箱即用）
-# 留空会关闭所有组的测速；节点少、网络差时可以有意留空
-# 建议在深夜、早上、下午等空闲时段检测，避开网络拥堵的晚高峰
-# 出口水管就那么大，运营商只能优先保障直播、影视和游戏之类的正常流量
+# 测速地址（注意：并发数 × 节点速度应小于最大可用带宽，否则测速结果会不准）
+# 自定义地址尽量避开 Speedtest、Cloudflare 的下载链接，部分节点会屏蔽这些站点；静态列表也包含部分这类域名。
+# 找不到稳定地址时可以自建测速地址。
+# 示例：speed-test-url: 'https://example.com/speedtest.bin'
+# 'random' 表示从内置测速地址里随机挑一个。
+# 删除本键、留空值或写成 null/~，启动时会补成 'random'，为组提供默认测速地址。
+# 只有显式带引号的空串 '' 或 "" 会持久关闭测速；组级 check-speed: false 可单独关闭。
+# 检测尽量避开网络拥堵时段。
 speed-test-url: 'random'
 
 # 相似度阈值(Threshold)映射
@@ -184,8 +187,7 @@ gc-threshold: 20000
 
 # -----------版本更新-----------
 # 是否开启新版本更新
-# 支持启动时检查更新及定时更新任务,无缝升级新版本
-# 支持apprise API通知渠道
+# 支持启动时检查更新及定时更新任务
 # true: 自动更新并重启（仅非 Docker 部署）；false: 只检查并提示新版本
 # 自更新依赖 GitHub Release 的二进制资产与 submatrix_<version>_checksums.txt。
 # 当前仓库只发布 Docker Hub 镜像，没有可用的 Release 二进制资产，开启也无法完成自更新；
@@ -193,8 +195,10 @@ gc-threshold: 20000
 update: false
 # 启动时检查更新版本
 update-on-startup: true
-# 定时检查更新
-# '0 9,21 * * *' 每天9点,21点检查更新
+# 定时检查更新（cron 表达式）
+# 例：'0 9,21 * * *' 表示每天 9 点和 21 点检查。
+# 程序结构体内置缺省为 '0 0,9,21 * * *'；首次运行生成的 config.yaml 取自本示例文件，
+# 新部署实际采用下面这行当前值（加载时本行覆盖结构体默认值）。修改本项即修改首次生成值。
 cron-check-update: '0 9-23/1,0,2-7/3 * * *'
 # 使用预发布版本
 prerelease: false
@@ -204,9 +208,8 @@ prerelease: false
 update-timeout: 10
 
 # -----------WebUI-----------
-# 监听端口，用于直接返回节点信息，方便订阅转换
-# 注意：为方便小白默认监听0.0.0.0:8199，请自行修改
-# 更新需重启程序
+# 监听端口，默认监听 0.0.0.0:8199，按部署网络调整。
+# 修改监听端口后需重启程序
 # 本项目移除了对output目录的无限制访问，如确需暴露文件，请将文件放在 output/more 文件夹下
 # 例如:  http://127.0.0.1:8199/more/很多节点.yaml
 # 或设置 share-password 分享订阅
@@ -217,7 +220,9 @@ listen-port: ':8199'
 #   2. 生成订阅直链时作为基准地址
 # 可以留空：浏览器下载订阅时网关会按当前请求域名自动识别；
 # 留空时后台组间引用回退 http://127.0.0.1:<listen-port>（服务端自拉自身产物）。
-# 注意：若填写，必须是真实公网域名；填 127.0.0.1/localhost 会被拒绝（防止误配回环）。
+# 注意：保存入口只做语法校验，填 127.0.0.1/localhost 等回环地址不会被拒绝；
+# 运行期会把它当成未配置，记录警告并回退 http://127.0.0.1:<listen-port>。
+# 若要对外分发订阅，应填写客户端可访问的域名或地址。
 public-url: ''
 # 可信代理 IP 白名单（精确 IP 或 CIDR 段，如 Cloudflare 边缘 173.245.48.0/20）。
 # 只有来源命中白名单时，分享限速/统计/登录退避才采信 X-Forwarded-For；
@@ -229,12 +234,11 @@ trusted-proxy-ips: []
 # 是否启用Web控制面板
 # 如果为false，则不启动Web控制界面，仅启动订阅服务相关接口
 # 访问地址：http://127.0.0.1:8199/admin
-# 建议使用 Cloudflare Tunel隧道 映射主机端口
-# 可使用域名编辑、管理配置,开始、结束检测任务
+# 可使用域名编辑、管理配置，开始或结束检测任务。
 # 在项目地址 https://github.com/Wenaixi/submatrix 查看教程
 enable-web-ui: true
-# 填写Web控制面板的api-key，如果为空，则自动生成并写回 config.yaml，请在该文件查看（终端只显示掩码）
-# 配置文件为空时，支持使用环境变量设置 API_KEY
+# 程序化 API 使用的 api-key（不能登录网页）；如果为空，则自动生成并写回 config.yaml（终端只显示掩码）
+# api-key 字段为空时，也可由环境变量 API_KEY 提供；配置非空时配置优先，环境变量来源不会写回配置文件。
 api-key: ''
 
 # 订阅专用凭据（可选）。留空时启动会自动生成独立凭据并写回配置，永不回退到上面的 api-key。
@@ -242,16 +246,18 @@ api-key: ''
 # 为什么建议单独配一个：订阅文件（mihomo.yaml 的 proxy-providers 直链）必须
 # 内嵌一个 token 客户端才能拉到 all.yaml，这个值天然会外泄给每个订阅使用者。
 # 若它就是 api-key，那么拿到任意一条订阅链接即可重写整份服务器配置。
-# 配了 subscription-key 之后：订阅产物只写它、/group/* 只认它，
-# 而它永远无法通过 /api 的管理鉴权——泄露的影响面收窄为「只能读订阅」。
+# 订阅端点 /group/* 只认 subscription-key，它不能通过 /api 的管理鉴权。
+# 使用独立凭据后，订阅链接不包含管理凭据。
 #
-# 注意：配置后需要重新生成一次组产物，产物里的 token 才会更新。
+# 下载 mihomo.yaml 时，网关会按当前 subscription-key 为本组 provider 直链注入 token；磁盘产物不内嵌该凭据。
+# 轮换 subscription-key 后，需重新分发使用旧凭据的订阅链接。
 subscription-key: ''
 
-# 如果你要分享订阅，请设置订阅分享密码
-# 访问 http://127.0.0.1:8199/sub 验证后查看分享的订阅文件列表
-# 文件位置放在 output/sub/filename.yaml
-# 比如: http://127.0.0.1:8199/sub/{share-password}/all.yaml
+# 加密分享密码：非空时至少 12 位，否则 WebUI 整份保存配置会被拒绝。
+# 启动时若发现已保存的密码不足 12 位，只记录警告；下次 WebUI 保存配置时会拦截，需先改到 12 位以上。
+# 先访问 http://127.0.0.1:8199/sub，在页面完成验证，再从文件列表复制不带密码的文件链接（Cookie 仅作用 /sub）。
+# 文件位置：output/sub/filename.yaml。
+# 旧的 /sub/{share-password}/... 直连路径只为后端兼容保留，不再推荐，不要把密码链接对外发送。
 share-password: ''
 
 # -----------Mihomo API（可选）-----------
@@ -262,15 +268,18 @@ mihomo-api-url: ''
 mihomo-api-secret: ''
 
 # -----------规则模板覆写-----------
-# 生成 mihomo.yaml 时用于融合策略组的规则模板来源。
+# 仅对 pro_full、pro_lite、acl4ssr 与 custom 这些整份模板预设生效；
+# custom 已配置组级 overwrite-url 时优先使用该地址。
+# mrs（默认）、sukka、minimal 固定使用编译期嵌入的骨架与规则包，不读本项，
+# 也不读 output/ 下的同名模板；direct_pure 只输出节点，不加载规则模板。
 #
-# 三种写法：
-#   1. 留空（推荐）   → 自动取 http://127.0.0.1:<listen-port>/Mihomo-Rules-CDN.yaml（随 listen-port 自动跟随）
+# 对上述整份模板预设，三种写法：
+#   1. 留空           → 不覆写，按预设自身的默认模板查找，仍会读取 output/ 下与默认模板同名的本地副本
 #   2. http(s) 地址   → 从远端拉取（如你自己的 ACL4SSR 模板）
 #   3. 相对路径       → 读 output/ 目录内的本地模板，如 output/my-template.yaml
 #
-# 注意：留空时自动跟随 listen-port；若写死端口（示例：http://127.0.0.1:8199/Mihomo-Rules-CDN.yaml），
-# 修改 listen-port 后需同步修改此处，或改回留空。
+# 若手写指向本机 CDN 模板的地址（示例：http://127.0.0.1:8199/Mihomo-Rules-CDN.yaml），
+# 修改 listen-port 后需同步修改此处；留空时由预设的默认模板决定。
 # 安全约束：本地路径只允许产物目录内的相对路径，写绝对路径或含 .. 会被拒绝。
 mihomo-overwrite-url: ''
 
@@ -285,10 +294,12 @@ singbox-extra:
   version: 1.15-pre
 
 # -----------节点处理-----------
-# 以下三项是全局默认值，组内写同名项会覆盖它。
+# 以下四项是旧命名规则的全局默认值。块模式生效时，仅 enhanced-tag 仍控制
+# country 块的角标；node-prefix、unify-name、suffix 不参与命名。
+# 组级或全局显式清空 name-blocks（[]）回退旧命名后，这四项按原语义生效。
 #
-# 「智能改名」旧大开关 rename-node 已被拆成三个独立子项（2026-11-21），
-# 旧配置里的 rename-node 由启动迁移自动转换，新配置请直接写下面三项。
+# 旧版「智能改名」总开关 rename-node 已拆成多个独立字段（2026-11-21），
+# 旧配置里的 rename-node 由启动迁移自动转换，新配置请直接写下面四项或 name-blocks。
 #
 # 增强的位置显示开关
 # 无法访问 CF 的 CF 节点: HK⁻¹
@@ -296,41 +307,53 @@ singbox-extra:
 # 非 CF 节点,直接显示: HK²
 # 未获取到位置: HKˣ (使用原方案)
 # 前两位字母是实际浏览网站识别的位置,-US⁰为使用CF CDN服务的网站识别的位置,比如GPT, X等
-# 关闭后不查位置，也不拼国旗与角标。
+# 块模式下控制 country 块是否追加角标（国旗和地区名仍会输出）；旧命名下控制是否输出国旗、角标与序号。
 enhanced-tag: false
-# 节点名前缀，加在最终名字最前。
+# 节点名前缀，加在最终名字最前（旧命名）。
 node-prefix: ''
-# 统一命名：同组节点都用同一基础名（取 node-prefix 或组名），自动补 -1/-2 序号。
+# 统一命名：同组节点都用同一基础名（取 node-prefix 或组名），自动补 -1/-2 序号（旧命名）。
 unify-name: false
-# 节点名后缀，追加在最后，形如「原名|后缀」，只影响名字不参与组匹配。
+# 节点名后缀，追加在最后，形如「原名|后缀」，只影响名字不参与组匹配（旧命名）。
 suffix: ''
 
-# ---- 节点名块列表（推荐，取代上面四个散装字段）----
+# ---- 节点名块列表（默认使用）----
 # 名字按块的顺序拼出来：块放在哪，它的产物就落在名字的哪个位置，
 # 序号也不例外。把 index 放在组名后面得到 mtf-1，放在末尾得到 mtf|免费A-1。
 #
-# 九种块类型：
-#   country     国旗 + 中文地区名，如 🇭🇰 香港
-#   countryTag  位置角标，如 HK² / HK¹⁺
-#   groupName   组名标识
-#   rawName     机场原始名
-#   speed       测速结果，如 1.2MB/s / 30KB/s
-#   platform    平台标签，如 YT / NF / GPT⁺ / GM / TK
-#   isp         出口 ISP 类型，如 家宽 / 机房 / 商用
-#   index       去重序号，由保存层按块位置填入
-#   custom      自定义文本，用 text 字段
+# 默认六块，顺序为 country → index → speed → platform → isp → custom。
+# 组级省略 name-blocks 时继承全局配置；全局未配置时使用内置默认六块。
+# 只有显式写成 name-blocks: []（组级或全局）才表示不用块、回退上面四个旧字段。
 #
-# 留空或删掉整段时，回退上面四个散装字段决定的旧命名规则。
+# 块类型：
+#   country          国旗 + 中文地区名，如 🇭🇰 香港；enhanced-tag 开启时追加位置角标
+#   groupName        组名标识
+#   rawName          机场原始名
+#   speed            测速结果，如 1.2MB/s / 30KB/s
+#   platform         旧聚合平台块，承载全局已选厂商；显式保留属于兼容写法
+#   platform-<厂商>  各厂商独立块；厂商取 openai、copilot、x、netflix、disney、youtube、gemini、tiktok、iprisk
+#   isp              出口 ISP 类型，如 家宽 / 机房 / 商用
+#   index            去重序号，由保存层按块位置填入
+#   custom           自定义文本，用 text 字段
+#
+# 旧兼容：countryTag 是旧独立角标块，解析时会启用 enhanced-tag 并从块列表移除；
+# 新配置不要再写 countryTag，角标由 enhanced-tag 控制。
+# 有厂商块时，检测清单限定为这些厂商，旧聚合块被移除。只有旧聚合块时，按全局 platforms 输出与检测。
+# 非空列表既无 platform 又无任何 platform-<厂商> 块时，本轮不检测平台。当前全局默认在下方 platforms 段。
+#
+# 下面的示例是编辑器从内置列表展开后的厂商块，不是要求把旧聚合块和厂商块同时填写。
 # name-blocks:
 #   - { type: country }
-#   - { type: countryTag }
 #   - { type: index }
 #   - { type: speed }
-#   - { type: platform }
+#   - { type: platform-iprisk }
+#   - { type: platform-openai }
+#   - { type: platform-gemini }
+#   - { type: platform-youtube }
 #   - { type: isp }
 #   - { type: custom, text: "免费A" }
 #
-# 块之间的分隔符，留空取默认的竖线「|」。
+# 块之间的分隔符，不写时继承全局；全局未配置时取默认的竖线「|」。
+# 组级显式空串表示不加分隔符。
 # separator: "|"
 
 # 只测试指定协议的节点
@@ -353,9 +376,8 @@ drop-bad-cf-nodes: false
 # -----------ISP检测-----------
 # 是否在节点名里显示 ISP 类型标签（住宅/移动网络/商业/机房）
 #
-# 自 2026-12-13 起，本项不再隐含「必须配置付费 API key」：
-# 判定只走六个免费公共 API（零密钥），本地 ASN 库已删除不再有本地降级。
-# 默认关闭，设置为 true 开启
+# 默认关闭。设置 isp-check: true 后，先通过五个免费 HTTPS 源查询并投票（无需 key）；
+# 全部失败时才用下面四个可选 API key 调用上游 checkip，全留空也能判定。
 isp-check: false
 
 # ISP 判定模式（组级可用 isp-mode 覆盖）：
@@ -367,9 +389,7 @@ isp-mode: auto
 # ISP检测超时时间(s)(最高15s)
 isp-timeout: 5
 
-# 以下四个渠道的 apikey 均为可选：留空则该渠道自动跳过，不参与轮询。
-# 建议至少配置 2 个渠道，通过轮询F叠加每日免费额度，并在某一渠道
-# 请求失败（超额 / 网络错误）时自动切换到下一个渠道。
+# ISP 可选兜底凭据，仅免费源全部失败时使用；留空则跳过该渠道。
 
 # ISPCheckAPIKeyIPAPI ipapi.is 的 apikey（https://ipapi.is）
 # 免费额度：注册后每天 1000 次
@@ -418,7 +438,7 @@ maxmind-db-path: ''
 # 脚本将在检测完成后执行，可用于自定义通知或其他操作
 # 例如: '/path/to/your/script.sh' 或 'C:\path\to\your\script.bat'
 # Linux请在脚本开头添加对应的：#!/bin/bash、#!/bin/sh、#!/usr/bin/env bash 等，编写标准的脚本
-# 注意如果使用docker，目前docker使用的alpine，只有sh，不支持bash
+# 注意：官方 Docker 镜像基于 busybox（glibc），只有 sh，不支持 bash；回调脚本请用 sh 兼容写法。
 callback-script: ''
 
 # -----------通知设置-----------
@@ -437,7 +457,7 @@ apprise-api-server: ''
 # 钉钉格式：dingtalk://{Secret}@{ApiKey}
 # QQ邮箱：mailto://{QQ号}:{邮箱授权码}@qq.com
 # 邮箱授权码：设置-账号-POP3/IMAP/SMTP/Exchange/CardDAV/CalDAV服务-开通-继续获取授权码
-# 访问 https://sinspired.github.io/apprise_vercel 查看设置 3分钟搞定通知渠道 教程
+# 访问 https://sinspired.github.io/apprise_vercel 查看部署与渠道配置教程
 # 测试通知渠道请使用自建服务的测试页，不要向第三方服务提交真实凭据
 recipient-url:
 # - 'bark://api.day.app/xxxxxxxxxxxxxxx'
@@ -451,7 +471,7 @@ notify-title: '🔔 节点状态更新'
 
 # -----------存储参数-----------
 # 输出目录
-# 如果为空，则为程序所在目录的config目录
+# 为空时默认 <可执行文件目录>/output/；配置文件位于非默认位置时，跟随配置目录下的 output/。
 output-dir: ''
 
 # 保存方法
@@ -493,10 +513,10 @@ s3-bucket-lookup: 'auto'
 
 # -----------代理环境-----------
 # 优先级 1.system-proxy;2.github-proxy;3.ghproxy-group
-# 即使未设置,也会检测常见端口(v2ray\clash)的系统代理自动设置
+# 未配置时也会探测常见本地代理端口；system-proxy 设为 direct 时关闭代理并跳过探测
 
-# 系统代理设置: 适用于拉取代理、消息推送、文件上传等等。
-# 写法跟环境变量一样，修改需重启生效
+# 推荐作为全局代理入口，供订阅拉取、推送等工具共用；组级 fetch-proxy 可覆盖拉取代理，
+# 组级 proxy 用于节点测活与测速。写法跟环境变量一样，修改需重启生效。
 # system-proxy: 'http://username:password@192.168.1.1:7890'
 # system-proxy: 'socks5://username:password@192.168.1.1:7890'
 # system-proxy: 'http://127.0.0.1:10808'
@@ -535,11 +555,11 @@ sub-urls-retry-interval: 1
 # 网络实在太差，就调高一点，比如 15
 sub-urls-timeout: 10
 
-# 每个订阅的大小上限
+# 单个订阅源的大小上限
 sub-url-max-size-mb: 50
 
 # 订阅拉取是否跳过 TLS 证书校验（默认 false）。
-# 订阅内容里有节点凭据和 ?token= 订阅令牌，跳过校验等于把它们交给
+# 订阅内容里可能有节点凭据和 ?token= 订阅令牌，跳过校验会把这些信息暴露给
 # 公共 WiFi、企业透明代理或被盗用的 system-proxy。
 # 仅当订阅源是自签证书或内网自建地址时才置 true。
 allow-insecure-sub-url: false
@@ -563,32 +583,31 @@ success-rate: 0
 #   普通主机：系统物理内存打七五折
 memory-limit-mb: 0
 
-# GCPercent 对应 Go 的 GOGC：堆允许长到存活对象的多少倍才触发下一次 GC，
-# 不是'空闲内存百分比'。值越小 GC 越频繁、内存峰值越低、CPU 开销略增。
-# 默认 70（Go 默认是 100）。<=0 时使用 Go 默认值 100。
-# 注意：真正防止 OOM 的是 MemoryLimitMB；这个只是日常情况下的内存/CPU 取舍旋钮。
+# GCPercent 对应 Go 的 GOGC：用百分比控制两次 GC 之间允许的堆增长，
+# 例如 100 表示在上次 GC 后存活堆的基础上最多增长 100%；它不是「空闲内存百分比」。
+# 值越小，GC 越频繁，内存峰值越低，CPU 开销越高。
+# 内置默认值 70（Go 默认 100）：配置为 0 时使用内置 70，正数按该值使用；
+# 负数会关闭 Go GC，不建议这样配置。
+# 本项在每轮检测开始时生效，结束后恢复原设置；防止 OOM 主要靠 memory-limit-mb。
 gc-percent: 0
 
-# 远程订阅清单地址；用于集中维护多个订阅链接，避免频繁修改本地文件
-# 支持两种格式：
+# 远程订阅清单字段（保留）：当前没有运行期消费点，不拉取清单，也不影响检测。
+# 本项仅供旧配置解析与 subctl/WebUI 校验；不要把期待生效的订阅放在这里。
+# 保留的格式说明（当前不会执行）：
 # 1) 纯文本：按行分隔，支持 # 注释与空行
-# 2) YAML/JSON：字符串数组 ['https://...', 'https://...']
-# 支持时间占位符与 github-proxy，例如包含 {Ymd}、{Y}-{m}-{d}
-# {mm}/{dd} 指定日期格式 '01/02'，{m}/{d} 指定日期格式 '1/2'
-# 支持mihomo proxy-providers格式
-sub-urls-remote:
+# 2) YAML/JSON：字符串数组 ['https://example.com/a.txt', 'https://example.com/b.txt']
+# 时间占位符、github-proxy 与 mihomo proxy-providers 格式的旧约定也保留，但当前没有消费逻辑。
+sub-urls-remote: []
   # - 'https://example.com/sub-list.txt'
   # - 'https://example.com/sub-list.yaml'
-  # - 'https://raw.githubusercontent.com/beck-8/sub-urls/main/%E5%B0%8F%E8%80%8C%E7%BE%8E.txt'
-  # - 'http://localhost:8199/more/extra.txt'
-  - 'https://raw.githubusercontent.com/sinspired/airport/main/subs/merged/col.txt'
-  - 'https://raw.githubusercontent.com/sinspired/airport/main/subs/merged/cm.txt'
-  - 'https://raw.githubusercontent.com/sinspired/airport/main/subs/merged/scan.txt'
 
 # 订阅地址 支持 clash/mihomo/v2ray/base64 格式的订阅链接
-# 如果用户想明确使用clash类型，那可以在支持的订阅链接结尾加上 &flag=clash.meta
-# github 链接可自己添加ghproxy使用；订阅链接支持 HTTP_PROXY HTTPS_PROXY 环境变量加速拉取
-# 如果用户想区分节点来源，可在订阅链接结尾加上 #备注 ，备注字段会自动加到节点命名结尾
+# 如果用户想明确使用 clash 类型，可以在支持的订阅链接结尾加上 &flag=clash.meta
+# github 链接可以自行加 ghproxy；订阅拉取走全局 system-proxy 或组级 fetch-proxy，
+# HTTP_PROXY / HTTPS_PROXY 等进程级代理环境变量不是配置入口（检测轮次会清理这些变量）。
+# 若想区分节点来源，可在订阅链接结尾加 #备注；它只保留在来源地址中用于区分和匹配，不参与节点命名。
+# 节点名后缀请用旧命名下的 suffix，或块模式下的 custom 块。
+# 该顶层列表只在没有 groups 时作为隐式 default 组的来源；已有显式 groups 后会被忽略。
 # 支持日期占位符，例如包含 {Ymd}、{ymd}、{y-m-d}、{y_m_d} 指定日期格式 “20060102”...
 # {mm}/{dd} 指定日期格式 '01/02'，{m}/{d} 指定日期格式 '1/2'
 #
@@ -598,7 +617,7 @@ sub-urls: []
   # - 'https://example.com/sub.txt'
   # - 'https://example.com/sub2.txt'
   # - 'https://example.com/sub?token=CHANGE_ME'
-  # - 'https://example.com/sub?token=CHANGE_ME?flag=clash.meta'
+  # - 'https://example.com/sub?token=CHANGE_ME&flag=clash.meta'
   # 以下为第三方公开订阅示例（默认不启用，风险自担）：
   # - 'https://free.datiya.com/uploads/{Ymd}-clash.yaml'
   # - 'https://node.freeclashnode.com/uploads/{Y}/{mm}/0-{Ymd}.yaml'

@@ -8,11 +8,11 @@
 
 - 确保网络连接正常
 - 建议使用 Android 7.0 及以上系统
-- 你有一定的技术/折腾能力，小白误入
+- 需要能在 Termux 中执行命令并编辑配置文件
 
 ## 注意
 
-程序是纯 Go 实现，脚本引擎为 goja，不需要 Node.js，也没有 v2/v3 内核之分。
+程序是纯 Go 实现，当前构建不需要 Node.js 或 CGO（`CGO_ENABLED=0` 即可构建）。仓库保留基于 goja 的脚本算子代码，但未接入主程序的转换链路。
 
 ## 安装依赖
 
@@ -56,8 +56,10 @@ CGO_ENABLED=0 go build -o submatrix .
 
 首次运行写出默认配置并退出，再次运行才启动服务。
 
+`go.mod` 要求 Go 1.27。如果 Termux 自带的 Go 版本较低，可设置 `GOTOOLCHAIN=auto`，让 Go 按 `go.mod` 自动拉取所需工具链。
+
 ## 常见问题
 
-1. **证书错误** → 确保已正确设置 `SSL_CERT_FILE`
-2. **权限不足** → 执行 `chmod 755 submatrix`
-3. **DNS 问题** → 修改 `/etc/resolv.conf`
+1. 证书错误：确认已正确设置 `SSL_CERT_FILE`。
+2. 权限不足：执行 `chmod 755 submatrix`。
+3. DNS 问题：修改 `/etc/resolv.conf`。

@@ -8,14 +8,14 @@ import HomepageFeatures from '../components/HomepageFeatures';
 export default function Home(): ReactNode {
   const {siteConfig} = useDocusaurusContext();
   return (
-    <Layout title={siteConfig.title} description="测活、测速、媒体解锁，代理检测工具，自动生成 mihomo 和 singbox 订阅">
+    <Layout title={siteConfig.title} description="按组检测代理节点的存活、速度与流媒体解锁，并导出 Mihomo、sing-box 等格式的订阅文件。">
       {/* 使用 homeWrapper 包装，实现垂直居中布局 */}
       <div className={styles.homeWrapper}>
         <main className={styles.mainContent}>
           <div className={styles.heroContainer}>
             <h1 className={styles.title}>{siteConfig.title}</h1>
             <p className={styles.subtitle}>
-              测活、测速、媒体解锁，代理检测工具，自动生成 mihomo 和 singbox 订阅
+              检测订阅节点，按组生成 Mihomo、sing-box、Surge、Loon、Quantumult X、Stash、Egern 格式的订阅文件。
             </p>
 
             <div className={styles.actions}>
@@ -24,7 +24,7 @@ export default function Home(): ReactNode {
               </Link>
             </div>
           </div>
-          
+
           <HomepageFeatures/>
         </main>
       </div>

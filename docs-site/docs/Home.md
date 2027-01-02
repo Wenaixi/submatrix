@@ -3,17 +3,18 @@
 <p align="center">
 <a href="https://github.com/Wenaixi/submatrix/releases"><img src="https://img.shields.io/github/v/release/Wenaixi/submatrix?logo=github&include_prereleases"/></a>
 <a href="https://hub.docker.com/r/wenxiloveyou/submatrix"><img src="https://img.shields.io/docker/pulls/wenxiloveyou/submatrix?logo=docker" /></a>
-<a href="https://wenxiloveyou.github.io/submatrix/"><img alt="doc-site" src="https://img.shields.io/website?url=https%3A%2F%2Fwenxiloveyou.github.io%2Fsubmatrix%2F&up_message=online&down_message=offline&down_color=red&logo=docusaurus&label=%E6%96%87%E6%A1%A3" /></a>
 <a href="https://github.com/Wenaixi/submatrix/wiki"><img src="https://img.shields.io/website?url=https%3A%2F%2Fgithub.com%2FWenaixi%2Fsubmatrix%2Fwiki&down_color=red&logo=github&label=Wiki" /></a>
 </p>
 
-高性能代理订阅检测器：测活、测速、媒体解锁，PC / 平板 / 手机全自适应的 WebUI（支持触屏操作），按组生成 Mihomo / Clash、sing-box、Surge、Loon、Quantumult X 等多格式订阅，支持分享与多格式导出。
+代理订阅检测器，提供测活、测速与媒体解锁，以及适配 PC、平板与手机的触屏 WebUI。按组生成 Mihomo / Clash、sing-box、Surge、Loon、Quantumult X 等多格式订阅，支持分享与多格式导出。
 
 另有基于 Wails 的跨平台本地图形界面客户端 [Subs Free](https://github.com/sinspired/subs-free)（独立项目，不是本仓库的 Android 客户端），已支持 Android 手机与 Windows、Linux、macOS。
 
-![preview](https://wenxiloveyou.github.io/submatrix/img/SubMatrix_OG.png)
+![preview](https://raw.githubusercontent.com/Wenaixi/submatrix/master/docs-site/static/img/SubMatrix_OG.png)
 
 ## 快速入口
+
+文档站源码在 `docs-site/`，本地用 `pnpm --dir docs-site start` 预览；当前未发布到公网文档站。
 
 - [安装与部署](Deployment)
 - [Cloudflare Tunnel 外网访问](Cloudflare-Tunnel)
@@ -84,5 +85,3 @@ Cloudflare Tunnel 外网访问和通知渠道部署需要域名，可自行注�
 git clone https://github.com/Wenaixi/submatrix
 cd submatrix
 ```
-
-更多文档请通过左侧边栏或以上入口访问。

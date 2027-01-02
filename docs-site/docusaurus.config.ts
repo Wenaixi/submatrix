@@ -9,9 +9,10 @@ const config: Config = {
 
   future: { v4: true },
 
-  url: 'https://wenxiloveyou.github.io',
-  baseUrl: '/submatrix',
-  organizationName: 'wenxiloveyou',
+  // 本地构建默认；部署到真实站点时配置该站点的地址和路径前缀。
+  url: process.env.DOCS_SITE_URL || 'http://localhost:3000',
+  baseUrl: process.env.DOCS_BASE_URL || '/',
+  organizationName: 'Wenaixi',
   projectName: 'submatrix',
 
   trailingSlash: false,
@@ -68,11 +69,11 @@ const config: Config = {
           items: [
             {
               label: '功能特性',
-              href: 'https://github.com/Wenaixi/submatrix#-特性',
+              href: 'https://github.com/Wenaixi/submatrix#特性',
             },
             {
               label: '快速开始',
-              href: 'https://github.com/Wenaixi/submatrix#-快速开始',
+              href: 'https://github.com/Wenaixi/submatrix#快速开始',
             },
             {
               label: '发行版',

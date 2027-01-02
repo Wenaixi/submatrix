@@ -1,6 +1,6 @@
 # 安装与部署
 
-本页覆盖首次启动、WebUI 初始化、二进制 / 源码 / Docker / Compose 四种运行方式，以及容器部署时最容易踩的代理、DNS、挂载与端口问题。配置项完整清单以仓库的 `config/config.yaml.example` 为准。
+本页覆盖首次启动、WebUI 初始化、二进制 / 源码 / Docker / Compose 四种运行方式，以及容器部署中常见的代理、DNS、挂载与端口问题。配置项完整清单以仓库的 `config/config.yaml.example` 为准。
 
 ## 首次启动与初始化
 
@@ -26,7 +26,7 @@ Docker 下 `--restart always` 会自动完成第二次启动，看起来就是�
 
 登录 `http://localhost:8199/admin`，用初始密码进入后按提示完成初始化（设置自己的用户名与密码），密码文件会在初始化成功后自动删除。`auth.json` 丢失或损坏时，删除它并重启即可重新生成初始凭据；程序不会静默重建，因为那会掩盖磁盘或权限问题。
 
-## 凭据与访问凭据的分工
+## 凭据分工
 
 | 凭据 | 用途 | 不能做什么 |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ Docker 下 `--restart always` 会自动完成第二次启动，看起来就是�
 | `share-password` | 打开 `/sub` 加密分享目录 | — |
 | 分享码 | 打开 `/share/<分享码>` 分享页 | — |
 
-`subscription-key` 在首次成功启动服务时自动生成并写回配置，**永不回退到 `api-key`**。两者被手动设成同一个值时，程序会自动重新生成独立的 `subscription-key` 并写回配置，同时警告现有订阅链接需重新分发；写回失败等极端情况下才会继续共用，应在日志中确认。`/more/*` 无鉴权，只应放愿意公开的文件。
+`subscription-key` 在首次成功启动服务时自动生成并写回配置，**永不回退到 `api-key`**。两者被手动设成同一个值时，程序会自动重新生成独立的 `subscription-key` 并写回配置，同时警告现有订阅链接需重新分发。写回失败时，本轮进程已在内存中使用新生成的独立凭据，但未持久化；重启后会再次生成，旧订阅链接随之失效，应查看日志并检查配置文件的写权限。`/more/*` 无鉴权，只应放愿意公开的文件。
 
 ## WebUI 控制面板
 
@@ -102,7 +102,7 @@ docker run --rm -v "$PWD/config:/data" -v "$PWD/output:/data2" busybox chown -R 
 
 Windows / macOS 的 Docker Desktop 绑定挂载不保留 Linux 属主，可跳过这一步；仍建议进容器用 `id` 与 `touch` 验证可写性。从旧的 root 镜像升级、卷里已有 root 所有的文件时，同样按上面的命令迁移一次（Dockerfile 注释里有更详细的说明）。
 
-### 代理变量：最常见的事故源
+### 代理变量：容器内回环地址不可用
 
 Docker Desktop 的 `daemon.json` 会把 `proxies` 段注入**每一个新容器**，容器内于是出现 `HTTP_PROXY=http://127.0.0.1:10801`。容器里的 `127.0.0.1` 是容器自己，该代理端口并不存在，结果是检测流量全部 connection refused、可用节点为 0。
 
@@ -149,7 +149,7 @@ docker run -d \
 --memory="500m"
 ```
 
-程序会在检测期间读取 cgroup 限制并按七五折设置 Go 的软内存上限，也可以用配置里的 `memory-limit-mb` 显式指定；检测结束后恢复。
+程序会在检测期间读取 cgroup 限制并按 75% 设置 Go 的软内存上限，也可以用配置里的 `memory-limit-mb` 显式指定；检测结束后恢复。
 
 ## Docker Compose
 
@@ -172,9 +172,7 @@ services:
       # - HTTPS_PROXY=
       # - http_proxy=
       # - https_proxy=
-      # 若确实要用宿主机代理：
-      # - HTTP_PROXY=http://host.docker.internal:7890
-      # - HTTPS_PROXY=http://host.docker.internal:7890
+      # 若确实要用宿主机代理，请在 config.yaml 中设置 system-proxy。
     dns:
       - 223.5.5.5
       - 119.29.29.29
@@ -187,7 +185,7 @@ services:
 - `listen-port` 决定监听地址，默认 `:8199`。
 - `public-url` 可选。留空时网关按请求的 Host/转发头自动识别；后台组间引用会回退到 `http://127.0.0.1:<listen-port>` 自拉。显式填回环地址等同未配置并给出警告。
 - `public-url` 只接受 `http(s)://主机[:端口]`，**不支持路径前缀**，也不能含空白、引号、`#`、`?` 等会破坏 YAML 的字符。
-- 经反向代理部署（Cloudflare Tunnel 等）时必须配置 `trusted-proxy-ips`，否则所有访客的来源 IP 会塌缩成回源地址，分享限速与登录退避会把所有人当成同一个来源。详见 [Cloudflare Tunnel 外网访问](Cloudflare-Tunnel) 与 [鉴权与安全](Security)。
+- 经反向代理部署（Cloudflare Tunnel 等）时必须配置 `trusted-proxy-ips`；未配置时程序不信任 `X-Forwarded-For`，所有访客会被视为同一来源（回源地址），分享限速与登录退避会合并计数。详见 [Cloudflare Tunnel 外网访问](Cloudflare-Tunnel) 与 [鉴权与安全](Security)。
 
 ## 调试：pprof 性能分析端点
 
