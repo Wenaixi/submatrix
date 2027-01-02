@@ -12,6 +12,14 @@
 
 ## [Unreleased]
 
+暂无。
+
+---
+
+## [0.1.0-beta.20] - 2027-01-02
+
+本版自动发布产物仍为 Docker Hub 多架构镜像；GitHub Release 页面只提供版本说明，不含预编译二进制或压缩包。
+
 ### Added
 
 - 分组表格、抽屉与节点面板显示结构化的跳过原因（协议过滤、地区过滤、端口非法、原因未记录），并区分本轮检测尝试与上次成功完成。旧产物缺少原因码时，界面按「原因未记录」展示；拉取失败与本轮完成但没有获得可读的节点视图分别说明。运行快照只保存在进程内存，重启后状态显示未知。
@@ -731,7 +739,8 @@
 
 ---
 
-[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.19...HEAD
+[Unreleased]: https://github.com/Wenaixi/submatrix/compare/v0.1.0-beta.20...HEAD
+[0.1.0-beta.20]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.20
 [0.1.0-beta.19]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.19
 [0.1.0-beta.18]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.18
 [0.1.0-beta.17]: https://github.com/Wenaixi/submatrix/releases/tag/v0.1.0-beta.17
